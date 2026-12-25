@@ -438,9 +438,13 @@ pub struct Program {
     pub root: PathBuf,
     /// Resolved project directory layout (`defineConfig({ dir })`, default `"sp"`).
     pub layout: crate::layout::Layout,
+    /// `defineConfig({ reactApp })`, as the browser build is told.
+    pub react_app: Option<crate::layout::ReactApp>,
     pub modules: Vec<Rc<Module>>,
     /// (module id, specifier) → resolved module id.
     pub resolved: HashMap<(usize, String), usize>,
+    /// (module id, `require` specifier) → why that file can't compile.
+    pub refused: HashMap<(usize, String), Rc<Diag>>,
     pub entry: usize,
     /// The source of these modules; later passes that look beside them (sync directories) ask it.
     pub fs: Rc<dyn Fs>,
@@ -471,7 +475,7 @@ pub struct Program {
     browser: crate::layout::Browser,
     frontend_styles: HashMap<String, String>,
     /// Bundled Tier 3 React 19 island manifest read from `<dir>/_generated/react-islands.json`.
-    pub react_islands_manifest: HashMap<String, crate::schema::ReactIsland>,
+    pub react_islands_manifest: ReactIslandsManifest,
     /// `@spacepress/frontend` builds the authored plain stylesheets (Tailwind's `@import
     /// "tailwindcss"`), so the compiler never reads them as CSS it copies.
     frontend: bool,
@@ -559,9 +563,12 @@ struct StylesManifest {
     styles: HashMap<String, String>,
 }
 
-#[derive(serde::Deserialize)]
-struct ReactIslandsManifest {
-    islands: HashMap<String, crate::schema::ReactIsland>,
+/// `<dir>/_generated/react-islands.json`, which `@spacepress/frontend` writes.
+#[derive(Default, serde::Deserialize)]
+pub struct ReactIslandsManifest {
+    pub islands: HashMap<String, crate::schema::ReactIsland>,
+    #[serde(default)]
+    pub drawings: std::collections::BTreeMap<String, crate::schema::Drawing>,
 }
 
 /// Deterministic canonical digest for a React island's build-time `renderToString` SSR cache key.
@@ -834,6 +841,76 @@ pub(crate) struct FrontendInputs {
     pub imports: Vec<(String, String)>,
     /// The authored plain stylesheets, sorted.
     pub styles: Vec<String>,
+    /// What the islands' build needs of the pages: `styles` (`assets::shared_styles`) and `pages` (`app_pages`).
+    pub shared: serde_json::Value,
+}
+
+impl Program {
+    /// Next.js keeps the layout of a page's outermost route group (`app/(site)/layout.tsx`) around the 404 page when
+    /// the page calls `notFound()`. Answers the 404 page inside each of those, by the layout's file.
+    pub(crate) fn not_found_groups(&self) -> std::collections::BTreeMap<String, crate::app::Route> {
+        let Some(page) = &self.app.not_found else {
+            return Default::default();
+        };
+        if self.react_app != Some(crate::layout::ReactApp::Next) {
+            return Default::default();
+        }
+        let group = |file: &str| matches!(file.split('/').collect::<Vec<_>>()[..], ["app", folder, "layout.tsx"] if folder.starts_with('(') && folder.ends_with(')'));
+        let routes = self
+            .app
+            .routes
+            .iter()
+            .filter(|route| route.kind == crate::app::RouteKind::Page);
+        routes
+            .filter_map(|route| route.layouts.iter().find(|file| group(file)))
+            .map(|layout| {
+                let mut found = page.clone();
+                found.layouts.push(layout.clone());
+                (layout.clone(), found)
+            })
+            .collect()
+    }
+}
+
+/// The imported app's own sitemaps: they name addresses of its pages.
+#[cfg(feature = "cli")]
+fn app_sitemaps(program: &Program) -> Vec<serde_json::Value> {
+    let named =
+        |pattern: &str| pattern.ends_with(".xml") && pattern.contains("sitemap") && !pattern.contains([':', '*']);
+    let routes = program.app.routes.iter().filter(|_| program.react_app.is_some());
+    routes
+        .filter(|route| route.kind == crate::app::RouteKind::Handler && named(&route.pattern()))
+        .map(|route| serde_json::json!({ "file": program.layout.rel(&route.file), "path": route.pattern() }))
+        .collect()
+}
+
+/// The pages of an imported app (`reactApp`), which the browser build runs to draw their islands. A folder's
+/// `addresses.ts` lists the params the framework built ahead of time.
+#[cfg(feature = "cli")]
+fn app_pages(program: &Program, project: &Path) -> Vec<serde_json::Value> {
+    if program.react_app.is_none() {
+        return Vec::new();
+    }
+    let place = |file: &str| program.layout.rel(file);
+    let page = |route: &crate::app::Route, missing: bool| {
+        let addresses = place(&route.file.replace("page.tsx", "addresses.ts"));
+        serde_json::json!({
+            "file": place(&route.file),
+            "layouts": route.layouts.iter().map(|file| place(file)).collect::<Vec<_>>(),
+            "pattern": route.pattern(),
+            "missing": missing,
+            "addresses": project.join(&addresses).is_file().then_some(addresses),
+        })
+    };
+    let routes = program
+        .app
+        .routes
+        .iter()
+        .filter(|route| route.file.ends_with("page.tsx"));
+    routes
+        .map(|route| page(route, false))
+        .chain(program.app.not_found.iter().map(|route| page(route, true)))
+        .collect()
 }
 
 #[cfg(feature = "cli")]
@@ -847,6 +924,11 @@ pub(crate) fn frontend_inputs(project: &Path) -> std::result::Result<FrontendInp
     Ok(FrontendInputs {
         islands,
         imports,
+        shared: serde_json::json!({
+            "styles": crate::assets::shared_styles(&program),
+            "pages": app_pages(&program, project),
+            "sitemaps": app_sitemaps(&program),
+        }),
         styles: authored_styles(program),
     })
 }
@@ -1285,14 +1367,10 @@ pub(crate) fn read_react_islands(
     fs: &dyn Fs,
     root: &Path,
     layout: &crate::layout::Layout,
-) -> Result<HashMap<String, crate::schema::ReactIsland>> {
+) -> Result<ReactIslandsManifest> {
     let path = layout.react_islands();
     fs.read_to_string(&root.join(&path))
-        .and_then(|text| {
-            serde_json::from_str::<ReactIslandsManifest>(&text)
-                .map(|manifest| manifest.islands)
-                .map_err(std::io::Error::other)
-        })
+        .and_then(|text| serde_json::from_str::<ReactIslandsManifest>(&text).map_err(std::io::Error::other))
         .map_err(|error| Diag::new(Span::NONE, format!("can't read {path}: {error}")).code(diag::Code::Import))
 }
 
@@ -1306,7 +1384,8 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, assets: Frontend) -> std::resu
     let project = crate::project_root::ProjectRoot::new(&*fs, parent).map_err(import_error)?;
     let root = project.real().to_path_buf();
     let entry = project.contain(&*fs, entry).map_err(import_error)?;
-    let (layout, browser) = crate::layout::config_options(&project.scoped(&*fs), &entry).map_err(|diag| vec![diag])?;
+    let (layout, browser, react_app) =
+        crate::layout::config_options(&project.scoped(&*fs), &entry).map_err(|diag| vec![diag])?;
     let metadata = layout.rel("_generated/frontend.ts");
     let unbuilt_frontend = match &browser {
         crate::layout::Browser::Entries(entries) if !fs.captured() && !fs.exists(&root.join(&metadata)) => {
@@ -1351,7 +1430,7 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, assets: Frontend) -> std::resu
         if matches!(assets, Frontend::Built | Frontend::Check) && fs.is_file(&root.join(layout.react_islands())) {
             read_react_islands(&scoped, &root, &layout).map_err(|d| vec![d])?
         } else {
-            HashMap::new()
+            Default::default()
         };
     let mut program = Program {
         project: project.clone(),
@@ -1360,6 +1439,7 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, assets: Frontend) -> std::resu
         unbuilt_frontend,
         browser_imports: Default::default(),
         browser,
+        react_app,
         frontend_styles,
         react_islands_manifest,
         frontend,
@@ -1368,6 +1448,7 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, assets: Frontend) -> std::resu
         css_budget: Default::default(),
         modules: Vec::new(),
         resolved: HashMap::new(),
+        refused: HashMap::new(),
         entry: 0,
         fs: fs.clone(),
         wp_hooks: Vec::new(),
@@ -1602,6 +1683,7 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, assets: Frontend) -> std::resu
     if let Some(refusal) = program.css_budget.spent() {
         return Err(vec![css_refusal(refusal.clone())]);
     }
+    settle_type_imports(&mut program);
     if diagnostics.is_empty() {
         diagnostics.extend(jsx_reachability(&program));
     }
@@ -1648,6 +1730,89 @@ fn exports_blocks(module: &crate::ir::Module) -> bool {
         crate::ir::Stmt::ExportNames { names, .. } => names.iter().any(|(_, exported)| exported == "blocks"),
         _ => false,
     })
+}
+
+/// Marks an import that is read only in types as type-only, unless its module exports a value of that
+/// name: `InferSelectModel<typeof orders>` and a class used as a type read the value.
+fn settle_type_imports(program: &mut Program) {
+    let mut types = Vec::new();
+    for module in &program.modules {
+        for (at, stmt) in module.body.iter().enumerate() {
+            let Stmt::Import { source, specs, .. } = stmt else {
+                continue;
+            };
+            for (n, spec) in specs
+                .iter()
+                .enumerate()
+                .filter(|(_, spec)| spec.in_types && !spec.type_only)
+            {
+                let name = match &spec.imported {
+                    crate::ir::ImportName::Named(name) => name,
+                    crate::ir::ImportName::Default => "default",
+                    crate::ir::ImportName::Namespace => continue,
+                };
+                if !exports_value(program, module.id, source, name, &mut Default::default()) {
+                    types.push((module.id, at, n));
+                }
+            }
+        }
+    }
+    for (id, at, n) in types {
+        let module = Rc::get_mut(&mut program.modules[id]).expect("nothing else holds a module while it loads");
+        if let Stmt::Import { specs, .. } = &mut module.body[at] {
+            specs[n].type_only = true;
+        }
+    }
+}
+
+/// Whether `source`, as module `from` names it, exports a value called `name`. A module this can't
+/// follow counts as one that does. Modules can pass on each other's names, so `seen` holds what was asked.
+fn exports_value(
+    program: &Program,
+    from: usize,
+    source: &str,
+    name: &str,
+    seen: &mut std::collections::HashSet<(usize, String)>,
+) -> bool {
+    let Some(&id) = program.resolved.get(&(from, source.to_string())) else {
+        return true;
+    };
+    let module = &program.modules[id];
+    if program.assets.contains_key(&id) {
+        return true;
+    }
+    if let Some(names) = &module.commonjs {
+        return name == "default" || names.iter().any(|exported| exported == name);
+    }
+    if !seen.insert((id, name.to_string())) {
+        return false;
+    }
+    let mut stars = Vec::new();
+    for stmt in &module.body {
+        match stmt {
+            Stmt::Exported(inner) if crate::eval::exported_bindings(inner).iter().any(|(n, _)| *n == name) => {
+                return true;
+            }
+            Stmt::ExportDefault(_) if name == "default" => return true,
+            Stmt::ExportNames { names, from, .. } => {
+                if let Some((local, _)) = names.iter().find(|(_, exported)| exported == name) {
+                    return match from {
+                        Some(from) => exports_value(program, id, from, local, seen),
+                        None => !module.type_names.contains(local),
+                    };
+                }
+            }
+            Stmt::ExportAll { from, exported, .. } => match exported {
+                Some(exported) if exported == name => return true,
+                None if name != "default" => stars.push(from),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    stars
+        .into_iter()
+        .any(|from| exports_value(program, id, from, name, seen))
 }
 
 /// JSX belongs to components: a `.tsx` module that `spacepress.config.ts` or an app module
@@ -1722,7 +1887,7 @@ fn jsx_reachability(program: &Program) -> Vec<Diag> {
 
 /// A module of an installed package: below a `node_modules` directory under the project root, or
 /// outside the root altogether (a package a workspace hoisted into a parent's `node_modules`).
-fn installed_source(root: &Path, path: &Path) -> bool {
+pub(crate) fn installed_source(root: &Path, path: &Path) -> bool {
     let in_node_modules = |p: &Path| p.components().any(|c| c.as_os_str() == "node_modules");
     path.strip_prefix(root)
         .map_or_else(|_| in_node_modules(path), in_node_modules)
@@ -1921,6 +2086,7 @@ fn load_module(
         type_names,
         use_client,
         use_interactive,
+        use_javascript,
         react_island,
     } = parse(fs, &source, path, &program.root, &program.layout, file, id, diagnostics)?;
     let is_email = email_module(&program.root, path);
@@ -1955,6 +2121,19 @@ fn load_module(
             .take(&program.root, path, id, &mut body, &program.browser)?;
     }
     normalize_spacefast_modules(&mut body, commonjs.as_mut());
+    // No file stands behind these, so a name read only in types is a type.
+    for stmt in &mut body {
+        if let Stmt::Import { source, specs, .. } = stmt
+            && (builtin_module(source)
+                || client_builtin_module(source)
+                || is_route_types_import(source)
+                || is_generated_api_import(&program.root, &program.layout, path, source)
+                // Browser components and emails can't use a package's values.
+                || ((use_client || use_interactive || is_email) && !source.starts_with('.')))
+        {
+            specs.iter_mut().for_each(|spec| spec.type_only |= spec.in_types);
+        }
+    }
     let mut imports: Vec<_> = body
         .iter()
         .filter_map(|s| import_source_with_kind(s, react_island))
@@ -1970,7 +2149,8 @@ fn load_module(
         path: path.to_path_buf(),
         body,
         commonjs,
-        dynamic: crate::ir::dynamic_source(path),
+        dynamic: use_javascript || crate::ir::dynamic_source(path),
+        use_javascript,
         type_names,
         jsx: path.extension().is_some_and(|e| e == "tsx"),
         use_client,
@@ -2156,6 +2336,24 @@ fn load_module(
             .and_then(|target| fence(&program.root, &program.layout, path, &spec, target, span));
             resolved.and_then(|target| match crate::assets::kind(&target) {
                 Some(kind) => load_asset(fs, &target, kind, program, by_path, span),
+                None if required && in_node_modules => {
+                    // Packages require files that a caller may never use. One that can't compile is
+                    // refused where something reads it.
+                    let before = diagnostics.len();
+                    let known = program.modules.len();
+                    let loaded = load_module(fs, &target, program, by_path, diagnostics);
+                    let mut found = diagnostics.split_off(before).into_iter();
+                    match (loaded, found.next()) {
+                        (Ok(id), None) => Ok(id),
+                        (Err(refused), _) | (Ok(_), Some(refused)) => {
+                            // Another import of these files has to find the same problem again.
+                            by_path.retain(|_, id| *id < known);
+                            let refused = refused.phase(diag::Code::Import);
+                            program.refused.insert((id, spec.clone()), Rc::new(refused.clone()));
+                            Err(refused)
+                        }
+                    }
+                }
                 None => load_module(fs, &target, program, by_path, diagnostics),
             })
         };
@@ -2163,6 +2361,7 @@ fn load_module(
             Ok(target_id) => {
                 program.resolved.insert((id, spec), target_id);
             }
+            Err(_) if program.refused.contains_key(&(id, spec)) => {}
             Err(d) => diagnostics.push(d.phase(diag::Code::Import)),
         }
     }
@@ -2273,6 +2472,7 @@ fn push_asset_module(program: &mut Program, file: u32, path: PathBuf, asset: cra
         body: Vec::new(),
         commonjs: None,
         dynamic: false,
+        use_javascript: false,
         type_names: Default::default(),
         jsx: false,
         use_client: false,
@@ -3050,6 +3250,21 @@ fn parse(
         .directives
         .iter()
         .any(|d| d.directive.as_str() == "use interactive");
+    let use_javascript = ret
+        .program
+        .directives
+        .iter()
+        .any(|d| d.directive.as_str() == "use javascript");
+    if use_javascript && (use_client || use_interactive) {
+        diagnostics.push(
+            Diag::new(
+                Span { file, start: 0, end: 0 },
+                "\"use javascript\" is for code that runs on the server",
+            )
+            .help("remove it: a browser component already runs as JavaScript")
+            .code(diag::Code::Import),
+        );
+    }
     if use_client && use_interactive {
         diagnostics.push(
             Diag::new(
@@ -3092,7 +3307,20 @@ fn parse(
         } else {
             commonjs_candidate(fs, path, ret.module_record.has_module_syntax)?
         },
-        erase_types: source_type.is_typescript() && crate::ir::dynamic_source(path),
+        erase_types: source_type.is_typescript() && (use_javascript || crate::ir::dynamic_source(path)),
+        javascript: use_javascript || crate::ir::dynamic_source(path),
+        keep_aliases: use_javascript,
+        // Vite drops these itself from an island, whose imports can name files outside the app folder.
+        only_types: if source_type.is_typescript() && !react_island {
+            crate::lower::type_names_only(&ret.program)
+        } else {
+            Default::default()
+        },
+        jsx_calls: if installed_source(root, path) && !react_island {
+            crate::lower::jsx_runtime(&ret.program)
+        } else {
+            Default::default()
+        },
         ..Lowerer::new(file, module)
     };
     let (body, errors) = if react_island {
@@ -3102,7 +3330,12 @@ fn parse(
     };
     let mut commonjs = None;
     if errors.is_empty() && !react_island {
-        commonjs = commonjs_module(fs, path, &body)?;
+        let strict = ret
+            .program
+            .directives
+            .iter()
+            .any(|d| d.directive.as_str() == "use strict");
+        commonjs = commonjs_module(fs, path, &body, strict)?;
     }
     diagnostics.extend(errors);
     Ok(Parsed {
@@ -3111,6 +3344,7 @@ fn parse(
         type_names: lowerer.erased_types.into_inner(),
         use_client,
         use_interactive,
+        use_javascript,
         react_island,
     })
 }
@@ -3158,6 +3392,8 @@ struct Parsed {
     use_client: bool,
     /// The directive prologue holds `"use interactive"`.
     use_interactive: bool,
+    /// The directive prologue holds `"use javascript"`: this TypeScript compiles as JavaScript does.
+    use_javascript: bool,
     /// Routed to the Tier 3 bundled React 19 island runtime.
     react_island: bool,
 }
@@ -3263,7 +3499,7 @@ fn esm_package_source(fs: &dyn Fs, path: &Path, span: Span) -> Result<bool> {
 /// Its body is kept as written: the evaluator supplies the module wrapper bindings and runs each
 /// static `require` at its call, as Node does. This checks that nothing needs the wrapper at
 /// request time and collects the `require` specifiers to load.
-fn commonjs_module(fs: &dyn Fs, path: &Path, body: &[Stmt]) -> Result<Option<CommonJs>> {
+fn commonjs_module(fs: &dyn Fs, path: &Path, body: &[Stmt], strict: bool) -> Result<Option<CommonJs>> {
     let has_esm = body.iter().any(|statement| {
         matches!(
             statement,
@@ -3307,6 +3543,7 @@ fn commonjs_module(fs: &dyn Fs, path: &Path, body: &[Stmt]) -> Result<Option<Com
     }
     let requires = std::cell::RefCell::new(Vec::new());
     CommonJsScope {
+        strict,
         arguments_bound: false,
         in_function: false,
         shadowed: WrapperNames::default(),
@@ -3376,10 +3613,13 @@ fn declares_lexical_arguments(statement: &Stmt) -> bool {
     }
 }
 
-/// Sloppy CommonJS `arguments` can alias parameters. Until strictness is represented in IR, only
-/// explicit lexical/parameter bindings named `arguments` are accepted in static CommonJS sources.
+/// Sloppy CommonJS `arguments` can alias parameters. In a file that doesn't start with `"use strict"`, only
+/// explicit lexical/parameter bindings named `arguments`, and the `arguments` of a function with no
+/// parameters to alias, are accepted.
 #[derive(Clone, Copy)]
 struct CommonJsScope<'a> {
+    /// The file starts with `"use strict"`, so `arguments` never follows the parameters.
+    strict: bool,
     arguments_bound: bool,
     /// Inside a function body, which runs in PHP at request time.
     in_function: bool,
@@ -3444,7 +3684,9 @@ impl CommonJsScope<'_> {
         }
         let scope = Self {
             arguments_bound: (function.is_arrow && self.arguments_bound)
-                || function.params.iter().any(|parameter| binds_arguments(&parameter.pat)),
+                || function.params.iter().any(|parameter| binds_arguments(&parameter.pat))
+                || (!function.is_arrow
+                    && (self.strict || function.params.len() == usize::from(function.receives_this))),
             in_function: true,
             shadowed: self.shadowed.with_parameters(function),
             ..self
@@ -4793,7 +5035,7 @@ mod tests {
                 "implicit arguments",
             ),
             (
-                "module.exports = function(arguments) { return function() { return arguments[0]; }; };",
+                "module.exports = function(arguments) { return function(value) { return arguments[0]; }; };",
                 "source.js",
                 r#"{"main":"./source.js"}"#,
                 "implicit arguments",

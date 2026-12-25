@@ -1,19 +1,22 @@
 // Reads a Next.js App Router project.
 import { existsSync } from 'node:fs';
 import { join, posix } from 'node:path';
-import { Code, Edits, effects, evaluate, isFunction, keyOf, parseModule, shake, source, unwrap, walk } from './ast.mjs';
+import { Edits, effects, evaluate, isFunction, keyOf, parseModule, references, shake, source, tagName, unwrap, walk } from './ast.mjs';
 import { browserModule } from './client.mjs';
+import { builtHandler, readContent, writeContent } from './content.mjs';
 import { layoutGuard } from './guard.mjs';
 import { hostRules, nextConfig } from './hosting.mjs';
-import { fileRobots, sameRobots } from './robots.mjs';
 import { mdxRuns, replacesElements } from './mdx.mjs';
 import { importedNames, simpleStatements } from './simple.mjs';
 import { planPages, writeStatic } from './pages.mjs';
-import { declared, uses } from './scope.mjs';
+import { bound, declared, uses } from './scope.mjs';
 import { claimRoute } from './claim.mjs';
-import { island, serverModule } from './server.mjs';
-import { relativeImport } from './project.mjs';
-import { nextMetadata, paramsType, requestBody, rootLayout, stripDocument, tanstackMetadata } from './route.mjs';
+import { isProxy, proxyFile } from './proxy.mjs';
+import { writeScripts } from './serverjs.mjs';
+import { nextFolders } from './starts.mjs';
+import { island, metadataFiles, origin, serverModule } from './server.mjs';
+import { isScript, relativeImport } from './project.mjs';
+import { headTag, nextParams, nextParamsType, paramsType, requestBody, rootLayout, stripDocument } from './route.mjs';
 
 const SETTINGS = new Set(['dynamic', 'dynamicParams', 'revalidate', 'fetchCache', 'runtime', 'preferredRegion', 'maxDuration', 'generateStaticParams', 'experimental_ppr', 'unstable_instant']);
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
@@ -22,6 +25,8 @@ const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
 const CODE = new Set(['page', 'layout', 'route', 'template', 'default', 'loading', 'error', 'global-error', 'not-found']);
 /** The ones that also come as plain files. */
 const PLAIN = { robots: ['txt'], manifest: ['webmanifest', 'json'], sitemap: ['xml'], favicon: ['ico'], icon: ['ico', 'jpg', 'jpeg', 'png', 'svg'], 'apple-icon': ['jpg', 'jpeg', 'png'], 'opengraph-image': ['jpg', 'jpeg', 'png', 'gif'], 'twitter-image': ['jpg', 'jpeg', 'png', 'gif'] };
+/** The ones a function can write: the address, the type it is sent as, and what makes it text. */
+const METADATA_FILES = { robots: { as: 'robots.txt', type: 'text/plain', write: 'robotsText' }, sitemap: { as: 'sitemap.xml', type: 'application/xml', write: 'sitemapText' }, manifest: { as: 'manifest.webmanifest', type: 'application/manifest+json', write: 'JSON.stringify' } };
 const ROOT = new Set(['robots', 'manifest', 'favicon']);
 
 export const isNext = (project) => Boolean(project.dependency('next'));
@@ -59,8 +64,7 @@ export function planNext(plan) {
   if (!appDir && !pages.length) { plan.block('app', 'found no app/ or pages/ folder with pages'); return; }
   // The layout in app/ never wrapped pages/. A route group keeps it that way.
   const group = appDir && pages.length ? '(app)' : '';
-  const source = project.files.find((file) => /^(tsconfig|jsconfig)\.json$/.test(file));
-  plan.jsxSource = source && project.json(source).compilerOptions?.jsxImportSource;
+  plan.jsxSource = project.options.jsxImportSource;
   hostRules(plan);
   const telemetry = (file) => {
     const { imports, program } = project.module(file);
@@ -71,7 +75,13 @@ export function planNext(plan) {
     return !rest.length && item?.id?.name === 'register' && isFunction(fn) && !fn.params.length && fn.body.type === 'BlockStatement' && fn.body.body.length > 0
       && imports.every((one) => !one.target && /^(@vercel\/otel|@opentelemetry\/.+)$/.test(one.source)) && simpleStatements(fn.body.body, importedNames(imports));
   };
-  for (const file of project.files) if (/^(src\/)?instrumentation\.[cm]?[jt]s$/.test(file) && telemetry(file)) { plan.moved.add(file); plan.note(file, 'left out: it only sets up OpenTelemetry for the Next.js server, which no longer runs'); } else if (/^(src\/)?(middleware|proxy|instrumentation)(\.\w+)*\.[cm]?[jt]sx?$/.test(file) && !/\.(test|spec)\./.test(file)) plan.block(file, /instrumentation/.test(file) ? 'this startup code has no SpacePress equivalent. Remove it if the site works without it' : 'this file runs before every request and may protect pages. Replace it with `export const access` in the layouts it guards, then delete it');
+  const proxies = [];
+  const under = nextFolders(project).includes('src');
+  for (const file of project.files) if (/^(src\/)?instrumentation\.[cm]?[jt]s$/.test(file) && telemetry(file)) { plan.moved.add(file); plan.note(file, 'left out: it only sets up OpenTelemetry for the Next.js server, which no longer runs'); } else if (/^(src\/)?(middleware|proxy|instrumentation)(\.\w+)*\.[cm]?[jt]sx?$/.test(file) && !/\.(test|spec)\./.test(file)) { if (!/instrumentation/.test(file) && !under && isProxy(file)) proxies.push(file); else plan.block(file, /instrumentation/.test(file) ? 'this startup code has no SpacePress equivalent. Remove it if the site works without it' : 'the importer can\'t tell whether Next.js runs this file before every request. Name it proxy.ts beside app/, or delete it'); }
+  // Next.js reads the one beside app/ or pages/.
+  const beside = (file) => file.startsWith('src/') === (entries.length ? app : pagesDir).startsWith('src/');
+  for (const file of proxies) if (proxies.length > 1 || !beside(file)) plan.block(file, 'Next.js runs only one file before every request, beside app/. Keep that one, and delete the other');
+  if (proxies.length === 1 && beside(proxies[0])) { proxyFile(plan, proxies[0]); if (!pages.length) writeScripts(plan); }
   // Runs in the browser before every page.
   for (const file of project.files) if (/^(src\/)?instrumentation-client\.[jt]sx?$/.test(file)) plan.block(file, 'this code runs in the browser before every page, and has no automatic equivalent. Move it into a component in the root layout, then delete it');
   if (pages.length) planPages(plan, pages, markdown);
@@ -83,7 +93,10 @@ export function planNext(plan) {
     routes.push({ file, route, name, ext });
   }
   const path = (route) => `/${route.split('/').filter((part) => part && !/^\(.*\)$/.test(part)).join('/')}`;
+  readContent(plan, routes.filter(({ name, ext }) => (CODE.has(name) || Object.hasOwn(METADATA_FILES, name)) && /^[cm]?[jt]sx?$/.test(ext)).map(({ file }) => file));
   for (const item of routes) if (item.name === 'page') plan.routes.push({ path: path(item.route), file: item.file });
+  const manifest = appDir && routes.find((item) => item.name === 'manifest');
+  if (manifest) plan.manifest = `/manifest.${PLAIN.manifest.includes(manifest.ext) ? manifest.ext : 'webmanifest'}`;
   for (const { file, route, name, ext } of routes) {
     plan.current = file;
     const out = posix.join('sp/app', group, route);
@@ -101,49 +114,64 @@ export function planNext(plan) {
     else if (name === 'not-found') { if (route) { plan.moved.add(file); plan.note(file, 'SpacePress has one 404 page, sp/app/not-found.tsx. This nested one was left out'); } else simple(plan, file, 'sp/app/not-found.tsx'); }
     else if (name === 'error') errorPage(plan, file, out);
     else if (name === 'loading' || name === 'global-error' || name === 'default') { plan.moved.add(file); if (name === 'loading') plan.note(file, 'left out: a SpacePress page arrives complete, so there is no loading state'); }
-    else if (name === 'robots') { plan.moved.add(file); sameRobots(plan, file, ext === 'txt' ? undefined : fileRobots(plan, file)); }
-    else if (['sitemap', 'manifest'].includes(name)) { plan.moved.add(file); plan.note(file, name === 'manifest' ? 'left out: put a manifest.webmanifest in public/ and link it in metadata' : 'left out: WordPress serves its own sitemap. Check it before you launch'); }
+    else if (Object.hasOwn(METADATA_FILES, name) && PLAIN[name].includes(ext)) plainFile(plan, file, path(route), `${name}.${ext}`);
+    else if (Object.hasOwn(METADATA_FILES, name)) metadataFile(plan, file, name, out);
     else plan.block(file, `${name}.${ext} has no automatic SpacePress equivalent`);
   }
   plan.current = undefined;
   if (appDir && plan.routes.length && !plan.files.has('sp/app/layout.tsx')) plan.block(appDir, 'found no root layout');
-  forward(plan, rules);
+  if (appDir && plan.files.has('sp/app/layout.tsx') && !plan.files.has('sp/app/not-found.tsx')) { plan.files.set('sp/app/not-found.tsx', NOT_FOUND); plan.files.set('sp/app/not-found.css', 'body { color: #000; background: #fff; margin: 0; }\n.not-found h1 { border-right: 1px solid rgba(0, 0, 0, .3); }\n@media (prefers-color-scheme: dark) { body { color: #fff; background: #000; } .not-found h1 { border-right: 1px solid rgba(255, 255, 255, .3); } }\n'); }
   finish(plan);
 }
-/** Fixed redirects and rewrites, each as a page of its own. */
-function forward(plan, { redirects, rewrites }) {
-  const at = (path) => `sp/app${path === '/' ? '' : path.replace(/\/$/, '')}/page.tsx`;
-  // Next.js reads a redirect's address in any mix of capitals. SpacePress would still show the page at the others.
-  const parts = (file) => file.split('/').slice(2, -1).filter((part) => !/^\(.*\)$/.test(part));
-  const answers = (file, path) => new RegExp(`^${parts(file).map((part) => /^\[\[\.\.\./.test(part) ? '(/.*)?' : /^\[\.\.\./.test(part) ? '/.+' : /^\[/.test(part) ? '/[^/]+' : `/${part.replace(/[^\w/]/g, '\\$&')}`).join('')}/*$`, 'i').test(path);
-  for (const { source: from, destination, permanent, statusCode } of redirects) {
-    // Redirects run before pages, so this one hid whatever page is there.
-    const file = at(from);
-    const hidden = [...plan.files.keys()].find((name) => name !== file && /^sp\/app\/(.*\/)?(page\.(tsx|md)|route\.ts)$/.test(name) && (/[a-z]/i.test(from) || !/\[/.test(name)) && answers(name, from));
-    if (hidden) { plan.block('next.config', `the redirect from ${from} hides ${hidden.slice('sp/app/'.length)}, which SpacePress would still show when only the address's capital letters differ. Remove one of them`); continue; }
-    if (plan.files.has(file)) plan.note(file, `the redirect in next.config hid this page, and still replaces it`);
-    // data/build.mjs would write the hidden page back.
-    if (plan.staticPages) plan.staticPages = plan.staticPages.filter((item) => item.out !== file);
-    plan.files.set(file, `import { redirect } from "spacepress/app";\n\nexport default function Page() {\n  redirect(${JSON.stringify(destination)}, ${statusCode ?? (permanent ? 308 : 307)});\n}\n`);
-    if (!plan.routes.some((route) => route.path === from)) plan.routes.push({ path: from, file });
-  }
-  for (const { source: from, destination } of rewrites) {
-    const file = at(from);
-    // A page with this address wins over a rewrite.
-    if (plan.files.has(file)) continue;
-    const target = plan.files.get(at(destination));
-    if (!target) { plan.block('next.config', `the rewrite from ${from} shows ${destination}, which isn't one of this app's fixed pages`); continue; }
-    const layouts = [...plan.files.keys()].filter((name) => /^sp\/app\/(?:.*\/)?layout\.tsx$/.test(name) && at(destination).startsWith(name.slice(0, -'layout.tsx'.length)) && !file.startsWith(name.slice(0, -'layout.tsx'.length)));
-    if (layouts.length) { plan.block('next.config', `the rewrite from ${from} shows ${destination} without its own layout. Move the page, or redirect to it`); continue; }
-    const page = plan.staticPages?.find((item) => item.out === at(destination));
-    const move = (text) => text.replace(/(from |import )(["'])(\.[^"']+)\2/g, (_all, start, quote, path) => { const next = posix.relative(posix.dirname(file), posix.join(posix.dirname(at(destination)), path)); return `${start}${quote}${next.startsWith('.') ? next : `./${next}`}${quote}`; });
-    const live = page?.live && { ...page.live, imports: move(page.live.imports) };
-    if (page) plan.staticPages.push({ ...page, out: file, from: relativeImport(file, page.island), live });
-    plan.files.set(file, move(target));
-    if (plan.windows?.has(at(destination))) plan.windows.set(file, plan.windows.get(at(destination)));
-    plan.routes.push({ path: from, file });
-  }
+/** robots.txt, sitemap.xml or a web app manifest, as a file at the same address. */
+function plainFile(plan, file, folder, name) {
+  plan.moved.add(file);
+  if (folder.includes('[')) { plan.block(file, 'this file is at every address its folder stands for. Put it in public/, or send it from a route.ts'); return; }
+  plan.copies.set(posix.join('public', folder, name), file);
 }
+/** robots.ts, sitemap.ts and manifest.ts: a route.ts that sends what their function returns. */
+function metadataFile(plan, file, name, out) {
+  const { as, type, write } = METADATA_FILES[name];
+  const at = `${out}/${as}/route.ts`;
+  const module = plan.project.module(file);
+  let run;
+  serverModule(plan, file, at, (edits, _module, api) => {
+    settings(plan, api);
+    const several = module.program.body.find((item) => item.type === 'ExportNamedDeclaration' && /^generate(Sitemaps|ImageMetadata)$/.test(item.declaration?.id?.name ?? item.declaration?.declarations?.[0].id.name ?? item.specifiers.map((part) => part.exported.name).find((one) => /^generate/.test(one)) ?? ''));
+    if (several) { api.block(several, 'this makes several sitemaps, each at an address of its own. Send each one from a route.ts'); return; }
+    const found = component(plan, api);
+    if (!found?.node) { if (found) api.block(found.statement, `write this function in ${name}.ts itself`); return; }
+    const { node, statement } = found;
+    if (node.params.length) { api.block(node.params[0], 'this function gets nothing here. Read what it needs inside it'); return; }
+    // Next.js waits for whatever it returns.
+    if (!node.async) {
+      edits.insert(node.start, 'async ');
+      const wanted = node.returnType?.typeAnnotation;
+      if (wanted && wanted.typeName?.name !== 'Promise') { edits.insert(wanted.start, 'Promise<'); edits.insert(wanted.end, '>'); }
+    }
+    run = inner(api, found, 'content');
+    api.used = shake(module, [statement], edits, api.dropped, { refuse: api.block });
+    if (write !== 'JSON.stringify') api.head.push(`import { ${write} } from ${JSON.stringify(metadataFiles(plan, at))};`);
+  });
+  if (run) append(plan, at, `\nexport const access = "anyone";\n\nexport async function GET() {\n  return new Response(${write}(await ${run}()), { headers: { "content-type": ${JSON.stringify(type)}, "cache-control": "public, max-age=0, must-revalidate" } });\n}\n`);
+}
+/** What Next.js shows without a not-found file. */
+const NOT_FOUND = `// The page for an address that doesn't exist, as Next.js showed it. Yours to change.
+import "./not-found.css";
+
+export default function NotFound() {
+  return (
+    <div className="not-found" style={{ fontFamily: 'system-ui,"Segoe UI",Roboto,Helvetica,Arial,sans-serif,"Apple Color Emoji","Segoe UI Emoji"', height: "100vh", textAlign: "center", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center" }}>
+      <div>
+        <h1 style={{ display: "inline-block", margin: "0 20px 0 0", padding: "0 23px 0 0", fontSize: 24, fontWeight: 500, verticalAlign: "top", lineHeight: "49px" }}>404</h1>
+        <div style={{ display: "inline-block" }}>
+          <h2 style={{ fontSize: 14, fontWeight: 400, lineHeight: "49px", margin: 0 }}>This page could not be found.</h2>
+        </div>
+      </div>
+    </div>
+  );
+}
+`;
 /** How long shared caches may keep each page: the shortest `revalidate` of the page and its layouts, as in Next.js. */
 function windows(plan) {
   for (const [file, text] of plan.files) {
@@ -156,6 +184,8 @@ function windows(plan) {
     else plan.files.set(file, `${own.trimEnd()}\n\n${line}\n`);
   }
 }
+/** The name, or one like it that nothing in the file has. */
+function unused(text, name) { const taken = new Set(text.match(/[\w$]+/g)); while (taken.has(name)) name += '_'; return name; }
 /** The page with its own `revalidate` under another name, or undefined when that name comes from a pattern. */
 function ownName(text, file) {
   const program = parseModule(text, file);
@@ -163,9 +193,7 @@ function ownName(text, file) {
   if (!at) return text;
   const node = at.specifier ? at.specifier.local : (at.unit.declaration ?? at.unit).id;
   if (node?.type !== 'Identifier') return undefined;
-  const taken = new Set(text.match(/[\w$]+/g));
-  let name = 'ownRevalidate';
-  while (taken.has(name)) name += '_';
+  const name = unused(text, 'ownRevalidate');
   const edits = new Edits(text);
   if (/^Export/.test(at.statement.type)) edits.remove({ start: at.statement.start, end: at.statement.declaration.start });
   const whole = at.specifier?.type === 'ImportSpecifier' && at.specifier.imported.start === node.start;
@@ -177,12 +205,69 @@ function ownName(text, file) {
   }
   return edits.render();
 }
-function finish(plan) { windows(plan); writeStatic(plan); for (const file of ['next-env.d.ts', ...plan.project.files.filter((name) => /^((src\/)?next\.config|postcss\.config)\.\w+$/.test(name))]) plan.moved.add(file); }
+function finish(plan) { windows(plan); writeStatic(plan); writeContent(plan); for (const file of ['next-env.d.ts', ...plan.project.files.filter((name) => /^((src\/)?next\.config|postcss\.config)\.\w+$/.test(name))]) plan.moved.add(file); }
+
+/** A page or layout that is only another file's component: `export default Shell` or `export { default } from "./shell"`. */
+function passedOn(plan, module) {
+  const { program, file } = module;
+  const named = (node) => node?.name ?? node?.value;
+  const own = program.body.find((item) => item.type === 'ExportDefaultDeclaration');
+  const listed = program.body.find((item) => item.type === 'ExportNamedDeclaration' && item.specifiers.some((part) => named(part.exported) === 'default'));
+  const part = listed?.specifiers.find((one) => named(one.exported) === 'default');
+  const statement = own ?? listed;
+  const local = own ? unwrap(own.declaration).name : listed && !listed.source ? named(part.local) : undefined;
+  let at = listed?.source ? { file: plan.project.resolve(file, listed.source.value), name: named(part.local) } : undefined;
+  if (local) for (const { node, target } of module.imports) {
+    const from = node?.type === 'ImportDeclaration' && node.specifiers.find((one) => one.local.name === local);
+    if (from && target && from.type !== 'ImportNamespaceSpecifier') at = { file: target, name: from.type === 'ImportDefaultSpecifier' ? 'default' : named(from.imported) };
+  }
+  if (!at?.file || !isScript(at.file) || (listed && listed.specifiers.length > 1)) return undefined;
+  at = origin(plan.project, at.file, at.name);
+  return { passed: at, statement, client: plan.project.module(at.file).client };
+}
+/** What another file's component reads from its props: names, or undefined when that isn't plain. */
+function propsOf(plan, { file, name }) {
+  const { program } = plan.project.module(file);
+  const plain = (node) => {
+    const value = unwrap(node);
+    if (isFunction(value)) return value;
+    if (value?.type !== 'Identifier') return undefined;
+    return plain(program.body.flatMap((item) => { const at = item.declaration ?? item; return at.declarations ? at.declarations.filter((one) => one.id.name === value.name).map((one) => one.init) : isFunction(at) && at.id?.name === value.name ? [at] : []; })[0]);
+  };
+  const fn = name === 'default' ? plain(program.body.find((item) => item.type === 'ExportDefaultDeclaration')?.declaration) : plain({ type: 'Identifier', name });
+  const [param] = fn?.params ?? [];
+  if (!fn) return undefined;
+  if (!param) return [];
+  return param.type === 'ObjectPattern' && param.properties.every((item) => item.type === 'ObjectProperty' && keyOf(item)) ? param.properties.map(keyOf) : undefined;
+}
+/** The page or layout that draws it. Its import goes: nothing else here uses it. */
+function drawPassed(plan, api, found, type, layout) {
+  const { passed, client, statement } = found;
+  const props = propsOf(plan, passed);
+  if (!props) { api.block(statement, 'write the props this component reads as { children }, or render it from a function in this file'); return; }
+  if (props.some((name) => name !== 'children' && (name !== 'params' || !client))) { api.block(statement, `this component reads ${props.filter((name) => name !== 'children').join(', ')}. Render it from a function in this file, and pass what it needs`); return; }
+  const params = props.includes('params') && type !== '{}';
+  if (!client) {
+    const from = relativeImport(api.out, serverModule(plan, passed.file));
+    api.head.push(`import ${passed.name === 'default' ? 'Component' : `{ ${passed.name} as Component }`} from ${JSON.stringify(from)};`);
+  }
+  const made = client && island(plan, passed.file, passed.name);
+  if (made) api.head.push(`import { ${made.id} } from ${JSON.stringify(relativeImport(api.out, made.file))};`);
+  if (params) plan.unrendered.add(made.id);
+  const tag = made ? made.id : 'Component';
+  const json = made ? ` json=${params ? `{JSON.stringify({ params: ${nextParams(api.route)} })}` : '"{}"'}` : '';
+  const given = [...(layout ? [['children', 'ReactNode']] : []), ...(params ? [['params', type]] : [])];
+  if (layout) api.types.add('ReactNode');
+  // A layout always has its page in it, wherever the component puts it.
+  api.default = `\nexport default function ${layout ? 'Layout' : 'Page'}(${given.length ? `{ ${given.map(([name]) => name).join(', ')} }: { ${given.map((one) => one.join(': ')).join('; ')} }` : ''}) {\n  return <${tag}${json}${layout ? `>{children}</${tag}>` : ' />'};\n}\n`;
+}
 
 /** The default export as a named function, whatever form it was written in. */
-function component(api) {
+function component(plan, api) {
   const { module } = api;
   const statement = module.program.body.find((item) => item.type === 'ExportDefaultDeclaration');
+  const passed = passedOn(plan, module);
+  if (passed) return passed;
   if (!statement) { api.block(module.program, 'this file has no default export'); return undefined; }
   let node = unwrap(statement.declaration);
   let name = node.id?.name;
@@ -191,11 +276,12 @@ function component(api) {
   return { statement, node, name };
 }
 
-const EXPORTS = new Set([...SETTINGS, 'metadata', 'generateMetadata', 'viewport']);
+const EXPORTS = new Set([...SETTINGS, 'metadata', 'generateMetadata', 'viewport', 'generateViewport']);
 /** Exports Next.js reads must be written in the file, one at a time, to be found here. */
-function plainExports(api) {
+function plainExports(api, passed) {
   for (const statement of api.module.program.body) {
     if (statement.exportKind === 'type') continue;
+    if (statement === passed) continue;
     if (statement.type === 'ExportAllDeclaration' || (statement.type === 'ExportNamedDeclaration' && !statement.declaration)) { api.block(statement, 'write this export in the file itself, so its settings can be read'); continue; }
     const node = statement.type === 'ExportNamedDeclaration' ? statement.declaration : undefined;
     if (!node || /^TS/.test(node.type)) continue;
@@ -254,64 +340,131 @@ function searchKeys(plan, api, fn) {
   return [...keys];
 }
 
-function metadata(plan, api, type) {
+/**
+ * What Next.js reads for the <head>, as SpacePress's own `metadata`. The app's code stays as it is: Next.js's fields are
+ * SpacePress's too, and `merge: "next"` in the root layout joins them as Next.js does. `spacepress check` finds a wrong
+ * field or form, since what is returned has the type `Metadata`. Returns the statements to keep, and the query values read.
+ */
+function metadata(plan, api, type, { root = false } = {}) {
+  const own = nextParamsType(api.route);
   const { module, edits } = api;
-  const render = (node) => edits.render(node.start, node.end);
   const roots = [];
-  const convert = (node, title, fn) => {
-    // `const title = ...; return { title }` stays code; `const meta = {...}; return meta` is read here.
-    const local = node.type === 'Identifier' && fn?.body.body?.flatMap((item) => item.declarations ?? []).find((item) => item.id.name === node.name);
-    if (local) {
-      let changed = false;
-      walk(fn.body, (part, [parent]) => { if (part.type === 'Identifier' && part.name === node.name && parent !== local && parent?.type !== 'ReturnStatement' && !(parent?.type === 'MemberExpression' && parent.property === part)) changed = true; });
-      if (changed) { api.block(node, `return this ${title} as one object. Code changes it after it is made`); return {}; }
+  const keys = new Set();
+  const parts = {};
+  for (const statement of module.program.body) {
+    const node = statement.type === 'ExportNamedDeclaration' && statement.declaration;
+    const item = node?.type === 'VariableDeclaration' ? node.declarations[0] : node;
+    const [, made, name] = /^(generate)?(metadata|viewport)$/i.exec(item?.id?.name ?? '') ?? [];
+    if (!name || !(made ? /^generate[MV]/ : /^[mv]/).test(item.id.name)) continue;
+    roots.push(statement);
+    const kind = name.toLowerCase();
+    const Type = kind === 'metadata' ? 'Metadata' : 'Viewport';
+    if (!made) {
+      const value = evaluate(item.init, plan.project.scopeAt(module.file, item.init));
+      const reads = uses(module.program).found.filter((use) => use.name === kind && use.node !== item.id);
+      // Worked out while the page is made, as when it reads another file's function.
+      const fixed = value && typeof value === 'object';
+      if (fixed) parts[kind] = { value }; else api.types.add(Type);
+      if (reads.length) {
+        // What this file reads under the name is the app's own object. SpacePress's `metadata` has more, and can be a function.
+        // Like any other value of the file, it is made in the build or once per request (`load.mjs`).
+        const own = unused(module.text, kind === 'metadata' ? 'ownMetadata' : 'ownViewport');
+        edits.replace(statement.start, node.start, '');
+        edits.replace(item.id.start, item.id.start + kind.length, own);
+if (!fixed) parts[kind] = { call: own };
+        for (const { node: name, parent } of reads) edits.replace(name.start, name.start + kind.length, parent?.type === 'ObjectProperty' && parent.shorthand ? `${kind}: ${own}` : own);
+      } else if (fixed) edits.remove(statement);
+      else {
+        parts[kind] = { call: `${kind}Of()` };
+        edits.replace(statement.start, statement.end, () => `const ${kind}Of = (): ${Type} => (${edits.render(item.init.start, item.init.end)});`);
+      }
+      continue;
     }
-    const value = evaluate(local ? local.init : node, plan.project.scopeAt(module.file, node), (part) => render(part));
-    if (!value || value instanceof Code || typeof value !== 'object') { api.block(node, `write this ${title} as an object`); return {}; }
-    return value;
+    const fn = isFunction(node) ? node : unwrap(item.init);
+    if (!isFunction(fn)) { api.block(statement, `write ${item.id.name} as a function in this file`); continue; }
+    if (fn.params.length > 1) api.block(fn.params[1], `${item.id.name} can't read what the layouts above it set. Import that value from the file it comes from`);
+    const queries = fn.params.length && /searchParams/.test(module.text.slice(fn.start, fn.end)) ? searchKeys(plan, api, fn) : [];
+    for (const key of queries) keys.add(key);
+    settle(api, fn, `{ params: ${own}${queries.length ? `; searchParams: { ${queries.map((key) => `${JSON.stringify(key)}?: string`).join('; ')} }` : ''} }`);
+    api.types.add(Type);
+    const returns = `: ${fn.async ? `Promise<${Type}>` : Type}`;
+    if (fn.returnType) edits.replace(fn.returnType.start, fn.returnType.end, returns);
+    // `const generateMetadata: GenerateMetadata = …` has its types on the name.
+    else if (fn.body.type === 'BlockStatement' && module.text.slice(fn.params.at(-1)?.end ?? fn.start, fn.body.start).includes(')')) edits.insert(module.text.lastIndexOf(')', fn.body.start) + 1, returns);
+    if (item.id.typeAnnotation) edits.replace(item.id.typeAnnotation.start, item.id.typeAnnotation.end, '');
+    edits.replace(statement.start, node.start, '');
+    walk(fn.body, (part) => {
+      if (isFunction(part)) return false;
+      if (part.type !== 'ReturnStatement') return;
+      // `return notFound()` and `return redirect(...)` leave the function on their own.
+      if (part.argument?.type === 'CallExpression' && ['notFound', 'redirect', 'permanentRedirect'].includes(part.argument.callee.name)) edits.replace(part.start, part.argument.start, '');
+      else if (!part.argument) edits.replace(part.start, part.end, 'return {};');
+    });
+    const passes = [...(fn.params.length ? [given(api.route)] : []), ...(queries.length ? [`searchParams: { ${queries.map((key) => `${JSON.stringify(key)}: search[${JSON.stringify(key)}] ?? undefined`).join(', ')} }`] : [])];
+    parts[kind] = { call: `${fn.async ? 'await ' : ''}${item.id.name}(${passes.length ? `{ ${passes.join(', ')} }` : ''})`, params: fn.params.length > 0, search: queries.length > 0 };
+  }
+  /** Written once every other change is known. */
+  api.tail = () => {
+    const more = { ...(api.headValues ? tags(api.headValues) : {}), ...(root && plan.manifest ? { manifest: plan.manifest } : {}), ...(root ? { merge: 'next' } : {}) };
+    const documents = documentParts(plan, api);
+    if (!parts.metadata && !parts.viewport && !Object.keys(more).length && !documents) return '';
+    // The type finds a wrong field or form in a literal too.
+    api.types.add('Metadata');
+    if (![parts.metadata, parts.viewport, documents].some((part) => part?.call)) return `\nexport const metadata = ${source({ ...parts.metadata?.value, ...(parts.viewport ? { viewport: parts.viewport.value } : {}), ...documents?.value, ...more })} satisfies Metadata;\n`;
+    const spread = (part) => part && (part.call ? `...(${part.call})` : Object.keys(part.value).length ? `...${source(part.value)}` : undefined);
+    const fields = [spread(parts.metadata), parts.viewport && `viewport: ${parts.viewport.call ?? source(parts.viewport.value)}`, spread(documents), ...Object.entries(more).map(([key, value]) => `${key}: ${source(value)}`)].filter(Boolean);
+    const all = [parts.metadata, parts.viewport, documents];
+    const props = [...(all.some((part) => part?.params) ? [['params', type]] : []), ...(all.some((part) => part?.search) ? [['search', searchType([...keys])]] : [])];
+    return `${documents?.code ?? ''}\nexport async function metadata(${props.length ? `{ ${props.map(([name]) => name).join(', ')} }: { ${props.map((prop) => prop.join(': ')).join('; ')} }` : ''}) {\n  return { ${fields.join(', ')} };\n}\n`;
   };
-  let extra;
-  for (const statement of module.program.body) {
-    const node = statement.type === 'ExportNamedDeclaration' && statement.declaration;
-    const item = node?.type === 'VariableDeclaration' ? node.declarations[0] : node;
-    if (item?.id?.name === 'viewport') {
-      const value = convert(item.init, 'viewport');
-      extra = {};
-      const theme = [value.themeColor ?? []].flat()[0];
-      if (theme) extra.themeColor = theme.color ?? theme;
-      const parts = Object.entries({ width: 'width', initialScale: 'initial-scale', maximumScale: 'maximum-scale', viewportFit: 'viewport-fit' }).filter(([key]) => value[key] !== undefined).map(([key, name]) => `${name}=${value[key]}`);
-      if (parts.length) extra.viewport = parts.join(', ');
-      api.viewport = extra;
+  return { roots, keys: [...keys] };
+}
+/** What generateMetadata and generateViewport get. */
+const given = (route) => { const params = nextParams(route, false); return params === 'params' ? params : `params: ${params}`; };
+const searchType = (keys) => `{ ${keys.map((key) => `${JSON.stringify(key)}: string | null`).join('; ')} }`;
+const searchExport = (keys) => `\nexport const search = { ${keys.map((key) => `${JSON.stringify(key)}: f.text().optional()`).join(', ')} };`;
+
+/** Tags a layout wrote itself. Next.js prints them beside the ones from its metadata. */
+function tags({ meta, links }) {
+  const list = meta.filter((item) => !item.charSet && !item.charset);
+  const link = ({ hrefLang, crossOrigin, fetchPriority, precedence: _, ...item }) => ({ ...item, ...(hrefLang ? { hreflang: hrefLang } : {}), ...(fetchPriority ? { fetchpriority: fetchPriority } : {}), ...(crossOrigin === undefined ? {} : { crossorigin: crossOrigin === true || crossOrigin === 'anonymous' ? '' : crossOrigin }) });
+  return { ...(list.length ? { meta: list } : {}), ...(links.length ? { links: links.map(link) } : {}) };
+}
+
+/**
+ * The language and classes of the root layout's <html> and <body>. A class that depends on the request is worked out in
+ * a function of its own, from the lines of the layout it reads.
+ */
+function documentParts(plan, api) {
+  const found = Object.entries(api.document ?? {});
+  if (!found.length) return undefined;
+  if (found.every(([, item]) => typeof item.value === 'string')) return { value: Object.fromEntries(found.map(([name, item]) => [name, item.value]).filter(([, value]) => value)) };
+  const { fn } = api;
+  const { edits, module } = api;
+  const needed = found.flatMap(([, item]) => typeof item.value === 'string' ? [] : [item.node]);
+  const lines = fn.body.type === 'BlockStatement' ? fn.body.body.filter((item) => item.type !== 'ReturnStatement') : [];
+  const kept = new Set();
+  const names = new Set(needed.flatMap((node) => [...references(node)]));
+  for (let more = true; more;) {
+    more = false;
+    for (const statement of lines) {
+      if (kept.has(statement)) continue;
+      const own = statement.type === 'VariableDeclaration' ? statement.declarations.flatMap((item) => [...bound(item.id)]) : statement.id ? [statement.id.name] : [];
+      const writes = !own.length && [...references(statement)].some((name) => names.has(name));
+      if (writes) { api.block(statement, 'a class of <html> or <body> depends on this line. Work the class out in one const'); return undefined; }
+      if (!own.some((name) => names.has(name))) continue;
+      kept.add(statement);
+      for (const name of references(statement)) names.add(name);
+      more = true;
     }
   }
-  for (const statement of module.program.body) {
-    const node = statement.type === 'ExportNamedDeclaration' && statement.declaration;
-    const item = node?.type === 'VariableDeclaration' ? node.declarations[0] : node;
-    const name = item?.id?.name;
-    if (name === 'metadata') {
-      roots.push(statement);
-      edits.replace(statement.start, statement.end, () => `export const metadata = ${source({ ...nextMetadata(plan, convert(item.init, 'metadata'), api.where(statement)), ...extra })};`);
-      extra = undefined;
-    } else if (name === 'generateMetadata') {
-      roots.push(statement);
-      const fn = isFunction(node) ? node : unwrap(item.init);
-      if (fn.params.length > 1) api.block(fn.params[1], 'metadata can\'t read the parent\'s. SpacePress already merges it field by field');
-      settle(api, fn, `{ params: ${type} }`);
-      if (fn.returnType) edits.replace(fn.returnType.start, fn.returnType.end, '');
-      edits.replace(item.id.start, item.id.typeAnnotation ? item.id.typeAnnotation.end : item.id.end, 'metadata');
-      walk(fn.body, (part, ancestors) => {
-        if (isFunction(part)) return false;
-        if (part.type !== 'ReturnStatement') return;
-        // `return notFound()` and `return redirect(...)` leave the function on their own.
-        if (part.argument?.type === 'CallExpression' && ['notFound', 'redirect', 'permanentRedirect'].includes(part.argument.callee.name)) { edits.replace(part.start, part.argument.start, ''); return; }
-        if (!part.argument) { edits.replace(part.start, part.end, 'return {};'); return false; }
-        edits.replace(part.argument.start, part.argument.end, () => source(nextMetadata(plan, convert(part.argument, 'metadata', fn), api.where(part))));
-        return false;
-      });
-    }
-  }
-  if (extra) api.tail = `\nexport const metadata = ${source(extra)};\n`;
-  return roots;
+  const [param] = fn.params;
+  const whole = param?.type === 'Identifier' && names.has(param.name) ? param.name : undefined;
+  const params = Boolean(whole) || names.has('params');
+  const text = (node) => edits.render(node.start, node.end);
+  const wait = lines.some((item) => kept.has(item) && module.text.slice(item.start, item.end).includes('await')) || needed.some((node) => module.text.slice(node.start, node.end).includes('await'));
+  const code = `\n${wait ? 'async ' : ''}function documentClasses(${params ? `${whole ?? '{ params }'}: { params: ${nextParamsType(api.route)} }` : ''}) {\n${lines.filter((item) => kept.has(item)).map((item) => `  ${text(item)}\n`).join('')}  return { ${found.map(([name, item]) => `${name}: ${typeof item.value === 'string' ? JSON.stringify(item.value) : text(item.node)}`).join(', ')} };\n}\n`;
+  return { code, params, call: `${wait ? 'await ' : ''}documentClasses(${params ? `{ params: ${nextParams(api.route)} }` : ''})` };
 }
 
 /** `out` is the page or layout this file becomes. */
@@ -335,93 +488,173 @@ function settings(plan, api, out) {
 function page(plan, file, route, out) {
   const module = plan.project.module(file);
   const type = paramsType(route);
-  if (module.client) return clientPage(plan, file, type, `${out}/page.tsx`);
+  if (module.client) return clientPage(plan, file, route, `${out}/page.tsx`);
   let tail = '';
+  let made;
   serverModule(plan, file, `${out}/page.tsx`, (edits, _module, api) => {
-    const found = component(api);
+    made = api;
+    api.route = route;
+    const found = component(plan, api);
     if (!found) return;
     const { node, statement } = found;
-    plainExports(api);
+    plainExports(api, found.passed && statement);
     settings(plan, api, `${out}/page.tsx`);
-    if (node.params[0]?.properties?.some((item) => item.type === 'RestElement')) api.block(node.params[0], 'name each prop this page reads, instead of ...rest');
-    if (node.params[0]?.type === 'Identifier') walk(node.body, (part, [parent]) => { if (part.type === 'Identifier' && part.name === node.params[0].name && !(parent?.type === 'MemberExpression' && parent.object === part) && !(parent?.type === 'VariableDeclarator' && parent.init === part)) api.block(part, 'this passes every prop on, query included. Pass the values it needs'); });
-    const roots = [statement, ...metadata(plan, api, type)];
-    api.used = shake(module, roots, edits, api.dropped, { refuse: api.block });
-    const reads = node.params.length && /searchParams/.test(module.text.slice(node.start, node.end));
+    if (node?.params[0]?.properties?.some((item) => item.type === 'RestElement')) api.block(node.params[0], 'name each prop this page reads, instead of ...rest');
+    if (node?.params[0]?.type === 'Identifier') walk(node.body, (part, [parent]) => { if (part.type === 'Identifier' && part.name === node.params[0].name && !(parent?.type === 'MemberExpression' && parent.object === part) && !(parent?.type === 'VariableDeclarator' && parent.init === part)) api.block(part, 'this passes every prop on, query included. Pass the values it needs'); });
+    const head = metadata(plan, api, type);
+    api.used = shake(module, [...(node ? [statement] : []), ...head.roots], edits, api.dropped, { refuse: api.block });
+    if (!node) drawPassed(plan, api, found, type, false); else hoisted(plan, api, node);
+    const reads = node?.params.length && /searchParams/.test(module.text.slice(node.start, node.end));
     const keys = reads ? searchKeys(plan, api, node) : [];
-    settle(api, node, `{ params: ${type}${reads ? `; searchParams: { ${keys.map((key) => `${JSON.stringify(key)}?: string`).join('; ')} }` : ''} }`);
-    if (node.returnType) edits.replace(node.returnType.start, node.returnType.end, '');
-    if (reads) {
-      const name = found.name ?? 'PageContent';
-      if (statement.declaration === node) edits.replace(statement.start, node.start, found.name ? '' : `const ${name} = `);
-      else edits.remove(statement);
-      if (statement.declaration === node && !found.name && node.type === 'FunctionDeclaration') edits.insert(node.end, ';');
-      api.head.push('import { f } from "spacepress";', `\nexport const search = { ${keys.map((key) => `${JSON.stringify(key)}: f.text().optional()`).join(', ')} };`);
-      tail = `\nexport default function SearchPage({ params, search }: { params: ${type}; search: { ${keys.map((key) => `${JSON.stringify(key)}: string | null`).join('; ')} } }) {\n  return <${name} params={params} searchParams={{ ${keys.map((key) => `${JSON.stringify(key)}: search[${JSON.stringify(key)}] ?? undefined`).join(', ')} }} />;\n}\n`;
+    if (node) settle(api, node, `{ params: ${nextParamsType(route)}${reads ? `; searchParams: { ${keys.map((key) => `${JSON.stringify(key)}?: string`).join('; ')} }` : ''} }`);
+    if (node?.returnType) edits.replace(node.returnType.start, node.returnType.end, '');
+    if (reads || head.keys.length) api.head.push('import { f } from "spacepress";', searchExport([...new Set([...keys, ...head.keys])]));
+    if (reads || (node && readsParams(api, node))) {
+      const name = inner(api, found, 'PageContent');
+      // One that always leaves with notFound() or redirect() shows nothing. As a tag it has to say so.
+      let answers = node.body.type !== 'BlockStatement';
+      walk(node.body, (part) => { if (isFunction(part)) return false; if (part.type === 'ReturnStatement' && part.argument) answers = true; });
+      if (!answers) edits.insert(node.body.end - 1, 'return null;\n');
+      const query = reads ? ` searchParams={{ ${keys.map((key) => `${JSON.stringify(key)}: search[${JSON.stringify(key)}] ?? undefined`).join(', ')} }}` : '';
+      tail = `\nexport default function ${unused(module.text, 'RoutePage')}({ params${reads ? ', search' : ''} }: { params: ${type}${reads ? `; search: ${searchType(keys)}` : ''} }) {\n  return <${name} params={${nextParams(route)}}${query} />;\n}\n`;
     }
-    tail += api.tail ?? '';
   });
-  append(plan, `${out}/page.tsx`, tail);
+  append(plan, `${out}/page.tsx`, `${made?.default ?? ''}${tail}${made?.lateTail ?? ''}`);
+  if (route.includes('[')) addresses(plan, file, out);
+}
+/** Whether a page or layout below a folder such as `[slug]` reads what the address has there. */
+const readsParams = ({ route, module }, fn) => route.includes('[') && fn.params.length > 0 && /\bparams\b/.test(module.text.slice(fn.start, fn.end));
+/** Leaves the app's component in the file under its own name, for the one SpacePress shows to render. */
+function inner({ edits }, { statement, node, name }, other) {
+  if (statement.declaration !== node) { edits.remove(statement); return name; }
+  edits.replace(statement.start, node.start, name ? '' : `const ${other} = `);
+  if (!name && node.type === 'FunctionDeclaration') edits.insert(node.end, ';');
+  return name ?? other;
+}
+/** The addresses Next.js built this page for, in a file only the build reads: it draws their components ahead of time. */
+function addresses(plan, file, out) {
+  const module = plan.project.module(file);
+  const statement = module.program.body.find((item) => item.type === 'ExportNamedDeclaration' && (item.declaration?.id?.name ?? item.declaration?.declarations?.[0].id.name) === 'generateStaticParams');
+  if (!statement) return;
+  // Leaving it out costs nothing but that HTML, so nothing in it stops the import.
+  const { block } = plan;
+  let refused = false;
+  plan.block = () => { refused = true; };
+  const before = new Map(plan.files);
+  const servers = new Map(plan.server);
+  try {
+    serverModule(plan, file, `${out}/addresses.ts`, (edits, _module, api) => {
+      api.used = shake(module, [statement], edits, api.dropped, { refuse: api.block });
+      api.tail = () => '\nexport default () => generateStaticParams();\n';
+    });
+  } finally { plan.block = block; }
+  if (refused) { plan.files = before; plan.server = servers; return; }
+  append(plan, `${out}/addresses.ts`, '\nexport default () => generateStaticParams();\n');
 }
 const append = (plan, out, tail) => { if (tail) plan.files.set(out, `${plan.files.get(out).trimEnd()}\n${tail}`); };
 
-function clientPage(plan, file, type, out) {
+function clientPage(plan, file, route, out) {
+  const type = paramsType(route);
   plan.moved.add(file);
   claimRoute(plan, out, file);
   browserModule(plan, file, { prepare(edits, module) {
     const api = { edits, module, block: (node, reason) => plan.block(file, reason) };
-    const found = component(api);
-    if (found) { if (/searchParams/.test(module.text.slice(found.node.params[0]?.start ?? 0, found.node.params[0]?.end ?? 0))) plan.block(file, 'read the query with useSearchParams() in this browser page'); settle(api, found.node, `{ params: ${type} }`); }
+    const found = component(plan, api);
+    if (found?.passed) { plan.block(file, 'write this page\'s component in this file, or leave out "use client"'); return; }
+    if (found) { if (/searchParams/.test(module.text.slice(found.node.params[0]?.start ?? 0, found.node.params[0]?.end ?? 0))) plan.block(file, 'read the query with useSearchParams() in this browser page'); settle(api, found.node, `{ params: ${nextParamsType(route)} }`); }
   } });
   const made = island(plan, file, 'default');
   const dynamic = type !== '{}';
   if (dynamic) plan.unrendered.add(made.id);
   plan.origins.set(out, file);
-  plan.files.set(out, `import { ${made.id} } from ${JSON.stringify(relativeImport(out, made.file))};\n\nexport default function Page(${dynamic ? `{ params }: { params: ${type} }` : ''}) {\n  return <${made.id}${dynamic ? ' key={JSON.stringify(params)}' : ''} json=${dynamic ? '{JSON.stringify({ params })}' : `{${JSON.stringify('{"params":{}}')}}`} />;\n}\n`);
+  plan.files.set(out, `import { ${made.id} } from ${JSON.stringify(relativeImport(out, made.file))};\n\nexport default function Page(${dynamic ? `{ params }: { params: ${type} }` : ''}) {\n  return <${made.id}${dynamic ? ' key={JSON.stringify(params)}' : ''} json=${dynamic ? `{JSON.stringify({ params: ${nextParams(route)} })}` : `{${JSON.stringify('{"params":{}}')}}`} />;\n}\n`);
 }
 
 function layout(plan, file, route, out) {
   const module = plan.project.module(file);
-  if (module.client) { plan.block(file, 'this layout runs in the browser. Move its hooks into a component it renders, and keep the layout on the server'); return; }
-  let tail = '';
+  const type = paramsType(route);
+  if (module.client) { clientLayout(plan, file, route, type, `${out}/layout.tsx`); return; }
+  let made;
   serverModule(plan, file, `${out}/layout.tsx`, (edits, _module, api) => {
-    const found = component(api);
+    made = api;
+    api.route = route;
+    const found = component(plan, api);
     if (!found) return;
-    plainExports(api);
+    plainExports(api, found.passed && found.statement);
     settings(plan, api, `${out}/layout.tsx`);
-    layoutGuard(plan, file, module.program.body.filter((item) => item.type === 'ExportNamedDeclaration' && !/^(TS|undefined)/.test(String(item.declaration?.type)) && (item.declaration.id?.name ?? item.declaration.declarations?.[0].id.name) !== 'generateStaticParams'), [found.node]);
-    api.used = shake(module, [found.statement, ...metadata(plan, api, paramsType(route))], edits, api.dropped, { refuse: api.block });
+    const views = found.node ? [found.node] : found.client ? [] : [{ type: 'Identifier', name: found.passed.name, from: found.passed }];
+    layoutGuard(plan, file, module.program.body.filter((item) => item.type === 'ExportNamedDeclaration' && item.declaration && !/^(TS|undefined)/.test(String(item.declaration.type)) && (item.declaration.id?.name ?? item.declaration.declarations?.[0].id.name) !== 'generateStaticParams'), views);
+    const head = metadata(plan, api, type, { root: !route });
+    if (head.keys.length) api.block(module.program, 'a layout has no searchParams, in Next.js either');
+    api.used = shake(module, [...(found.node ? [found.statement] : []), ...head.roots], edits, api.dropped, { refuse: api.block });
+    if (!found.node) {
+      if (!route) { api.block(found.statement, 'write the root layout, with its <html> and <body>, in this file'); return; }
+      drawPassed(plan, api, found, type, true);
+      return;
+    }
+    api.fn = found.node;
+    if (!route) api.document = {};
     api.types.add('ReactNode');
-    settle(api, found.node, `{ children: ReactNode; params: ${paramsType(route)} }`);
+    settle(api, found.node, `{ children: ReactNode; params: ${nextParamsType(route)} }`);
     if (found.node.returnType) edits.replace(found.node.returnType.start, found.node.returnType.end, '');
+    if (readsParams(api, found.node)) api.default = `\nexport default function ${unused(module.text, 'RouteLayout')}({ children, params }: { children: ReactNode; params: ${type} }) {\n  return <${inner(api, found, 'LayoutContent')} params={${nextParams(route)}}>{children}</${found.name ?? 'LayoutContent'}>;\n}\n`;
+    hoisted(plan, api, found.node);
     const root = stripDocument(plan, api, file);
     if (out === 'sp/app') rootLayout(plan, api);
-    else if (!route) { if (plan.bodyClasses.length) plan.note(file, 'its <body> classes now apply to the pages from pages/ too'); }
-    else if (root) plan.block(file, 'this app has more than one <html> layout. SpacePress prints one document: merge them');
-    if (api.headValues) headTags(plan, api, file);
-    tail = api.tail ?? '';
+    else if (route && root) plan.block(file, 'this app has more than one <html> layout. SpacePress prints one document: merge them');
   });
-  append(plan, `${out}/layout.tsx`, tail);
+  append(plan, `${out}/layout.tsx`, `${made?.default ?? ''}${made?.lateTail ?? ''}`);
 }
 
-/** Tags written in the layout's own <head>, joined with its metadata export. */
-function headTags(plan, api, file) {
-  const own = api.module.program.body.map((item) => item.declaration?.declarations?.[0]).find((item) => item?.id.name === 'metadata');
-  const value = own ? evaluate(own.init, plan.project.scopeAt(file, own)) : {};
-  if (!value) { plan.block(file, 'write the layout\'s metadata as one fixed object, so the tags in <head> can join it'); return; }
-  const extra = tanstackMetadata(plan, api.headValues, file, () => false);
-  const base = nextMetadata(plan, value, file);
-  const text = `export const metadata = ${source({ ...extra, ...base, ...api.viewport, ...(extra.links || base.links ? { links: [...(base.links ?? []), ...(extra.links ?? [])] } : {}) })};`;
-  if (!own) { api.tail = `\n${text}\n`; return; }
-  const statement = api.module.program.body.find((item) => item.start <= own.start && item.end >= own.end);
-  api.edits.list = api.edits.list.filter((edit) => edit.start !== statement.start || edit.end !== statement.end);
-  api.edits.replace(statement.start, statement.end, text);
+/** A "use client" layout is an island around the page. The page was always sent to the browser with it. */
+function clientLayout(plan, file, route, type, out) {
+  if (!route) { plan.block(file, 'the root layout runs in the browser. Move its hooks into a component it renders, and keep the layout on the server'); return; }
+  let params = false;
+  plan.moved.add(file);
+  claimRoute(plan, out, file);
+  browserModule(plan, file, { prepare(edits, module) {
+    const api = { edits, module, block: (node, reason) => plan.block(file, reason) };
+    const found = component(plan, api);
+    if (!found) return;
+    if (found.passed) { plan.block(file, 'write this layout\'s component in this file, or leave out "use client"'); return; }
+    params = type !== '{}' && /\bparams\b/.test(module.text.slice(found.node.start, found.node.end));
+    if (params) settle(api, found.node, `{ children?: React.ReactNode; params: ${nextParamsType(route)} }`);
+  } });
+  const made = island(plan, file, 'default');
+  if (params) plan.unrendered.add(made.id);
+  plan.origins.set(out, file);
+  plan.files.set(out, `import type { ReactNode } from "spacepress/app";\nimport { ${made.id} } from ${JSON.stringify(relativeImport(out, made.file))};\n\nexport default function Layout({ children${params ? ', params' : ''} }: { children: ReactNode${params ? `; params: ${type}` : ''} }) {\n  return <${made.id} json=${params ? `{JSON.stringify({ params: ${nextParams(route)} })}` : '"{}"'}>{children}</${made.id}>;\n}\n`);
+}
+
+/** React puts a <link> or <meta> written in the page's markup into the <head>. So do these, when they are always there. */
+function hoisted(plan, api, fn) {
+  const { edits, module } = api;
+  walk(fn.body, (node, ancestors) => {
+    if (isFunction(node)) return false;
+    if (node.type !== 'JSXElement' || !['link', 'meta'].includes(tagName(node)) || ancestors.some((item) => item.type === 'JSXElement' && tagName(item) === 'head')) return;
+    const always = ancestors.slice(0, ancestors.findIndex((item) => item === fn.body)).every((item) => ['JSXElement', 'JSXFragment', 'ReturnStatement', 'ParenthesizedExpression'].includes(item.type));
+    const values = always && headTag(plan, module.file, node);
+    if (!values || (tagName(node) === 'meta' && /robots|bot\b/i.test(values.name))) { api.block(node, `write this <${tagName(node)}> in the page's metadata: it has to be there on every request, with fixed values`); return false; }
+    (api.headValues ??= { meta: [], links: [] })[tagName(node) === 'link' ? 'links' : 'meta'].push(values);
+    edits.replace(node.start, node.end, /^JSX(Element|Fragment)$/.test(ancestors[0]?.type) ? '' : 'null');
+    return false;
+  });
 }
 
 function simple(plan, file, out) {
   const module = plan.project.module(file);
   if (module.client) { const made = island(plan, file, 'default'); plan.origins.set(out, file); plan.files.set(out, `import { ${made.id} } from ${JSON.stringify(relativeImport(out, made.file))};\n\nexport default function Page() {\n  return <${made.id} json="{}" />;\n}\n`); return; }
-  serverModule(plan, file, out, (edits, _module, api) => { const found = component(api); if (found) api.used = shake(module, [found.statement, ...metadata(plan, api, '{}')], edits, api.dropped, { refuse: api.block }); });
+  let made;
+  serverModule(plan, file, out, (edits, _module, api) => {
+    made = api;
+    api.route = '';
+    const found = component(plan, api);
+    if (!found) return;
+    const { roots } = metadata(plan, api, '{}');
+    api.used = shake(module, [...(found.node ? [found.statement] : []), ...roots], edits, api.dropped, { refuse: api.block });
+    if (found.node) hoisted(plan, api, found.node); else drawPassed(plan, api, found, '{}', false);
+  });
+  append(plan, out, `${made?.default ?? ''}${made?.lateTail ?? ''}`);
 }
 
 function errorPage(plan, file, out) {
@@ -439,6 +672,7 @@ function requestParams(request, route) {
 }
 
 function handler(plan, file, route, out) {
+  if (builtHandler(plan, file, route, out)) return;
   const module = plan.project.module(file);
   serverModule(plan, file, `${out}/route.ts`, (edits, _module, api) => {
     const roots = [];

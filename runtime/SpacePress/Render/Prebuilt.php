@@ -7,6 +7,7 @@ namespace SpacePress\Render;
 use SpacePress\HttpError;
 use SpacePress\Seam;
 use SpacePress\Viewer;
+use SpacePress\Wp\Address;
 use SpacePress\Wp\AppRouter;
 use SpacePress\Wp\KindUrls;
 use SpacePress\Wp\MarkdownTwins;
@@ -46,6 +47,8 @@ final class Prebuilt {
 	public const ASKED = 'no-caching';
 	/** REFUSED's value for a prerender that shows a link which stops working (Cache::expiring()). */
 	public const EXPIRING = 'expiring-link';
+	/** REFUSED's value for a prerender that the request's rules answered or led to another page (Wp\RequestRules). */
+	public const RULED  = 'request-rules';
 	public const ACTION   = 'sp_prebuild';
 	public const ROUTE    = 'prerender';
 	/** URLs one action renders; the rest go to a following action. */
@@ -229,7 +232,7 @@ final class Prebuilt {
 		);
 	}
 
-	private const COMPILED_FILES = array( 'schema.php', 'functions.php', 'content.php', 'theme-styles.php' );
+	private const COMPILED_FILES = array( 'schema.php', 'functions.php', 'content.php', 'theme-styles.php', 'private-files.php' );
 
 	/**
 	 * What a prebuilt file was rendered from: the app's compiled schema, page functions and content
@@ -369,8 +372,7 @@ final class Prebuilt {
 		if ( $expires < time() || $expires > time() + self::TOKEN_TTL + 60 ) {
 			return $answer = false; // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
 		}
-		$path          = (string) ( parse_url( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), PHP_URL_PATH ) ?? '/' );
-		return $answer = hash_equals( self::token( $path, $expires ), $given ); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
+		return $answer = hash_equals( self::token( explode( '?', Address::here()?->uri() ?? '', 2 )[0], $expires ), $given ); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
 	}
 
 	/** A viewer function ran while prerendering: the page can't be one file for everyone. */
@@ -384,7 +386,8 @@ final class Prebuilt {
 	 * The read index couldn't record this prerender (Cache::record said no, as for an address longer
 	 * than the index holds), so no write would mark its file stale. In `output: "server"` no file is
 	 * written and the URL renders per request; a static export keeps no index, so it is not refused.
-	 * The same for a render whose code asked for no caching, that stopped before its end, or that shows an expiring link ($why).
+	 * The same for a render whose code asked for no caching, that stopped before its end, that shows an expiring link,
+	 * or that another page answered ($why).
 	 */
 	public static function unrecorded( ?string $why = null ): void {
 		if ( self::prerendering() && ( ( self::$plugin?->schema->app()['output'] ?? 'server' ) === 'server' ) ) {
@@ -463,7 +466,7 @@ final class Prebuilt {
 			array_filter(
 				$urls,
 				static function ( array $u ) use ( &$seen, $plugin ): bool {
-					if ( isset( $seen[ $u['path'] ] ) || \SpacePress\Commerce\Module::privatePath( $plugin, $u['path'] ) ) {
+					if ( isset( $seen[ $u['path'] ] ) || \SpacePress\Commerce\Module::privatePath( $plugin, Address::of( $u['path'] ) ) ) {
 						return false;
 					}
 					return $seen[ $u['path'] ] = true; // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
@@ -688,8 +691,9 @@ final class Prebuilt {
 	public static function serve(): void {
 		// A prebuilt page declares no parameters: a query string of tracking tags alone
 		// (Cache::untracked) is the untagged page.
-		$request = Cache::untracked( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), array() );
-		if ( ! in_array( $_SERVER['REQUEST_METHOD'] ?? 'GET', array( 'GET', 'HEAD' ), true ) || str_contains( $request, '?' ) || is_admin() ) {
+		$request = Address::here();
+		$request = null === $request ? null : Cache::untracked( $request, array() );
+		if ( null === $request || ! in_array( $_SERVER['REQUEST_METHOD'] ?? 'GET', array( 'GET', 'HEAD' ), true ) || str_contains( $request->uri(), '?' ) || is_admin() ) {
 			return;
 		}
 		// `Accept: text/markdown` on an HTML URL is the Markdown negotiation's (MarkdownTwins::negotiate,
@@ -700,12 +704,7 @@ final class Prebuilt {
 		if ( Cache::viewerCookie() || ! Cache::shareable( $request, array() ) ) {
 			return;
 		}
-		$uri  = (string) ( wp_parse_url( $request, PHP_URL_PATH ) ?? '/' );
-		$base = self::base();
-		if ( '' !== $base && $uri !== $base && ! str_starts_with( $uri, $base . '/' ) ) {
-			return;
-		}
-		$path = substr( $uri, strlen( $base ) ) ?: '/'; // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
+		$path = $request->sent;
 		// `/index` is not the home page's URL; only its twin `/index.md` is.
 		if ( '/index' === $path || '/index/' === $path ) {
 			return;
@@ -716,7 +715,7 @@ final class Prebuilt {
 		}
 		$markdown = str_ends_with( $path, '.md' );
 		$html     = $markdown ? ( substr( $path, 0, -3 ) === '/index' ? '/' : substr( $path, 0, -3 ) ) : $path;
-		if ( null !== self::$plugin && \SpacePress\Commerce\Module::privatePath( self::$plugin, $html ) ) {
+		if ( null !== self::$plugin && \SpacePress\Commerce\Module::privatePath( self::$plugin, Address::of( $html ) ) ) {
 			return;
 		}
 		// A page only at its one address (`/about/`, AppRouter::address): the other spelling reaches
@@ -786,9 +785,11 @@ final class Prebuilt {
 			header( 'Link: <' . home_url( AppRouter::address( $html ) ) . '>; rel="canonical"' );
 		} else {
 			header( 'Content-Type: text/html; charset=' . get_option( 'blog_charset' ) );
-			header( 'Link: <' . MarkdownTwins::twin( home_url( $html ) ) . '>; rel="alternate"; type="text/markdown"' );
+			if ( null === self::$plugin || self::$plugin->schema->wordpress_urls() ) {
+				header( 'Link: <' . MarkdownTwins::twin( home_url( $html ) ) . '>; rel="alternate"; type="text/markdown"' );
+			}
 		}
-		$signal = MarkdownTwins::contentSignal();
+		$signal = null === self::$plugin || self::$plugin->schema->wordpress_urls() ? MarkdownTwins::contentSignal() : '';
 		if ( '' !== $signal ) {
 			header( 'Content-Signal: ' . $signal );
 		}
@@ -942,6 +943,8 @@ final class Prebuilt {
 				error_log( "SpacePress: $path is prebuilt, but its code asked for no caching; it renders per request instead" );
 			} elseif ( self::EXPIRING === $refused ) {
 				error_log( "SpacePress: $path is prebuilt, but it shows a private file's link, which stops working after a few minutes; it renders per request instead" );
+			} elseif ( self::RULED === $refused ) {
+				error_log( "SpacePress: $path is prebuilt, but a rewrite or app/proxy.ts shows visitors something else there; it renders per request instead" );
 			} elseif ( '' !== $refused ) {
 				error_log( "SpacePress: $path is prebuilt, and its render called $refused; it renders per request instead" );
 			}
@@ -1114,7 +1117,7 @@ final class Prebuilt {
 				$path = substr( $path, strlen( $base ) ) ?: '/'; // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
 			}
 			$path  = '/' === $path ? '/' : rtrim( $path, '/' );
-			$match = AppRouter::match( $app['routes'], $path, $app['routeIndex'] );
+			$match = AppRouter::match( $app['routes'], Address::of( $path ), $app['routeIndex'] );
 			if ( null !== $match && ( $match['route']['prerender'] ?? false ) ) {
 				$hit[ $path ] = true;
 			}

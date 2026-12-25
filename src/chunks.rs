@@ -150,6 +150,14 @@ pub(crate) fn split(schema: &Schema, functions_php: &str, map: &LineMap, force: 
     for hook in &schema.wp_hooks {
         shared_pins.insert(hook.handler.clone());
     }
+    // The proxy runs on nearly every request.
+    if let Some(run) = schema
+        .requests
+        .as_ref()
+        .and_then(|rules| rules["proxy"]["run"].as_str())
+    {
+        shared_pins.insert(run.to_string());
+    }
     for fn_name in schema.components.values() {
         shared_pins.insert(fn_name.clone());
     }

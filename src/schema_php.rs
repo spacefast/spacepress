@@ -532,7 +532,7 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
     let _ = writeln!(
         out,
         "    'reserved' => [{}],",
-        php_strs(crate::kind_url::RESERVED_SP_SEGMENTS)
+        php_strs(crate::kind_url::reserved_segments(schema.wordpress_urls))
     );
     // The complete allow-list (docs/sealed.md), the same one the build's manifests carry: the runtime
     // reads it here and decides nothing itself.
@@ -563,6 +563,19 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
     }
     if !schema.pings {
         out.push_str("    'pings' => false,\n");
+    }
+    if let Some(rules) = &schema.requests {
+        let _ = writeln!(out, "    'requests' => {},", php_json(rules));
+    }
+    // The file types the web server still has by itself (`crate::app_plugin::stays_open`).
+    if crate::app_plugin::guarded(schema) {
+        let _ = writeln!(out, "    'guarded' => [{}],", php_strs(crate::assets::FOR_PAGES));
+    }
+    if !schema.wordpress_urls {
+        out.push_str("    'wordpressUrls' => false,\n");
+    }
+    if let Some(slash) = schema.trailing_slash {
+        let _ = writeln!(out, "    'trailingSlash' => {slash},");
     }
     if let Some(r) = &schema.retention {
         let _ = writeln!(out, "    'retention' => {},", retention_php(r));
@@ -607,6 +620,11 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
         let _ = writeln!(out, "    'store' => {},", php_json(store));
     }
     let _ = writeln!(out, "    'media' => {},", php_json(&schema.media));
+    // Each drawing is a file (`app_plugin`). A cached page is as old as the digest that made it.
+    if !schema.drawings.is_empty() {
+        let all = serde_json::to_string(&schema.drawings).expect("drawings are JSON");
+        let _ = writeln!(out, "    'drawings' => {},", php_str(&crate::sha256_hex(all)[..16]));
+    }
     if let Some(uploads) = &schema.uploads {
         let _ = writeln!(out, "    'uploads' => {},", php_json(uploads));
     }
@@ -719,6 +737,9 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
             }
             if let Some(loading) = &island.loading {
                 extra.push_str(&format!(", 'loading' => {}", php_str(loading)));
+            }
+            if !island.styles.is_empty() {
+                extra.push_str(&format!(", 'styles' => [{}]", php_strs(&island.styles)));
             }
             if island.router {
                 extra.push_str(", 'router' => true");
@@ -877,7 +898,7 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                 opt(&r.handler),
                 php_strs(&r.layouts),
                 opt(&r.error),
-                php_strs(&r.styles),
+                php_strs(schema.linked_styles(&r.styles)),
                 php_str(r.editing_owner()),
                 if r.prerender { ", 'prerender' => true" } else { "" }
             )
@@ -900,6 +921,18 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
             "        'notFound' => {},",
             app.not_found.as_ref().map(route).unwrap_or_else(|| "null".into())
         );
+        if !app.not_found_in.is_empty() {
+            let _ = writeln!(out, "        'notFoundIn' => [");
+            for (layout, found) in &app.not_found_in {
+                let _ = writeln!(
+                    out,
+                    "            {} => ['within' => true] + {},",
+                    php_str(layout),
+                    route(found)
+                );
+            }
+            let _ = writeln!(out, "        ],");
+        }
         let page_layout_php = match &app.page_layout {
             None => "null".into(),
             Some(pl) => {
@@ -928,7 +961,12 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                     "['layouts' => [{}], 'error' => {}, 'styles' => [{}]{preloads}, 'guards' => [{}]{plan}]",
                     pl.layouts.iter().map(|l| php_str(l)).collect::<Vec<_>>().join(", "),
                     opt(&pl.error),
-                    pl.styles.iter().map(|s| php_str(s)).collect::<Vec<_>>().join(", "),
+                    schema
+                        .linked_styles(&pl.styles)
+                        .iter()
+                        .map(|s| php_str(s))
+                        .collect::<Vec<_>>()
+                        .join(", "),
                     guards.join(", ")
                 )
             }
@@ -995,9 +1033,15 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
             .map(|i| i.to_string())
             .collect::<Vec<_>>()
             .join(", ");
+        // A parameter may hold a slash written as `%2F`.
+        let slashes = if schema.wordpress_urls {
+            ""
+        } else {
+            ", 'slashes' => true"
+        };
         let _ = writeln!(
             out,
-            "        'routeIndex' => ['literal' => [{}], 'dynamic' => [{}], 'dynamicSpecs' => [{}], 'dynamicByPrefix' => [{}], 'dynamicWildcard' => [{wildcard_php}]],",
+            "        'routeIndex' => ['literal' => [{}], 'dynamic' => [{}], 'dynamicSpecs' => [{}], 'dynamicByPrefix' => [{}], 'dynamicWildcard' => [{wildcard_php}]{slashes}],",
             literal.join(", "),
             dynamic.join(", "),
             dynamic_specs.join(", "),
@@ -1005,10 +1049,11 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
         );
         // Precompute PublicFiles::routes_fingerprint() hash identically at compile time
         // (reserved paths, literal app routes and managed image patterns).
-        let mut reserved_sorted: Vec<String> = crate::kind_url::app_reserved_segments(schema.has_native_posts())
-            .iter()
-            .map(|r| (*r).to_string())
-            .collect();
+        let mut reserved_sorted: Vec<String> =
+            crate::kind_url::app_reserved_segments(schema.has_native_posts(), schema.wordpress_urls)
+                .iter()
+                .map(|r| (*r).to_string())
+                .collect();
         reserved_sorted.sort();
         literal_patterns.sort();
         let fp_json = serde_json::json!({
@@ -1077,7 +1122,10 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
         let _ = writeln!(
             out,
             "        'reserved' => [{}],",
-            php_strs(crate::kind_url::app_reserved_segments(schema.has_native_posts()))
+            php_strs(crate::kind_url::app_reserved_segments(
+                schema.has_native_posts(),
+                schema.wordpress_urls
+            ))
         );
         if !app.content.is_empty() {
             out.push_str(&crate::content_page::schema_php(app));

@@ -3,6 +3,8 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
+mod common;
+
 fn write(dir: &Path, rel: &str, content: &str) {
     let path = dir.join(rel);
     if let Some(parent) = path.parent() {
@@ -1159,4 +1161,178 @@ export default defineConfig({ name: "filters" });
         let refused = built.expect_err(message);
         assert!(refused.contains(message), "expected {message:?} in {refused}");
     }
+}
+
+/// React code outside the app folder is checked with the project's own `tsconfig.json`: its `paths`,
+/// `baseUrl` and strictness. The app folder stays strict, and there an import that only names a type
+/// needs no `type` keyword.
+#[test]
+fn own_react_code_is_checked_by_the_projects_own_settings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let write = |file: &str, text: &str| {
+        let path = root.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let config = |more: &str| {
+        format!(
+            "import {{ defineConfig }} from \"spacepress\";\nexport default defineConfig({{ name: \"own\"{more} }});\n"
+        )
+    };
+    write("spacepress.config.ts", &config(", reactApp: \"next\""));
+    let settings = |strict: bool| {
+        format!(
+            "{{ \"compilerOptions\": {{ \"strict\": {strict}, \"baseUrl\": \".\", \"paths\": {{ \"next/link\": [\"./lib/link.tsx\"], \"@parts/*\": [\"./parts/*\"] }} }} }}"
+        )
+    };
+    write("tsconfig.json", &settings(false));
+    write(
+        "lib/link.tsx",
+        "export default function Link({ href, children }: { href: string; children?: any }) { return <a href={href}>{children}</a>; }",
+    );
+    write("parts/props.ts", "export interface Props { label: string }");
+    write(
+        "parts/logo.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"15\" height=\"18\"/>",
+    );
+    write(
+        "parts/Hero.tsx",
+        "import Link from 'next/link';\nimport { Props } from '@parts/props';\nimport logo from 'parts/logo.svg';\nconst same = (x) => x;\nexport default function Hero({ label }: Props) { return <Link href=\"/\">{same(label)}{logo.width}</Link>; }\n",
+    );
+    write(
+        "sp/components/hero.tsx",
+        "\"use client\";\nimport Hero from \"../../parts/Hero\";\nexport const islandRuntime = \"react\";\nexport function HeroIsland() { return <Hero label=\"Hi\" />; }\n",
+    );
+    write(
+        "sp/lib/seed.ts",
+        "export interface Seed { name: string }\nexport const first = { name: \"Bean\" };\n",
+    );
+    let page = |body: &str| {
+        format!(
+            "import {{ HeroIsland }} from \"../components/hero\";\nimport {{ Seed, first }} from \"../lib/seed\";\n{body}\nexport default function Page() {{ const seed: Seed = first; return <main>{{seed.name}}<HeroIsland /></main>; }}\n"
+        )
+    };
+    write("sp/app/page.tsx", &page(""));
+    for package in ["@types/react", "csstype"] {
+        let from = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/host-types/node_modules")
+            .join(package);
+        assert!(from.is_dir(), "run npm ci --prefix tests/host-types");
+        common::copy_tree(&from, &root.join("node_modules").join(package), &[]);
+    }
+    let check = || -> serde_json::Value {
+        let out = cli(&["check", "--json", root.to_str().unwrap()]);
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let codes = |answer: &serde_json::Value| -> Vec<String> {
+        answer["typeDiagnostics"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|d| format!("{} {}", d["file"].as_str().unwrap_or(""), d["code"].as_str().unwrap()))
+            .collect()
+    };
+    let answer = check();
+    assert_eq!(answer["ok"], true, "{answer}");
+    write("tsconfig.json", &settings(true));
+    assert_eq!(codes(&check()), ["parts/Hero.tsx TS7006"]);
+    // The project's own settings never relax the app folder.
+    write("tsconfig.json", &settings(false));
+    write("sp/app/page.tsx", &page("const same = (x) => x;\nsame(first);"));
+    let answer = check();
+    assert_eq!(codes(&answer), ["sp/app/page.tsx TS7006"], "{answer}");
+    // Settings that leave out the DOM, or ask for more than a build needs, don't fail the check.
+    write("sp/app/page.tsx", &page(""));
+    let hero = std::fs::read_to_string(root.join("parts/Hero.tsx")).unwrap();
+    write(
+        "parts/Hero.tsx",
+        "const unused = 1;\nexport default function Hero({ label }: { label: string }) { return <b>{label}{document.title}</b>; }\n",
+    );
+    for more in [
+        "\"lib\": [\"ES2022\"], \"noUnusedLocals\": true",
+        "\"lib\": [\"DOM\", \"ESNext\"]",
+    ] {
+        write(
+            "tsconfig.json",
+            &format!("{{ \"compilerOptions\": {{ \"strict\": true, {more} }} }}"),
+        );
+        assert_eq!(codes(&check()), Vec::<String>::new(), "{more}");
+    }
+    // `paths` start at `baseUrl`.
+    write("parts/Hero.tsx", &hero.replace("(x) => x", "(x: string) => x"));
+    write(
+        "tsconfig.json",
+        "{ \"compilerOptions\": { \"strict\": true, \"baseUrl\": \"./parts\", \"paths\": { \"next/link\": [\"../lib/link.tsx\"], \"@parts/*\": [\"./*\"], \"parts/*\": [\"./*\"] } } }",
+    );
+    assert_eq!(codes(&check()), Vec::<String>::new());
+    write("parts/Hero.tsx", &hero);
+    // A package's declarations are checked, unless those settings say otherwise.
+    write(
+        "node_modules/odd/package.json",
+        r#"{"name":"odd","types":"index.d.ts","main":"index.js"}"#,
+    );
+    write("node_modules/odd/index.js", "exports.odd = 1;");
+    write(
+        "node_modules/odd/index.d.ts",
+        "import type { Missing } from \"nowhere\";\nexport declare const odd: number | Missing;\n",
+    );
+    write(
+        "parts/Hero.tsx",
+        &format!("import {{ odd }} from \"odd\";\nexport const many = odd;\n{hero}"),
+    );
+    write("tsconfig.json", &settings(false));
+    assert_eq!(codes(&check()), ["node_modules/odd/index.d.ts TS2307"]);
+    write(
+        "tsconfig.json",
+        &settings(false).replacen(
+            "\"compilerOptions\": {",
+            "\"compilerOptions\": { \"skipLibCheck\": true,",
+            1,
+        ),
+    );
+    assert_eq!(codes(&check()), Vec::<String>::new());
+    write("parts/Hero.tsx", &hero);
+    write("tsconfig.json", &settings(false));
+    // In an app from Vite, an image is its address there too.
+    write("sp/app/page.tsx", &page(""));
+    write("spacepress.config.ts", &config(", reactApp: \"vite\""));
+    assert_eq!(codes(&check()), ["parts/Hero.tsx TS2339"]);
+    // Without `reactApp`, the project's settings are never read: a file says that it is React, and is checked strictly.
+    write("spacepress.config.ts", &config(""));
+    write(
+        "parts/Hero.tsx",
+        "/** @jsxImportSource react */\nconst answer = (r: { ok: true } | { ok: false; error: string }) => { if (!r.ok) return r.error; return \"\"; };\nexport default function Hero({ label }: { label: string }) { return <b>{label}{answer({ ok: true })}</b>; }\n",
+    );
+    write(
+        "tsconfig.json",
+        "{ \"compilerOptions\": { \"strict\": false, \"baseUrl\": \"./nowhere\" } }",
+    );
+    assert_eq!(codes(&check()), Vec::<String>::new());
+    // The project's own declaration of Sass modules is the only one then.
+    write(
+        "sp/sass.d.ts",
+        "declare module \"*.module.scss\" { const classes: { readonly [name: string]: string }; export default classes; }\n",
+    );
+    assert_eq!(codes(&check()), Vec::<String>::new());
+    // Its text is what the browser build goes by, so a value that only running the config gives is refused.
+    for (before, more) in [
+        ("", ", reactApp: \"other\""),
+        ("", ", reactApp: `next`"),
+        ("", ", ...{ reactApp: \"next\" }"),
+        ("const from = \"next\";\n", ", reactApp: from"),
+    ] {
+        write("spacepress.config.ts", &format!("{before}{}", config(more)));
+        let answer = check();
+        let message = answer["diagnostics"][0]["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("`reactApp` in defineConfig() must be"),
+            "{more}: {answer}"
+        );
+    }
+    write(
+        "spacepress.config.ts",
+        &config(", meta: { title: \"https://a.test /*\" }, reactApp: (\"next\")"),
+    );
+    assert_eq!(check()["diagnostics"], serde_json::json!([]));
 }

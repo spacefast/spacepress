@@ -206,7 +206,7 @@ fn run(flags: Flags) -> Result<(), String> {
         // The checkout's compiled app plugin, hashed as the site hashes its own (Prebuilt::appHash):
         // every file below sp/app/, so a change to any page, component or action counts.
         let public = crate::emit::public_files(&project).map_err(|e| format!("couldn't read public/: {e}"))?;
-        let (_, packaged) = crate::app_plugin::package(&built, Vec::new(), public);
+        let (_, packaged) = crate::app_plugin::package(&built, Vec::new(), public)?;
         let mut files: Vec<(String, Vec<u8>)> = packaged
             .into_iter()
             .filter_map(|(path, bytes)| {

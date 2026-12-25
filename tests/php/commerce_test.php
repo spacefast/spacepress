@@ -239,10 +239,10 @@ foreach ( array( 'woocommerce_custom_orders_table_enabled', 'woocommerce_custom_
 }
 check( 'Woo is told the app does not support HPOS', in_array( basename( $plugin->dir ) . '/' . basename( $plugin->dir ) . '.php', \Automattic\WooCommerce\Utilities\FeaturesUtil::get_compatible_plugins_for_feature( 'custom_order_tables' )['incompatible'], true ) );
 foreach ( array( '/%63art', '/%63heckout', '/%63heckout/order-received/123', '//checkout/' ) as $path ) {
-	check( 'encoded or normalized private route stays private: ' . $path, \SpacePress\Commerce\Module::privatePath( $plugin, $path ) );
+	check( 'encoded or normalized private route stays private: ' . $path, \SpacePress\Commerce\Module::privatePath( $plugin, \SpacePress\Wp\Address::of( $path ) ) );
 }
 update_option( 'woocommerce_checkout_pay_endpoint', 'pay' );
-eq( 'custom Woo endpoint resolves to checkout', \SpacePress\Commerce\Module::routePath( $plugin, '/checkout/pay/123' ), '/checkout' );
+eq( 'custom Woo endpoint resolves to checkout', \SpacePress\Commerce\Module::routePath( $plugin, \SpacePress\Wp\Address::of( '/checkout/pay/123' ) )->path, '/checkout' );
 eq( 'custom Woo endpoint populates the canonical query variable', get_query_var( 'order-pay' ), '123' );
 delete_option( 'woocommerce_checkout_pay_endpoint' );
 check( 'Woo checkout is a real Page containing its native block', ( $checkout = \SpacePress\Commerce\Module::checkoutPage( $plugin ) ) > 0 && has_block( 'woocommerce/checkout', get_post( $checkout ) ) );
@@ -272,7 +272,7 @@ $account = wp_insert_post(
 	)
 );
 update_option( 'woocommerce_myaccount_page_id', $account );
-check( 'the native account permalink and its endpoints are private', \SpacePress\Commerce\Module::privatePath( $plugin, '/customer-account/orders/' ) );
+check( 'the native account permalink and its endpoints are private', \SpacePress\Commerce\Module::privatePath( $plugin, \SpacePress\Wp\Address::of( '/customer-account/orders/' ) ) );
 $guestRequest  = static function ( $client, string $path, array $headers = array(), ?array $data = null ) use ( $site ): array {
 	$responseHeaders = array();
 	curl_setopt_array(
@@ -1413,7 +1413,7 @@ try {
 	\SpacePress\Wp\Purges::flush();
 	$purged = array();
 	\SpacePress\Render\Cache::record(
-		'/products/field-guide',
+		\SpacePress\Wp\Address::of( '/products/field-guide' ),
 		array(
 			'products' => array(
 				'ids'    => array( $guide['id'] ),
@@ -1422,7 +1422,7 @@ try {
 		)
 	);
 	\SpacePress\Render\Cache::record(
-		'/catalog-stock-test',
+		\SpacePress\Wp\Address::of( '/catalog-stock-test' ),
 		array(
 			'products' => array(
 				'ids'    => array(),
@@ -1437,7 +1437,7 @@ try {
 
 	// Woo counts a sale with direct SQL, without a stock event when the product does not manage stock.
 	\SpacePress\Render\Cache::record(
-		'/catalog-stock-test',
+		\SpacePress\Wp\Address::of( '/catalog-stock-test' ),
 		array(
 			'products' => array(
 				'ids'    => array(),

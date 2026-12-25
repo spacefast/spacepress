@@ -330,16 +330,12 @@ final class KindUrls {
 	 * @return ?list<string>
 	 */
 	private static function segments(): ?array {
-		$path = (string) wp_parse_url( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), PHP_URL_PATH );
-		$home = AppRouter::homePath();
-		if ( '' !== $home ) {
-			if ( $path !== $home && ! str_starts_with( $path, $home . '/' ) ) {
-				return null;
-			}
-			$path = substr( $path, strlen( $home ) );
+		$here = Address::here();
+		if ( null === $here ) {
+			return null;
 		}
 		$out = array();
-		foreach ( explode( '/', trim( $path, '/' ) ) as $raw ) {
+		foreach ( explode( '/', trim( $here->path, '/' ) ) as $raw ) {
 			if ( '' === $raw ) {
 				continue;
 			}
@@ -1106,8 +1102,7 @@ final class KindUrls {
 			return;
 		}
 		$want     = $this->path( $kind, $post );
-		$raw_path = strtok( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), '?' );
-		$have     = MarkdownTwins::relative( '/' . trim( is_string( $raw_path ) ? $raw_path : '/', '/' ) );
+		$have = '/' . trim( Address::here()?->path ?? '/', '/' );
 		if ( null !== $want && rawurldecode( $have ) !== rawurldecode( $want ) ) {
 			$this->move( $kind, $post, (string) $this->build( $kind, $post ) );
 		}
@@ -1151,7 +1146,7 @@ final class KindUrls {
 		if ( is_admin() || is_feed() || is_robots() || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) || is_preview() ) {
 			return;
 		}
-		$uri = MarkdownTwins::relative( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ) );
+		$uri = MarkdownTwins::relative( Address::here()?->uri() ?? '/' );
 		nocache_headers();
 		wp_redirect( rtrim( $frontend, '/' ) . '/' . ltrim( $uri, '/' ), 308 );
 		exit;

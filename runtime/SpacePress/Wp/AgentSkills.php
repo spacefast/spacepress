@@ -50,11 +50,10 @@ final class AgentSkills {
 		if ( ! $parse || is_admin() || ! in_array( $method, array( 'GET', 'HEAD' ), true ) ) {
 			return $parse;
 		}
-		$base = AppRouter::homePath();
-		$path = (string) ( wp_parse_url( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), PHP_URL_PATH ) ?? '/' );
+		$path = Address::here()?->sent ?? '';
 		foreach ( self::PREFIXES as $prefix => $legacy ) {
-			if ( str_starts_with( $path, $base . $prefix ) ) {
-				$answer = self::answer( $kind, rawurldecode( substr( $path, strlen( $base . $prefix ) ) ), $legacy );
+			if ( str_starts_with( $path, $prefix ) ) {
+				$answer = self::answer( $kind, rawurldecode( substr( $path, strlen( $prefix ) ) ), $legacy );
 				self::emit( $answer, 'HEAD' === $method );
 			}
 		}

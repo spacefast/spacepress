@@ -8,6 +8,7 @@ use Automattic\WooCommerce\Blocks\Assets\Api as BlockAssets;
 use Automattic\WooCommerce\Blocks\Package as Blocks;
 use SpacePress\Render\Cache;
 use SpacePress\Vendor\WordPress\DataLiberation\BlockMarkup\BlockMarkupProcessor;
+use SpacePress\Wp\Address;
 use SpacePress\Wp\AppRouter;
 use SpacePress\Wp\ContentPages;
 use SpacePress\Wp\Plugin;
@@ -342,12 +343,12 @@ final class Module {
 				$canonical = is_singular( 'product' ) ? get_permalink() : ( ( is_tax( 'product_cat' ) || is_tax( 'product_tag' ) ) ? get_term_link( get_queried_object() ) : ( is_post_type_archive( 'product' ) ? home_url( '/shop' ) : null ) );
 				if ( null === $canonical ) {
 					return; }
-				if ( ! is_string( $canonical ) || ! \SpacePress\Wp\AppRouter::instance()?->serves( $canonical ) ) {
+				if ( ! is_string( $canonical ) || ! AppRouter::instance()?->serves( Address::from( $canonical ) ) ) {
 					$GLOBALS['wp_query']->set_404();
 					status_header( 404 );
 					return;
 				}
-				if ( rtrim( AppRouter::requestPath(), '/' ) !== rtrim( (string) wp_parse_url( $canonical, PHP_URL_PATH ), '/' ) ) {
+				if ( rtrim( Address::here()?->sent ?? '', '/' ) !== rtrim( Address::from( $canonical )?->sent ?? '', '/' ) ) {
 					wp_safe_redirect( $canonical, 301 );
 					exit; }
 			},
@@ -639,10 +640,10 @@ final class Module {
 		}
 		return 0;
 	}
-	public static function privatePath( Plugin $plugin, string $path ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+	public static function privatePath( Plugin $plugin, Address $address ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( $plugin->schema->commerce() === null ) {
 			return false; }
-		$path    = '/' . implode( '/', \SpacePress\App::segments( $path ) );
+		$path    = '/' . implode( '/', \SpacePress\App::segments( $address->path ) );
 		$private = array( '/cart', self::checkout_path( $plugin ), '/my-account' );
 		$front   = 'page' === get_option( 'show_on_front' ) ? (int) get_option( 'page_on_front' ) : 0;
 		foreach ( self::shopper_page_ids() as $id ) {
@@ -662,12 +663,8 @@ final class Module {
 	public static function privateRequest( Plugin $plugin ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( $plugin->schema->commerce() === null ) {
 			return false; }
-		$path = AppRouter::requestPath();
-		$base = rtrim( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ), '/' );
-		if ( '' !== $base && ( $path === $base || str_starts_with( $path, $base . '/' ) ) ) {
-			$path = substr( $path, strlen( $base ) ) ?: '/'; // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
-		}
-		return self::cart_action() || self::privatePath( $plugin, $path ) || is_cart() || is_checkout() || is_account_page();
+		$address = Address::here();
+		return self::cart_action() || ( null !== $address && self::privatePath( $plugin, $address ) ) || is_cart() || is_checkout() || is_account_page();
 	}
 
 	/**
@@ -711,7 +708,7 @@ final class Module {
 	private static function isolate_shared_cart(): void {
 		if ( ! in_array( $_SERVER['REQUEST_METHOD'] ?? '', array( 'GET', 'HEAD' ), true ) || is_admin() || wp_doing_ajax()
 			|| WC()->is_rest_api_request() || is_user_logged_in() || self::cart_action()
-			|| ! AppRouter::instance()?->serves( AppRouter::requestPath() ) ) {
+			|| ! AppRouter::instance()?->serves( Address::here() ) ) {
 			return;
 		}
 		unset( $_COOKIE[ self::sessionCookie() ], $_COOKIE['woocommerce_cart_hash'], $_COOKIE['woocommerce_items_in_cart'] );
@@ -724,7 +721,7 @@ final class Module {
 
 	/** Publish one static asset URL. The storefront decides whether to prefetch it after reading the cart. */
 	private static function checkout_prefetch_asset( Plugin $plugin ): void {
-		if ( self::privateRequest( $plugin ) || ! AppRouter::instance()?->serves( AppRouter::requestPath() ) ) {
+		if ( self::privateRequest( $plugin ) || ! AppRouter::instance()?->serves( Address::here() ) ) {
 			return; }
 		// Woo's block asset registry is internal to Woo: a page without the hint is still a whole page.
 		try {
@@ -736,22 +733,22 @@ final class Module {
 		printf( '<meta name="sp-woo-checkout-script" content="%s">' . "\n", esc_url( add_query_arg( 'ver', $script['version'], $script['src'] ) ) );
 	}
 	/** Only native Woo endpoints may extend checkout's Page route. */
-	public static function routePath( Plugin $plugin, string $path ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+	public static function routePath( Plugin $plugin, Address $address ): Address { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( $plugin->schema->commerce() === null ) {
-			return $path; }
+			return $address; }
 		$checkout = self::checkout_path( $plugin );
 		foreach ( array(
 			'order-pay'      => 'woocommerce_checkout_pay_endpoint',
 			'order-received' => 'woocommerce_checkout_order_received_endpoint',
 		) as $var => $option ) {
 			$slug = (string) get_option( $option, $var );
-			if ( '' !== $slug && preg_match( '#^' . preg_quote( $checkout, '#' ) . '/' . preg_quote( $slug, '#' ) . '/([0-9]+)/?$#', rawurldecode( $path ), $m ) ) {
+			if ( '' !== $slug && preg_match( '#^' . preg_quote( $checkout, '#' ) . '/' . preg_quote( $slug, '#' ) . '/([0-9]+)/?$#', rawurldecode( $address->path ), $m ) ) {
 				$GLOBALS['wp']->query_vars[ $var ] = $m[1];
 				set_query_var( $var, $m[1] );
-				return $checkout;
+				return Address::of( $checkout );
 			}
 		}
-		return $path;
+		return $address;
 	}
 	public static function downloadDirectory( string $file ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		try {

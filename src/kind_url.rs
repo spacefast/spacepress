@@ -49,6 +49,41 @@ pub const RESERVED_SP_SEGMENTS: &[&str] = &[
 /// Segments reserved from `sp/app/` only when the app uses WordPress's native `posts` collection.
 pub const RESERVED_NATIVE_POST_SEGMENTS: &[&str] = &["feed"];
 
+/// The ones `defineConfig({ wordpressUrls: false })` gives back to the app: pages and files WordPress and SpacePress
+/// make for any site. Its entry points stay in every mode.
+pub const OPTIONAL_SEGMENTS: &[&str] = &[
+    "wp-sitemap.xml",
+    "sitemap.xml",
+    "robots.txt",
+    "favicon.ico",
+    "llms.txt",
+    "feed",
+    "author",
+    "category",
+    "tag",
+    "search",
+    "page",
+    "comments",
+    "embed",
+    "type",
+    "attachment",
+    "trackback",
+];
+
+/// Whether a segment is reserved only while WordPress's own addresses are on.
+pub fn is_optional(segment: &str) -> bool {
+    OPTIONAL_SEGMENTS.iter().any(|r| r.eq_ignore_ascii_case(segment))
+}
+
+/// The segments `public/` never answers for.
+pub fn reserved_segments(wordpress_urls: bool) -> Vec<&'static str> {
+    RESERVED_SP_SEGMENTS
+        .iter()
+        .copied()
+        .filter(|segment| wordpress_urls || !is_optional(segment))
+        .collect()
+}
+
 /// Whether a first path segment is reserved from `sp/app/` routes.
 /// Genuine WordPress and SpacePress control boundaries are always reserved; `/feed` is reserved
 /// only when the app declares WordPress's native `posts` collection.
@@ -61,10 +96,9 @@ pub fn is_app_reserved(segment: &str, has_native_posts: bool) -> bool {
 }
 
 /// The first path segments reserved from `sp/app/` routes for an app.
-pub fn app_reserved_segments(has_native_posts: bool) -> Vec<&'static str> {
-    RESERVED_SP_SEGMENTS
-        .iter()
-        .copied()
+pub fn app_reserved_segments(has_native_posts: bool, wordpress_urls: bool) -> Vec<&'static str> {
+    reserved_segments(wordpress_urls)
+        .into_iter()
         .filter(|segment| has_native_posts || !RESERVED_NATIVE_POST_SEGMENTS.contains(segment))
         .collect()
 }

@@ -63,7 +63,7 @@ Every file the import replaces or removes is copied to `.spacepress-import-backu
 
 **The importer checks your app's code and its `package.json` scripts, not your hosting.** Logins, address rules, headers and redirects in Docker, Kubernetes, nginx, a shell script, a folder above the app or your host's dashboard don't come along. Set them up again with [`export const access`](/docs/core/pages-and-islands) or on the new host. If nginx, your host or a proxy asks visitors to log in, those pages are public after the import until you add that login again. Start scripts are checked in the forms people normally write, not against every way a shell or tool can run something else. Every import and dry run gives this reminder and names the files that look like hosting settings. A few well-known ones, such as a root `nginx.conf`, `Caddyfile` or `vercel.json` with rules, are refused.
 
-Add `--dry-run` to see the report without changing your project. A dry run isn't free of side effects: like an import, it runs your app's own Sass and MDX packages to compile those files, so use it on code you trust. WordPress serves its own `robots.txt`, so an app whose file keeps search engines out of some pages is refused. Set `robots` in those pages' `metadata` instead.
+Add `--dry-run` to see the report without changing your project. A dry run isn't free of side effects: like an import, it runs your app's own Sass and MDX packages to compile those files, and the functions that read your content files, so use it on code you trust. WordPress serves its own `robots.txt`, so an app whose file keeps search engines out of some pages is refused. Set `robots` in those pages' `metadata` instead.
 
 | In your app | In SpacePress |
 |---|---|
@@ -71,6 +71,9 @@ Add `--dry-run` to see the report without changing your project. A dry run isn't
 | Next.js `pages/`, with `_app` and `_document` | A React island for each page under `src/pages/`, and its route under `sp/app/` |
 | `getStaticProps`, `getStaticPaths` | Node code in `data/`, run before each build. With `revalidate` or `fallback`, also PHP on the site |
 | `getServerSideProps`, `pages/api` | PHP, run for each request |
+| Functions that read content files with `node:fs` | Their answers as data. `data/content.mjs` runs them in Node before each build, and in `npm run dev` when a file changes |
+| `route` with `force-static`, `dynamicParams = false` and `generateStaticParams` | The answers it gives before each build, with their headers and status. Any other address is 404 |
+| Values made when a file loads | Worked out in the build. A value that depends on a variable, the time or chance becomes `perRequest(() => …)`, made once per request |
 | TanStack file routes, `loader`, `head`, server routes | Pages, layouts, `metadata` and `route.ts` under `sp/app/` |
 | `export const revalidate` in `app/` | The same line, which limits how long [shared caches](/docs/core/pages-and-islands#page-caching-on-wordpress) keep the page |
 | `metadata`, `generateMetadata` | `metadata` |
@@ -87,6 +90,8 @@ These need your changes before the import can run:
 - **Request guards.** `middleware.ts`, `proxy.ts`, checks in a layout or its loader, server function middleware and components such as Clerk's `Protect`. Use [`export const access`](/docs/core/pages-and-islands) instead.
 - **Server actions and functions the browser calls.** Write each one as a [mutation](/docs/core/actions-jobs-routes#server-functions) with an access rule.
 - **Cookies, sessions, database clients and Node APIs that PHP doesn't have.** Move data into [collections or tables](/docs/core/schema-and-storage).
+- **Checks that run when a file loads.** Code such as `if (!process.env.KEY) throw …`, or `process.env.KEY.length`, stops the whole site when the variable isn't set. Move it into the function that needs it.
+- **Content functions with more than a name.** A function that reads files may take only text that becomes part of the file's path. It can't use the network, the time or your environment variables, because its answer comes from the machine that builds the site. Do that in the function that calls it.
 - **Values kept between requests.** Counters, caches and a client made on first use, such as `client ??= new Client()`. PHP starts fresh for each request. Make the client in the function that uses it, and keep counters in a table.
 - **Rules in config files.** Headers, `i18n`, webpack settings, and redirects or rewrites with conditions or other sites in `next.config`. Rules in `vercel.json`, `vite.config` or Nitro. Move them to pages, `route.ts` files or your host.
 - **Build plugins.** Babel plugins that write code, such as Relay's or Linaria's, and Turbopack loaders. SpacePress runs neither. Babel steps that only remove types are fine, and so is a Turbopack alias that gives one package another's name.
@@ -94,8 +99,8 @@ These need your changes before the import can run:
 
 React components reach the first HTML in two ways:
 
-- **Known at build time.** The build renders an island to HTML when its props are fixed. That includes every page with `getStaticProps`.
-- **Known at request time.** A component that uses only `useState`, `useEffect` and `useRef` compiles to PHP, so its HTML has the request's data. Other components with request data appear once their JavaScript runs, and the report names each one.
+- **Known at build time.** The build renders an island to HTML when its props are fixed. That includes every page with `getStaticProps`. It finds the addresses of a page such as `app/blog/[slug]` in `generateStaticParams`, in the links on other pages and in the app's sitemap.
+- **Known at request time.** A component that uses only `useState`, `useEffect` and `useRef` compiles to PHP, so its HTML has the request's data. Other components with request data appear once their JavaScript runs. The build prints a line for each page where some do, with the reason. A page with such a component gets no HTML for its other React components either, since one can change what another shows. The build runs and draws the app's pages for up to five minutes. Set `SP_DRAW_SECONDS` for a site that needs longer.
 
 Links and the router show the next page without loading a new document, as in Next.js, so what a component in the App Router's root layout holds stays. Each `pages/` page is its own island and starts `_app` again, so state kept there is lost when a visitor opens another page. An address that isn't one of the app's pages loads in full. A link with a query loads a new document, unless a page declares each of its names in `search`.
 

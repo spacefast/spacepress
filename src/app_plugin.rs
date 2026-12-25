@@ -60,14 +60,23 @@ pub(crate) fn is_gpl2_license(license: &str) -> bool {
 /// (manifest of safe root-symlinkable `public/` files and their 12-hex content digests) and copies
 /// only safe `public/` files (never PHP or dotfiles outside `.well-known/`), plus `public/.htaccess`.
 ///
+/// When the app's rules can keep a visitor from an address, only what pages load stays in `public/`. The other
+/// files go to `sp/app/files/` as PHP that prints nothing, which `SpacePress\Wp\PublicFiles` sends at their own
+/// address once the rules let a request through. A file that has only an asset's address is refused.
+///
 /// Note: for explicit GPL-2.0 `defineConfig({ license })` configs, CLI packaging (`emit::app_files`)
 /// additionally appends `spacepress-app-<name>/LICENSE` from external runtime assets; `wasm::compile`
 /// returns this output directly without embedding GPL text in the browser binary.
 pub(crate) fn package(
     built: &Built,
     migrations: impl IntoIterator<Item = (String, Vec<u8>)>,
-    public: Vec<(String, Vec<u8>)>,
-) -> (String, Vec<(String, Vec<u8>)>) {
+    public: Files,
+) -> Result<(String, Files), String> {
+    let (private, public) = if guarded(&built.schema) {
+        split_public(public)?
+    } else {
+        (Vec::new(), public)
+    };
     // Literal `sp/app/` page paths win over a `public/` file of the same path.
     let literal_pages: std::collections::HashSet<String> = built
         .schema
@@ -84,7 +93,7 @@ pub(crate) fn package(
 
     let mut manifest: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
     for (path, bytes) in &public {
-        if !crate::assets::root_public_path(path) {
+        if !crate::assets::root_public_path(path, built.schema.wordpress_urls) {
             continue;
         }
         let page_key = path.strip_suffix("/index.html").unwrap_or(path).trim_matches('/');
@@ -106,15 +115,60 @@ pub(crate) fn package(
         .filter_map(|((file, _, _), generated)| Some((file.to_string(), generated?)))
         .collect();
     let schema_php = crate::schema_php::render_with_variants(&built.schema, &variants);
-    let mut files = build_files(built, &schema_php, migrations, public, &manifest);
+    let mut files = build_files(built, &schema_php, migrations, public, &private, &manifest);
     for image in variants.into_values().flatten() {
         files.push((
             format!("{}/{}/{}", app_slug(&built.schema.name), crate::assets::DIR, image.file),
             image.bytes,
         ));
     }
-    (schema_php, files)
+    Ok((schema_php, files))
 }
+
+type Files = Vec<(String, Vec<u8>)>;
+
+/// Whether the app has rules that can keep a visitor from an address. Without pages or handlers nothing runs them.
+pub(crate) fn guarded(schema: &schema::Schema) -> bool {
+    schema.app.is_some() && schema.guarded
+}
+
+/// Why an app with such rules can't import `file` for its address.
+pub(crate) fn outside_the_rules(file: &str) -> String {
+    format!(
+        "the build gives {file} an address of its own, where app/proxy.ts and the config's rules don't run. Put the file in public/ and write its address there instead of importing it"
+    )
+}
+
+/// Whether a file below `public/` stays with the web server in a guarded app. A host's capture goes by it too.
+pub(crate) fn stays_open(path: &str) -> bool {
+    let made = path
+        .split_once('/')
+        .is_some_and(|(dir, _)| crate::assets::GENERATED_PUBLIC_DIRS.contains(&dir));
+    crate::assets::for_pages(path, made) || (made && path.ends_with(crate::assets::IMMUTABLE_RECORD))
+}
+
+/// The files PHP sends and those the web server has, for an app with rules that guard addresses.
+fn split_public(public: Files) -> Result<(Files, Files), String> {
+    let (open, private): (Files, Files) = public.into_iter().partition(|(path, _)| stays_open(path));
+    let shipped: Files = private
+        .into_iter()
+        .filter(|(path, _)| crate::assets::shippable_public_path(path))
+        .collect();
+    if let Some((path, _)) = shipped.iter().find(|(path, _)| {
+        path.split_once('/')
+            .is_some_and(|(dir, _)| crate::assets::GENERATED_PUBLIC_DIRS.contains(&dir))
+    }) {
+        return Err(outside_the_rules(&format!("public/{path}")));
+    }
+    Ok((shipped, open))
+}
+
+/// Where the app plugin keeps the files only PHP sends, and what each starts with
+/// (`SpacePress\Wp\PublicFiles::PRIVATE_HEAD`): opened by its own address, it prints nothing.
+pub(crate) const PRIVATE_DIR: &str = "sp/app/files";
+/// Their paths below `public/`, which a page's rules can hide as well as the files.
+pub(crate) const PRIVATE_MAP: &str = "sp/app/private-files.php";
+const PRIVATE_HEAD: &[u8] = b"<?php __halt_compiler();";
 
 /// The app plugin's files. `migrations` are the ledger's files by name (only `.sql` ones go in);
 /// `public` holds the project's `public/` files by path below it.
@@ -123,6 +177,7 @@ fn build_files(
     schema_php: &str,
     migrations: impl IntoIterator<Item = (String, Vec<u8>)>,
     public: Vec<(String, Vec<u8>)>,
+    private: &[(String, Vec<u8>)],
     manifest: &std::collections::BTreeMap<String, String>,
 ) -> Vec<(String, Vec<u8>)> {
     let schema = &built.schema;
@@ -178,6 +233,16 @@ fn build_files(
         "hasWellKnown": has_well_known,
         "files": manifest,
     }));
+    // Also when it names nothing: a copy of the plugin without this file came from its ZIP.
+    if guarded(schema) {
+        let mut map = serde_json::Map::new();
+        for (path, bytes) in private {
+            let hash = crate::sha256_hex(bytes);
+            map.insert(path.clone(), serde_json::json!([hash, bytes.len()]));
+            files.push((at(&format!("{PRIVATE_DIR}/{hash}.php")), [PRIVATE_HEAD, bytes].concat()));
+        }
+        files.push((at(PRIVATE_MAP), php_return(&map.into())));
+    }
     files.push((at("sp/app/public-files.json"), public_manifest_json));
     files.push((at("sp/app/public-files.php"), public_manifest_php));
     if let Some(references) = &built.references {
@@ -189,7 +254,7 @@ fn build_files(
     // Native Atomic / WP Cloud edge rules and Nginx static-serving configuration.
     files.push((
         at("sp/app/edge-rules.json"),
-        crate::edge_rules::render_edge_rules_json(schema).into_bytes(),
+        crate::edge_rules::render_edge_rules_json(schema, private).into_bytes(),
     ));
     files.push((
         at("sp/app/nginx.conf"),
@@ -257,6 +322,25 @@ fn build_files(
             at("sp/app/client-version.php"),
             format!("<?php\n\n// Generated by `spacepress build`. Do not edit.\n\nreturn '{version}';\n").into_bytes(),
         ));
+    }
+    // The first HTML of each page's React islands, and long HTML once for all pages. PHP, so its address shows nothing
+    // of a page behind a rule.
+    let mut drawn = std::collections::BTreeMap::new();
+    for (key, drawing) in &schema.drawings {
+        let mut page = drawing.clone();
+        for html in page.html.iter_mut().flatten() {
+            let (text, name) = crate::schema::drawing(html);
+            if let Some(name) = name {
+                drawn.insert(name, serde_json::Value::String(std::mem::replace(html, text)));
+            }
+        }
+        drawn.insert(
+            format!("page-{key}"),
+            serde_json::to_value(page).expect("a drawing is JSON"),
+        );
+    }
+    for (name, value) in drawn {
+        files.push((at(&format!("sp/app/drawn/{name}.php")), php_return(&value)));
     }
     // Compiled `"use client"` stores, which the page loads as script modules (generator B).
     for island in schema.islands.values() {
@@ -366,11 +450,12 @@ fn build_files(
         php_return(&serde_json::Value::Object(immutable_map)),
     ));
 
-    if !shippable_public.is_empty() {
-        files.push((
-            at("public/.htaccess"),
-            crate::assets::PUBLIC_HTACCESS.as_bytes().to_vec(),
-        ));
+    if !shippable_public.is_empty() || guarded(schema) {
+        let mut rules = crate::assets::PUBLIC_HTACCESS.to_string();
+        if guarded(schema) {
+            rules += &crate::assets::guarded_htaccess();
+        }
+        files.push((at("public/.htaccess"), rules.into_bytes()));
         let mut immutable_by_dir: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
             std::collections::BTreeMap::new();
         for rel in &immutable_public {
@@ -522,7 +607,7 @@ mod tests {
     fn build_app(config: &str) -> (String, Vec<(String, Vec<u8>)>) {
         let program = loader::load_from(memory_fs(config), Path::new("/app/spacepress.config.ts")).expect("load");
         let built = pipeline::build(Path::new("/app"), &program, || Ok(pipeline::Previous::none())).expect("build");
-        package(&built, Vec::new(), Vec::new())
+        package(&built, Vec::new(), Vec::new()).unwrap()
     }
 
     #[test]
@@ -625,7 +710,8 @@ mod tests {
                     b"export const count = 1;".to_vec(),
                 ),
             ],
-        );
+        )
+        .unwrap();
         let find = |path: &str| {
             files
                 .iter()

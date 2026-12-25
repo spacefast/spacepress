@@ -115,6 +115,8 @@ pub struct Table {
     /// Every `.tsx`/`.ts` route file the pipeline compiles (pages, layouts, not-found, error,
     /// handlers), relative to `sp/`, sorted.
     pub files: Vec<String>,
+    /// Folders at addresses WordPress answers itself, unless the config says `wordpressUrls: false`.
+    pub shadows: Vec<Diag>,
 }
 
 /// SpacePress URL segments WordPress or SpacePress own: the same list kind `url` patterns can't start
@@ -145,7 +147,7 @@ const MISNAMED: &[(&str, &str)] = &[
     ),
     (
         "middleware.ts",
-        "protect a section with `export const access` in its layout.tsx",
+        "name it proxy.ts, at the root of sp/app/. To protect one section, write `export const access` in its layout.tsx",
     ),
     ("not-found.ts", "name it not-found.tsx"),
     ("error.ts", "name it error.tsx"),
@@ -408,6 +410,19 @@ fn walk(
     } else {
         error
     };
+    // `app/proxy.ts` runs before every address, so there is one, at the root.
+    if has(PROXY) {
+        if root {
+            table.files.push(rel(&dir.join(PROXY)));
+        } else {
+            diags.push(located(
+                fs,
+                &dir.join(PROXY),
+                format!("{PROXY} works only at the root of sp/app/"),
+                "move it to sp/app/proxy.ts and choose its addresses with `export const matcher`",
+            ));
+        }
+    }
     // Pages only the root may hold, each with one URL of its own.
     for (name, help) in [
         (
@@ -525,16 +540,25 @@ fn walk(
             && (root || l.contains(|c: char| c.is_ascii_uppercase()))
             && crate::kind_url::is_app_reserved(l, false)
         {
-            diags.push(located(
+            let optional = crate::kind_url::is_optional(l);
+            let shadow = located(
                 fs,
                 &path,
                 format!(
                     "sp/{}/ would shadow /{name}, which WordPress or SpacePress serves",
                     rel(&path)
                 ),
-                "rename the folder; wp-admin, login, REST and SpacePress's own paths stay reachable in every mode",
-            ));
-            continue;
+                if optional {
+                    "rename the folder, or set `wordpressUrls: false` in spacepress.config.ts to answer these addresses yourself"
+                } else {
+                    "rename the folder; wp-admin, login, REST and SpacePress's own paths stay reachable in every mode"
+                },
+            );
+            if !optional {
+                diags.push(shadow);
+                continue;
+            }
+            table.shadows.push(shadow);
         }
         if matches!(
             segments.last(),
@@ -679,6 +703,7 @@ pub fn allowed_exports(file: &str) -> &'static [&'static str] {
             "PATCH",
             "DELETE",
         ],
+        PROXY => &["default", "matcher"],
         "opengraph-image.tsx" => &["default", "maxAge"],
         "layout.tsx" => &["default", "metadata", "access", "pageLayout"],
         "not-found.tsx" | "error.tsx" | "login.tsx" => &["default", "metadata"],
@@ -696,6 +721,9 @@ pub fn allowed_exports(file: &str) -> &'static [&'static str] {
     }
 }
 
+/// `app/proxy.ts`: a function that runs before every request its `matcher` fits.
+pub const PROXY: &str = "proxy.ts";
+
 /// The methods a route file may answer. `OPTIONS` is `route.ts`'s alone ([`allowed_exports`]): a browser's
 /// preflight asks it before another site's script may send JSON.
 pub const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
@@ -704,6 +732,7 @@ pub const METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS
 pub const EXPORTS: &[&str] = &[
     "notFound",
     "redirect",
+    "perRequest",
     "useFormState",
     "headings",
     "blocks",
@@ -727,11 +756,13 @@ pub const TYPES: &[&str] = &[
     "PageProps",
     "LayoutProps",
     "Metadata",
+    "Viewport",
     "MetadataLink",
     "MetadataScript",
     "JsonLd",
     "RouteRequest",
     "RouteResponse",
+    "ProxyResult",
     "Access",
     "Guard",
     "SearchParams",

@@ -114,7 +114,9 @@ final class ContentPages {
 	 * may read, so the page stays as it was: `$was_private`.
 	 */
 	private function holds( array $page, bool $was_private ): bool {
-		return AppRouter::instance()?->withheld( $page['path'], null ) ?? $was_private;
+		// The proxy decides for each visitor, and WordPress shows a public Page to all of them.
+		$address = Address::of( $page['path'] );
+		return RequestRules::proxied( $this->plugin->schema, $address ) || ( AppRouter::instance()?->withheld( $address, null ) ?? $was_private );
 	}
 
 	/**
@@ -795,8 +797,8 @@ final class ContentPages {
 		if ( null === $route ) {
 			return;
 		}
-		$have  = '/' . trim( (string) wp_parse_url( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), PHP_URL_PATH ), '/' );
-		$want  = '/' . trim( (string) wp_parse_url( $this->url( $route ), PHP_URL_PATH ), '/' );
+		$here  = Address::here() ?? Address::of( '/' );
+		$same  = trim( rawurldecode( $here->path ), '/' ) === trim( rawurldecode( Address::from( $this->url( $route ) )?->path ?? '' ), '/' );
 		$query = wp_unslash( array_filter( $_GET, 'is_string' ) );
 		$own   = array_intersect_key(
 			$query,
@@ -808,15 +810,14 @@ final class ContentPages {
 		);
 		// Core found the Page by its slug (`/colophon`): if one of the app's own page routes
 		// serves that path, the path is that route's, whatever Page core resolved it to.
-		$path = MarkdownTwins::relative( $have );
-		if ( array() === $own && \SpacePress\Commerce\Module::routePath( $this->plugin, $path ) !== $path ) {
+		if ( array() === $own && \SpacePress\Commerce\Module::routePath( $this->plugin, $here ) !== $here ) {
 			return;
 		}
 		$app = $this->plugin->schema->app();
-		if ( array() === $own && rawurldecode( $have ) !== rawurldecode( $want ) && ( AppRouter::match( $app['routes'], $path, $app['routeIndex'] )['route']['page'] ?? null ) !== null ) {
+		if ( array() === $own && ! $same && ( AppRouter::match( $app['routes'], $here, $app['routeIndex'] )['route']['page'] ?? null ) !== null ) {
 			return;
 		}
-		if ( rawurldecode( $have ) === rawurldecode( $want ) && array() === $own ) {
+		if ( $same && array() === $own ) {
 			return;
 		}
 		wp_safe_redirect( add_query_arg( urlencode_deep( array_diff_key( $query, $own ) ), $this->url( $route ) ), 301 );

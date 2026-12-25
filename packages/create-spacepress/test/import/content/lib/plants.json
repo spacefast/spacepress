@@ -1,0 +1,5 @@
+{
+  "bean": { "key": "bean", "name": "Bean", "beds": ["North"], "price": 3 },
+  "pea": { "key": "pea", "name": "Pea", "beds": ["North", "South"], "price": 2 },
+  "artichoke": { "key": "artichoke", "name": "Artichoke", "beds": ["South"], "price": 9 }
+}

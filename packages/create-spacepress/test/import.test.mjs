@@ -11,7 +11,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { BACKUP, KEPT, apply, installed, undo } from '../lib/import/apply.mjs';
-import { plan } from '../lib/import/index.mjs';
+import { plan, strangers } from '../lib/import/index.mjs';
 
 const exec = promisify(execFile);
 const command = fileURLToPath(new URL('../bin/create-spacepress.mjs', import.meta.url));
@@ -31,12 +31,13 @@ const reasons = (state) => state.blocks.map(({ at, reason }) => `${at} ${reason}
 test('request guards and server settings are refused, never dropped', async (t) => {
   const page = 'export default function Page() { return <p>Hi</p>; }';
   for (const [files, expected] of [
-    [{ 'middleware.ts': 'export function middleware() {}' }, /middleware\.ts this file runs before every request/],
-    [{ 'proxy.ts': 'export function proxy() {}' }, /proxy\.ts this file runs before every request/],
-    [{ 'next.config.mjs': 'export default { async headers() { return []; } };' }, /`headers` changes how requests are answered/],
+    [{ 'middleware.ts': 'export function guard() {}' }, /middleware\.ts Next\.js runs the function this file exports as `middleware`/],
+    [{ 'proxy.ts': 'export function middleware() {}' }, /proxy\.ts Next\.js runs the function this file exports as `proxy`/],
+    [{ 'next.config.mjs': 'export default { async headers() { return (await fetch("https://rules.test")).json(); } };' }, /`headers` can't be read/],
+    [{ 'next.config.mjs': 'export default { i18n: { locales: ["en"] } };' }, /`i18n` changes how requests are answered/],
     [{ 'next.config.mjs': 'import wrap from "x"; export default wrap({});' }, /built by a function or a plugin/],
     [{ 'app/@modal/page.tsx': page }, /parallel and intercepted routes/],
-    [{ 'app/page.tsx': 'import { cookies } from "next/headers"; export default async function Page() { const jar = await cookies(); return <p>{jar.get("a")?.value}</p>; }' }, /app\/page\.tsx:1 cookies from next\/headers/],
+    [{ 'app/page.tsx': 'import { draftMode } from "next/headers"; export default async function Page() { const draft = await draftMode(); return <p>{String(draft.isEnabled)}</p>; }' }, /app\/page\.tsx:1 draftMode from next\/headers/],
     [{ 'app/actions.ts': '"use server"; export async function save() {}', 'app/form.tsx': '"use client"; import { save } from "./actions"; export function Form() { return <form action={save} />; }', 'app/page.tsx': 'import { Form } from "./form"; export default function Page() { return <Form />; }' }, /app\/actions\.ts:1 browser code calls this "use server" module/],
   ]) {
     const state = plan(await app(t, { 'app/page.tsx': page, ...files }));
@@ -89,20 +90,112 @@ test('islands get fixed props as one literal, which the build can render, and re
   assert.match(page, /<Like n=\{n\} \/>/);
 });
 
-test('metadata keeps its meaning, and what has no field is reported', async (t) => {
-  const state = plan(await app(t, { 'app/layout.tsx': `export const metadata = { title: { default: "A", template: "%s - A" }, robots: { index: false }, twitter: { card: "summary", images: ["/t.png"] }, keywords: ["x"] };\n${layout}`, 'app/page.tsx': 'const NAME = "Zed"; export const metadata = { title: `Hello ${NAME}` }; export default function Page() { return <p>x</p>; }' }));
+test('metadata keeps every field, in the form the app wrote it', async (t) => {
+  const state = plan(await app(t, { 'app/layout.tsx': `import type { Metadata, Viewport } from "next"; export const metadata: Metadata = { metadataBase: new URL("https://a.example"), title: { default: "A", template: "%s - A" }, robots: { index: false }, twitter: { card: "summary", images: ["/t.png"] }, keywords: ["x"], icons: { other: [{ rel: "me", url: "/me" }] } };\nexport const viewport: Viewport = { themeColor: "#000" };\n${layout}`, 'app/page.tsx': 'const NAME = "Zed"; export const metadata = { title: `Hello ${NAME}` }; export default function Page() { return <p>x</p>; }' }));
   assert.deepEqual(state.blocks, []);
-  assert.match(state.files.get('sp/app/layout.tsx'), /title: \{ default: "A", template: "%s - A" \}, robots: \{ index: false \}, twitter: \{ card: "summary", image: "\/t\.png" \}/);
-  assert.match(state.files.get('sp/app/page.tsx'), /metadata = \{ title: "Hello Zed" \}/);
-  assert.ok(state.notes.some(({ reason }) => /keywords/.test(reason)));
+  assert.match(state.files.get('sp/app/layout.tsx'), /metadata = \{ metadataBase: "https:\/\/a\.example", title: \{ default: "A", template: "%s - A" \}, robots: \{ index: false \}, twitter: \{ card: "summary", images: \["\/t\.png"\] \}, keywords: \["x"\], icons: \{ other: \[\{ rel: "me", url: "\/me" \}\] \}, viewport: \{ themeColor: "#000" \}, lang: "en", merge: "next" \} satisfies Metadata;/);
+  assert.match(state.files.get('sp/app/page.tsx'), /metadata = \{ title: "Hello Zed" \} satisfies Metadata;/);
+  assert.ok(!state.notes.some(({ reason }) => /metadata/.test(reason)));
+  // A page that reads its own metadata reads what it wrote. SpacePress's has more, and is a function when it needs one.
+  const read = plan(await app(t, { 'app/page.tsx': 'export const metadata = { title: "A" }; type M = typeof metadata; const show = (it: M) => it.title; export default function Page() { return <p>{show(metadata)}{JSON.stringify({ metadata })}</p>; }', 'lib/share.ts': 'export const share = (path: string) => ({ url: `https://a.example${path}` });', 'app/c/page.tsx': 'import { share } from "../../lib/share"; export const metadata = { description: "C", openGraph: share("/c") }; const about = { text: metadata.description }; export default function Page() { return <p>{about.text}</p>; }', 'app/b/page.tsx': 'import type { Metadata } from "next"; export const metadata: Metadata = { description: String(new Date().getFullYear()) }; export default function Page() { return <p>{metadata.description}</p>; }' }));
+  assert.deepEqual(read.blocks, []);
+  assert.match(read.files.get('sp/app/page.tsx'), /const ownMetadata = \{ title: "A" \}; type M = typeof ownMetadata;[^]*show\(ownMetadata\)\}\{JSON\.stringify\(\{ metadata: ownMetadata \}\)[^]*export const metadata = \{ title: "A" \} satisfies Metadata;/);
+  assert.match(read.files.get('sp/app/b/page.tsx'), /const ownMetadata: Metadata = perRequest\(\(\) => \(\{ description: String\(new Date\(\)\.getFullYear\(\)\) \}\)\);[^]*\{ownMetadata\.description\}[^]*metadata\(\) \{\n {2}return \{ \.\.\.\(ownMetadata\) \};/);
+  assert.match(read.files.get('sp/app/c/page.tsx'), /const ownMetadata = \{ description: "C", openGraph: share\("\/c"\) \}; const about = \{ text: ownMetadata\.description \};/);
+  // Code that builds it stays code, with the query it reads and a viewport of its own.
+  const code = 'import type { Metadata, Viewport } from "next"; import { share } from "./share"; type Props = { params: Promise<{ id: string }>; searchParams: Promise<{ q?: string }> }; export async function generateMetadata({ params, searchParams }: Props): Promise<Metadata> { const { id } = await params; const { q } = await searchParams; const meta: Metadata = { title: q ? q : id }; if (id === "x") return {}; if (q) meta.robots = { index: false }; return { ...meta, openGraph: share(id), ...(q ? {} : { keywords: "k" }) }; } export const generateViewport = (): Viewport => ({ width: 1 }); export default function Page() { return <p>x</p>; }';
+  const built = plan(await app(t, { 'app/a/[id]/page.tsx': code, 'app/a/[id]/share.ts': 'import { Metadata } from "next"; export const share = (id: string, more: Metadata["openGraph"] = {}): Metadata["openGraph"] => ({ url: id, ...more });' }));
+  assert.deepEqual(built.blocks, []);
+  const text = built.files.get('sp/app/a/[id]/page.tsx');
+  assert.match(text, /async function generateMetadata\(\{ params, searchParams \}: \{ params: \{ id: string \}; searchParams: \{ "q"\?: string \} \}\): Promise<Metadata>/);
+  assert.match(text, /search = \{ "q": f\.text\(\)\.optional\(\) \}/);
+  assert.match(text, /export async function metadata\(\{ params, search \}: \{ params: \{ id: string \}; search: \{ "q": string \| null \} \}\) \{\n {2}return \{ \.\.\.\(await generateMetadata\(\{ params, searchParams: \{ "q": search\["q"\] \?\? undefined \} \}\)\), viewport: generateViewport\(\) \};/);
+  assert.match([...built.files].find(([file]) => /share\.ts$/.test(file))[1], /import type \{ Metadata \} from "spacepress\/app"/);
+  await refuses(t, { 'app/page.tsx': `export async function generateMetadata(_: {}, parent: any) { return { title: (await parent).title }; } ${page}` }, /can't read what the layouts above it set/);
+});
+
+test('server code takes only the types of a file with hooks', async (t) => {
+  const files = (type, use) => ({ 'app/page.tsx': `import { rows } from "./rows"; ${page}`.replace('Hi', '{rows().length}'), 'app/rows.ts': `import { Row${use ? ', useRow' : ''} } from "./use-row"; export const rows = (): Row[] => ${use ? 'useRow()' : '[]'};`, 'app/use-row.ts': `import { useState } from "react"; const LIMIT = 3; ${type} export function useRow() { return useState<Row[]>([])[0]; }` });
+  const state = plan(await app(t, files('export interface Row { id: number }')));
+  assert.deepEqual(state.blocks, []);
+  assert.equal(state.files.get('sp/components/app/use-row.ts').trim(), 'export interface Row { id: number }');
+  assert.match(state.files.get('sp/components/app/rows.ts'), /import type \{ Row \} from "\.\/use-row"/);
+  await refuses(t, files('export interface Row { id: number }', true), /useState from React has no server equivalent/);
+  // A constant the type names comes along, and still none of the hooks.
+  const named = plan(await app(t, files('export type Row = { id: typeof LIMIT };')));
+  assert.deepEqual(named.blocks, []);
+  assert.match(named.files.get('sp/components/app/use-row.ts'), /const LIMIT = 3;/);
+  assert.doesNotMatch(named.files.get('sp/components/app/use-row.ts'), /useState|useRow/);
+});
+
+test('server code reads a dynamic() component as a plain import', async (t) => {
+  const parts = { 'app/card.tsx': 'export default function Card() { return <b>card</b>; }', 'app/tab.tsx': '"use client"; import { useId } from "react"; export function Tab() { return <i id={useId()} />; }' };
+  const page = (line, use) => ({ ...parts, 'app/page.tsx': `import dynamic from "next/dynamic"; import { getImageProps } from "next/image"; ${line} export default function Page() { const { props } = getImageProps({ src: "/a.png", alt: "", width: 1, height: 2 }); return <main>${use}<img {...props} /></main>; }` });
+  const state = plan(await app(t, page('const Card = dynamic(() => import("./card")); const Tab = dynamic(() => import("./tab").then((mod) => mod.Tab), { loading: () => <p>Wait</p> });', '<Card /><Tab />')));
+  assert.deepEqual(state.blocks, []);
+  const text = state.files.get('sp/app/page.tsx');
+  assert.match(text, /import Card from "\.\.\/components\/app\/card";/);
+  assert.match(text, /<main><Card \/><TabIsland json=\{"\{\}"\} \/>/);
+  assert.match(text, /import \{ getImageProps \} from "\.\.\/components\/image-props"/);
+  assert.ok(!/dynamic|Wait/.test(text));
+  await refuses(t, page('const Tab = dynamic(() => import("./tab").then((mod) => mod.Tab), { ssr: false });', '<Tab />'), /only runs in the browser has to be loaded from a "use client" file/);
+  await refuses(t, page('const name = "./card"; const Card = dynamic(() => import(name));', '<Card />'), /so the import knows which file it is/);
+});
+
+test('the root layout keeps the classes and head tags it writes itself', async (t) => {
+  const root = (html, before = '', inside = '') => ({ 'app/layout.tsx': `export default async function Layout({ children, params }: { children: React.ReactNode; params: Promise<{}> }) { ${before} return <html ${html}><body className="b">${inside}{children}</body></html>; }`, 'app/page.tsx': page });
+  const fixed = plan(await app(t, root('lang="de" className="a"', '', '<link rel="alternate" type="application/rss+xml" href="/rss.xml" />')));
+  assert.deepEqual(fixed.blocks, []);
+  assert.match(fixed.files.get('sp/app/layout.tsx'), /metadata = \{ lang: "de", htmlClass: "a", bodyClass: "b", links: \[\{ rel: "alternate", type: "application\/rss\+xml", href: "\/rss\.xml" \}\], merge: "next" \}/);
+  assert.ok(!fixed.files.get('sp/app/layout.tsx').includes('<link'));
+  const worked = plan(await app(t, { ...root('lang="en" className={dark ? "dark" : undefined}', 'const mode = pick(); const other = 1; const dark = mode === "dark";'), 'app/layout.tsx': `import { pick } from "./pick"; ${root('lang="en" className={dark ? "dark" : undefined}', 'const mode = pick(); const other = 1; const dark = mode === "dark";')['app/layout.tsx']}`, 'app/pick.ts': 'export const pick = () => "dark" as string;' }));
+  assert.deepEqual(worked.blocks, []);
+  assert.match(worked.files.get('sp/app/layout.tsx'), /function documentClasses\(\) \{\n {2}const mode = pick\(\);\n {2}const dark = mode === "dark";\n {2}return \{ lang: "en", htmlClass: dark \? "dark" : undefined, bodyClass: "b" \};\n\}/);
+  await refuses(t, root('className={dark}', 'let dark = "a"; dark += "b";'), /Work the class out in one const/);
+  await refuses(t, root('data-x={1 + 1}'), /can only keep a fixed className and lang/);
+  // A tag that isn't always there, or that hides the page.
+  await refuses(t, root('lang="en"', 'const on = true;', '{on && <link rel="alternate" href="/a" />}'), /has to be there on every request/);
+  await refuses(t, root('lang="en"', '', '<meta name="robots" content="noindex" />'), /write this <meta> in the page's metadata/);
+});
+
+test('a layout or page can be a component from another file, in the browser too', async (t) => {
+  const shell = '"use client"; import { usePathname } from "next/navigation"; export default function Shell({ children }: { children?: React.ReactNode }) { return <main title={usePathname()}>{children}</main>; }';
+  const pages = { 'app/page.tsx': page, 'app/a/page.tsx': page };
+  for (const text of ['import Shell from "../../parts/Shell"; export default Shell;', 'export { default } from "../../parts/Shell";']) {
+    const state = plan(await app(t, { ...pages, 'parts/Shell.tsx': shell, 'app/a/layout.tsx': text }));
+    assert.deepEqual(state.blocks, []);
+    assert.match(state.files.get('sp/app/a/layout.tsx'), /return <ShellIsland json="\{\}">\{children\}<\/ShellIsland>;/);
+  }
+  const own = plan(await app(t, { ...pages, 'app/a/layout.tsx': shell }));
+  assert.deepEqual(own.blocks, []);
+  assert.match(own.files.get('sp/app/a/layout.tsx'), /<LayoutIsland json="\{\}">\{children\}<\/LayoutIsland>/);
+  const server = plan(await app(t, { ...pages, 'parts/Shell.tsx': 'export default function Shell({ children }: { children: React.ReactNode }) { return <main>{children}</main>; }', 'app/a/layout.tsx': 'export { default } from "../../parts/Shell"; export const metadata = { title: "A" };' }));
+  assert.deepEqual(server.blocks, []);
+  assert.match(server.files.get('sp/app/a/layout.tsx'), /import Component from "\.\.\/\.\.\/components\/parts\/Shell";[^]*return <Component>\{children\}<\/Component>;/);
+  // One that can hold the page back, or that needs more than the page.
+  await refuses(t, { ...pages, 'parts/Shell.tsx': 'export default function Shell({ children }: { children: React.ReactNode }) { if (Math.random() > 2) return null; return <main>{children}</main>; }', 'app/a/layout.tsx': 'export { default } from "../../parts/Shell";' }, /always shows its children/);
+  for (const code of ['if (Math.random() > 2) children = <p>no</p>; return <main>{children}</main>;', 'for (children of [null]) break; return <main>{children}</main>;', '[children] = [null]; return <main>{children}</main>;'])
+    await refuses(t, { ...pages, 'app/a/layout.tsx': `export default function Shell({ children }: { children: React.ReactNode }) { ${code} }` }, /always shows its children/);
+  await refuses(t, { ...pages, 'app/a/layout.tsx': 'export default function Shell(props: any) { if (Math.random() > 2) props.children = null; return <main>{props.children}</main>; }' }, /always shows its children/);
+  await refuses(t, { ...pages, 'app/a/layout.tsx': 'export default function Shell(props: any) { Object.assign(props, { children: null }); return <main>{props.children}</main>; }' }, /always shows its children/);
+  // The same through a cast, another name, a spread argument, a call or a pattern: only reading `props.name` is plain.
+  for (const code of ['(props as any).children = no;', 'props!.children = no;', '(props as any)["children"] = no;', 'const p: any = props; p.children = no;', 'let p; p = props; p.children = no;', 'const all = [props] as any; all[0].children = no;', 'change(...[props]);', 'change({ props });', '[props].forEach((p: any) => { p.children = no; });', '({ a: (props as any).children } = { a: no });', '[(props as any).children] = [no];', 'for ((props as any).children of [no]) break;', 'delete (props as any).children;', 'Reflect.set(props, "children", no);', 'const { ...p } = props; change(p);', 'const inner = () => { (props as any).children = no; }; inner();', 'props.children.type = no;', 'change(props.children);', 'props.children.props.x = no;', 'arguments[0].children = no;', 'props.change();', 'const kids = props.children; change(kids);', 'const kids = props.children as any; kids.type = no;', 'var props: any = { children: no };', 'eval("props = {}");', 'const get = () => props.children; change(get());', 'const kids = props.ok && props.children; change(kids);', 'const box = <Box of={props.children} />;', 'const { children: { props: inner } } = props; inner.x = no;', '{ const { children: kids } = props; kids.type = no; }', 'let { children: kids } = props; kids.type = no;', 'const { ["children"]: kids } = props; kids.type = no;', 'const { children: kids } = props; kids.type = no;'])
+    await refuses(t, { ...pages, 'app/a/layout.tsx': `const no: any = null; const change = (value: any) => { value.children = no; }; export default function Shell(props: any) { ${code} return <main>{props.children}</main>; }` }, /always shows its children/);
+  for (const code of ['(children as any).type = null;', 'change(children);', 'const list = [children]; change(list);', 'const { type } = children as any; change(type);', 'var children: any = null;', '{ var children: any = null; }', 'if (list) { var [children] = [null] as any; }', 'for (var children of [null] as any) break;'])
+    await refuses(t, { ...pages, 'app/a/layout.tsx': `const change = (value: any) => { value.props = null; }; export default function Shell({ children }: any) { ${code} return <main>{children}</main>; }` }, /always shows its children/);
+  await refuses(t, { ...pages, 'app/a/layout.tsx': 'export default function Shell({ children, children: { props: inner } }: any) { inner.x = null; return <main>{children}</main>; }' }, /always shows its children/);
+  for (const code of ['return <main title={props.title}>{props.children}</main>;', 'const { children, title } = props; return <main title={title}>{children}</main>;', 'const { children } = props as any; const content = <div>{children}</div>; return <main>{content}</main>;', 'const kids = props!.children; return <main>{kids}</main>;', 'const name = props.children ? "full" : "empty"; return <main className={name}>{(props as any).children ?? <p>none</p>}</main>;', 'const rows = (props.rows ?? []).map((props: any) => props); return <main>{rows.length}{props.children}</main>;'])
+    assert.deepEqual(plan(await app(t, { ...pages, 'app/a/layout.tsx': `export default function Shell(props: any) { ${code} }` })).blocks.filter(({ reason }) => /always shows/.test(reason)), [], code);
+  await refuses(t, { ...pages, 'parts/Shell.tsx': 'import { redirect } from "next/navigation"; export default function Shell({ children }: { children: React.ReactNode }) { redirect("/login"); return <main>{children}</main>; }', 'app/a/layout.tsx': 'export { default } from "../../parts/Shell";' }, /it may protect the pages below it/);
+  await refuses(t, { ...pages, 'parts/Shell.tsx': '"use client"; export default function Shell({ children, user }: any) { return <main>{children}{user}</main>; }', 'app/a/layout.tsx': 'export { default } from "../../parts/Shell";' }, /this component reads user/);
 });
 
 test('the command changes nothing when it refuses, and says what to do', async (t) => {
-  const directory = await app(t, { 'app/page.tsx': 'export default function Page() { return <p>Hi</p>; }', 'middleware.ts': 'export function middleware() {}' });
+  const directory = await app(t, { 'app/page.tsx': 'export default function Page() { return <p>Hi</p>; }', 'instrumentation.ts': 'export function register() { start(); }' });
   const before = (await readdir(directory, { recursive: true })).sort();
   const env = { ...process.env, SP_BIN: process.execPath };
   await assert.rejects(exec(process.execPath, [command, '--import', directory], { env }), (error) => error.code === 1 && /--allow-dirty/.test(error.stderr));
-  await assert.rejects(exec(process.execPath, [command, '--import', directory, '--allow-dirty'], { env }), (error) => error.code === 2 && /Nothing was changed/.test(error.stdout) && /middleware\.ts/.test(error.stdout));
+  await assert.rejects(exec(process.execPath, [command, '--import', directory, '--allow-dirty'], { env }), (error) => error.code === 2 && /Nothing was changed/.test(error.stdout) && /instrumentation\.ts/.test(error.stdout));
   await assert.rejects(exec(process.execPath, [command, '--import', directory, '--allow-dirty', '--json'], { env }), (error) => JSON.parse(error.stdout).status === 'refused');
   assert.deepEqual((await readdir(directory, { recursive: true })).sort(), before);
   assert.match(await readFile(join(directory, 'package.json'), 'utf8'), /"next"/);
@@ -120,10 +213,10 @@ test('access checks that would stop running are refused', async (t) => {
   await refuses(t, { ...gate, 'app/page.tsx': 'import { Wrap } from "wrap"; export default function Page() { return <Wrap><p>x</p></Wrap>; }' }, /may decide on the server whether its children are shown/);
   await refuses(t, { 'app/api/a/route.ts': 'const BLOCKED = new Set<string>(); for (const id of ["a"]) BLOCKED.add(id); export async function GET(request: Request) { return Response.json(BLOCKED.has("a")); }' }, /route\.ts:1 this code runs when the file loads/);
   await refuses(t, { 'app/page.tsx': `if (process.env.NODE_ENV === "production") throw new Error("off");\n${page}` }, /page\.tsx:1 this code runs when the file loads/);
-  await refuses(t, { 'app/page.tsx': `import { only } from "./only"; const _ = only();\n${page}`, 'app/only.ts': 'export function only() { return 1; }' }, /page\.tsx:1 this code runs when the file loads/);
+  await refuses(t, { 'app/page.tsx': `import { only } from "./only"; const _ = only();\n${page}`, 'app/only.ts': 'import { gate } from "gatekit"; export function only() { return gate(); }' }, /page\.tsx:1 this code runs when the file loads/);
   await refuses(t, { 'app/page.tsx': 'export default function Page() { async function save() { "use server"; } return <form action={save} />; }' }, /server action/);
   for (const files of [
-    { 'middleware.tsx': 'export function middleware() {}' }, { 'src/middleware.page.ts': 'export function middleware() {}' },
+    { 'src/middleware.page.ts': 'export function middleware() {}' },
     { 'next.config.js': 'const c = {}; c.headers = async () => []; module.exports = c;' }, { 'next.config.js': 'module.exports = { pageExtensions: ["page.tsx"] };' },
     { 'vercel.json': '{"headers":[]}' }, { 'public/_headers': '/*' }, { 'vercel.ts': 'export const config = {};' },
   ]) await refuses(t, { 'app/page.tsx': page, ...files }, /before every request|changes itself|pageExtensions|won't apply/);
@@ -143,7 +236,7 @@ test('access checks that would stop running are refused', async (t) => {
 test('only code the browser may see can move there', async (t) => {
   const { importApp } = await import('../lib/import/index.mjs');
   const pass = join(await mkdtemp(join(tmpdir(), 'spacepress-import-pass-')), 'pass.sh');
-  await writeFile(pass, '#!/bin/sh\necho "{}"\n', { mode: 0o755 });
+  await writeFile(pass, '#!/bin/sh\n[ -z "$SP_FRONTEND_LOADED" ] || : > "$SP_FRONTEND_LOADED"\necho "{}"\n', { mode: 0o755 });
   t.after(() => rm(dirname(pass), { recursive: true, force: true }));
   const before = process.env.SP_BIN;
   process.env.SP_BIN = pass;
@@ -251,7 +344,7 @@ test('CSS a document writes for itself moves to the site, or is named in the rep
 test('a loader reads names a CommonJS package only sets when it runs', async (t) => {
   const { importApp } = await import('../lib/import/index.mjs');
   const pass = join(await mkdtemp(join(tmpdir(), 'spacepress-import-pass-')), 'pass.sh');
-  await writeFile(pass, '#!/bin/sh\necho "{}"\n', { mode: 0o755 });
+  await writeFile(pass, '#!/bin/sh\n[ -z "$SP_FRONTEND_LOADED" ] || : > "$SP_FRONTEND_LOADED"\necho "{}"\n', { mode: 0o755 });
   t.after(() => rm(dirname(pass), { recursive: true, force: true }));
   const before = process.env.SP_BIN;
   process.env.SP_BIN = pass;
@@ -295,10 +388,11 @@ test('a prop is fixed only when nothing can change it', async (t) => {
 test('search engine rules are carried over exactly or refused', async (t) => {
   const meta = async (code, files = {}) => { const state = plan(await app(t, { 'app/page.tsx': `${code}\n${page}`, ...files })); return state.files.get('sp/app/page.tsx') + reasons(state); };
   assert.match(await meta('export async function generateMetadata() { const post = { draft: true }; return { robots: { index: !post.draft } }; }'), /robots: \{ index: !post\.draft \}/);
-  assert.match(await meta('export const metadata = { robots: "noindex, nofollow" };'), /robots: \{ index: false, follow: false \}/);
-  assert.match(await meta('export const metadata = { robots: { googleBot: { index: false } } };'), /can't be carried over exactly/);
-  assert.match(await meta('export const metadata = { robots: { nosnippet: true } };'), /can't be carried over exactly/);
-  assert.match(await meta('export async function generateMetadata() { const meta: any = { title: "a" }; if (true) meta.robots = { index: false }; return meta; }'), /changes it after it is made/);
+  assert.match(await meta('export const metadata = { robots: "noindex, nofollow" };'), /robots: "noindex, nofollow"/);
+  assert.match(await meta('export const metadata = { robots: { googleBot: { index: false } } };'), /robots: \{ googleBot: \{ index: false \} \}/);
+  assert.match(await meta('export const metadata = { robots: { nosnippet: true } };'), /robots: \{ nosnippet: true \}/);
+  assert.match(await meta('export const metadata = { other: { robots: "noindex" } };'), /other: \{ robots: "noindex" \}/);
+  assert.match(await meta('export async function generateMetadata() { const meta: any = { title: "a" }; if (true) meta.robots = { index: false }; return meta; }'), /if \(true\) meta\.robots = \{ index: false \}; return meta;/);
   assert.match(await meta('export { metadata } from "./seo";', { 'app/seo.ts': 'export const metadata = { robots: { index: false } };' }), /write this export in the file itself/);
   await refuses(t, { 'next.config.mjs': 'export default { pageExtensions: ["tsx", "ts", "js", "md", "mdx"] };', 'app/page.mdx': 'export const metadata = { title: "A", robots: { index: false } };\n\n# Hi\n' }, /robots can't be written in Markdown/);
 });
@@ -313,8 +407,12 @@ test('files the import did not convert survive it', async (t) => {
   await refuses(t, { 'app/page.tsx': page, 'app/layout.tsx': `import "./g.css"; ${layout}`, 'app/g.css': '@import "tailwindcss";', 'browser/index.ts': 'mine()' }, /browser\/index\.ts the import needs to write this file/);
   const shared = plan(await app(t, { 'app/page.tsx': 'import styles from "./x.module.css"; import { users } from "../lib/schema"; import { B } from "./b"; export default function Page() { return <p className={styles.a}>{users}<B /></p>; }', 'app/b.tsx': '"use client"; import styles from "./x.module.css"; export function B() { return <b className={styles.a} />; }', 'app/x.module.css': '.a{}', 'lib/schema.ts': 'export const users = "u";', 'drizzle.config.ts': 'export default { schema: "./lib/schema.ts" };' }));
   assert.deepEqual(shared.blocks, []);
-  assert.ok(!shared.remove.includes('app/x.module.css') && !shared.remove.includes('lib/schema.ts'), shared.remove.join());
+  assert.ok(!shared.remove.includes('lib/schema.ts'), shared.remove.join());
   assert.ok(shared.remove.includes('app/page.tsx'));
+  // A stylesheet both sides use becomes one file, so its classes have the same names on both.
+  assert.match(shared.files.get('sp/app/page.tsx'), /from "\.\.\/components\/app\/x\.module\.css"/);
+  assert.match(shared.browser.get('app/b.tsx'), /from "\.\.\/sp\/components\/app\/x\.module\.css"/);
+  assert.ok(shared.remove.includes('app/x.module.css'));
   const directory = await app(t, { 'app/page.tsx': page });
   await writeFile(join(directory, 'package.json'), JSON.stringify({ name: 'demo', scripts: { dev: 'next dev -p 4000', build: 'prisma generate && next build', start: 'next start', check: 'biome check', ship: 'npm publish --tag next' }, dependencies: { next: '16.0.0', react: '19.0.0' } }));
   const state = plan(directory);
@@ -336,6 +434,11 @@ test('routes, handlers and query values are never lost', async (t) => {
 });
 
 test('a layout that can hold its pages back is refused', async (t) => {
+  // Reading a header isn't a check. Acting on it is.
+  const reads = (body) => ({ 'app/page.tsx': page, 'app/a/page.tsx': page, 'app/a/layout.tsx': `import { headers } from "next/headers"; import { redirect } from "next/navigation"; export default async function L({ children }: { children: React.ReactNode }) { const user = (await headers()).get("x-user"); ${body} }` });
+  const said = async (body) => reasons(plan(await app(t, reads(body))));
+  assert.doesNotMatch(await said('return <main title={user ?? ""}>{children}</main>;'), /may protect the pages below/);
+  for (const body of ['if (!user) redirect("/login"); return <main>{children}</main>;', 'if (!user) throw new Error("no"); return <main>{children}</main>;', 'return <main>{user && children}</main>;', 'return user ? <main>{children}</main> : <p>No</p>;']) assert.match(await said(body), /may protect the pages below/, body);
   const shell = (body, imports = '') => ({ 'app/page.tsx': page, 'app/admin/page.tsx': page, 'app/admin/layout.tsx': `${imports} export default async function Admin({ children }: any) { ${body} }`, 'lib/auth.ts': 'import { redirect } from "next/navigation"; export async function requireUser() { redirect("/login"); } export const isAdmin = async () => false; export const list = () => [1];', 'lib/index.ts': 'export * from "./auth";', 'app/box.tsx': 'export default function Box({ children, open }: any) { return <div>{open ? children : null}</div>; }', 'app/plain.tsx': 'export default function Plain({ children }: any) { return <div>{children || <p>Empty</p>}</div>; }' });
   for (const files of [
     shell('if (!x) redirect("/login"); return <div>{children}</div>;', 'import { redirect } from "next/navigation"; const x = 0;'),
@@ -351,6 +454,37 @@ test('a layout that can hold its pages back is refused', async (t) => {
   const files = (code) => ({ 'src/routes/__root.tsx': root, 'src/routes/admin.tsx': `import { createFileRoute, Outlet, redirect } from "@tanstack/react-router"; ${code}`, 'src/routes/admin.users.tsx': 'import { createFileRoute } from "@tanstack/react-router"; export const Route = createFileRoute("/admin/users")({ component: () => <p>Users</p> });' });
   await refuses(t, files('export const Route = createFileRoute("/admin")({ loader: async () => { throw redirect({ to: "/" }); }, component: () => <Outlet /> });'), /may protect the pages below it/, start);
   await refuses(t, files('export const Route = createFileRoute("/admin")({ loader: async () => ({ ok: false }), component: Admin }); function Admin() { const data = Route.useLoaderData(); return data.ok ? <Outlet /> : <p>No</p>; }'), /may protect the pages below it/, start);
+});
+
+test('a layout shows its children to everyone, whatever its names, elements and loops are', async (t) => {
+  const reader = 'import { cookies } from "next/headers"; import { Suspense as Wait, Activity } from "react";';
+  const box = 'function Box({ children }: any) { return <div>{children}</div>; }';
+  const one = (body, more = '') => app(t, { 'app/page.tsx': page, 'app/a/page.tsx': page, 'app/a/layout.tsx': `${reader} ${more} export default async function L({ children, ...rest }: any) { const store = await cookies(); const ok = store.has("p"); ${body} }` });
+  for (const [body, more, why = /always shows its children/] of [
+    // Another component of the same name.
+    ['const Box = ({ children }: any) => ok ? <div>{children}</div> : <p>no</p>; return <Box>{children}</Box>;', box],
+    ['const Wait = ({ children }: any) => ok ? children : null; return <Wait>{children}</Wait>;'],
+    ['return <Suspense>{children}</Suspense>;', 'function Suspense() { return <p>none</p>; }'],
+    ['return <div><Outlet /></div>;', 'function Outlet() { return <p>none</p>; }'],
+    ['return <Box>{children}</Box>;', `let Box = ({ children }: any) => <div>{children}</div>; Box = () => <p>no</p>;`],
+    ['return <Activity mode="hidden">{children}</Activity>;'],
+    // Something on the way to them hides them or takes their place.
+    ['return <div hidden={!ok}>{children}</div>;'], ['return <div style={{ display: ok ? "block" : "none" }}>{children}</div>;'], ['const style = { display: ok ? "" : "none" }; return <div style={style}>{children}</div>;'],
+    ['const more = ok ? {} : { dangerouslySetInnerHTML: { __html: "no" } }; return <div {...more}>{children}</div>;'], ['const more: any = ok ? {} : { children: <p>no</p> }; return <Box {...more}>{children}</Box>;', box], ['rest.hidden = !ok; return <div {...rest}>{children}</div>;'],
+    ['return <Box hidden={!ok}>{children}</Box>;', 'function Box({ children, ...rest }: any) { return <div {...rest}>{children}</div>; }', /always shows|hidden/], ['return <template>{children}</template>;'], ['return <div popover="auto">{children}</div>;'],
+    // It never gets that far.
+    ['while (!ok) {} return <div>{children}</div>;', '', /a loop that may not end/],
+    ...['let n = 3; for (let i = 0; i < n; i++) if (!ok) n++;', 'const all = { list: [1] }; for (const item of all.list) if (!ok) all.list.push(item);', 'const list = [1]; const more = (to: number[]) => { if (!ok) to.push(1); }; for (const item of list) more(list);', 'const box = { n: 3 }; for (let i = 0; i < box.n; i++) if (!ok) box.n += 1;'].map((code) => [`${code} return <div>{children}</div>;`, '', /a loop that may not end/]),
+    ['for (;;) if (ok) break; return <div>{children}</div>;', '', /a loop that may not end/], ['for (let i = 0; i < 9; ok ? i++ : i) {} return <div>{children}</div>;', '', /a loop that may not end/], ['const list = [1]; for (const item of list) if (!ok) list.push(item); return <div>{children}</div>;', '', /a loop that may not end/],
+    ['const user = store.get("p")!.value; return <div title={user}>{children}</div>;', '', /visitor may not send/], ['const user = store.get("p"); return <div title={(user as any).value}>{children}</div>;', '', /visitor may not send/], ['const user = await read(); return <div title={user!.value}>{children}</div>;', 'const read = async () => (await cookies()).get("p");', /visitor may not send/], ['return <div title={name((await cookies()).get("p"))}>{children}</div>;', 'const name = (user: any) => user.value;', /visitor may not send/],
+    ['const user = JSON.parse(store.get("p")?.value ?? "null"); return <div title={user?.name}>{children}</div>;', '', /gives a value of the request to JSON\.parse\(\)/],
+  ]) { const said = reasons(plan(await one(body, more))); assert.match(said, why, body); assert.match(said, /may protect the pages below/, body); }
+  for (const [body, more] of [
+    ['return <Wait fallback={<p>…</p>}><Box>{children}</Box></Wait>;', box], ['return <div style={box}>{children}</div>;', 'const box = { padding: 4 };'], ['return <div {...rest}>{children}</div>;'], ['return <div hidden={false} style={{ color: "red" }}>{children}</div>;'],
+    ['const user = store.get("p"); return <div title={user ? user.value : ""}>{children}</div>;'], ['return <div title={store.get("p")?.value ?? ""}><aside hidden={!ok}>menu</aside>{children}</div>;'],
+    ['const list = [1, 2]; const out: number[] = []; for (let i = 0; i < list.length; i++) { out[i] = Math.max(list[i]!, 1); } return <div title={String(out)}>{children}</div>;'],
+    ['let theme = "light"; try { theme = JSON.parse(store.get("t")?.value ?? "{}").name; } catch {} return <div className={theme}>{children}</div>;'], ['const out: number[] = []; for (const item of [1, 2]) out.push(item); for (let i = 0; i < 3; i++) out.push(i); return <div title={out.join()}>{children}</div>;'],
+  ]) assert.doesNotMatch(reasons(plan(await one(body, more))), /may protect the pages below/, body);
 });
 
 test('variants of the same mistakes are refused too', async (t) => {
@@ -382,7 +516,6 @@ test('variants of the same mistakes are refused too', async (t) => {
   const head = (meta) => ({ ...start1, 'src/routes/index.tsx': `import { createFileRoute } from "@tanstack/react-router"; export const Route = createFileRoute("/")({ loader: async () => ({ draft: true }), head: ({ loaderData }) => ({ meta: ${meta} }), component: () => <p>x</p> });` });
   await refuses(t, head('[{ title: "A" }, loaderData?.draft ? { name: "robots", content: "noindex" } : {}]'), /head tags depend on the request|can't read/, start);
   await refuses(t, head('[{ title: "A" }, ...(loaderData.draft ? [{ name: "robots", content: "noindex" }] : [])]'), /head tags depend on the request|can't read/, start);
-  await refuses(t, { 'app/page.tsx': `export const metadata = { other: { robots: "noindex" } }; ${page}` }, /put robots rules in metadata\.robots/);
   for (const server of ['server: options', 'server: { handlers: { GET: { middleware: [], handler: () => new Response("") } } }'])
     await refuses(t, { ...start1, 'src/routes/index.tsx': `import { createFileRoute } from "@tanstack/react-router"; const options = { handlers: {} }; export const Route = createFileRoute("/")({ ${server} });` }, /middleware|plain object/, start);
 
@@ -554,10 +687,158 @@ test('robots rules count only where the page surely shows them', async (t) => {
   assert.match(reasons(await pagesApp(t, { 'pages/index.js': own, 'pages/other.js': loader().replace('<p>{n}</p>', '<Page />') })), /only be added by JavaScript/);
 });
 
-test('a redirect hides a page however its address is written', async (t) => {
-  const config = (source) => ({ 'next.config.js': `module.exports = { async redirects() { return [{ source: "${source}", destination: "/", permanent: false }]; } };` });
-  for (const file of ['app/(team)/Secret/page.tsx', 'app/Secret/page.tsx', 'app/(team)/secret/page.tsx', 'app/[slug]/page.tsx', 'app/[...rest]/page.tsx', 'app/secret/[[...rest]]/page.tsx', 'app/[slug]/[[...rest]]/page.tsx']) assert.match(reasons(plan(await app(t, { 'app/page.tsx': page, [file]: page, ...config('/secret') }))), /the redirect from \/secret hides/, file);
-  assert.equal(reasons(plan(await app(t, { 'app/page.tsx': page, 'app/secret/page.tsx': page, 'app/secretive/page.tsx': page, 'app/c++/page.tsx': page, 'app/secret/[...rest]/page.tsx': page, ...config('/secret') }))), '');
+test('middleware.ts and proxy.ts keep their code and run before every address their matcher fits', async (t) => {
+  const code = 'import { NextResponse as Reply, type NextRequest } from "next/server"; import { closed } from "./lib/closed"; export function NAME(request: NextRequest) { if (closed(request.nextUrl.pathname) && !request.cookies.has("session")) return Reply.redirect(new URL("/login", request.url)); return Reply.next(); }';
+  const lib = { 'app/page.tsx': page, 'lib/closed.ts': 'const paths = ["/admin"]; export const closed = (path: string): boolean => paths.some((one) => path.startsWith(one));' };
+  for (const [file, name] of [['middleware.ts', 'middleware'], ['proxy.ts', 'proxy']]) {
+    const state = plan(await app(t, { ...lib, [file]: `${code.replace('NAME', name)} export const config = { runtime: "nodejs", matcher: ["/((?!api).*)", { source: "/admin/:path*", missing: [{ type: "header", key: "next-router-prefetch" }] }] };` }));
+    assert.deepEqual(state.blocks, [], file);
+    const out = state.files.get('sp/app/proxy.ts');
+    assert.match(out, new RegExp(`import \\{ ${name} as run, loadFile\\d as load \\} from "\\.\\./components/data/${name}\\.js"`));
+    assert.match(out, /export const matcher = \[\n {2}"\/\(\(\?!api\)\.\*\)",\n {2}\{\n {4}"source": "\/admin\/:path\*",\n {4}"missing"/);
+    assert.match(state.files.get(`sp/components/data/${name}.js`), /import \{ NextResponse as Reply \} from "\.\/next-proxy\.js";[\s\S]*request\.cookies\.has\("session"\)/);
+  }
+  assert.doesNotMatch(plan(await app(t, { ...lib, 'proxy.ts': code.replace('NAME', 'proxy') })).files.get('sp/app/proxy.ts'), /matcher/);
+  // `export { proxy }` and a default export beside it: Next.js runs the one named after the file.
+  assert.match(plan(await app(t, { ...lib, 'proxy.ts': `${code.replace('function NAME', 'default function other')} function proxy() {} export { proxy };`.replace('export export', 'export') })).files.get('sp/app/proxy.ts'), /import \{ proxy as run/);
+});
+
+test('a header that a server in front sets is named with its line, and the app is imported', async (t) => {
+  const state = plan(await app(t, {
+    'proxy.ts': 'import { NextResponse } from "next/server";\nexport function proxy(request: any) {\n  if (request.headers.get("x-real-ip") === "1.1.1.1") return new NextResponse("no", { status: 403, headers: { "x-vercel-cache": "no" } });\n  return NextResponse.next();\n}\n',
+    'app/api/where/route.ts': 'export async function GET(request: Request) {\n  return Response.json({ from: request.headers.get("x-vercel-ip-country"), by: "via" });\n}\n',
+  }));
+  assert.equal(reasons(state), '');
+  const notes = state.notes.filter(({ reason }) => /request header/.test(reason)).map(({ at, reason }) => `${at} ${reason}`);
+  assert.equal(notes.length, 2);
+  assert.match(notes.find((note) => note.startsWith('proxy.ts:3 ')), /x-real-ip, which any visitor can send/);
+  assert.match(notes.find((note) => note.startsWith('app/api/where/route.ts:2 ')), /x-vercel-ip-country\. Your old host set it, and any visitor can send it here/);
+});
+
+test('a proxy that can\'t run before everything it guards is refused', async (t) => {
+  const run = (body, more = '') => `import { NextResponse } from "next/server"; export function proxy(request: any, event: any) { ${body} } ${more}`;
+  const check = 'if (!request.cookies.has("a")) return new NextResponse("no", { status: 401 });';
+  for (const [files, expected] of [
+    [{ 'proxy.ts': run('if (request.ip !== "1.1.1.1") return new NextResponse("no", { status: 403 });') }, /proxy\.ts:1 sp\/app\/proxy\.ts has no `ip` on its request/],
+    [{ 'proxy.ts': run('if (request.headers.get("X-Vercel-Forwarded-For") !== "1.1.1.1") return new NextResponse("no", { status: 403 });') }, /proxy\.ts:1 this reads the request header x-vercel-forwarded-for, which only your old host set/],
+    [{ 'proxy.ts': run('if (allowed(request)) return new NextResponse("no", { status: 403 });').replace('export', 'import { allowed } from "./lib/net"; export'), 'lib/net.ts': 'const names = ["cf-connecting-ip"];\nexport const allowed = (request: any) => names.some((name) => request.headers.get(name) === "1.1.1.1");' }, /lib\/net\.ts:1 this reads the request header cf-connecting-ip/],
+    [{ 'proxy.ts': run('', 'export const config = { matcher: [{ source: "/a", has: [{ type: "header", key: "x-nf-country", value: "de" }] }] };') }, /reads the request header x-nf-country/],
+    [{ 'proxy.ts': run('const { geo } = request; if (geo) return new NextResponse("no", { status: 403 });') }, /has no `geo` on its request/],
+    [{ 'proxy.ts': run('', 'export const config = { matcher: process.env.ONLY };') }, /can't read `settings` in this config|can't read `matcher`/],
+    [{ 'proxy.ts': run('', 'export const config = { matcher: ["/a"], other: true };') }, /can't read `other` in this config/],
+    [{ 'proxy.ts': run('', 'const config = { matcher: "/a" }; export { config };') }, /can't read `settings` in this config/],
+    [{ 'proxy.ts': run(''), 'middleware.ts': run('').replace('proxy', 'middleware') }, /Next\.js runs only one file/],
+    [{ 'src/proxy.ts': run(check) }, /beside app\//],
+    [{ 'proxy.ts': 'import { userAgent } from "next/server"; export function proxy(request: any) { if (userAgent(request).isBot) return new Response("no"); }' }, /userAgent from next\/server has no equivalent/],
+    [{ 'proxy.ts': 'import auth from "next-auth"; export default auth;' }, /finds neither|next-auth|can't tell what/],
+    // Next.js reads the matcher from a constant only, and guards every address without one.
+    [{ 'proxy.ts': run(check, 'export let config = { matcher: ["/x"] };') }, /write `export const config`/],
+    [{ 'middleware.ts': run(check, 'export const config = { matcher: null };').replace('proxy', 'middleware') }, /this matcher names no address/],
+    [{ 'proxy.ts': run(check, 'export const config = { matcher: [] };') }, /this matcher names no address/],
+    [{ 'proxy.ts': run('const out = NextResponse.redirect(new URL("/", request.url)); if (out instanceof Response) return out; return NextResponse.next();') }, /ask for `instanceof NextResponse`/i],
+  ]) await refuses(t, { 'app/page.tsx': page, ...files }, expected);
+});
+
+test('files in public/ that pages don\'t load wait for the proxy, whatever its code and matcher say', async (t) => {
+  const files = { 'app/page.tsx': page, 'public/prices.pdf': 'x', 'public/robots.txt': 'x', 'public/logo.svg': '<svg/>', 'public/a/font.woff2': 'x' };
+  // The compiler keeps the others for PHP (tests/app_router.rs), so nothing here has to tell what a proxy does.
+  for (const matcher of ['', 'export const config = { matcher: ["/members/:path*"] };']) {
+    const state = plan(await app(t, { ...files, 'proxy.ts': `import { NextResponse } from "next/server"; export function proxy(q: any) { const answer = q.cookies.has("a") ? NextResponse.next() : new Response("no", { status: 401 }); return answer; } ${matcher}` }));
+    assert.deepEqual(state.blocks, []);
+    assert.ok(state.notes.some(({ at, reason }) => at === 'proxy.ts' && reason.startsWith('2 pictures, scripts or other files for pages in public/ also have an address under /wp-content/')), JSON.stringify(state.notes));
+  }
+});
+
+test('headers() and cookies() from next/headers read the request in pages and shared files', async (t) => {
+  const state = plan(await app(t, {
+    'lib/visitor.ts': 'import { headers as sent } from "next/headers"; export async function visitor() { return (await sent()).get("x-visitor"); }',
+    'app/page.tsx': 'import { cookies } from "next/headers"; import { visitor } from "../lib/visitor"; export default async function Page() { const jar = await cookies(); return <p>{jar.get("a")?.value}{await visitor()}</p>; }',
+  }));
+  assert.deepEqual(state.blocks, []);
+  assert.match(state.files.get('sp/app/page.tsx'), /import \{ cookies \} from "spacepress\/server";[\s\S]*const jar = cookies\(\);/);
+  assert.match(state.files.get('sp/components/lib/visitor.ts'), /import \{ headers as sent \} from "spacepress\/server";[\s\S]*return \(sent\(\)\)\.get\("x-visitor"\)/);
+});
+
+const written = (state) => state.files.get('spacepress.config.ts');
+test('next.config headers, redirects and rewrites become the same rules in the SpacePress config', async (t) => {
+  const state = plan(await app(t, { 'app/page.tsx': page, 'app/Secret/page.tsx': page, 'lib/paths.js': 'export const paths = ["/a", "/b/:slug"];', 'next.config.mjs': `import { paths } from "./lib/paths.js";
+const deny = { key: "X-Frame-Options", value: "DENY" };
+export default {
+  async headers() { return [{ source: "/(.*)", headers: [deny] }]; },
+  redirects: async () => [{ source: "/secret", destination: "/", permanent: false }, { source: "/old/:slug(\\\\d+)", destination: "https://a.test/:slug", statusCode: 301, has: [{ type: "cookie", key: "x" }] }],
+  async rewrites() { return { beforeFiles: [...paths.map((source) => ({ source: \`\${source}\\\\.md\`, destination: \`/md\${source}\` }))], afterFiles: [], fallback: undefined }; },
+};` }));
+  assert.deepEqual(state.blocks, []);
+  assert.equal(written(state), `import { defineConfig } from "spacepress";
+
+export default defineConfig({
+  name: "demo",
+  trailingSlash: false,
+  wordpressUrls: false,
+  headers: [
+    { source: "/(.*)", headers: [{ key: "X-Frame-Options", value: "DENY" }] },
+  ],
+  redirects: [
+    { source: "/secret", destination: "/", permanent: false },
+    { source: "/old/:slug(\\\\d+)", destination: "https://a.test/:slug", statusCode: 301, has: [{ type: "cookie", key: "x" }] },
+  ],
+  rewrites: {
+    beforeFiles: [
+      { source: "/a\\\\.md", destination: "/md/a" },
+      { source: "/b/:slug\\\\.md", destination: "/md/b/:slug" },
+    ],
+  },
+});
+`);
+  // The page a redirect hides is still built, and the rule keeps every copy of it out of reach.
+  assert.ok(state.files.has('sp/app/Secret/page.tsx'));
+  assert.match(written(plan(await app(t, { 'app/page.tsx': page, 'next.config.js': 'module.exports = { trailingSlash: true };' }))), /trailingSlash: true,/);
+  // A TanStack Start app never had these rules.
+  assert.doesNotMatch(written(plan(await app(t, { 'src/routes/__root.tsx': root, 'src/routes/index.tsx': 'import { createFileRoute } from "@tanstack/react-router"; export const Route = createFileRoute("/")({ component: () => <p>x</p> });' }, start))), /trailingSlash/);
+});
+
+test('a rule that can\'t be read whole is refused, since it may guard a page', async (t) => {
+  const config = (body) => ({ 'app/page.tsx': page, 'next.config.js': `module.exports = { async redirects() { ${body} } };` });
+  for (const body of [
+    'return process.env.CLOSED ? [{ source: "/admin", destination: "/", permanent: false }] : [];',
+    'const list = []; if (process.env.CLOSED) list.push({ source: "/admin", destination: "/", permanent: false }); return list;',
+    'return [{ source: "/admin", destination: process.env.LOGIN, permanent: false }];',
+    'return require("./rules.json");',
+    'return [...rules];',
+    'return [{ source: "/admin", destination: "/", permanent: false }].filter((rule) => process.env.CLOSED);',
+  ]) await refuses(t, config(body), /`redirects` can't be read/);
+  await refuses(t, config('return [{ source: "/a", destination: "/b", permanent: true, basePath: false }];'), /outside basePath/);
+  await refuses(t, { 'app/page.tsx': page, 'next.config.js': 'module.exports = { async rewrites() { return [{ source: "/api/:path*", destination: "https://api.test/:path*" }]; } };' }, /shows another site at \/api\/:path\*/);
+  await refuses(t, { 'app/page.tsx': page, 'next.config.js': 'module.exports = { async rewrites() { return { before: [] }; } };' }, /groups other than/);
+});
+
+test('next.config `env` becomes what it is away from the old host', async (t) => {
+  const shown = '"use client"; export function Shown() { return <p>{process.env.NEXT_PUBLIC_VERCEL ? "there" : "here"}{process.env.NEXT_PUBLIC_NAME}</p>; }';
+  const files = { 'app/shown.tsx': shown, 'app/page.tsx': 'import { Shown } from "./shown"; export default function Page() { return <Shown />; }', 'next.config.js': 'module.exports = { env: { NEXT_PUBLIC_VERCEL: process.env.VERCEL, NEXT_PUBLIC_NAME: "Garden" } };' };
+  const state = plan(await app(t, files));
+  assert.deepEqual(state.blocks, []);
+  assert.match(state.files.get('app/shown.tsx') ?? '', /undefined.*\? "there" : "here"\}\{"Garden"\}/);
+  assert.match(state.notes.map(({ reason }) => reason).join('\n'), /only your current host sets what `env` reads for NEXT_PUBLIC_VERCEL \(VERCEL\)/);
+  // On the server the same variable may be a check.
+  await refuses(t, { ...files, 'app/page.tsx': 'import { notFound } from "next/navigation"; export default function Page() { if (process.env.NEXT_PUBLIC_VERCEL) notFound(); return <p>x</p>; }' }, /app\/page\.tsx:1 only your current host or Next\.js sets VERCEL/);
+  // Next.js would write this one into the code visitors get.
+  await refuses(t, { ...files, 'next.config.js': 'module.exports = { env: { KEY: process.env.PRIVATE_KEY } };' }, /gives KEY a value the importer can't follow/);
+  await refuses(t, { ...files, 'next.config.js': 'module.exports = { env: { ...process.env } };' }, /`env` can't be read/);
+});
+
+test('Sass options and OpenNext\'s worker are left out when they change nothing', async (t) => {
+  const config = (options) => ({ 'app/page.tsx': page, 'next.config.js': `module.exports = { sassOptions: ${options} };` });
+  assert.deepEqual(plan(await app(t, config('{ silenceDeprecations: ["import"], quietDeps: true }'))).blocks, []);
+  await refuses(t, config('{ additionalData: "$a: red;" }'), /sassOptions\.additionalData/);
+  const worker = { 'app/page.tsx': page, 'wrangler.jsonc': '{ "main": ".open-next/worker.js" }' };
+  const state = plan(await app(t, worker, { next: '16.0.0', react: '19.0.0', 'react-dom': '19.0.0', '@opennextjs/cloudflare': '1.0.0' }));
+  assert.deepEqual(state.blocks, []);
+  assert.match(state.notes.map(({ reason }) => reason).join('\n'), /the worker OpenNext makes/);
+  await refuses(t, worker, /it starts \.open-next\/worker\.js/);
+  await refuses(t, { ...worker, 'wrangler.jsonc': '{ "main": "worker/index.ts" }' }, /it starts worker\/index\.ts/, { next: '16.0.0', '@opennextjs/cloudflare': '1.0.0' });
+});
+
+test('a TanStack Start page says its address answers in one spelling', async (t) => {
   const about = plan(await app(t, { 'src/routes/__root.tsx': root, 'src/routes/About.tsx': 'import { createFileRoute } from "@tanstack/react-router"; export const Route = createFileRoute("/About")({ component: () => <p>x</p> });' }, start));
   assert.match(about.notes.map(({ reason }) => reason).join('\n'), /\/About only answers in these capital letters/);
 });
@@ -579,9 +860,6 @@ test('app/ and pages/ together keep app/\'s layout away from the other pages', a
   const state = plan(await app(t, { 'app/page.tsx': page, 'pages/old.tsx': page, 'next.config.js': 'module.exports = { async redirects() { return [{ source: "/was", destination: "/old", permanent: true }]; }, async rewrites() { return [{ source: "/alias", destination: "/old" }]; } };' }));
   assert.deepEqual(state.blocks, []);
   assert.ok(state.files.has('sp/app/(app)/layout.tsx') && state.files.has('sp/app/old/page.tsx') && state.files.has('sp/app/layout.tsx'));
-  assert.match(state.files.get('sp/app/was/page.tsx'), /redirect\("\/old", 308\)/);
-  assert.match(state.files.get('sp/app/alias/page.tsx'), /OldPage/);
-  await refuses(t, { 'app/page.tsx': page, 'next.config.js': 'module.exports = { async redirects() { return [{ source: "/a", destination: "/b", has: [{ type: "cookie", key: "x" }] }]; } };' }, /`redirects` changes how requests/);
 });
 
 test('a component with only simple hooks compiles to PHP when it shows request data', async (t) => {
@@ -592,6 +870,16 @@ test('a component with only simple hooks compiles to PHP when it shows request d
   assert.equal(state.islands.size, 0);
   const memo = plan(await app(t, { 'app/like.tsx': like.replace('useState }', 'useState, useMemo }').replace('const [c', 'useMemo(() => n, [n]); const [c'), 'app/page.tsx': view }));
   assert.match(memo.files.get('sp/app/page.tsx'), /<LikeIsland json=/);
+});
+
+test('a CSS module that composes from another one moves with it', async (t) => {
+  const state = plan(await app(t, {
+    'styles/base.module.css': '.base { padding: 1px; }', 'components/card.module.css': '.card { composes: base from "../styles/base.module.css"; color: red; }\n.bold { composes: card; composes: wide from global; }',
+    'app/page.tsx': 'import s from "../components/card.module.css"; export default function P() { return <p className={s.card}>x</p>; }',
+  }));
+  assert.deepEqual(state.blocks, []);
+  assert.equal(state.files.get('sp/components/styles/base.module.css'), '.base { padding: 1px; }');
+  assert.match(state.files.get('sp/components/components/card.module.css'), /composes: base from "\.\.\/styles\/base\.module\.css"; color: red; }\n\.bold { composes: card; composes: wide from global; }/);
 });
 
 test('a stylesheet only a moved page uses stays in the project', async (t) => {
@@ -685,12 +973,11 @@ test('checks in shared loader code are carried over or refused', async (t) => {
   ]) assert.match(reasons(await pagesApp(t, { 'pages/index.js': view, ...files })), expected);
 });
 
-test('a fixed redirect stays in front of a page that loads data', async (t) => {
+test('a page that loads data keeps its own address behind a rule', async (t) => {
   const state = await pagesApp(t, { 'pages/index.js': page, 'pages/drafts.js': 'export default function D({ d }) { return <p>{d}</p>; }\nexport async function getStaticProps() { return { props: { d: "unreleased" } }; }', 'pages/blog.js': 'export default function B({ d }) { return <p>{d}</p>; }\nexport async function getStaticProps() { return { props: { d: 1 } }; }', 'next.config.js': 'module.exports = { async redirects() { return [{ source: "/drafts", destination: "/", permanent: false }]; }, async rewrites() { return [{ source: "/news", destination: "/blog" }]; } };' });
   assert.deepEqual(state.blocks, []);
-  const list = state.files.get('data/pages.mjs');
-  assert.doesNotMatch(list, /sp\/app\/drafts/);
-  assert.match(list, /out: "sp\/app\/news\/page\.tsx"/);
+  assert.match(state.files.get('data/pages.mjs'), /out: "sp\/app\/blog\/page\.tsx"/);
+  assert.match(written(state), /source: "\/drafts", destination: "\/"[\s\S]*afterFiles|rewrites: \[\n    \{ source: "\/news", destination: "\/blog" \}/);
 });
 
 test('an API handler\'s first answer is the one sent', async () => {
@@ -736,7 +1023,6 @@ test('getStaticProps with revalidate or fallback also runs on the site, and any 
   const directory = await app(t, {
     'lib/cms.js': 'const KEY = process.env.CMS_KEY; export const get = async (id) => ({ v: `${id}${KEY.length}` });',
     'pages/index.js': `import { get } from "../lib/cms"; ${view}export async function getStaticProps() { return { props: await get("home"), revalidate: 60 }; }`,
-    'next.config.js': 'module.exports = { rewrites: async () => [{ source: "/also/here", destination: "/" }] };',
     'pages/fixed.js': `${view}export const getStaticProps = () => ({ props: { v: 1 } });`,
     'pages/off.js': `${view}export const getStaticProps = () => ({ props: { v: 1 }, revalidate: false });`,
     'pages/open/[id].js': `import { get } from "../../lib/cms"; ${view}${list('fallback: "blocking"')}export const getStaticProps = async ({ params }) => params.id === "b" ? { notFound: true, revalidate: 9 } : { props: await get(params.id) };`,
@@ -764,10 +1050,6 @@ test('getStaticProps with revalidate or fallback also runs on the site, and any 
   assert.match(home, /^export default function Page\(\{ kept \}: \{ kept: string \| null \}\) \{$/m);
   // The build's answer is there in fixed props, which the build can render.
   assert.match(home, /return <HomePage json="?\{?"\{\\"pageProps\\":\{\\"v\\":\\"home8\\"\}/);
-  // A rewrite shows the same page at an address, which gets an answer of its own.
-  const also = await read('also/here');
-  assert.match(also, /^export const kept = /m);
-  assert.equal(/from "(.*)\/data\/pages\/index\.js"/.exec(also)[1], '../../../components');
   assert.ok(Number(/"a": -1,\n {2}"b": (\d+),/.exec(open)[1]) >= Math.floor(before / 1000) + 9);
   // 0 is an address to load, and -1 one that is not found.
   assert.match(open, /until: \(\{ params \}: \{ params: \{ "id": string \} \}\) => Object\.hasOwn\(fresh, params\["id"\]\) \? fresh\[params\["id"\]\] \?\? 0 : 0,/);
@@ -817,7 +1099,7 @@ test('a loader PHP can\'t run stays as at the build, and the report says why', a
   await rm(join(directory, 'app'), { recursive: true, force: true });
   // Stands in for the compiler: it refuses Node's file system and the package's own code, as the real one does.
   const bin = join(directory, 'compiler.mjs');
-  await writeFile(bin, `#!${process.execPath}\nimport { existsSync, readFileSync } from "node:fs"; const at = "sp/components/data/pages/index.js"; const file = process.argv[3] + "/" + at;\nconst kit = "sp/components/data/pages/kit.js"; const bad = [];\nif (existsSync(file) && /node:fs/.test(readFileSync(file, "utf8"))) bad.push({ severity: "error", message: "can't import node:fs", location: { file: at, line: 1 } });\nif (existsSync(process.argv[3] + "/" + kit)) bad.push({ severity: "error", message: "can't read this package", location: { file: "/else/where/node_modules/cms-kit/index.js", line: 1 } });\nconsole.log(JSON.stringify({ diagnostics: bad })); process.exit(bad.length ? 1 : 0);\n`, { mode: 0o755 });
+  await writeFile(bin, `#!${process.execPath}\nimport { existsSync, readFileSync, writeFileSync } from "node:fs"; if (process.env.SP_FRONTEND_LOADED) writeFileSync(process.env.SP_FRONTEND_LOADED, ""); const at = "sp/components/data/pages/index.js"; const file = process.argv[3] + "/" + at;\nconst kit = "sp/components/data/pages/kit.js"; const bad = [];\nif (existsSync(file) && /node:fs/.test(readFileSync(file, "utf8"))) bad.push({ severity: "error", message: "can't import node:fs", location: { file: at, line: 1 } });\nif (existsSync(process.argv[3] + "/" + kit)) bad.push({ severity: "error", message: "can't read this package", location: { file: "/else/where/node_modules/cms-kit/index.js", line: 1 } });\nconsole.log(JSON.stringify({ diagnostics: bad })); process.exit(bad.length ? 1 : 0);\n`, { mode: 0o755 });
   const before = process.env.SP_BIN;
   process.env.SP_BIN = bin;
   t.after(() => { if (before === undefined) delete process.env.SP_BIN; else process.env.SP_BIN = before; });
@@ -1021,7 +1303,8 @@ test('of two imports at once one runs, and the other leaves its backup alone', a
   const before = await snapshot(root);
   const done = await Promise.allSettled([apply(plan(root), root), apply(plan(root), root)]);
   assert.deepEqual(done.map((item) => item.status).sort(), ['fulfilled', 'rejected']);
-  assert.match(String(done.find((item) => item.reason).reason), /Another import is running here.*Nothing was changed by this one/);
+  // Which refusal it gets depends on whether the other one had made its backup folder yet.
+  assert.match(String(done.find((item) => item.reason).reason), /(Another import is running here|already exists, from an earlier import).*Nothing was changed/);
   await undo(root);
   assert.deepEqual(await snapshot(root), before);
 });
@@ -1159,36 +1442,52 @@ test('files Next.js reads from app/ count without a page beside them, whatever t
   const pages = { 'pages/index.js': 'export default function P() { return <p>x</p>; }' };
   const rule = 'export default function robots() { return { rules: { userAgent: "*", disallow: "/private/" } }; }';
   const beside = async (files) => { const root = await app(t, files, only); await rm(join(root, 'app/layout.tsx')); return plan(root); };
-  assert.match(reasons(await beside({ ...pages, 'app/robots.ts': rule })), /app\/robots\.ts WordPress serves its own robots\.txt/);
+  assert.match((await beside({ ...pages, 'app/robots.ts': rule })).files.get('sp/app/robots.txt/route.ts'), /disallow: "\/private\/"/);
   assert.match(reasons(await pagesApp(t, { ...pages, 'src/app/robots.ts': rule })), /in different places/);
   const state = await beside({ ...pages, 'app/sitemap.ts': 'export default function sitemap() { return []; }', 'app/manifest.json': '{}', 'app/favicon.ico': 'x', 'app/icon.png': 'x', 'app/constructor.ts': 'export {};', 'app/_private/robots.ts': rule });
   assert.deepEqual(state.blocks, []);
-  const notes = state.notes.map(({ at, reason }) => `${at} ${reason}`).join('\n');
-  for (const expected of [/app\/sitemap\.ts left out/, /app\/manifest\.json left out/, /app\/icon\.png this image isn't picked up/]) assert.match(notes, expected);
+  assert.match(state.notes.map(({ at, reason }) => `${at} ${reason}`).join('\n'), /app\/icon\.png this image isn't picked up/);
+  assert.ok(state.files.has('sp/app/sitemap.xml/route.ts'));
+  assert.equal(state.copies.get('public/manifest.json'), 'app/manifest.json');
   assert.equal(state.copies.get('sp/app/favicon.ico'), 'app/favicon.ico');
   // Names every JavaScript object has are ordinary file and import names.
   assert.deepEqual(plan(await app(t, { 'app/page.tsx': page, 'app/constructor.ts': 'export {};', 'app/toString.ts': 'export {};' })).blocks, []);
 });
 
-test('robots.txt rules are refused unless WordPress\'s own file says the same', async (t) => {
-  const code = (rules, more = '') => `${more}export default function robots() { const base = process.env.SITE; return { rules: ${rules}, sitemap: \`\${base}/sitemap.xml\` }; }`;
-  for (const [file, text] of [
-    ['app/robots.txt', 'User-agent: *\nDisallow: /\n'], ['public/robots.txt', 'User-Agent: *\r\nAllow: /\r\nDisallow: /private # no\r\n'], ['app/robots.txt', 'User-agent: *\nCrawl-delay: 10\n'],
-    ['app/robots.ts', code('{ userAgent: "*", disallow: "/" }')], ['app/robots.ts', code('[{ userAgent: "*", allow: "/" }, { userAgent: "GPTBot", disallow: ["/"] }]')],
-    ['app/robots.ts', code('rules', 'const rules = process.env.LIVE ? {} : { userAgent: "*", disallow: "/" }; ')], ['app/robots.ts', code('{ userAgent: "*", ...more }', 'import { more } from "./more"; ')],
-    // Rules that something else in the file changes, or could.
-    ['app/robots.ts', 'const rules = { userAgent: "*", disallow: [] as string[] }; const paths = rules.disallow; const n = paths.push("/"); export default function robots() { return { rules }; }'],
-    ['app/robots.ts', 'const rules = { userAgent: "*", allow: "/" }; export default function robots() { return { rules }; }'],
-    ['app/robots.ts', 'export default function robots() { if (process.env.X) return { rules: { userAgent: "*", disallow: "/" } }; return { rules: { userAgent: "*", allow: "/" } }; }'],
-    ['app/robots.ts', 'export default function robots() { return { rules: { userAgent: "*", allow: "/" }, sitemap: hide() }; } function hide() { throw new Error("x"); }'],
-    ['app/robots.ts', 'export default async function robots() { return (await fetch("https://a.test")).json(); }'],
-  ]) await refuses(t, { 'app/page.tsx': page, 'app/more.ts': 'export const more = { disallow: "/" };', [file]: text }, /robots\.\w+ WordPress serves its own robots\.txt/);
-  await refuses(t, { 'src/routes/__root.tsx': root, 'src/routes/index.tsx': 'import { createFileRoute } from "@tanstack/react-router"; export const Route = createFileRoute("/")({ component: () => <p>x</p> });', 'public/robots.txt': 'User-agent: *\nDisallow: /\n' }, /public\/robots\.txt WordPress serves/, start);
-  for (const [file, text] of [['app/robots.txt', '# all\nUser-agent: *\nAllow: /\n\nSitemap: https://a.test/sitemap.xml\n'], ['public/robots.txt', 'User-agent: *\nDisallow:\n'], ['app/robots.ts', code('{ userAgent: "*", allow: "/", disallow: "" }')], ['app/robots.ts', 'import type { MetadataRoute } from "next"; import { site } from "./site"; export const dynamic = "force-static"; const base = process.env.SITE ?? "https://a.test"; const robots = (): MetadataRoute.Robots => ({ rules: [{ userAgent: "*", allow: "/" }], sitemap: [`${base}/sitemap.xml`], host: site.url }); export default robots;']]) {
-    const state = plan(await app(t, { 'app/page.tsx': page, 'app/site.ts': 'export const site = { url: "https://a.test" };', [file]: text }));
-    assert.deepEqual(state.blocks, [], text);
-    assert.ok(state.notes.some((note) => note.at === file && /lets search engines read everything/.test(note.reason)));
+test('robots.txt, sitemap.xml and the manifest answer at their own addresses, with every rule they had', async (t) => {
+  const state = plan(await app(t, {
+    'app/page.tsx': page, 'app/site.ts': 'export const site = { url: "https://a.test" };', 'public/llms.txt': '# A\n',
+    'app/robots.ts': 'import type { MetadataRoute } from "next"; import { site } from "./site"; const robots = (): MetadataRoute.Robots => { if (process.env.CLOSED) return { rules: { userAgent: "*", disallow: "/" } }; return { rules: [{ userAgent: "GPTBot", disallow: ["/a", "/b"] }], host: site.url }; }; export default robots;',
+    'app/sitemap.ts': 'import type { MetadataRoute as M } from "next"; export default async function sitemap(): Promise<M.Sitemap> { return [{ url: "https://a.test" }]; }',
+    'app/news/sitemap.xml': '<urlset/>', 'app/manifest.ts': 'export default function () { return { name: "A" }; }',
+  }));
+  assert.deepEqual(state.blocks, []);
+  const robots = state.files.get('sp/app/robots.txt/route.ts');
+  assert.match(robots, /if \(process\.env\.CLOSED\) return \{ rules: \{ userAgent: "\*", disallow: "\/" \} \}; return \{ rules: \[\{ userAgent: "GPTBot", disallow: \["\/a", "\/b"\] \}\], host: site\.url \};/);
+  assert.match(robots, /export const access = "anyone";[\s\S]*new Response\(robotsText\(await robots\(\)\), \{ headers: \{ "content-type": "text\/plain"/);
+  assert.match(state.files.get('sp/app/sitemap.xml/route.ts'), /Promise<SitemapFile>[\s\S]*sitemapText\(await sitemap\(\)\)[\s\S]*"application\/xml"/);
+  assert.match(state.files.get('sp/app/manifest.webmanifest/route.ts'), /JSON\.stringify\(await content\(\)\)[\s\S]*"application\/manifest\+json"/);
+  assert.match(state.files.get('sp/app/layout.tsx'), /manifest: "\/manifest\.webmanifest"/);
+  assert.equal(state.copies.get('public/news/sitemap.xml'), 'app/news/sitemap.xml');
+  assert.match(written(state), /wordpressUrls: false/);
+  for (const file of ['app/robots.txt', 'public/robots.txt']) {
+    const plain = plan(await app(t, { 'app/page.tsx': page, [file]: 'User-agent: *\nDisallow: /\n' }));
+    assert.deepEqual(plain.blocks, [], file);
+    // One in public/ stays where it is.
+    assert.equal(plain.copies.get('public/robots.txt'), file.startsWith('app/') ? file : undefined);
+    assert.ok(!plain.remove.includes('public/robots.txt'));
   }
+});
+
+test('a robots.txt that can\'t be carried over stops the import, since it may keep crawlers out', async (t) => {
+  for (const [file, text, expected] of [
+    ['app/robots.ts', 'export default function robots() { return { rules: process.env.VERCEL_ENV === "production" ? { userAgent: "*", allow: "/" } : { userAgent: "*", disallow: "/" } }; }', /only your current host or Next\.js sets VERCEL_ENV/],
+    ['app/robots.ts', 'import { rules } from "./rules"; export default rules;', /write this function in robots\.ts itself|as a plain function/],
+    ['app/robots.ts', 'const robots = { rules: { userAgent: "*", disallow: "/" } }; export default robots;', /as a plain function/],
+    ['app/robots.ts', 'import { draftMode } from "next/headers"; export default async function robots() { return (await draftMode()).isEnabled ? { rules: { disallow: "/" } } : { rules: {} }; }', /draftMode from next\/headers/],
+    ['app/shop/sitemap.ts', 'export async function generateSitemaps() { return [{ id: 0 }]; } export default async function sitemap({ id }: any) { return []; }', /makes several sitemaps/],
+    ['app/[team]/sitemap.xml', '<urlset/>', /at every address its folder stands for/],
+  ]) await refuses(t, { 'app/page.tsx': page, 'app/rules.ts': 'export const rules = () => ({ rules: { disallow: "/" } });', [file]: text }, expected);
 });
 
 test('startup and entry files are only left out when they do nothing else', async (t) => {
@@ -1271,13 +1570,35 @@ test('TanStack\'s own blank template imports', async (t) => {
   assert.match(state.files.get('sp/app/layout.tsx'), /import (type )?\{[^}]*\bReactNode\b[^}]*\} from "spacepress\/app"[\s\S]*\{ children: ReactNode \}/);
 });
 
-test('query names WordPress keeps for itself are refused where it answers them', async (t) => {
+test('query names WordPress has its own use for are the app\'s', async (t) => {
   const reads = (name) => `export default async function Page({ searchParams }: { searchParams: Promise<{ ${name}?: string }> }) { return <p>{(await searchParams).${name}}</p>; }`;
-  await refuses(t, { 'app/page.tsx': reads('tag') }, /reads \?tag=, which WordPress answers itself on the home page/);
-  await refuses(t, { 'app/(shop)/page.tsx': reads('page') }, /\?page=/);
-  await refuses(t, { 'app/page.tsx': page, 'app/list/page.tsx': reads('feed') }, /on every page/);
-  assert.deepEqual(plan(await app(t, { 'app/page.tsx': reads('q'), 'app/list/page.tsx': reads('tag') })).blocks, []);
-  assert.match(reasons(await pagesApp(t, { 'pages/index.js': 'export default function P() { return <p>x</p>; }\nexport async function getServerSideProps({ query }) { return { props: { t: query.tag } }; }' })), /\?tag=/);
+  const state = plan(await app(t, { 'app/page.tsx': reads('tag'), 'app/list/page.tsx': reads('feed') }));
+  assert.deepEqual(state.blocks, []);
+  assert.match(written(state), /wordpressUrls: false/);
+});
+
+test('pages, layouts and metadata get params as Next.js gives them, and handlers the text itself', async (t) => {
+  const state = plan(await app(t, {
+    'app/page.tsx': page, 'app/old/page.tsx': 'import { permanentRedirect, redirect } from "next/navigation"; export default function Old({ gone }: { gone?: boolean }) { if (gone) permanentRedirect("/"); redirect("/new"); }',
+    'app/plots/[plot]/page.tsx': 'type Props = { params: Promise<{ plot: string }> }; export async function generateMetadata({ params }: Props) { return { title: (await params).plot }; }\nexport default async function Page({ params }: Props) { return <p>{decodeURIComponent((await params).plot)}</p>; }',
+    'app/docs/[[...rest]]/page.tsx': 'export default async function Docs({ params }: { params: Promise<{ rest?: string[] }> }) { return <p>{(await params).rest?.join("/")}</p>; }',
+    'app/plots/[plot]/layout.tsx': 'const RouteLayout = 1; export default async function Plot({ children, params }: { children: React.ReactNode; params: Promise<{ plot: string }> }) { return <div title={(await params).plot}>{children}{RouteLayout}</div>; }',
+    'app/plain/[id]/page.tsx': 'export default function Plain() { return <p>x</p>; }',
+    'app/api/[id]/route.ts': 'export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) { return Response.json({ id: (await params).id }); }',
+  }));
+  assert.deepEqual(state.blocks, []);
+  const plot = state.files.get('sp/app/plots/[plot]/page.tsx');
+  assert.match(plot, /async function Page\(\{ params \}: \{ params: \{ plot: string \} \}\)/);
+  assert.match(plot, /export default function RoutePage\(\{ params \}: \{ params: \{ plot: string \} \}\) \{\n {2}return <Page params=\{\{ plot: encodeURIComponent\(params\.plot\) \}\} \/>;/);
+  // A page that never returns still works as a tag.
+  const gone = plan(await app(t, { 'app/[id]/page.tsx': 'import { redirect } from "next/navigation"; export default async function Page({ params }: { params: Promise<{ id: string }> }) { const { id } = await params; const to = () => { return `/to/${id}`; }; redirect(to()); }' }));
+  assert.match(gone.files.get('sp/app/[id]/page.tsx'), /redirect\(to\(\), 307\); return null;\n\}/);
+  assert.match(plot, /generateMetadata\(\{ params \}\)/);
+  assert.match(state.files.get('sp/app/docs/[[...rest]]/page.tsx'), /rest: params\.rest\.length \? params\.rest\.map\(\(part\) => encodeURIComponent\(part\)\) : undefined/);
+  assert.match(state.files.get('sp/app/plots/[plot]/layout.tsx'), /export default function RouteLayout_\([\s\S]*<Plot params=\{\{ plot: encodeURIComponent\(params\.plot\) \}\}>\{children\}<\/Plot>/);
+  assert.doesNotMatch(state.files.get('sp/app/plain/[id]/page.tsx'), /encodeURIComponent/);
+  assert.match(state.files.get('sp/app/api/[id]/route.ts'), /id: \(request\.params\)\.id/);
+  assert.match(state.files.get('sp/app/old/page.tsx'), /redirect\("\/", 308\); redirect\("\/new", 307\);/);
 });
 
 test('a branch only a server takes stays out of the browser, however it asks', async (t) => {
@@ -1335,9 +1656,24 @@ test('only the addresses a page listed are answered, or it is refused', async (t
 test('a package\'s server component doesn\'t send visitors what it was given', async (t) => {
   const card = (own = '') => ({ 'node_modules/card/package.json': '{"name":"card","version":"1.0.0","main":"i.js","peerDependencies":{"react":"*"}}', 'node_modules/card/i.js': `${own}exports.Card = (p) => p.user.name;` });
   const show = (props) => ({ 'app/page.tsx': `import { Card } from "card"; const user = { name: "Ada", hash: "h" }; export default function P() { return <Card ${props} />; }` });
-  await refuses(t, { ...card(), ...show('user={user}') }, /ran on the server, and an island would send all of its user/);
-  await refuses(t, { ...card(), ...show('{...user}') }, /ran on the server/);
-  assert.deepEqual(plan(await app(t, { ...card(), ...show('user={{ name: "Ada" }} on') })).blocks, []);
+  // PHP draws it. Only when PHP can't, it would have to become an island.
+  const page = async (files, react = new Set()) => plan(await app(t, files), undefined, undefined, undefined, react);
+  const drawn = await page({ ...card(), ...show('user={user}') });
+  assert.deepEqual(drawn.blocks, []);
+  assert.equal(drawn.islands.size, 0);
+  assert.match(drawn.files.get('sp/app/page.tsx'), /import \{ Card \} from "card";[^]*<Card user=\{user\} \/>/);
+  assert.match(reasons(await page({ ...card(), ...show('user={user}') }, new Set(['card']))), /ran on the server, and an island would send all of its user/);
+  assert.match(reasons(await page({ ...card(), ...show('{...user}') }, new Set(['card']))), /ran on the server/);
+  assert.deepEqual((await page({ ...card(), ...show('user={{ name: "Ada" }} on') }, new Set(['card']))).blocks, []);
+  // One that gets elements may decide who sees them, however it gets them.
+  for (const use of ['<Card><p>salary</p></Card>', '<Card children={<p>salary</p>} />', '<Card show={<p>salary</p>} />', '<Card {...{ show: <p>salary</p> }} />', '<Tag><p>salary</p></Tag>']) {
+    const state = await page({ ...card(), 'app/page.tsx': `import { Card } from "card"; const Tag = Card; export default function P() { return ${use}; }` });
+    assert.notDeepEqual(state.blocks, [], use);
+  }
+  // One marked for the browser beside one that isn't.
+  const both = await page({ 'node_modules/kit/package.json': '{"name":"kit","version":"1.0.0","main":"i.js","peerDependencies":{"react":"*"}}', 'node_modules/kit/i.js': 'exports.Tab = require("./tab").Tab; exports.Card = (p) => p.name;', 'node_modules/kit/tab.js': '"use client"; exports.Tab = (p) => p.name;', 'app/page.tsx': 'import { Card, Tab } from "kit"; export default function P() { return <><Card name="a" /><Tab name="b" /></>; }' });
+  assert.deepEqual(both.blocks, []);
+  assert.match(both.files.get('sp/app/page.tsx'), /import \{ Card \} from "kit";\nimport \{ TabIsland \}/);
   assert.deepEqual(plan(await app(t, { ...card('"use client";'), ...show('user={user}') })).blocks, []);
 });
 
@@ -1443,13 +1779,10 @@ test('islands with links load the router, and a page keeps the margin browsers g
   const moves = (state) => [...state.files].filter(([file, text]) => file.startsWith('sp/components/islands/') && /export const islandRouter = true;/.test(text)).length;
   assert.equal(moves(plan(await app(t, link))), 1);
   assert.equal(moves(plan(await app(t, { 'app/page.tsx': '"use client"; export default function Page() { return <p>a</p>; }' }))), 0);
-  // Browser code imports this stylesheet, so it comes before the site's own.
-  const margin = async (css, name = 'page.css', want = 'margin: revert-layer') => plan(await app(t, { 'app/page.tsx': '"use client"; import "./page.css"; export default function Page() { return <p>a</p>; }', 'app/page.css': 'p { color: red; }', [`app/${name}`]: css })).files.get('sp/app/document.css').includes(want);
-  for (const reset of ['* { box-sizing: border-box; margin: 0; }', ':where(*) { margin: 0 }', '@import "x.css"; *, p { margin-block: 0; margin-inline: 0; }']) assert.equal(await margin(reset), false, reset);
-  for (const other of ['body { color: red; }', '/* * { margin: 0 } */ p { margin: 0; }', '@media print { * { margin: 0 } }', '.card { * { margin: 0 } }', '* { scroll-margin: 0; }', '* { margin-bottom: 0; }']) assert.equal(await margin(other), true, other);
-  assert.equal(await margin('* { margin: 0; }', 'unused.css'), true);
-  // Browsers' margin comes back on the axis the styles leave alone.
-  assert.equal(await margin('* { margin-block: 0; }', 'page.css', ':where(body) { margin-inline: revert-layer; }'), true);
+  // It is the first stylesheet, so any margin the project sets wins, in browser code's styles too.
+  const state = plan(await app(t, { 'app/layout.tsx': `import "./site.css"; ${layout}`, 'app/site.css': '* { margin: 0 }', 'app/page.tsx': page }));
+  assert.match(state.files.get('sp/app/document.css'), /:where\(body\) \{ margin: revert-layer; \}/);
+  assert.match(state.files.get('sp/app/layout.tsx'), /^[^]*?import "\.\/document\.css";[^]*site\.css/);
 });
 
 test('Tailwind lines that did nothing in Next.js are left out', async (t) => {
@@ -1500,10 +1833,10 @@ test('a handler reads its cookies back as a list', async () => {
 
 test('the config Next.js reads is the one that is checked', async (t) => {
   const manifest = (scripts) => JSON.stringify({ name: 'demo', scripts, dependencies: { next: '16.0.0', react: '19.0.0', 'react-dom': '19.0.0' } });
-  const rules = 'module.exports = { async headers() { return []; } };';
+  const rules = 'module.exports = { i18n: {} };';
   // A linter that is given `.next src` doesn't run Next.js there.
   for (const lint of ['next lint --dir src', 'next lint src', 'eslint --ignore-pattern .next src', 'eslint -c next src/', 'eslint --plugin @next/next src'])
-    await refuses(t, { 'package.json': manifest({ dev: 'next dev', build: 'next build', lint }), 'next.config.js': rules, 'app/page.tsx': page }, /next\.config\.js next\.config `headers` changes/);
+    await refuses(t, { 'package.json': manifest({ dev: 'next dev', build: 'next build', lint }), 'next.config.js': rules, 'app/page.tsx': page }, /next\.config\.js next\.config `i18n` changes/);
   await refuses(t, { 'package.json': manifest({ build: 'cd src && next build' }), 'src/next.config.js': rules, 'app/page.tsx': page }, /src\/next\.config\.js can't tell whether Next\.js reads this config/);
   await refuses(t, { 'package.json': manifest({ dev: 'next dev src', build: 'next build --webpack src' }), 'next.config.js': rules, 'src/next.config.js': '', 'app/page.tsx': page }, /next\.config\.js Next\.js runs in src\/ here/);
   // A public/ folder Next.js never served would become public.
@@ -1731,7 +2064,7 @@ test('the report and the notice are printed before the install, so a failed one 
     const directory = await app(t, { 'app/page.tsx': page, 'nginx/site.conf': 'auth_basic "Members";' });
     const tools = join(directory, 'node_modules/tools');
     await mkdir(tools);
-    await writeFile(join(tools, 'compiler'), '#!/bin/sh\necho "{}"\n', { mode: 0o755 });
+    await writeFile(join(tools, 'compiler'), '#!/bin/sh\n[ -z "$SP_FRONTEND_LOADED" ] || : > "$SP_FRONTEND_LOADED"\necho "{}"\n', { mode: 0o755 });
     if (npm) await writeFile(join(tools, 'npm'), `#!/bin/sh\necho the install ran >&2\n${npm}\n`, { mode: 0o755 });
     // No npm at all in the last one.
     const answer = await exec(process.execPath, [command, '--import', directory, '--allow-dirty', ...(json ? ['--json'] : [])], { env: { ...process.env, SP_BIN: join(tools, 'compiler'), PATH: npm ? `${tools}:${process.env.PATH}` : tools } }).catch((error) => error);
@@ -1751,4 +2084,205 @@ test('a rejected MDX conversion keeps the compiler\'s own reason', async (t) => 
   const report = JSON.parse(answer.stdout);
   assert.deepEqual(report.problems.map(({ at }) => at), ['app/note.mdx']);
   assert.match(report.problems[0].reason, /don't draw iframes/);
+});
+
+test('a page the compiler refuses keeps that reason when its package component can\'t become an island', async (t) => {
+  const files = { 'node_modules/card/package.json': '{"name":"card","version":"1.0.0","main":"i.js","peerDependencies":{"react":"*"}}', 'node_modules/card/i.js': 'exports.Card = (p) => p.user.name;', 'app/page.tsx': 'import { Card } from "card"; const user = { name: "Ada", hash: "h" }; export default function P() { return <Card user={user} />; }' };
+  const dry = async (file) => {
+    const directory = await app(t, files);
+    const bin = join(directory, 'compiler');
+    await writeFile(bin, `#!/bin/sh\necho '{"diagnostics":[{"severity":"error","message":"no such value","location":{"file":"${file}","line":1}}]}'\nexit 1\n`, { mode: 0o755 });
+    const answer = await exec(process.execPath, [command, '--import', directory, '--dry-run', '--json'], { env: { ...process.env, SP_BIN: bin } }).catch((error) => error);
+    return JSON.parse(answer.stdout).problems.map(({ at, reason }) => `${at} ${reason}`);
+  };
+  assert.deepEqual(await dry('sp/app/page.tsx'), ['app/page.tsx no such value [sp/app/page.tsx:1]']);
+  // When it is the package that can't be compiled, the way out is named too.
+  const [first, second] = await dry('node_modules/card/i.js');
+  assert.match(first, /^node_modules\/card\/i\.js no such value/);
+  assert.match(second, /ran on the server, and an island would send all of its user/);
+});
+
+test('only server files the compiler refuses, and those that use them, run as JavaScript', async (t) => {
+  const files = {
+    'lib/seeds.ts': 'export const seeds = (text: string): any => JSON.parse(text);',
+    'lib/tidy.ts': 'export const tidy = (text: string): string => text.trim();',
+    'lib/names.ts': 'import { seeds } from "./seeds"; export const names = (text: string) => seeds(text).map((one: any) => one.name);',
+    'app/note.tsx': '"use client"; export function Note({ text }: { text: string }) { return <b onClick={() => alert(JSON.parse(text))}>{text}</b>; }',
+    'app/page.tsx': 'import { names } from "../lib/names"; import { tidy } from "../lib/tidy"; import { Note } from "./note"; export default function Page() { return <p>{names("[]").join(tidy(" , "))}<Note text="1" /></p>; }',
+    'app/about/page.tsx': 'import { tidy } from "../../lib/tidy"; export default function Page() { return <p>{tidy(" x ")}</p>; }',
+  };
+  const run = async (always) => {
+    const directory = await app(t, files);
+    const bin = join(directory, 'compiler.mjs');
+    // Stands in for the compiler: it refuses JSON.parse in typed code, and whatever `always` matches in any code.
+    await writeFile(bin, `#!${process.execPath}
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+if (process.env.SP_FRONTEND_LOADED) writeFileSync(process.env.SP_FRONTEND_LOADED, "");
+const root = process.argv[3]; const at = (name) => root + "/" + name;
+const refused = process.argv[2] !== "check" ? [] : readdirSync(at("sp"), { recursive: true }).map((name) => "sp/" + name).filter((name) => /\\.tsx?$/.test(name)).filter((name) => { const text = readFileSync(at(name), "utf8"); return ${always}.test(text) || (!text.includes('"use client"') && text.includes("JSON.parse") && !text.startsWith('"use javascript";')); });
+console.log(JSON.stringify({ diagnostics: refused.map((file) => ({ severity: "error", message: "not typed enough", location: { file, line: 1 } })) }));
+process.exit(refused.length ? 1 : 0);
+`, { mode: 0o755 });
+    const answer = await exec(process.execPath, [command, '--import', directory, '--allow-dirty', '--no-install', '--json'], { env: { ...process.env, SP_BIN: bin } }).catch((error) => error);
+    return { directory, report: JSON.parse(answer.stdout) };
+  };
+  const { directory, report } = await run('/nothing refused/');
+  assert.equal(report.status, 'imported', JSON.stringify(report.problems));
+  const made = await readdir(join(directory, 'sp'), { recursive: true });
+  const loose = [];
+  for (const name of made.filter((one) => /\.tsx?$/.test(one))) if (/^"use javascript";/.test(await readFile(join(directory, 'sp', name), 'utf8'))) loose.push(name);
+  assert.deepEqual(loose.map((name) => name.replace(/^(components|lib)\//, '')).sort(), ['app/page.tsx', 'lib/names.ts', 'lib/seeds.ts']);
+  assert.match(report.notes.map(({ reason }) => reason).join('\n'), /3 server files .* start with "use javascript"/);
+  // What JavaScript can't express for PHP either is still refused, and nothing is written.
+  const refused = await run('/seeds\\(text\\)\\.map/');
+  assert.equal(refused.report.status, 'refused');
+  assert.deepEqual(refused.report.problems.map(({ at, reason }) => [at, /^not typed enough/.test(reason)]), [['lib/names.ts', true]]);
+  assert.equal(await readFile(join(refused.directory, 'lib/names.ts'), 'utf8'), files['lib/names.ts']);
+});
+
+test('browser files that stay in their place keep every byte, and tsconfig.json names the stand-ins', async (t) => {
+  const settings = '{\n  // ours\n  "compilerOptions": {\n    "strict": false,\n    "paths": {\n      "@parts/*": ["./parts/*"]\n    }\n  }\n}\n';
+  const files = {
+    'tsconfig.json': settings,
+    'public/logo.svg': '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="18"/>',
+    'parts/types.ts': 'export interface Props { label: string }',
+    'parts/Hero.tsx': '"use client";\nimport React, { ButtonHTMLAttributes, useState } from "react";\nimport Link from "next/link";\nimport Image from "next/image";\nimport { Props } from "@parts/types";\nimport logo from "../public/logo.svg";\nexport function Hero({ label }: Props & ButtonHTMLAttributes<HTMLButtonElement>) { const [n] = useState(0); return <Link href="/start">{label}{n}<Image src={logo} alt="" /></Link>; }\n',
+    'app/page.tsx': 'import { Hero } from "@parts/Hero"; import logo from "../public/logo.svg"; export default function Page() { return <main style={{ width: logo.width }}><Hero label="Hi" /></main>; }',
+  };
+  const state = plan(await app(t, files));
+  assert.deepEqual(state.blocks, []);
+  assert.equal(state.files.get('parts/Hero.tsx') ?? files['parts/Hero.tsx'], files['parts/Hero.tsx']);
+  assert.equal(state.files.get('tsconfig.json'), settings.replace('"paths": {\n', '"paths": {\n      "next/link": ["./src/spacepress/link.tsx"],\n      "next/image": ["./src/spacepress/image.tsx"],\n'));
+  assert.ok(state.files.has('src/spacepress/link.tsx') && state.files.has('src/spacepress/image.tsx') && !state.files.has('src/spacepress/dynamic.tsx'));
+  assert.match(state.files.get('spacepress.config.ts'), /reactApp: ?"next"/);
+  assert.match(state.files.get('sp/app/page.tsx'), /logo\.svg\?meta"/);
+});
+
+test('an imported image keeps its size in server components', async (t) => {
+  const state = plan(await app(t, {
+    'public/logo.svg': '<svg xmlns="http://www.w3.org/2000/svg" width="15" height="18"/>',
+    'parts/pic.tsx': 'import Image, { type StaticImageData } from "next/image"; import logo from "../public/logo.svg"; export function Pic({ image, ...rest }: { image: StaticImageData; id: string }) { return <p><Image src={image} alt="" /><Image src={logo} alt="" {...rest} /><Image src={logo} width={5} alt="" {...rest} /></p>; }',
+    'app/page.tsx': 'import { Pic } from "../parts/pic"; import logo from "../public/logo.svg"; export default function Page() { return <Pic image={logo} id="i" />; }',
+  }));
+  assert.deepEqual(state.blocks, []);
+  const text = state.files.get('sp/components/parts/pic.tsx');
+  assert.match(text, /type StaticImageData = \{ src: string; width: number; height: number \};/);
+  assert.match(text, /<img src=\{logo\.src\} width=\{logo\.width\} height=\{logo\.height\} alt="" \{\.\.\.rest\} \/><img src=\{logo\.src\} width=\{5\} alt="" \{\.\.\.rest\} \/>/);
+});
+
+test('settings a tsconfig.json extends count', async (t) => {
+  // A name from the settings above finds the file too, and with it a server action.
+  const action = await app(t, { 'tsconfig.json': '{"extends":"./config/base.json"}', 'config/base.json': '{"compilerOptions":{"paths":{"~/*":["../*"]}}}', 'lib/act.ts': '"use server"; export async function save() { return "SECRETACTION"; }', 'parts/menu.tsx': '"use client"; import { save } from "~/lib/act"; export function Menu() { return <button onClick={() => save()}>x</button>; }', 'app/page.tsx': 'import { Menu } from "../parts/menu"; export default function Page() { return <Menu />; }' });
+  assert.match(reasons(plan(action)), /lib\/act\.ts:1 browser code calls this "use server" module/);
+  const shared = await app(t, { 'tsconfig.json': '{"extends":["shared","./more"]}', 'node_modules/shared/package.json': '{"main":"index.js"}', 'node_modules/shared/index.js': 'module.exports = 1;', 'node_modules/shared/tsconfig.json': '{"compilerOptions":{"jsxImportSource":"other"}}', 'more.json': '{"compilerOptions":{"paths":{"~/*":["${configDir}/parts/*"]}}}', 'parts/menu.tsx': '"use client"; export function Menu() { return <p>x</p>; }', 'app/page.tsx': 'import { Menu } from "~/menu"; export default function Page() { return <Menu />; }' });
+  const both = plan(shared);
+  assert.deepEqual(both.blocks, []);
+  assert.match(both.files.get('parts/menu.tsx'), /@jsxImportSource other/);
+  // Settings above the app can give the app's own folder, by its path from there, or one beside it.
+  const above = await mkdtemp(join(tmpdir(), 'spacepress-import-above-'));
+  t.after(() => rm(above, { recursive: true, force: true }));
+  const beside = async (base, name, lib = 'lib', use = 'db') => {
+    const web = await app(t, { 'tsconfig.json': '{"extends":"../tsconfig.base.json"}', 'lib/db.ts': 'import fs from "node:fs"; export class Db {} export const db = () => fs.readFileSync("k", "utf8");', 'parts/menu.tsx': `"use client"; import { Db, db } from "${name}"; export function Menu({ d }: { d?: Db }) { return <p>{String(${use})}</p>; }`, 'app/page.tsx': 'import { Menu } from "../parts/menu"; export default function Page() { return <Menu />; }' });
+    await rm(join(above, 'web'), { recursive: true, force: true });
+    await cp(web, join(above, 'web'), { recursive: true });
+    await mkdir(join(above, 'packages/db'), { recursive: true });
+    await writeFile(join(above, 'packages/db/index.ts'), 'export class Db {} export const db = 1;');
+    await writeFile(join(above, 'tsconfig.base.json'), JSON.stringify({ compilerOptions: base }));
+    return reasons(plan(join(above, 'web')));
+  };
+  assert.match(await beside({ paths: { '@lib/*': ['./web/lib/*'] } }, '@lib/db'), /lib\/db\.ts:1 browser code reaches this file, which uses node:fs/);
+  assert.match(await beside({ baseUrl: '.' }, 'web/lib/db'), /lib\/db\.ts:1 browser code reaches this file, which uses node:fs/);
+  assert.match(await beside({ paths: { '@db': ['./packages/db/index.ts'] } }, '@db'), /parts\/menu\.tsx:1 @db is \.\.\/packages\/db\/index\.ts, outside this app's folder/);
+  assert.equal(await beside({ paths: { '@db': ['./packages/db'] } }, '@db', undefined, 'd'), '');
+  // Stand-ins are named from the folder that `paths` start at.
+  const inherited = plan(await app(t, { 'tsconfig.json': '{"extends":"./config/base.json","compilerOptions":{"paths":{"#/*":["./*"]}}}', 'config/base.json': '{"compilerOptions":{"baseUrl":"../src"}}', 'src/a.ts': 'export const a = 1;', 'app/page.tsx': 'import { Menu } from "./menu"; export default function Page() { return <Menu />; }', 'app/menu.tsx': '"use client"; import Link from "next/link"; import { a } from "#/a"; export function Menu() { return <Link href="/">{a}</Link>; }' }));
+  assert.deepEqual(inherited.blocks, []);
+  assert.match(inherited.files.get('tsconfig.json'), /"next\/link": \["\.\/spacepress\/link\.tsx"\]/);
+});
+
+test('`@/` stays only where the build reads it the same way', async (t) => {
+  const menu = async (paths, folder) => { const text = '"use client"; import { w } from "@/lib/w"; export function Menu() { return <p>{w}</p>; }'; const state = plan(await app(t, { 'tsconfig.json': JSON.stringify({ compilerOptions: { paths } }), [`${folder}lib/w.ts`]: 'export const w = 1;', 'parts/menu.tsx': text, 'app/page.tsx': 'import { Menu } from "../parts/menu"; export default function Page() { return <Menu />; }' })); assert.deepEqual(state.blocks, []); return /from "([^"]+)"/.exec(state.files.get('parts/menu.tsx') ?? text)[1]; };
+  assert.equal(await menu({ '@/*': ['./*'] }, ''), '@/lib/w');
+  assert.equal(await menu({ '@/*': ['./src/*'] }, 'src/'), '@/lib/w');
+  assert.equal(await menu({ '@/*': ['./code/*'] }, 'code/'), '../code/lib/w');
+  assert.equal(await menu({ '@/*': ['./src/*', './*'] }, ''), '../lib/w');
+  assert.equal(await menu({ '@/lib/*': ['./lib/*'] }, ''), '../lib/w');
+});
+
+test('code the build bundled and the import never checked stops the import', async (t) => {
+  const page = 'import { Menu } from "../parts/menu"; export default function Page() { return <Menu />; }';
+  const state = plan(await app(t, { 'lib/db.ts': 'export class Db {}', 'lib/list.json': '[1]', 'lib/keys.json': '{}', 'parts/menu.tsx': '"use client"; import Link from "next/link"; import { Db } from "../lib/db"; import list from "../lib/list.json"; export function Menu({ db }: { db?: Db }) { return <Link href="/">{list.length}{String(db)}</Link>; }', 'app/page.tsx': page }));
+  const at = (state, ...files) => strangers(state, '/stage', files.map((file) => `/stage/${file}`).join('\n'))?.at;
+  assert.equal(at(state, 'parts/menu.tsx', 'lib/list.json', 'sp/components/islands/menu-island.tsx', 'src/spacepress/link.tsx', 'node_modules/react/index.js', 'public/spacepress-islands.x/entries/menu.mjs', 'app/logo.svg'), undefined);
+  for (const file of ['lib/db.ts', 'lib/keys.json', 'sp/server.ts', 'sp/app/page.tsx']) assert.equal(at(state, 'parts/menu.tsx', file), file);
+  assert.match(strangers(state, '/stage', undefined).reason, /doesn't say which files it bundled/);
+  // A data file moves with its page, and a pattern names many files, which are checked too.
+  const moved = plan(await app(t, { 'app/layout.tsx': layout, 'app/page.tsx': 'export default function Page() { return <p>x</p>; }', 'pages/old.tsx': 'import data from "./data.json"; export default function Old() { return <p>{data.length}</p>; }', 'pages/data.json': '[1]' }));
+  assert.deepEqual(moved.blocks, []);
+  assert.equal(at(moved, 'src/pages/old.tsx', 'src/pages/data.json'), undefined);
+  const many = (extra) => app(t, { 'parts/lang/en.json': '{}', 'parts/keys.json': '{}', 'parts/views/a.tsx': 'import Link from "next/link"; export default function A() { return <Link href="/">a</Link>; }', 'parts/views/server.ts': 'import fs from "node:fs"; export const key = () => fs.readFileSync("k", "utf8");', 'parts/menu.tsx': '"use client"; export function Menu({ l }: { l?: string }) { void import(`./lang/${l}.json`); void import(`./views/${l}.tsx`); return <p>x</p>; }', 'app/page.tsx': page, ...extra });
+  const root = await many({});
+  const varied = plan(root);
+  assert.deepEqual(varied.blocks, []);
+  assert.equal(at(varied, 'parts/lang/en.json'), undefined);
+  assert.equal(at(varied, 'parts/keys.json'), 'parts/keys.json');
+  // Which of the files a pattern may name the build loads, only the build says. Those are browser code from then on.
+  assert.deepEqual(strangers(varied, '/stage', '/stage/parts/lang/en.json\n/stage/parts/views/a.tsx').follow, ['parts/views/a.tsx']);
+  const again = (root, ...names) => plan(root, undefined, undefined, undefined, undefined, undefined, new Set(names));
+  const followed = again(root, 'parts/views/a.tsx');
+  assert.deepEqual(followed.blocks, []);
+  assert.equal(at(followed, 'parts/views/a.tsx', 'src/spacepress/link.tsx'), undefined);
+  const wide = await many({ 'parts/menu.tsx': '"use client"; export function Menu({ l }: { l?: string }) { void import(`./views/${l}.ts`); void import.meta.glob(["./lang/*.json", "!./lang/x.json"]); return <p>x</p>; }' });
+  assert.deepEqual(plan(wide).blocks, []);
+  assert.equal(at(plan(wide), 'parts/lang/en.json'), undefined);
+  assert.match(reasons(again(wide, 'parts/views/server.ts')), /parts\/views\/server\.ts:1 browser code reaches this file, which uses node:fs/);
+  // A page that moves would look for the file in another folder. Its loader stays on the server, so that one doesn't count.
+  const paged = (body) => app(t, { 'pages/lang/en.json': '{}', 'pages/old.tsx': body });
+  assert.match(reasons(plan(await paged('export default function Old({ l }: any) { void import(`./lang/${l}.json`); return <p>x</p>; }'))), /pages\/old\.tsx:1 this works out which file to load/);
+  assert.doesNotMatch(reasons(plan(await paged('export default function Old() { return <p>x</p>; } export async function getStaticProps({ locale }: any) { return { props: { a: (await import(`./lang/${locale}.json`)).default } }; }'))), /this works out which file to load|browser code/);
+  // CommonJS files are code too.
+  const common = (text) => app(t, { 'lib/db.cjs': text, 'parts/menu.tsx': '"use client"; import db from "../lib/db.cjs"; export function Menu() { return <p>{String(db)}</p>; }', 'app/page.tsx': page });
+  const plain = plan(await common('module.exports = 1;'));
+  assert.deepEqual(plain.blocks, []);
+  assert.equal(at(plain, 'lib/db.cjs'), undefined);
+  assert.match(reasons(plan(await common('module.exports = require("node:fs");'))), /lib\/db\.cjs:1 browser code loads this with require\(\)/);
+  const secret = plan(await common('module.exports = process.env.SECRET_KEY;'));
+  assert.doesNotMatch(secret.files.get('lib/db.cjs'), /SECRET_KEY/);
+  assert.deepEqual(plan(await common('if (!globalThis.x) return; module.exports = 010;')).blocks, []);
+  // A file given to visitors by its address is checked too, however that address is written.
+  for (const address of ['"../lib/db.cjs"', '`../lib/db.cjs`', '"../lib/db.cjs?v=1"']) assert.match(reasons(plan(await app(t, { 'lib/db.cjs': 'module.exports = require("node:fs");', 'parts/menu.tsx': `"use client"; export function Menu() { return <p>{String(new URL(${address}, import.meta.url))}</p>; }`, 'app/page.tsx': page }))), /lib\/db\.cjs:1 browser code loads this with require/, address);
+  assert.match(reasons(plan(await app(t, { 'lib/k.ts': 'import fs = require("node:fs"); export const k = () => fs.readFileSync("k", "utf8");', 'parts/menu.tsx': '"use client"; import { k } from "../lib/k"; export function Menu() { return <p>{k()}</p>; }', 'app/page.tsx': page }))), /lib\/k\.ts:1 browser code loads this with require/);
+  const linked = async (address, more = {}) => plan(await app(t, { 'tsconfig.json': '{"compilerOptions":{"paths":{"@/*":["./*"]}}}', 'lib/w.ts': 'export const w = 1;', 'lib/d.json': '{}', 'parts/menu.tsx': `"use client"; export function Menu() { return <p>{String(new URL(${address}))}</p>; }`, 'app/page.tsx': page, ...more }));
+  for (const address of ['"../lib/w", import.meta.url', '"/lib/w.ts", import.meta.url', '"@/lib/w.ts", import.meta.url', '"../lib/w?inline", import.meta.url as string']) assert.match(reasons(await linked(address)), /parts\/menu\.tsx:1 the browser gets lib\/w\.ts by this address/, address);
+  for (const address of ['"../lib/w.ts", import.meta.url as string', '"https://a.test/lib/w.ts", import.meta.url', '"/nothing/here", import.meta.url', '"#x", import.meta.url', '"?a=1", import.meta.url', '"../lib/d.json", import.meta.url']) assert.deepEqual((await linked(address)).blocks, [], address);
+  assert.equal(at(await linked('"../lib/w.ts", import.meta.url as string'), 'lib/w.ts'), undefined);
+  assert.equal(at(await linked('"../lib/d.json", import.meta.url'), 'lib/d.json'), undefined);
+  // A type taken with require() is gone from the build.
+  assert.deepEqual((await linked('"#x", import.meta.url', { 'parts/menu.tsx': '"use client"; import db = require("../lib/db"); export function Menu({ d }: { d?: db.Db }) { return <p>{String(d)}</p>; }', 'lib/db.ts': 'export class Db {}' })).blocks, []);
+  // Two pages share a file, one of them only on the server. It goes with the page that moves.
+  const shared = plan(await app(t, { 'pages/lang/en.json': '{}', 'pages/a.tsx': 'import en from "./lang/en.json"; export default function A() { return <p>{String(en)}</p>; }', 'pages/b.tsx': 'export default function B() { return <p>x</p>; } export async function getStaticProps({ locale }: any) { return { props: { a: (await import(`./lang/${locale}.json`)).default } }; }' }));
+  assert.deepEqual(shared.blocks, []);
+  assert.ok(shared.remove.includes('pages/lang/en.json') && shared.copies.get('src/pages/lang/en.json') === 'pages/lang/en.json', shared.remove.join());
+  // What a followed file imports is unknown until that file is checked, so the followed ones come first.
+  const chain = await many({ 'parts/views/a.tsx': 'import { f } from "../../lib/f"; export default function A() { return <p>{f}</p>; }', 'lib/f.ts': 'export const f = 1;', 'lib/g.ts': 'export const g = 1;' });
+  assert.deepEqual(strangers(plan(chain), '/stage', '/stage/lib/f.ts\n/stage/lib/g.ts\n/stage/parts/views/a.tsx').follow, ['parts/views/a.tsx']);
+  assert.equal(at(again(chain, 'parts/views/a.tsx'), 'lib/f.ts', 'parts/views/a.tsx'), undefined);
+  assert.equal(at(again(chain, 'parts/views/a.tsx'), 'lib/f.ts', 'parts/views/a.tsx', 'lib/g.ts'), 'lib/g.ts');
+  // A file that becomes JSX in its own folder keeps its patterns.
+  assert.deepEqual(plan(await app(t, { 'parts/lang/en.json': '{}', 'parts/menu.js': '"use client"; export function Menu({ l }) { void import(`./lang/${l}.json`); return <p>x</p>; }', 'app/page.tsx': page })).blocks, []);
+  // The import writes this browser code itself.
+  const active = plan(await app(t, { 'src/routes/__root.tsx': 'import { createRootRoute, HeadContent, Link, Outlet, Scripts } from "@tanstack/react-router"; export const Route = createRootRoute({ component: Root }); function Root() { return <html><head><HeadContent /></head><body><Link to="/" activeProps={{ className: "font-bold" }}>Home</Link><Outlet /><Scripts /></body></html>; }', 'src/routes/index.tsx': 'import { createFileRoute } from "@tanstack/react-router"; export const Route = createFileRoute("/")({ component: () => <p>x</p> });' }, start));
+  assert.deepEqual(active.blocks, []);
+  assert.ok(active.files.has('sp/app/active-links.client.ts'));
+  assert.equal(at(active, 'sp/app/active-links.client.ts'), undefined);
+  assert.equal(at(active, 'sp/components/lib/db.client.ts'), 'sp/components/lib/db.client.ts');
+});
+
+test('a link on a server page keeps what SpacePress\'s own Link takes, and is a plain one otherwise', async (t) => {
+  const page = (props) => app(t, { 'app/page.tsx': `import Link from "next/link"; export default function Page() { return <Link href="/" ${props}>x</Link>; }` });
+  for (const [props, expected] of [['aria-label="Home"', /<Link href="\/" aria-label="Home">x<\/Link>/], ['aria-label={"Home " + 1}', /<Link href="\/" aria-label=\{"Home " \+ 1\}>x<\/Link>/], ['aria-hidden="true"', /<a href="\/" aria-hidden="true">x<\/a>/]]) {
+    const state = plan(await page(props));
+    assert.deepEqual(state.blocks, []);
+    assert.match(state.files.get('sp/app/page.tsx'), expected);
+  }
 });

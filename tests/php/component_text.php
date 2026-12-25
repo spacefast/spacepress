@@ -36,7 +36,7 @@ $rest = static function ( string $method, string $endpoint, array $params = arra
 	return rest_do_request( $request );
 };
 $name   = static fn ( string $file, string $key ): string => 'c_' . substr( hash_hmac( 'sha256', "$file#$key", 'sp-tsx-text' . wp_salt( 'auth' ) ), 0, 20 );
-$route  = static fn ( string $path ): ?string => AppRouter::instance()->editable_tsx_route( $path );
+$route  = static fn ( string $path ): ?string => AppRouter::instance()->editable_tsx_route( \SpacePress\Wp\Address::of( $path ) );
 $open   = static fn ( string $path ): ?int => EditableTsx::ensure_post( $route( $path ) );
 $read   = static fn ( int $id ): array => $rest( 'GET', "sp-tsx-pages/$id", array( 'context' => 'edit' ) )->get_data();
 $labels = static fn ( array $data ): array => array_column( $data['tsxFields'], 'label' );
@@ -898,10 +898,10 @@ check( 'Where it is a key, visitors still get the page', str_contains( $note_pag
 check( 'A cache keeps that copy for nobody', ! str_contains( wpFetch( $url . '/note/a/' )['cache'], 'public' ), wpFetch( $url . '/note/a/' ) );
 eq( 'A page that redirects still does', array( wpGet( "$url/go/a/" )['status'], str_ends_with( (string) wpGet( "$url/go/a/" )['location'], '/one/' ) ), array( 302, true ) );
 eq( 'And one that has nothing to show', wpGet( "$url/gone/a/" )['status'], 404 );
-$region = AppRouter::instance()->liveRegion( '/live/a/', 'before', new \SpacePress\Viewer( null ) )['html'];
+$region = AppRouter::instance()->liveRegion( \SpacePress\Wp\Address::of( '/live/a/' ), 'before', new \SpacePress\Viewer( null ) )['html'];
 check( 'A live region says what its page says', str_contains( $region, 'Planet words' ) && str_contains( $region, 'Comet' ) && str_contains( $visit( '/live/a/' ), 'Planet words' ), $region );
 foreach ( array( '/framed/a/' => 'inside', '/regions/a/' => 'first' ) as $path => $id ) {
-	$region = AppRouter::instance()->liveRegion( $path, $id, new \SpacePress\Viewer( null ) )['html'];
+	$region = AppRouter::instance()->liveRegion( \SpacePress\Wp\Address::of( $path ), $id, new \SpacePress\Viewer( null ) )['html'];
 	check( "Also where another part of the page fails: $path", str_contains( $region, 'Planet words' ) && str_contains( $region, 'Comet' ) && str_contains( $visit( $path ), 'Planet words' ), $region );
 }
 $runs = 0;
@@ -951,10 +951,10 @@ eq( 'A text that a page looks something up by saves', $save( $record( $read( $on
 check( 'And hides no page', str_contains( $visit( '/lookup/a/' ), '<b>found</b>' ) );
 eq( 'Until the text fits again', $save( $record( $read( $one ), 'Planet' ), array( $sign => 'Comet' ), $one )->get_status(), 200 );
 check( 'Which brings the edits back', str_contains( $visit( '/note/a/' ), 'Planet edit' ) );
-$region = AppRouter::instance()->liveRegion( '/framed/a/', 'inside', new \SpacePress\Viewer( null ) );
+$region = AppRouter::instance()->liveRegion( \SpacePress\Wp\Address::of( '/framed/a/' ), 'inside', new \SpacePress\Viewer( null ) );
 check( 'And to its regions', str_contains( $region['html'], 'Planet edit' ), $region );
 try {
-	$region = AppRouter::instance()->liveRegion( '/flaky/a/', 'inside', new \SpacePress\Viewer( null ) );
+	$region = AppRouter::instance()->liveRegion( \SpacePress\Wp\Address::of( '/flaky/a/' ), 'inside', new \SpacePress\Viewer( null ) );
 } catch ( Throwable $error ) {
 	$region = $error::class;
 }

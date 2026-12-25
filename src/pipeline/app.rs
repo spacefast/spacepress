@@ -974,6 +974,9 @@ pub(super) fn register(
     blocks: &[super::BlockRoot],
     diagnostics: &mut Vec<Diag>,
 ) {
+    if ext.schema.wordpress_urls {
+        diagnostics.extend(program.app.shadows.iter().cloned());
+    }
     // Markdown-only routes have no TypeScript module. A layout alone can wrap native Pages.
     if program.app.routes.is_empty() && program.app.files.is_empty() {
         return;
@@ -1025,6 +1028,12 @@ pub(super) fn register(
             }
         }
         let stem = stem(path);
+        if path == "app/proxy.ts" {
+            if let Err(d) = register_proxy(program, *module, &exports, ext) {
+                diagnostics.push(d.phase(crate::diag::Code::Schema));
+            }
+            continue;
+        }
         let mut file = AppFile::default();
         if let Some(entries) = program.browser_imports.routes.get(module)
             && let Some(frontend) = program.browser_imports.metadata
@@ -1559,6 +1568,11 @@ pub(super) fn register(
         kept_revision: None,
         routes,
         not_found: program.app.not_found.as_ref().map(route),
+        not_found_in: program
+            .not_found_groups()
+            .iter()
+            .map(|(layout, found)| (layout.clone(), route(found)))
+            .collect(),
         login: program.app.login.as_ref().map(route),
         page_layout,
         files,
@@ -1779,7 +1793,85 @@ fn prebuilt(
 /// `openGraph: { title, description, image, type }` and `twitter: { card }` strings; `links`, a
 /// list of `{ rel, href, type?, hreflang?, title?, sizes?, as?, crossorigin? }` for the head;
 /// `jsonLd`, JSON-LD documents; and `scripts`, script modules or classic scripts the page loads.
-const HELP: &str = "metadata takes title, description, lang, canonical, robots: { index, follow, maxImagePreview }, ogImage, openGraph, twitter, viewport, themeColor, links, jsonLd, scripts and modified";
+const HELP: &str = "metadata takes title, description, lang, canonical, robots: { index, follow, maxImagePreview }, ogImage, openGraph, twitter, viewport, themeColor, links, jsonLd, scripts, modified, and Next.js's own fields such as keywords, authors, alternates, icons and other";
+/// Fields that take several forms, as in Next.js. `spacepress check` compares them with the declaration
+/// in types/spacepress/app.d.ts, and `Wp\\HeadFields` prints what is there.
+const SHARED: &[&str] = &[
+    "metadataBase",
+    "applicationName",
+    "authors",
+    "generator",
+    "keywords",
+    "referrer",
+    "colorScheme",
+    "creator",
+    "publisher",
+    "alternates",
+    "icons",
+    "manifest",
+    "facebook",
+    "pinterest",
+    "verification",
+    "appleWebApp",
+    "formatDetection",
+    "itunes",
+    "abstract",
+    "appLinks",
+    "archives",
+    "assets",
+    "bookmarks",
+    "pagination",
+    "category",
+    "classification",
+    "other",
+];
+/// The same in `openGraph` and `twitter`.
+const SHARED_GRAPH: &[&str] = &[
+    "determiner",
+    "countryName",
+    "ttl",
+    "images",
+    "videos",
+    "audio",
+    "emails",
+    "phoneNumbers",
+    "faxNumbers",
+    "alternateLocale",
+    "publishedTime",
+    "modifiedTime",
+    "expirationTime",
+    "authors",
+    "section",
+    "tags",
+    "isbn",
+    "releaseDate",
+    "firstName",
+    "lastName",
+    "username",
+    "gender",
+    "duration",
+    "albums",
+    "musicians",
+    "songs",
+    "creators",
+    "actors",
+    "directors",
+    "writers",
+    "series",
+];
+const SHARED_TWITTER: &[&str] = &["siteId", "creator", "creatorId", "images", "players", "app"];
+const ROBOTS_RULES: &[&str] = &[
+    "noarchive",
+    "nosnippet",
+    "noimageindex",
+    "nocache",
+    "notranslate",
+    "indexifembedded",
+    "nositelinkssearchbox",
+    "unavailable_after",
+    "max-video-preview",
+    "max-snippet",
+];
 const MODIFIED_SHAPE: &str = "a date such as \"2026-12-04\" or \"2026-12-04T09:30:00Z\"";
 const OPEN_GRAPH: &[&str] = &[
     "title",
@@ -1801,9 +1893,21 @@ const TWITTER: &[&str] = &["card", "site", "title", "description", "image", "ima
 const TWITTER_SHAPE: &str = "{ card?, site?, title?, description?, image?, imageAlt? }, each a string";
 const ROBOTS_SHAPE: &str =
     "{ index?: boolean, follow?: boolean, maxImagePreview?: \"none\" | \"standard\" | \"large\" }";
-const LINK_KEYS: &[&str] = &["rel", "href", "type", "hreflang", "title", "sizes", "as", "crossorigin"];
-const LINK_SHAPE: &str =
-    "a list of { rel: string, href: string, type?, hreflang?, title?, sizes?, as?, crossorigin? }, each a string";
+const LINK_KEYS: &[&str] = &[
+    "rel",
+    "href",
+    "type",
+    "hreflang",
+    "title",
+    "sizes",
+    "as",
+    "crossorigin",
+    "media",
+    "color",
+    "fetchpriority",
+];
+const LINK_SHAPE: &str = "a list of { rel: string, href: string, type?, hreflang?, title?, sizes?, as?, crossorigin?, media?, color?, fetchpriority? }, each a string";
+const META_SHAPE: &str = "a list of { name or property: string, content: string, media? }";
 const SCRIPTS_SHAPE: &str = "a list of script module URLs (imported self-contained `.js?url` / `.mjs?url` assets, paths on this site such as `/playground.js` for a file in public/, or https:// URLs), or classic scripts: `{ inline: string }` (runs in <head> before the page paints; no `</script` or `<!--` in it) or `{ src: string, strategy?: \"blocking\" | \"defer\" | \"async\" }`";
 const JSON_LD_SHAPE: &str = "a JSON-LD object (`{ \"@context\": \"https://schema.org\", \"@graph\": [...] }`), or a list of them, holding only strings, numbers, booleans, null, arrays and objects";
 const STRATEGIES: &[&str] = &["blocking", "defer", "async"];
@@ -1871,6 +1975,60 @@ fn json_ld(v: &Value) -> Option<serde_json::Value> {
     }
 }
 
+/// Plain data, with an imported asset as its address. None for a function, a cycle or a number JSON lacks.
+fn plain_data(v: &Value, depth: usize) -> Option<serde_json::Value> {
+    if depth > 16 {
+        return None;
+    }
+    Some(match v {
+        Value::Null => serde_json::Value::Null,
+        Value::Asset(file) => asset_ref(file),
+        Value::Str(_) | Value::Bool(_) => eval::to_json(v)?,
+        Value::Num(n) if n.is_finite() => eval::to_json(v)?,
+        Value::Array(items) => serde_json::Value::Array(
+            items
+                .borrow()
+                .iter()
+                .map(|item| plain_data(item, depth + 1))
+                .collect::<Option<_>>()?,
+        ),
+        Value::Object(o) => {
+            let mut out = serde_json::Map::new();
+            for (key, value) in o.borrow().iter().filter(|(_, value)| !matches!(value, Value::Undef)) {
+                out.insert(key.clone(), plain_data(value, depth + 1)?);
+            }
+            serde_json::Value::Object(out)
+        }
+        _ => return None,
+    })
+}
+
+/// Search engine rules. None for one no crawler knows: dropping it could list a page that was hidden.
+fn robots_rules(v: &Value) -> Option<serde_json::Value> {
+    let Value::Object(rules) = v else {
+        return matches!(v, Value::Str(_)).then(|| plain_data(v, 0)).flatten();
+    };
+    let mut out = serde_json::Map::new();
+    for (key, value) in rules.borrow().iter() {
+        let value = match (key.as_str(), value) {
+            (_, Value::Undef) => continue,
+            ("index" | "follow", Value::Bool(b)) => serde_json::Value::Bool(*b),
+            ("maxImagePreview" | "max-image-preview", Value::Str(p))
+                if matches!(&**p, "none" | "standard" | "large") =>
+            {
+                serde_json::Value::String(p.to_string())
+            }
+            ("googleBot", _) => robots_rules(value)?,
+            (name, Value::Bool(_) | Value::Num(_) | Value::Str(_)) if ROBOTS_RULES.contains(&name) => {
+                plain_data(value, 0)?
+            }
+            _ => return None,
+        };
+        out.insert(key.clone(), value);
+    }
+    Some(serde_json::Value::Object(out))
+}
+
 /// A classic script entry: `{ inline }`, or `{ src, strategy? }` with the default strategy
 /// `"blocking"`, which runs in <head> before the page paints. An inline script always blocks.
 fn classic_script(o: &crate::value::Obj) -> Option<serde_json::Value> {
@@ -1915,6 +2073,7 @@ fn metadata_literal(v: &Value, span: Span) -> Result<serde_json::Value, Diag> {
         // `numbers`: the keys that may also hold a positive whole number.
         let strings = |o: &crate::value::Obj,
                        keys: &[&str],
+                       shared: &[&str],
                        numbers: &[&str],
                        required: &[&str],
                        asset_keys: &[&str],
@@ -1923,6 +2082,9 @@ fn metadata_literal(v: &Value, span: Span) -> Result<serde_json::Value, Diag> {
             for (ok, ov) in o.borrow().iter() {
                 match ov {
                     Value::Undef => {}
+                    _ if shared.contains(&ok.as_str()) => {
+                        out.insert(ok.clone(), plain_data(ov, 0).ok_or_else(|| bad(what))?);
+                    }
                     Value::Str(s) if keys.contains(&ok.as_str()) => {
                         out.insert(ok.clone(), serde_json::Value::String(s.to_string()));
                     }
@@ -1963,27 +2125,48 @@ fn metadata_literal(v: &Value, span: Span) -> Result<serde_json::Value, Diag> {
                     _ => None,
                 };
                 match (get("default"), get("template")) {
+                    _ if get("absolute").is_some() && t.keys().all(|k| k == "absolute" || k == "template") => {
+                        plain_data(v, 0).ok_or_else(|| bad("a string"))?
+                    }
                     (Some(d), Some(tpl)) if tpl.contains("%s") && t.len() == 2 => {
                         serde_json::json!({ "default": d, "template": tpl })
                     }
                     _ => return Err(bad("a string, or { default, template } with `%s` in the template")),
                 }
             }
-            ("robots", Value::Object(r)) => {
-                let mut robots = serde_json::Map::new();
-                for (rk, rv) in r.borrow().iter() {
-                    match (rk.as_str(), rv) {
-                        (_, Value::Undef) => {}
-                        ("index" | "follow", Value::Bool(b)) => {
-                            robots.insert(rk.clone(), serde_json::Value::Bool(*b));
+            ("robots", _) => robots_rules(v).ok_or_else(|| bad(ROBOTS_SHAPE))?,
+            ("merge", Value::Str(how)) if &**how == "next" => serde_json::Value::String("next".into()),
+            ("htmlClass" | "bodyClass", Value::Str(names)) => serde_json::Value::String(names.to_string()),
+            ("htmlClass" | "bodyClass", _) => return Err(bad("a string of class names")),
+            ("meta", Value::Array(items)) => serde_json::Value::Array(
+                items
+                    .borrow()
+                    .iter()
+                    .map(|item| match item {
+                        Value::Object(tag)
+                            if tag.borrow().contains_key("name") || tag.borrow().contains_key("property") =>
+                        {
+                            strings(
+                                tag,
+                                &["name", "property", "content", "media"],
+                                &[],
+                                &[],
+                                &["content"],
+                                &[],
+                                META_SHAPE,
+                            )
                         }
-                        ("maxImagePreview", Value::Str(p)) if matches!(&**p, "none" | "standard" | "large") => {
-                            robots.insert(rk.clone(), serde_json::Value::String(p.to_string()));
-                        }
-                        _ => return Err(bad(ROBOTS_SHAPE)),
-                    }
-                }
-                serde_json::Value::Object(robots)
+                        _ => Err(bad(META_SHAPE)),
+                    })
+                    .collect::<Result<_, _>>()?,
+            ),
+            ("meta", _) => return Err(bad(META_SHAPE)),
+            ("merge", _) => return Err(bad("\"next\", in the root layout")),
+            ("viewport", Value::Object(_)) | ("themeColor", Value::Object(_) | Value::Array(_)) => {
+                plain_data(v, 0).ok_or_else(|| bad("a string, or plain data"))?
+            }
+            (name, _) if SHARED.contains(&name) => {
+                plain_data(v, 0).ok_or_else(|| bad("plain data: text, numbers, lists and objects"))?
             }
             ("openGraph", Value::Object(g)) if matches!(g.borrow().get("url"), Some(Value::Str(url)) if !page_url(url)) =>
             {
@@ -1996,18 +2179,19 @@ fn metadata_literal(v: &Value, span: Span) -> Result<serde_json::Value, Diag> {
             ("openGraph", Value::Object(g)) => strings(
                 g,
                 OPEN_GRAPH,
+                SHARED_GRAPH,
                 OPEN_GRAPH_NUMBERS,
                 &[],
                 &["image", "video"],
                 OPEN_GRAPH_SHAPE,
             )?,
-            ("twitter", Value::Object(t)) => strings(t, TWITTER, &[], &[], &["image"], TWITTER_SHAPE)?,
+            ("twitter", Value::Object(t)) => strings(t, TWITTER, SHARED_TWITTER, &[], &[], &["image"], TWITTER_SHAPE)?,
             ("links", Value::Array(items)) => serde_json::Value::Array(
                 items
                     .borrow()
                     .iter()
                     .map(|item| match item {
-                        Value::Object(l) => strings(l, LINK_KEYS, &[], &["rel", "href"], &["href"], LINK_SHAPE),
+                        Value::Object(l) => strings(l, LINK_KEYS, &[], &[], &["rel", "href"], &["href"], LINK_SHAPE),
                         _ => Err(bad(LINK_SHAPE)),
                     })
                     .collect::<Result<_, _>>()?,
@@ -2047,7 +2231,6 @@ fn metadata_literal(v: &Value, span: Span) -> Result<serde_json::Value, Diag> {
             ("title" | "description" | "lang" | "canonical" | "viewport" | "themeColor", _) => {
                 return Err(bad("a string"));
             }
-            ("robots", _) => return Err(bad(ROBOTS_SHAPE)),
             ("modified", _) => return Err(bad(MODIFIED_SHAPE)),
             _ => {
                 return Err(Diag::new(span, format!("`metadata` has no field `{k}`")).help(HELP));
@@ -2097,8 +2280,49 @@ fn search_fields(v: &Value, span: Span, ev: &mut eval::Evaluator) -> Result<AppS
     Ok(AppSearch { fields: out })
 }
 
+/// `app/proxy.ts`: its function, and the addresses it runs for. It joins the config's request rules, which run around it.
+fn register_proxy(
+    program: &loader::Program,
+    module: usize,
+    exports: &indexmap::IndexMap<String, Value>,
+    ext: &mut extract::Extracted,
+) -> Result<(), Diag> {
+    let Some(Value::Closure(run)) = exports.get("default") else {
+        return Err(Diag::new(
+            at(program, module),
+            "app/proxy.ts needs a function as its default export",
+        )
+        .help("write `export default function proxy(request: RouteRequest) { … }`"));
+    };
+    let span = export_at(program, module, "matcher");
+    if ext.schema.output == Output::Static {
+        return Err(
+            Diag::new(at(program, module), "a static site has no server to run app/proxy.ts")
+                .help("set `output: \"server\"`, or remove the file"),
+        );
+    }
+    let matcher = match exports.get("matcher") {
+        None | Some(Value::Undef) => serde_json::Value::Null,
+        Some(value) => crate::request_rules::proxy_matcher(&extract::plain_json(value, span, "matcher")?)
+            .map_err(|e| Diag::new(span, format!("`matcher` {e}")))?,
+    };
+    ext.schema.requests.get_or_insert_with(|| serde_json::json!({}))["proxy"] =
+        serde_json::json!({ "run": "", "matcher": matcher });
+    ext.schema.guarded = true;
+    ext.roots.push(Root {
+        closure: run.clone(),
+        slot: Slot::AppProxy,
+        name: "app__proxy".into(),
+        plugin: None,
+    });
+    Ok(())
+}
+
 /// Fills the compiled function names into the route table once the roots are compiled.
 pub fn fill(schema: &mut Schema, slot: &Slot, name: &str) {
+    if let (Slot::AppProxy, Some(requests)) = (slot, &mut schema.requests) {
+        requests["proxy"]["run"] = name.into();
+    }
     let Some(app) = schema.app.as_mut() else { return };
     match slot {
         Slot::AppPage { file } => {

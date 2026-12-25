@@ -665,7 +665,8 @@ impl Compiler<'_, '_> {
         };
         let v = self.expr(e)?;
         let v = self.finish_value(v, e.span)?;
-        if v.ty == Ty::Dynamic {
+        // FetchResponse::from checks what JavaScript gives it, as `new Response()` does.
+        if v.ty == Ty::Dynamic || self.in_javascript() {
             return Ok(v.php);
         }
         let want = Ty::Obj(
@@ -741,6 +742,8 @@ impl Compiler<'_, '_> {
                         Prop::KV(PropKey::Static(k), v) if k == "method" => {
                             matches!(&v.kind, ExprKind::Str(m) if m.eq_ignore_ascii_case("GET") || m.eq_ignore_ascii_case("HEAD"))
                         }
+                        // What is spread may hold a method.
+                        Prop::Spread(_) => false,
                         _ => true,
                     }),
                     _ => false,
@@ -759,6 +762,8 @@ impl Compiler<'_, '_> {
                             Prop::KV(PropKey::Computed(k), _) => {
                                 return err(k.span, "fetch() init keys must be written out");
                             }
+                            // The object is a JavaScript value then, which Fetch::call checks.
+                            Prop::Spread(_) if self.in_javascript() => {}
                             Prop::Spread(e) => return err(e.span, "write fetch() init as one object literal"),
                             Prop::NullPrototype => {}
                         }
@@ -938,7 +943,11 @@ impl Compiler<'_, '_> {
                 self.mark_job_suspends();
                 call(
                     &[],
-                    Ty::Promise(Box::new(if m == "text" { Ty::Str } else { Ty::Unknown })),
+                    Ty::Promise(Box::new(match m {
+                        "text" => Ty::Str,
+                        _ if self.in_javascript() => Ty::Dynamic,
+                        _ => Ty::Unknown,
+                    })),
                 )
             }
             (HostTy::Response, "arrayBuffer" | "blob" | "bytes") => {

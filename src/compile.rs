@@ -19,6 +19,7 @@ mod html;
 mod inputs;
 pub use inputs::apply_inputs;
 mod javascript;
+mod native_methods;
 mod projection;
 pub(crate) mod sourcemaps;
 mod ui;
@@ -272,6 +273,24 @@ fn validate_captured_data(v: &Value, span: Span, seen: &mut HashSet<usize>) -> R
     }
 }
 
+/// Whether a function gives the module's variable `name` another value itself.
+fn assigns(f: &Func, name: &str) -> bool {
+    fn within(e: &Expr, name: &str) -> bool {
+        matches!(&e.kind, ExprKind::Assign { target, .. } if matches!(&target.kind, ExprKind::Ident(n) if n == name))
+            || e.children().into_iter().any(|child| within(child, name))
+    }
+    fn body(stmts: &[Stmt], name: &str) -> bool {
+        stmts.iter().flat_map(Stmt::children).any(|child| match child {
+            crate::ir::StmtChild::Expr(e) => within(e, name),
+            crate::ir::StmtChild::Body(stmts) => body(stmts, name),
+        })
+    }
+    match &f.body {
+        FnBody::Expr(e) => within(e, name),
+        FnBody::Block(stmts) => body(stmts, name),
+    }
+}
+
 /// An unexported, build-initialized mutable binding in the caller's own JavaScript module.
 /// A stable seed object lets the emitter and effect analysis reuse the captured-data graph.
 fn module_binding_cell(name: &str, binding: &Binding, scope: &Scope, caller: usize) -> Option<Value> {
@@ -288,7 +307,11 @@ fn module_binding_cell(name: &str, binding: &Binding, scope: &Scope, caller: usi
         .borrow_mut()
         .entry(name.to_string())
         .or_insert_with(|| {
-            validate_captured_data(&binding.value, Span::NONE, &mut HashSet::new()).ok()?;
+            // `var __assign = function () { __assign = …; }`, as TypeScript's helpers do.
+            let function = matches!(&binding.value, Value::Closure(c) if !c.has_props() && assigns(&c.func, name));
+            if !function {
+                validate_captured_data(&binding.value, Span::NONE, &mut HashSet::new()).ok()?;
+            }
             Some(Value::null_prototype_object(IndexMap::from([(
                 name.to_string(),
                 binding.value.clone(),
@@ -395,6 +418,8 @@ enum DataHelperKind {
     Receiver,
     /// A captured native object (`Value::Native`).
     Native,
+    /// A `perRequest()` value, by the database authority its function runs with.
+    PerRequest(DbMode),
 }
 
 /// One entry of a query's `with`, and the type it adds to the row.
@@ -574,6 +599,15 @@ impl Refinement {
     }
 }
 
+/// Functions kept apart from WordPress, the database and the rest of the app's compiled code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Apart {
+    /// What a page's `kept` runs ([`Slot::AppKept`]), whose answer every visitor gets.
+    Kept,
+    /// `app/proxy.ts` ([`Slot::AppProxy`]), which runs before anything reads the request.
+    Proxy,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(super) enum DbMode {
     /// Full database reads/writes and host effects (hooks, actions, jobs, routes, pages).
@@ -675,6 +709,14 @@ pub struct Compiler<'a, 'p> {
     resolving_aliases: Vec<(AliasKey, Option<usize>)>,
     recursive_aliases: HashMap<AliasKey, Ty>,
     resolving_json_types: HashSet<usize>,
+    /// Each set of types a generic function is called with, as a closure of its own over the same code.
+    instances: HashMap<(usize, Vec<String>), Rc<Closure>>,
+    /// What the type parameters of each instance stand for.
+    instance_types: HashMap<usize, HashMap<String, annotations::BoundType>>,
+    /// How many instances are being compiled inside one another.
+    instance_depth: usize,
+    /// The module and type parameters of the instance being compiled.
+    generics: Option<(usize, HashMap<String, annotations::BoundType>)>,
     /// Compiled module-level helpers, separated by their database authority mode.
     helpers: HashMap<(usize, usize, DbMode), String>,
     /// Failed helper compilations for the current receiver-typing scope. These survive speculative
@@ -693,8 +735,8 @@ pub struct Compiler<'a, 'p> {
     /// Every name taken, in lower case, with the number to try first for the next one like it.
     used_names: HashMap<String, usize>,
     pending: Vec<(Rc<Closure>, String, Option<Vec<Ty>>)>,
-    /// Compiling what a page's `kept` runs ([`Slot::AppKept`]), whose answer every visitor gets.
-    keeping: bool,
+    /// Compiling a function that may not reach WordPress, the database or other plugins.
+    apart: Option<Apart>,
     pub output: String,
     source_files: sourcemaps::SourceFileTable,
     /// The `"use client"` component being compiled (generator B), if any.
@@ -740,6 +782,14 @@ pub struct Compiler<'a, 'p> {
     pub wordpress_uses: Vec<WordPressUse>,
     /// Advice about working code, with its place (`Extracted::hints`).
     pub hints: Vec<(Span, String)>,
+    /// Calls that can fail when PHP runs, with their places ([`Built::code_warnings`](crate::pipeline::Built)).
+    pub warnings: Vec<(Span, String)>,
+    /// Installed packages that already have such a warning.
+    warned_packages: HashSet<String>,
+    /// Every name the program could give a function of its own ([`native_methods`]).
+    own_names: Option<HashSet<String>>,
+    /// The calls that run whenever their page or action does ([`native_methods::sure_calls`]).
+    sure_calls: HashSet<Span>,
     /// `(table, column)` pairs a compiled `where` or `orderBy` names: candidates for an index (spec §2.9).
     pub queried: std::collections::BTreeSet<(String, String)>,
     /// The plugin whose root is compiling, and its name; `None` for the app's own code.
@@ -950,6 +1000,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
             uses_jobs: false,
             job_functions: HashSet::new(),
             async_lowering: async_lowering::AsyncLowering::default(),
+            instances: HashMap::new(),
+            instance_types: HashMap::new(),
+            instance_depth: 0,
+            generics: None,
             helpers: HashMap::new(),
             failed_helpers: HashMap::new(),
             helper_values: HashMap::new(),
@@ -960,7 +1014,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             folded_parts: HashMap::new(),
             used_names: HashMap::new(),
             pending: Vec::new(),
-            keeping: false,
+            apart: None,
             output: String::new(),
             fx: None,
             action_results: HashMap::new(),
@@ -982,6 +1036,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
             abilities: crate::wordpress::abilities::Catalog::default(),
             wordpress_uses: Vec::new(),
             hints: Vec::new(),
+            warnings: Vec::new(),
+            warned_packages: HashSet::new(),
+            own_names: None,
+            sure_calls: HashSet::new(),
             queried: std::collections::BTreeSet::new(),
             client: None,
             form_scope: None,
@@ -1185,46 +1243,49 @@ impl<'a, 'p> Compiler<'a, 'p> {
         None
     }
 
-    /// `redirect()` and `notFound()` stop a page's render. An action and an HTTP handler have no
-    /// render, so the call would answer 500 and undo what they wrote.
+    /// `redirect()` and `notFound()` answer a page's render or an HTTP handler. An action has neither, so the
+    /// call would answer 500 and undo what it wrote.
     pub(crate) fn halts_outside_pages(&self, slots: &[(Slot, String)]) -> Vec<Diag> {
         let mut found = Vec::new();
         for (slot, name) in slots {
-            let place = match slot {
-                Slot::ActionHandler { action } => format!("`{action}` is an action"),
-                Slot::AppHandler { file, method } => format!("{method} in {file} is an HTTP handler"),
-                _ => continue,
-            };
+            let Slot::ActionHandler { action } = slot else { continue };
             let Some((span, call, _)) = self.first_reached(name, &self.halts) else {
                 continue;
             };
-            let help = match (slot, call) {
-                (Slot::ActionHandler { .. }, "redirect") => {
-                    "return a value, and let the form's page read it with `useFormState()` and call `redirect()`"
-                }
-                (_, "redirect") => "return the redirect: `return { status: 303, headers: { location: \"/thanks\" } }`",
-                _ => "throw `new HttpError(404, \"not_found\", \"...\")` from \"spacepress/server\"",
+            let help = if call == "redirect" {
+                "return a value, and let the form's page read it with `useFormState()` and call `redirect()`"
+            } else {
+                "throw `new HttpError(404, \"not_found\", \"...\")` from \"spacepress/server\""
             };
             found.push(
-                Diag::new(span, format!("`{call}()` only works while a page renders, and {place}"))
-                    .help(help)
-                    .phase(crate::diag::Code::Compile),
+                Diag::new(
+                    span,
+                    format!("`{call}()` only works while a page renders, and `{action}` is an action"),
+                )
+                .help(help)
+                .phase(crate::diag::Code::Compile),
             );
         }
         found
     }
 
     /// What `kept` loads is shown to everyone, so its code gets the address and nothing of the visit. WordPress,
-    /// the database and other plugins can answer one visitor differently from the next.
-    fn kept_refuses(&self, span: Span, what: &str) -> Result<()> {
-        if self.keeping {
-            return err_help(
+    /// the database and other plugins can answer one visitor differently from the next. A proxy runs before
+    /// they are there.
+    fn apart_refuses(&self, span: Span, what: &str) -> Result<()> {
+        match self.apart {
+            None => Ok(()),
+            Some(Apart::Kept) => err_help(
                 span,
                 format!("a page's `kept` can't use {what}: every visitor gets the same answer"),
                 "use it in the page itself, and load only from outside services here",
-            );
+            ),
+            Some(Apart::Proxy) => err_help(
+                span,
+                format!("app/proxy.ts can't use {what}: it runs before WordPress has read the request"),
+                "decide from the request here, and use it in a page, a layout or a route",
+            ),
         }
-        Ok(())
     }
 
     fn route_dep(&mut self, dep: RouteDependency) {
@@ -1280,11 +1341,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
     }
 
     /// Plugins never share compiled state: their helpers, captured data and classes are emitted
-    /// once per plugin under its own prefix. Nor does a page's `kept` share any with the rest of the
+    /// once per plugin under its own prefix. Nor does a page's `kept` or the proxy share any with the rest of the
     /// app, where a hook or a page could have put a visitor's data.
     fn owner(&self) -> usize {
-        if self.keeping {
-            return usize::MAX;
+        match self.apart {
+            Some(Apart::Kept) => return usize::MAX,
+            Some(Apart::Proxy) => return usize::MAX - 1,
+            None => {}
         }
         self.plugin.as_ref().map_or(0, |(i, _)| i + 1)
     }
@@ -1506,6 +1569,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         // Solve all roots together before emitting shared helper signatures.
         self.effects = effects::Effects::analyze(roots, self.schema, self.ev_program(), precision);
         self.route_columns = projection::analyze_roots(roots, self.ev_program());
+        self.sure_calls = native_methods::sure_calls(roots);
         let mut out = Vec::new();
         let mut errors = Vec::new();
         for i in 0..self.plugin_names.len() {
@@ -1527,7 +1591,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
         }
         self.plugin = None;
-        self.keeping = false;
+        self.apart = None;
         while let Some((closure, name, params)) = self.pending.pop() {
             if let Err(d) = self.compile_function(&closure, &name, params, None, DbMode::Full) {
                 errors.push(d.phase(crate::diag::Code::Compile));
@@ -1573,7 +1637,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
 
     fn compile_root(&mut self, root: &Root) -> Result<(Slot, String)> {
         self.plugin = root.plugin.map(|i| (i, self.plugin_names[i].clone()));
-        self.keeping = matches!(root.slot, Slot::AppKept { .. });
+        self.apart = match root.slot {
+            Slot::AppKept { .. } => Some(Apart::Kept),
+            Slot::AppProxy => Some(Apart::Proxy),
+            _ => None,
+        };
         let params = self.root_params(&root.slot);
         let name = self.unique_name(&root.name);
         // Tier 3 `"use client"` React 19 island: emit a PHP wrapper calling `\SpacePress\Islands::react(...)`
@@ -1825,7 +1893,15 @@ impl<'a, 'p> Compiler<'a, 'p> {
         if let Slot::Component { name: component } = &root.slot
             && let Some(Ty::Fn(params, _)) = self.helper_types.get(&key)
         {
-            let props = params.first().cloned().unwrap_or(Ty::Obj(IndexMap::new()));
+            let mut props = params.first().cloned().unwrap_or(Ty::Obj(IndexMap::new()));
+            // JavaScript's props are only described, which is what a block needs to know.
+            let f = &root.closure.func;
+            if props == Ty::Dynamic
+                && let Some(described) = f.params.first().and_then(|p| p.declared.as_ref())
+                && let Ok(described) = self.resolve_runtime_ann(described, f.module)
+            {
+                props = described;
+            }
             self.component_props.insert(component.clone(), props);
         }
         if let Slot::Email { .. } = &root.slot {
@@ -1870,13 +1946,15 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
             self.use_wordpress(WordPressKind::Hook, &hook.hook, root.closure.func.span);
         }
+        // The runtime checks what a JavaScript file answers.
+        let javascript = self.javascript_module(root.closure.func.module);
         if let Slot::AppStaticParams { file } = &root.slot {
             let ret = self.compiled_return(key).unwrap_or(Ty::Unknown);
             let Ty::Obj(props) = self.app_props(file) else {
                 unreachable!()
             };
             let params = props["params"].0.clone();
-            if !assignable(&ret, &Ty::Array(Box::new(params.clone()))) {
+            if !javascript && !assignable(&ret, &Ty::Array(Box::new(params.clone()))) {
                 return err_help(
                     root.closure.func.span,
                     format!(
@@ -1905,9 +1983,19 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 );
             }
         }
+        if matches!(root.slot, Slot::AppProxy) {
+            let ret = self.compiled_return(key).unwrap_or(Ty::Unknown);
+            if !javascript && !assignable(&ret, &types::proxy_result()) {
+                return err_help(
+                    root.closure.func.span,
+                    format!("app/proxy.ts returns {}, not a proxy's answer", ret.describe()),
+                    "return a Response, { status?, headers?, body?, rewrite?, requestHeaders?, requestCookies? }, or nothing to go on",
+                );
+            }
+        }
         if let Slot::AppHandler { file, method } = &root.slot {
             let ret = self.compiled_return(key).unwrap_or(Ty::Unknown);
-            if !assignable(&ret, &types::route_response()) {
+            if !javascript && !assignable(&ret, &types::route_response()) {
                 return err_help(
                     root.closure.func.span,
                     format!("{method} in {file} returns {}, not a route response", ret.describe()),
@@ -1979,6 +2067,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             Slot::AppPage { file } | Slot::AppMetadata { file } => vec![self.app_props(file)],
             Slot::AppGuard { .. } | Slot::AppAccess { .. } => vec![types::access_ctx(Ty::Map(Box::new(Ty::Unknown)))],
             Slot::AppHandler { .. } => vec![types::route_request(), types::route_ctx()],
+            Slot::AppProxy => vec![types::route_request()],
             Slot::AppStaticParams { .. } => vec![types::static_params_ctx()],
             Slot::AppKept { file, .. } => {
                 let Ty::Obj(mut props) = self.app_props(file) else {
@@ -2103,11 +2192,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
             },
             ..FnCtx::new(f.span, closure.env.clone(), f.module, db_mode)
         };
-        if !f.type_params.is_empty() {
+        if !f.type_params.is_empty() && !self.instance_types.contains_key(&closure_key(closure)) {
             return err_help(
                 f.span,
-                "generic runtime functions aren't supported",
-                "use generic type aliases with concrete function signatures",
+                "a generic function can only be called, so that its types are known",
+                "call it by its name, or use a concrete signature",
             );
         }
         if params.is_some() && f.receives_this {
@@ -2127,6 +2216,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
             if let Some(p) = f.params.first()
                 && p.ann.is_none()
+                && !self.javascript_module(f.module)
             {
                 return err_help(
                     p.span,
@@ -2489,11 +2579,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
             match &p.pat {
                 Pat::Id(_, _) => {
                     let php = self.declare_parameter(p, &t, &mut prologue, 1)?;
-                    let default = if self.javascript_module(f.module) {
-                        " = \\SpacePress\\JsUndefined::Value"
-                    } else {
-                        parameter_default_suffix(&f.params[i..], &param_tys[i..f.params.len()])
-                    };
+                    let default =
+                        parameter_default_suffix(&f.params[i..], &param_tys[i..], self.javascript_module(f.module));
                     // A hidden receiver is whatever the call supplies, undefined for a detached
                     // call, so it takes no PHP type: reading through it throws as in JavaScript.
                     // Nor does a validator's value: it is the input it is there to check, and a
@@ -2508,6 +2595,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         php.clone(),
                         format!("{language} parameter `{}`.", php_doc_text(source_name)),
                     ));
+                    // PHP refuses any other value here, whatever JavaScript did to it before the call.
+                    if !hint.is_empty() && matches!(t, Ty::Str | Ty::Num | Ty::Bool) {
+                        self.set_local_ty(source_name, t.clone());
+                    }
                     if p.default.is_none() && !self.effects.binding_reassigned(p.pat.span()) {
                         let native = match hint {
                             "\\SpacePress\\JsObject " if matches!(t, Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Map(_)) => {
@@ -2537,7 +2628,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     params_php.push(format!(
                         "{}{tmp}{}",
                         php_hint(&t),
-                        parameter_default_suffix(&f.params[i..], &param_tys[i..f.params.len()])
+                        parameter_default_suffix(&f.params[i..], &param_tys[i..], false)
                     ));
                     let (read, initialization) = self.initialize_parameter(p, &tmp, &t, 1)?;
                     prologue.push_str(&initialization);
@@ -3439,9 +3530,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
             Stmt::While(test, body) => {
                 self.invalidate_loop(test.span);
+                // The test runs again before each pass, so what it proves holds where the body starts.
+                let narrow = self.narrowing(test);
                 let t = self.cond(test)?;
                 let _ = writeln!(out, "{p}while ({t}) {{");
-                out.push_str(&self.loop_body(body, indent + 1, labels.clone())?);
+                let body = self.narrowed(&narrow, true, |this| this.loop_body(body, indent + 1, labels.clone()))?;
+                out.push_str(&body);
                 let _ = writeln!(out, "{p}}}");
             }
             jump @ (Stmt::Break(label, span) | Stmt::Continue(label, span)) => {
@@ -4116,8 +4210,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     out.push(Refinement::branches(path, refined, original, negate));
                 }
             }
-            ExprKind::Ident(_) | ExprKind::Member { .. } | ExprKind::Chain(_) => {
-                if let Some((n, t)) = self.path_ty(test) {
+            ExprKind::Ident(_) | ExprKind::Member { .. } | ExprKind::Chain(_) | ExprKind::Assign { .. } => {
+                if let Some((n, t)) = self.tested(test) {
                     // A truthy value is neither nullish nor `false`.
                     let (yes, no) = (t.non_null().without_bool(false), t.clone());
                     out.push(Refinement::branches(n, yes, no, negate));
@@ -4189,7 +4283,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 }
             }
             ExprKind::IsNullish(inner, negated) => {
-                if let Some((n, t)) = self.path_ty(inner) {
+                if let Some((n, t)) = self.tested(inner) {
                     // `x == null` retains each nullish member, including undefined.
                     let is_null_branch = *negated == negate;
                     let (yes, no) = if is_null_branch {
@@ -4314,7 +4408,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     _ => (l, r),
                 };
                 if matches!(other.kind, ExprKind::Null | ExprKind::Undefined)
-                    && let Some((n, t)) = self.path_ty(subject)
+                    && let Some((n, t)) = self.tested(subject)
                 {
                     let target = if matches!(other.kind, ExprKind::Undefined) {
                         Ty::Undefined
@@ -4409,6 +4503,24 @@ impl<'a, 'p> Compiler<'a, 'p> {
             e = inner;
         }
         Some((path, self.probe_type(e)?))
+    }
+
+    /// The path a test tells about. `(match = re.exec(text)) !== null` tests what `match` holds from
+    /// then on, which is the value it was just given.
+    fn tested(&mut self, e: &Expr) -> Option<(String, Ty)> {
+        let ExprKind::Assign {
+            op: None,
+            target,
+            value,
+        } = &e.kind
+        else {
+            return self.path_ty(e);
+        };
+        let ExprKind::Ident(name) = &target.kind else {
+            return None;
+        };
+        let ty = widen_fresh_literals(&self.probe_type(value)?);
+        (self.scope_local(name)?.constraint != Ty::Dynamic && ty != Ty::Dynamic).then(|| (name.clone(), ty))
     }
 
     /// The type `e` compiles to, without keeping the temporaries it used; `None` if it fails.
@@ -4671,6 +4783,20 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     ));
                 }
                 if let ExprKind::Ident(name) = &right.kind
+                    && self.in_javascript()
+                    && matches!(
+                        name.as_str(),
+                        "String" | "Number" | "Boolean" | "BigInt" | "Object" | "Array" | "Function"
+                    )
+                    && matches!(self.resolve(name, right.span)?, Resolved::Global(_))
+                {
+                    let left = self.value(left)?;
+                    return Ok(Out::atom(
+                        format!("\\SpacePress\\Js::instanceOfGlobal({}, {})", left.php, php_str(name)),
+                        Ty::Bool,
+                    ));
+                }
+                if let ExprKind::Ident(name) = &right.kind
                     && let Resolved::Global(g) = self.resolve(name, right.span)?
                     && ERROR_CONSTRUCTORS.contains(&g)
                 {
@@ -4737,6 +4863,22 @@ impl<'a, 'p> Compiler<'a, 'p> {
             ExprKind::In(key, object) => {
                 let key = self.expr(key)?;
                 let key = self.finish_value(key, span)?;
+                if self.in_javascript()
+                    && let ExprKind::Call {
+                        callee,
+                        args,
+                        optional: false,
+                        ..
+                    } = &object.kind
+                    && let [ArrEl::Item(value)] = args.as_slice()
+                    && self.is_global(callee, "Object")
+                {
+                    let value = self.value(value)?;
+                    return Ok(Out::atom(
+                        format!("\\SpacePress\\Js::inObject({}, {})", key.php, value.php),
+                        Ty::Bool,
+                    ));
+                }
                 let object = self.expr(object)?;
                 let object = if matches!(object.ty, Ty::Class(_)) {
                     object
@@ -4818,7 +4960,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
                             parts.push(v.php);
                         }
                         ArrEl::Spread(x) => {
-                            let v = self.expr(x)?;
+                            let v = match self.empty_slots(x)? {
+                                Some(slots) => slots,
+                                None => self.expr(x)?,
+                            };
                             match v.ty.non_null() {
                                 Ty::Dynamic => {
                                     tys.push(Ty::Dynamic);
@@ -4959,6 +5104,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 let mut fields: IndexMap<String, (Ty, bool)> = IndexMap::new();
                 let mut map_values = Vec::new();
                 let mut is_map = false;
+                // A spread of a value whose keys are known only when it runs.
+                let mut dynamic = false;
                 // TypeScript types `this` in an object literal's methods as the literal itself.
                 // Methods with an inferred `this` compile after every other property (creating a
                 // function evaluates nothing, so this keeps JavaScript's order), typed by the
@@ -5016,7 +5163,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                             let v = self.expr(x)?;
                             let shape = match v.ty.non_null() {
                                 Ty::Instance(_, fields) => *fields,
-                                ty => ty,
+                                ty => spread_union(&ty).map_or(ty, Ty::Obj),
                             };
                             match shape {
                                 Ty::Obj(f) | Ty::ObjLiteral(f) => {
@@ -5040,6 +5187,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
                                 Ty::Map(t) => {
                                     is_map = true;
                                     map_values.push(*t);
+                                }
+                                Ty::Dynamic => {
+                                    dynamic = true;
+                                    parts.push(format!("\\SpacePress\\Js::dynamicObject(['s', {}])->p", v.php));
+                                    continue;
                                 }
                                 other => {
                                     return err(x.span, format!("can't spread {} into an object", other.describe()));
@@ -5084,7 +5236,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     }
                 }
                 let has_spread = props.iter().any(|p| matches!(p, Prop::Spread(_)));
-                let ty = if is_map {
+                let ty = if dynamic {
+                    Ty::Dynamic
+                } else if is_map {
                     Ty::Map(Box::new(Ty::union(
                         fields.values().map(|(t, _)| t.clone()).chain(map_values),
                     )))
@@ -5315,10 +5469,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 prop_span,
             } => self.member(obj, prop, *optional, *prop_span, span)?,
             ExprKind::Index { obj, index, optional } => self.index(obj, index, *optional, span)?,
-            ExprKind::Chain(inner) => {
-                check_optional_chain(inner)?;
-                self.expr(inner)?
-            }
+            ExprKind::Chain(inner) => match check_optional_chain(inner) {
+                Err(refused) if self.in_javascript() => self.javascript_chain(inner, refused)?,
+                checked => {
+                    checked?;
+                    self.expr(inner)?
+                }
+            },
             ExprKind::Await(x) => self.await_expr(x, span)?,
             ExprKind::Jsx(jsx) => self.jsx(jsx, span)?,
             ExprKind::Yield { arg, delegate } => self.yield_expr(arg.as_deref(), *delegate, span)?,
@@ -5422,8 +5579,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
             out
         };
         // A value read through a recursive alias's edge (`node.children[0]`) is the alias's body.
+        // JavaScript may read anything of a value nobody described.
         let out = Out {
-            ty: out.ty.unfold(),
+            ty: match out.ty.unfold() {
+                Ty::Unknown if self.in_javascript() => Ty::Dynamic,
+                ty => ty,
+            },
             ..out
         };
         if out.ty == Ty::Never {
@@ -5787,6 +5948,17 @@ impl<'a, 'p> Compiler<'a, 'p> {
             Resolved::Global("Infinity") => Ok(Out::atom("INF", Ty::Num)),
             Resolved::Global("Math") => Ok(Out::atom("\\SpacePress\\Js::dynamicNamespace('Math')", Ty::Dynamic)),
             Resolved::Global("Boolean") => Ok(boolean_function()),
+            Resolved::Global(g) if self.in_javascript() && GLOBAL_FUNCTIONS.contains(&g) => Ok(Out::atom(
+                format!("\\SpacePress\\Js::globalFunction({})", php_str(g)),
+                Ty::Dynamic,
+            )),
+            // `schema.toJSON(null, ctx, Map)`: a class that the callee makes with `new`.
+            Resolved::Global(
+                g @ ("Map" | "Set" | "WeakMap" | "WeakSet" | "Date" | "RegExp" | "URL" | "URLSearchParams"),
+            ) if self.in_javascript() => Ok(Out::atom(
+                format!("\\SpacePress\\JsConstructor::of({})", php_str(g)),
+                Ty::Dynamic,
+            )),
             Resolved::Global("crypto") => Ok(self.web_crypto_value()),
             Resolved::Global("CryptoKey") => Ok(self.web_crypto_key_constructor()),
             Resolved::Global("AbortSignal") if self.in_javascript() => Ok(Out::atom(
@@ -5911,6 +6083,14 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         // A helper that reads `this` takes its receiver first: its value binds it.
                         let receives_this = c.func.receives_this;
                         let callable = format!("\\Closure::fromCallable('\\\\SpacePressApp\\\\{name}')");
+                        // The PHP function that starts an async or generator body takes any arguments.
+                        let callable = if self.suspends(&c.func) && self.javascript_module(c.func.module) {
+                            let params = c.func.params.iter().skip(usize::from(receives_this));
+                            let length = params.take_while(|p| p.default.is_none() && !p.rest).count();
+                            format!("\\SpacePress\\Js::with_length({callable}, {length})")
+                        } else {
+                            callable
+                        };
                         let callable = if receives_this {
                             format!("\\SpacePress\\Js::receiverFunction({callable})")
                         } else {
@@ -5945,12 +6125,39 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 out.helper_name = Some((name, is_direct_async));
                 Ok(out)
             }
+            Value::Refused(refused) => Err((**refused).clone()),
+            Value::PerRequest(make) => {
+                let declared = self.declared_type(b, self.in_javascript())?;
+                let call = self.captured_use(n, Value::Closure(make.clone()), b, span, true, member)?;
+                let made = self.call_value(call, &[], span, span)?;
+                let ty = declared.unwrap_or_else(|| widen_fresh_literals(&made.ty));
+                if !assignable(&made.ty, &ty) {
+                    return err(span, format!("`{n}` is {}, not {}", made.ty.describe(), ty.describe()));
+                }
+                let kind = DataHelperKind::PerRequest(self.fx().db_mode);
+                let key = (self.owner(), kind, Rc::as_ptr(make) as usize);
+                let name = match self.data_helpers.get(&key) {
+                    Some(name) => name.clone(),
+                    None => {
+                        let name = self.unique_name("per_request");
+                        self.data_helpers.insert(key, name.clone());
+                        // In an array, because the value itself may be null.
+                        let _ = writeln!(
+                            self.output,
+                            "function {name}(): mixed {{\n\tstatic $made;\n\treturn ($made ??= [{}])[0];\n}}\n",
+                            made.php
+                        );
+                        name
+                    }
+                };
+                Ok(Out::atom(format!("\\SpacePressApp\\{name}()"), ty))
+            }
             Value::Collection(c) => {
                 let t = self.table_of(c, span)?;
                 Ok(Out::atom(php_str(&t), Ty::Collection(t)))
             }
             Value::Builtin(Builtin::Db) => {
-                self.kept_refuses(span, "`db`")?;
+                self.apart_refuses(span, "`db`")?;
                 if !self.fx().db_mode.allows_read() {
                     return Err(Diag::new(span, "field access rules can't query the database")
                         .code(crate::diag::Code::AccessQuery)
@@ -5983,7 +6190,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 "read runtime variables in handlers with `process.env.NAME`",
             ),
             Value::Builtin(
-                Builtin::Once | Builtin::ParseCsv | Builtin::ParseMinorUnits | Builtin::FormatMinorUnits,
+                Builtin::Once
+                | Builtin::ParseCsv
+                | Builtin::ParseMinorUnits
+                | Builtin::FormatMinorUnits
+                | Builtin::RequestHeaders
+                | Builtin::RequestCookies,
             ) => err_help(
                 span,
                 format!("`{n}` can't be used as a value"),
@@ -6061,13 +6273,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
                             if c.set { "JsSet" } else { "JsMap" }
                         );
                         for (k, v) in &c.entries {
-                            validate_captured_data(k, span, &mut HashSet::new())?;
-                            validate_captured_data(v, span, &mut HashSet::new())?;
-                            let k = this.captured_data(k)?;
+                            let k = this.captured_value(n, k, b, span)?;
                             if c.set {
                                 let _ = writeln!(body, "\t\t$value->add({k});");
                             } else {
-                                let v = this.captured_data(v)?;
+                                let v = this.captured_value(n, v, b, span)?;
                                 let _ = writeln!(body, "\t\t$value->set({k}, {v});");
                             }
                         }
@@ -6203,6 +6413,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     .help(ATTRIBUTE_HELP));
                 }
                 let checked = validate_captured_data(data, span, &mut HashSet::new());
+                if checked.is_err() && self.in_javascript() && matches!(data, Value::Object(_) | Value::Array(_)) {
+                    return Ok(Out::atom(self.captured_value(n, data, b, span)?, Ty::Dynamic));
+                }
                 if static_namespace_checked(data, || checked.is_err()) {
                     return err_help(
                         span,
@@ -6406,6 +6619,66 @@ impl<'a, 'p> Compiler<'a, 'p> {
         }
     }
 
+    /// The PHP for a build-time value and everything in it. In JavaScript that includes functions, classes,
+    /// regular expressions and symbols, which live in an object or list that is built once per request.
+    fn captured_value(&mut self, path: &str, value: &Value, binding: &Binding, span: Span) -> Result<String> {
+        let plain = validate_captured_data(value, span, &mut HashSet::new());
+        if plain.is_ok() {
+            return self.captured_data(value);
+        }
+        if !self.in_javascript() {
+            plain?;
+        }
+        match value {
+            Value::Object(o) => {
+                let php = self.receiver_value(path, value, binding, span)?;
+                let stateful = o
+                    .borrow()
+                    .values()
+                    .any(|v| matches!(v, Value::Closure(c) if c.func.receives_this));
+                // Code that reads a member by its name gets the value from the build, so nothing may change it.
+                Ok(if stateful {
+                    php
+                } else {
+                    format!("\\SpacePress\\Js::frozen({php})")
+                })
+            }
+            Value::Array(items) => {
+                let key = (self.owner(), DataHelperKind::Array, Rc::as_ptr(items) as usize);
+                if let Some(name) = self.data_helpers.get(&key) {
+                    return Ok(format!("\\SpacePressApp\\{name}()"));
+                }
+                let name = self.unique_name("captured");
+                let items: Vec<Value> = items.borrow().clone();
+                let body = self.attempt(|this| {
+                    this.data_helpers.insert(key, name.clone());
+                    let mut body = format!(
+                        "function {name}(): \\SpacePress\\JsArray {{\n\tstatic $value;\n\tif (null === $value) {{\n\t\t$value = new \\SpacePress\\JsArray();\n"
+                    );
+                    for (index, item) in items.iter().enumerate() {
+                        let item = this.captured_value(&format!("{path}[{index}]"), item, binding, span)?;
+                        let _ = writeln!(body, "\t\t$value->a[{index}] = {item};");
+                    }
+                    body.push_str("\t}\n\treturn $value;\n}\n\n");
+                    Ok(body)
+                })?;
+                self.output.push_str(&body);
+                Ok(format!("\\SpacePressApp\\{name}()"))
+            }
+            Value::Closure(c) => {
+                if let Some(home) = self.method_home(c) {
+                    self.home_receiver = Some(Rc::as_ptr(&home) as usize);
+                }
+                let used = self.captured_use(path, value.clone(), binding, span, false, true)?;
+                if let Some((callee, true)) = &used.helper_name {
+                    self.require_promise_wrapper(callee.clone());
+                }
+                Ok(used.php)
+            }
+            _ => Ok(self.captured_use(path, value.clone(), binding, span, false, true)?.php),
+        }
+    }
+
     fn captured_data(&mut self, value: &Value) -> Result<String> {
         let owner = self.owner();
         let (key, array) = match value {
@@ -6448,7 +6721,20 @@ impl<'a, 'p> Compiler<'a, 'p> {
             "/**\n * Return a value the app's configuration captured.\n *\n * @return \\SpacePress\\{class}\n */\nfunction {name}(): \\SpacePress\\{class} {{\n\tstatic $value;\n\tif (null === $value) {{\n\t\t$value = new \\SpacePress\\{class}({arguments});\n"
         );
         for (key, value) in fields {
-            let value = self.captured_data(&value)?;
+            let value = match &value {
+                // Only a module variable's cell holds a function ([`module_binding_cell`]).
+                Value::Closure(_) => {
+                    let binding = Binding {
+                        initialized: true,
+                        value: value.clone(),
+                        mutable: false,
+                        module_level: true,
+                        ann: None,
+                    };
+                    self.captured_value("function", &value, &binding, Span::NONE)?
+                }
+                _ => self.captured_data(&value)?,
+            };
             let _ = writeln!(body, "\t\t$value->{storage}[{key}] = {value};");
         }
         let copy = self.copy_fields(value);
@@ -6556,7 +6842,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 // Every member gets its run-time form or a compile error: a dropped field would read
                 // as undefined through `this`.
                 let php = if matches!(member, Value::Object(_)) && is_static_namespace(&member) {
-                    this.receiver_value(&member_path, &member, binding, span)?
+                    this.captured_value(&member_path, &member, binding, span)
+                        .or_else(|_| this.receiver_value(&member_path, &member, binding, span))?
+                } else if matches!(member, Value::Array(_)) && this.in_javascript() {
+                    this.captured_value(&member_path, &member, binding, span)?
                 } else if matches!(&member, Value::Closure(c) if c.has_props()) {
                     // A PHP closure can't carry properties, so `this.{key}.prop` would read undefined.
                     return Err(Diag::new(
@@ -6828,7 +7117,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
         // caller's `"use client"` analysis: a server component a client component renders stays
         // a server component.
         let saved_client = self.client.take();
+        let generics = self.instance_types.get(&closure_key(c)).cloned();
+        let saved_generics = std::mem::replace(&mut self.generics, generics.map(|types| (c.func.module, types)));
+        self.instance_depth += usize::from(self.generics.is_some());
         let r = self.compile_function(c, name, None, None, db_mode);
+        self.instance_depth -= usize::from(self.generics.is_some());
+        self.generics = saved_generics;
         self.client = saved_client;
         self.implicit_this = saved_this;
         self.fx = saved_fx;
@@ -6917,18 +7211,15 @@ impl<'a, 'p> Compiler<'a, 'p> {
             match &p.pat {
                 Pat::Id(_, _) => {
                     let php = self.declare_parameter(p, &param_tys[i], &mut body, 2)?;
-                    let default = if self.javascript_module(f.module) {
-                        " = \\SpacePress\\JsUndefined::Value"
-                    } else {
-                        parameter_default_suffix(&f.params[i..], &param_tys[i..f.params.len()])
-                    };
+                    let default =
+                        parameter_default_suffix(&f.params[i..], &param_tys[i..], self.javascript_module(f.module));
                     params.push(format!("{php}{default}"));
                 }
                 pat => {
                     let tmp = self.tmp_var();
                     params.push(format!(
                         "{tmp}{}",
-                        parameter_default_suffix(&f.params[i..], &param_tys[i..f.params.len()])
+                        parameter_default_suffix(&f.params[i..], &param_tys[i..], false)
                     ));
                     let (read, initialization) = self.initialize_parameter(p, &tmp, &param_tys[i], 2)?;
                     body.push_str(&initialization);
@@ -7098,13 +7389,42 @@ impl<'a, 'p> Compiler<'a, 'p> {
         format!("function ({params}){use_clause} {{\n{marker}{body}{}}}", pad(1))
     }
 
+    /// The type of the elements a `filter` or `find` callback keeps: those its test holds for, so
+    /// `(item) => item !== null` leaves no null.
+    fn kept_elements(&mut self, args: &[ArrEl], element: &Ty) -> Ty {
+        let Some(ArrEl::Item(Expr {
+            kind: ExprKind::Func(f),
+            ..
+        })) = args.first()
+        else {
+            return element.clone();
+        };
+        let (FnBody::Expr(test), Some(param)) = (&f.body, f.params.first()) else {
+            return element.clone();
+        };
+        let Pat::Id(name, span) = &param.pat else {
+            return element.clone();
+        };
+        if f.is_async || f.receives_this || param.ann.is_some() || param.rest || param.default.is_some() {
+            return element.clone();
+        }
+        let facts = self.closure_scope(f.span, f.module, |this| {
+            this.declare_local(name, element.clone(), true, *span);
+            Ok(this.narrowing(test))
+        });
+        facts
+            .ok()
+            .and_then(|(facts, _)| facts.into_iter().rfind(|fact| fact.path == *name)?.yes)
+            .unwrap_or_else(|| element.clone())
+    }
+
     fn closure_with_types(&mut self, f: &Rc<Func>, params: Option<&[Ty]>) -> Result<Out> {
         let implicit_this = self.implicit_this.take();
         if !f.type_params.is_empty() {
             return err_help(
                 f.span,
-                "generic runtime functions aren't supported",
-                "use a concrete signature, for example function identity(value: string): string",
+                "a generic function inside another function isn't supported",
+                "declare it at the top of the file, or use a concrete signature",
             );
         }
         let module = f.module;
@@ -8048,6 +8368,16 @@ impl<'a, 'p> Compiler<'a, 'p> {
             if prop == "toBase64" && self.is_global(ctor, "Uint8Array") {
                 return Ok(Out::atom("\\SpacePress\\Js::undefined()", Ty::Undefined));
             }
+            // `Array.prototype.push.apply(list, more)`: the runtime checks that it gets a list.
+            if self.is_global(ctor, "Array")
+                && !matches!(prop, "constructor" | "toString" | "toLocaleString")
+                && crate::builtins::contract("array", prop).is_some()
+            {
+                return Ok(Out::atom(
+                    format!("\\SpacePress\\Js::builtin_method_value('Array', {})", php_str(prop)),
+                    Ty::Dynamic,
+                ));
+            }
             if prop == "has" && self.is_global(ctor, "Set") {
                 return Ok(Out::atom(
                     "\\SpacePress\\Js::builtin_method_value('Set', 'has')",
@@ -8059,6 +8389,22 @@ impl<'a, 'p> Compiler<'a, 'p> {
         // A local or parameter no assignment ever replaces, captures included.
         let stable_local = matches!(&obj.kind, ExprKind::Ident(name)
             if self.scope_local(name).is_some_and(|local| !self.effects.binding_reassigned(local.binding)));
+        // `Object.assign || function …`, `list.map(Object.keys)`: a static function as a value.
+        if self.in_javascript()
+            && let Some(owner) = ["Array", "Object"].into_iter().find(|owner| self.is_global(obj, owner))
+            && crate::builtins::contract(owner, prop).is_some_and(|c| c.runtime.is_some())
+        {
+            if prop == "fromAsync" {
+                self.mark_job_suspends();
+            }
+            return Ok(Out::atom(
+                format!(
+                    "\\SpacePress\\Js::builtin_method_value('{owner}', {}, true)",
+                    php_str(prop)
+                ),
+                Ty::Dynamic,
+            ));
+        }
         // Namespaces: Math.PI etc.
         if let ExprKind::Ident(n) = &obj.kind
             && let Ok(Resolved::Global(g)) = self.resolve(n, obj.span)
@@ -8089,6 +8435,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 )),
                 ("Number", "MAX_SAFE_INTEGER") => Ok(Out::atom("9007199254740991", Ty::Num)),
                 ("Number", "MIN_SAFE_INTEGER") => Ok(Out::atom("-9007199254740991", Ty::Num)),
+                ("Number", "POSITIVE_INFINITY") => Ok(Out::atom("INF", Ty::Num)),
+                ("Number", "NEGATIVE_INFINITY") => Ok(Out::atom("-INF", Ty::Num)),
                 ("Number", "isFinite") => Ok(number_is_finite_function()),
                 ("String", "fromCharCode") if self.in_javascript() => Ok(Out::atom(
                     "\\SpacePress\\Js::builtin_method_value('String', 'fromCharCode', true)",
@@ -8242,6 +8590,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
             ));
         }
         if o.ty == Ty::Dynamic
+            || (self.in_javascript() && o.ty.is_nullable())
+            || (self.in_javascript() && prop == "length" && matches!(o.ty, Ty::Fn(..)))
+            || (self.in_javascript()
+                && matches!(o.ty, Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Union(_))
+                && o.ty.field(prop).is_none())
             || (self.in_javascript()
                 && prop == "slice"
                 && matches!(
@@ -8462,7 +8815,19 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 (**element).clone(),
             ));
         }
-        if o.ty == Ty::Dynamic {
+        // JavaScript may read any key of any value.
+        let open = self.in_javascript() && {
+            let base = o.ty.non_null();
+            let text_key = |key: &Ty| matches!(key, Ty::StrLit(_) | Ty::FreshStrLit(_));
+            o.ty.is_nullable()
+                || match &base {
+                    Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Union(_) => !text_key(&i.ty),
+                    Ty::Array(_) | Ty::NonEmptyArray(_) | Ty::Tuple(_) | Ty::ArrayLiteral(_) => !i.ty.is_num(),
+                    Ty::Map(_) => !i.ty.is_str(),
+                    base => base.is_str() && !i.ty.is_num(),
+                }
+        };
+        if o.ty == Ty::Dynamic || open {
             return Ok(self.javascript_get(o, i, optional));
         }
         if o.ty.is_nullable() && !optional {
@@ -8570,7 +8935,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
     /// A JSX node as rendered HTML. Literal parts fold to escaped strings at build time; every
     /// value goes through `\SpacePress\Html`, which follows react-dom/server's child and attribute rules.
     fn jsx(&mut self, jsx: &Jsx, span: Span) -> Result<Out> {
-        self.kept_refuses(span, "markup")?;
+        self.apart_refuses(span, "markup")?;
         match &jsx.kind {
             JsxKind::Component(call) => {
                 let ExprKind::Call { callee, args, .. } = &call.kind else {
@@ -8590,6 +8955,21 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 self.async_lowering.in_jsx_component_callee = prev_in_jsx;
                 let f = f?;
                 let f = self.finish_value(f, callee.span)?;
+                // A component from a JavaScript package: what it returns is checked when it renders.
+                if f.ty == Ty::Dynamic {
+                    let props = self.value(props_expr)?;
+                    let props = match jsx.attrs.as_slice() {
+                        [JsxAttr::Named { value, .. }] => {
+                            let key = self.expr(value)?;
+                            format!("[{}, {}][0]", props.php, self.finish_value(key, value.span)?.php)
+                        }
+                        _ => props.php,
+                    };
+                    return Ok(Out::atom(
+                        format!("\\SpacePress\\Html::dynamicComponent({}, {props})", f.php),
+                        Ty::Html,
+                    ));
+                }
                 let Ty::Fn(params, ret) = f.ty.clone() else {
                     return err_help(
                         callee.span,
@@ -8599,6 +8979,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 };
                 // React builds the element now and calls the component when it renders it.
                 let props = self.value(props_expr)?;
+                let props = match callable_argument(&params, 0) {
+                    Some(want) => self.checked_props(props, &want),
+                    None => props,
+                };
                 // `key` evaluates for its effects and is then dropped, as React drops it from props. An island keeps it.
                 let key = match jsx.attrs.as_slice() {
                     [JsxAttr::Named { value, .. }] => {
@@ -8817,6 +9201,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
         // Browsers lowercase tag names, so every tag rule matches the lowercased name
         // (docs/decisions/2026-11-08-tsx-to-php.md, "Contexts text escaping can't make safe").
         let folded_tag = tag.to_ascii_lowercase();
+        if folded_tag == "script"
+            && let Some(text) = json_ld_text(jsx)
+        {
+            return self.json_ld_element(jsx, text);
+        }
         // React hoists or preloads these into the document head, which a fragment of a page can't
         // reproduce; workstream 6's root layout owns the head.
         if matches!(
@@ -9399,6 +9788,39 @@ impl<'a, 'p> Compiler<'a, 'p> {
         php
     }
 
+    /// `<script type="application/ld+json">`: data for search engines, which no browser runs. The
+    /// runtime escapes every `<` in it, so its text can't end the element.
+    fn json_ld_element(&mut self, jsx: &Jsx, text: &Expr) -> Result<Out> {
+        let mut entries = Vec::new();
+        for attr in &jsx.attrs {
+            let JsxAttr::Named { name, value, span } = attr else {
+                unreachable!("json_ld_text() refuses a spread")
+            };
+            if name == "dangerouslySetInnerHTML" {
+                continue;
+            }
+            let literal = match &value.kind {
+                ExprKind::Str(text) => Some(text.as_str()),
+                _ => None,
+            };
+            self.jsx_attribute_rule("script", name, literal, value, *span)?;
+            let v = self.value(value)?;
+            entries.push(format!("{} => {}", php_str(name), v.php));
+        }
+        let v = self.value(text)?;
+        if !(v.ty == Ty::Dynamic || assignable(&v.ty, &Ty::union([Ty::Str, Ty::Undefined, Ty::Null]))) {
+            return err_help(
+                text.span,
+                format!("JSON-LD is text, not {}", v.ty.describe()),
+                "write `JSON.stringify(value)`",
+            );
+        }
+        Ok(Out::atom(
+            format!("\\SpacePress\\Html::jsonLd([{}], {})", entries.join(", "), v.php),
+            Ty::Html,
+        ))
+    }
+
     /// Whether `children` given as a prop (`<code {...props} />`) is the element's content. An element
     /// that takes only literal text prints none of it, and neither does a value React can't render.
     fn jsx_children_prop(&self, tag: &str, ty: &Ty, span: Span) -> bool {
@@ -9663,6 +10085,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
         if let Some(out) = self.host_new(callee, args, span)? {
             return Ok(out);
         }
+        if self.in_javascript() && self.is_global(callee, "Array") {
+            return self.array_constructor(args);
+        }
         if let ExprKind::Ident(name) = &callee.kind
             && matches!(self.resolve(name, callee.span)?, Resolved::Global(_))
             && (!matches!(name.as_str(), "Map" | "Set" | "WeakMap" | "WeakSet") || self.in_javascript())
@@ -9788,6 +10213,25 @@ impl<'a, 'p> Compiler<'a, 'p> {
             && let Resolved::Value(Value::Class(class), _) = self.resolve(n, callee.span)?
         {
             return self.construct_class(&class, args, span);
+        }
+        // `function Feed(options) { this.items = []; }`, as packages wrote classes. Nothing can have been put on its
+        // prototype, which the evaluator refuses, so the object holds everything there is.
+        if self.in_javascript()
+            && let Some((path, value @ Value::Closure(_), binding)) = self.static_receiver(callee)?
+            && let Value::Closure(c) = &value
+            && !c.func.is_arrow
+            && !c.func.is_async
+            && !c.func.is_generator
+            && self.javascript_module(c.func.module)
+        {
+            self.class_access_guard(span)?;
+            let made = self.captured_use(&path, value.clone(), &binding, callee.span, true, false)?;
+            self.mark_job_suspends();
+            let argv = self.javascript_args(args)?;
+            return Ok(Out::atom(
+                format!("\\SpacePress\\Js::constructFunction({}, {argv})", made.php),
+                Ty::Dynamic,
+            ));
         }
         let ExprKind::Ident(n) = &callee.kind else {
             return err(span, "`new` only works with Date, Error, and HttpError");
@@ -10316,6 +10760,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 obj, prop, optional, ..
             } if !prop.starts_with('#') && !matches!(&obj.kind, ExprKind::Ident(n) if n == "super") => {
                 let recv = self.value(obj)?;
+                self.missing_method_call(prop, callee.span);
                 let name = php_str(prop);
                 if *optional {
                     let r = self.tmp_var();
@@ -10535,13 +10980,21 @@ impl<'a, 'p> Compiler<'a, 'p> {
                             ret,
                         ));
                     }
+                    let value = self.instantiate(value, type_args, args, span)?;
                     let f = self.captured_use(&path, value, &binding, callee.span, true, true)?;
                     return self.call_value(f, args, span, callee.span);
                 }
                 if !opt && let Some(value) = self.fresh_date_call(obj, prop, args, span)? {
                     return Ok(value);
                 }
-                let recv = self.expr(obj)?;
+                let slots = match (prop.as_str(), args.len()) {
+                    ("join", _) | ("fill", 1) => self.empty_slots(obj)?,
+                    _ => None,
+                };
+                let recv = match slots {
+                    Some(slots) => slots,
+                    None => self.expr(obj)?,
+                };
                 self.method_call(recv, obj, prop, *opt, *prop_span, args, span)
             }
             ExprKind::Index {
@@ -10592,6 +11045,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 let f = match self.resolve(n, callee.span)? {
                     Resolved::Global(g) => return self.global_call(g, args, span),
                     Resolved::Value(v @ Value::Closure(_), b) => {
+                        let v = self.instantiate(v, type_args, args, span)?;
                         self.captured_use(n, v, &b, callee.span, true, false)?
                     }
                     _ => self.ident(n, callee.span)?,
@@ -10603,6 +11057,87 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 self.call_value(f, args, span, callee.span)
             }
         }
+    }
+
+    /// A generic function as this call uses it. Its type parameters come from the call's own type
+    /// arguments, or else from what it is given. Each set of types compiles to a PHP function of its own.
+    fn instantiate(&mut self, value: Value, type_args: &[TyAnn], args: &[ArrEl], span: Span) -> Result<Value> {
+        let Value::Closure(c) = &value else { return Ok(value) };
+        let f = c.func.clone();
+        if f.type_params.is_empty() || self.javascript_module(f.module) {
+            return Ok(value);
+        }
+        let mut bound = HashMap::new();
+        let module = self.fx().module;
+        for (param, ann) in f.type_params.iter().zip(type_args) {
+            let ty = self.resolve_runtime_ann(ann, module)?;
+            bound.insert(param.name.clone(), annotations::BoundType::of(ty));
+        }
+        if type_args.is_empty() {
+            let params: Vec<_> = f.params.iter().skip(usize::from(f.receives_this)).collect();
+            // A callback's own parameters may need what the other arguments say, so callbacks come last.
+            for callbacks in [false, true] {
+                for (param, arg) in params.iter().zip(args) {
+                    let (Some(ann), ArrEl::Item(e)) = (&param.ann, arg) else {
+                        continue;
+                    };
+                    let ty = match (&e.kind, ann) {
+                        (ExprKind::Func(_), TyAnn::Fn(given, _)) if callbacks => {
+                            let unknown = annotations::BoundType::of(Ty::Unknown);
+                            let mut types = bound.clone();
+                            for param in &f.type_params {
+                                types.entry(param.name.clone()).or_insert_with(|| unknown.clone());
+                            }
+                            let given = given
+                                .iter()
+                                .map(|(ann, _)| self.resolve_ann(ann, f.module, &types).map(types::runtime_type))
+                                .collect::<Result<Vec<_>>>()?;
+                            let saved = self.fx().tmp;
+                            let ty = self.callback(e, &given)?.ty;
+                            self.fx().tmp = saved;
+                            Some(ty)
+                        }
+                        (ExprKind::Func(_), _) => None,
+                        _ if !callbacks => self.probe_type(e),
+                        _ => None,
+                    };
+                    if let Some(ty) = ty {
+                        annotations::infer(ann, &ty, &f.type_params, &mut bound);
+                    }
+                }
+            }
+        }
+        for param in &f.type_params {
+            let bound_type = match (bound.get(&param.name), &param.default, &param.constraint) {
+                (Some(ty), ..) => ty.clone(),
+                (None, Some(ann), _) | (None, None, Some(ann)) => {
+                    annotations::BoundType::of(types::runtime_type(self.resolve_ann(ann, f.module, &bound)?))
+                }
+                (None, None, None) => annotations::BoundType::of(Ty::Unknown),
+            };
+            bound.insert(param.name.clone(), bound_type);
+        }
+        let names: Vec<String> = f
+            .type_params
+            .iter()
+            .map(|p| format!("{:?}", bound[&p.name].ty()))
+            .collect();
+        if self.instance_depth > 8 || self.instances.len() > 2000 {
+            return err_help(
+                span,
+                "this generic function calls itself with ever new types",
+                "each set of types compiles to a function of its own; use one concrete type here",
+            );
+        }
+        let instance = self
+            .instances
+            .entry((closure_key(c), names))
+            .or_insert_with(|| Rc::new(Closure::new(f, c.env.clone())))
+            .clone();
+        // Keeps the address of the generic function its own while instances are looked up by it.
+        self.helper_closures.entry(closure_key(c)).or_insert_with(|| c.clone());
+        self.instance_types.insert(closure_key(&instance), bound);
+        Ok(Value::Closure(instance))
     }
 
     // ---- jobs (§6.1, lane D) ------------------------------------------------------
@@ -10619,6 +11154,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         | Builtin::ParseCsv
                         | Builtin::ParseMinorUnits
                         | Builtin::FormatMinorUnits
+                        | Builtin::RequestHeaders
+                        | Builtin::RequestCookies
                         | Builtin::Mail
                         | Builtin::Connectors
                         | Builtin::Abilities
@@ -10645,6 +11182,16 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 Some(Builtin::FormatMinorUnits) => self
                     .native_input_call("\\SpacePress\\Money::format_minor_units", vec![Ty::Num, types::money_format()], Ty::Str, args, span)
                     .map(Some),
+                Some(builtin @ (Builtin::RequestHeaders | Builtin::RequestCookies)) => {
+                    let (name, ty) = match builtin {
+                        Builtin::RequestHeaders => ("headers", Ty::Host(types::HostTy::Headers)),
+                        _ => ("cookies", types::request_cookies()),
+                    };
+                    self.apart_refuses(span, &format!("`{name}()`"))?;
+                    self.route_private();
+                    self.native_input_call(&format!("\\SpacePress\\Wp\\RequestRules::{name}_seen"), vec![], ty, args, span)
+                        .map(Some)
+                }
                 Some(Builtin::Once) => self.once_call(args, span).map(Some),
                 Some(Builtin::WpFunction(name)) => self.wp_function_call(&name, args, span).map(Some),
                 Some(Builtin::Env) => err_help(
@@ -11123,7 +11670,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 "use `abilities.call(\"vendor/name\", input)`",
             );
         }
-        self.kept_refuses(span, "abilities")?;
+        self.apart_refuses(span, "abilities")?;
         if self.fx().db_mode.is_restricted() {
             return err_help(
                 span,
@@ -11203,7 +11750,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
     /// `SpacePress\Wp\Functions::call` with the catalog's fixed arguments appended.
     fn wp_function_call(&mut self, name: &str, args: &[ArrEl], span: Span) -> Result<Out> {
         let f = crate::wordpress::function(name).expect("only catalog functions are imported");
-        self.kept_refuses(span, &format!("`{name}`"))?;
+        self.apart_refuses(span, &format!("`{name}`"))?;
         if matches!(name, "update_option" | "delete_option" | "wp_insert_post") {
             self.writes(span, "calls a WordPress function that writes");
         }
@@ -11320,7 +11867,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
 
     /// `x.enqueue(input, { delay, key })` for the job registered as `job`.
     fn enqueue_call(&mut self, job: &str, job_span: Span, args: &[ArrEl], span: Span) -> Result<Out> {
-        self.kept_refuses(span, "a job")?;
+        self.apart_refuses(span, "a job")?;
         self.uses("jobs", job, job_span);
         self.writes(job_span, "queues a job");
         let Some(spec) = self.schema.jobs.get(job) else {
@@ -11426,6 +11973,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     self.finish_value(v, x.span)?
                 }
             };
+            // What JavaScript gives a typed function is checked on the way in.
+            let v = match &want {
+                Some(want) if self.in_javascript() => self.checked_scalar(v, want),
+                _ => v,
+            };
             if let Some(w) = &want
                 && !assignable(&v.ty, w)
                 && (v.ty.is_nullable() && !w.is_nullable()
@@ -11528,12 +12080,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
             return Ok(());
         }
-        let phase = if self.in_javascript() {
-            crate::builtins::Phase::Runtime
-        } else {
-            crate::builtins::Phase::Emitter
-        };
-        crate::builtins::check(surface, name, args.len(), phase, span)
+        if !self.in_javascript() {
+            return crate::builtins::check(surface, name, args.len(), crate::builtins::Phase::Emitter, span);
+        }
+        if self.missing_in_package(surface, name, span) || self.missing_known_call(surface, name, span)? {
+            return Ok(());
+        }
+        crate::builtins::check(surface, name, args.len(), crate::builtins::Phase::Runtime, span)
     }
 
     /// `typeof Symbol`, `typeof globalThis.X`: decided at compile time for globals.
@@ -11604,6 +12157,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 format!("`{g}` must be called with `new`"),
                 format!("write `new {g}(...)`"),
             );
+        }
+        if g == "Array" && self.in_javascript() {
+            return self.array_constructor(args);
+        }
+        if g == "Object" && self.in_javascript() {
+            let argv = self.javascript_args(args)?;
+            return Ok(Out::atom(format!("\\SpacePress\\Js::toObject({argv})"), Ty::Dynamic));
         }
         if matches!(g, "atob" | "btoa") {
             if !self.in_javascript() {
@@ -12202,6 +12762,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         if g == "Symbol" {
             self.require_javascript_symbols(span)?;
         }
+        self.missing_static_call(g, m, span)?;
         self.builtin_args(g, m, args, span)?;
         if !self.in_javascript() && matches!(g, "URL" | "AbortSignal") {
             return self.typed_standard_static(g, m, args, span);
@@ -12261,11 +12822,14 @@ impl<'a, 'p> Compiler<'a, 'p> {
         if (self.in_javascript() || args.iter().any(|a| matches!(a, ArrEl::Spread(_))))
             && matches!(
                 g,
-                "Math" | "Array" | "Object" | "Reflect" | "Number" | "JSON" | "URL" | "AbortSignal"
+                "Math" | "Array" | "Object" | "Map" | "Reflect" | "Number" | "JSON" | "URL" | "AbortSignal" | "Date"
             )
         {
             if (g, m) == ("AbortSignal", "timeout") {
                 self.uses("timers", "AbortSignal.timeout", span);
+                self.mark_job_suspends();
+            }
+            if (g, m) == ("Array", "fromAsync") {
                 self.mark_job_suspends();
             }
             let argv = self.javascript_args(args)?;
@@ -12616,6 +13180,19 @@ impl<'a, 'p> Compiler<'a, 'p> {
         args: &[ArrEl],
         span: Span,
     ) -> Result<Out> {
+        let binds_class =
+            self.in_javascript() && m == "bind" && matches!(&recv.ty, Ty::Class(id) if !self.has_static_method(*id, m));
+        if binds_class {
+            self.class_access_guard(span)?;
+            let argv = self.javascript_args(args)?;
+            return Ok(Out::atom(
+                format!(
+                    "(\\SpacePress\\Js::dynamicMethod({}, 'bind'))(...({argv})->a)",
+                    recv.php
+                ),
+                Ty::Dynamic,
+            ));
+        }
         if matches!(recv.ty.non_null(), Ty::Instance(..) | Ty::Class(_)) {
             if optional {
                 return err(span, "optional class calls are unsupported; check the receiver first");
@@ -12699,11 +13276,18 @@ impl<'a, 'p> Compiler<'a, 'p> {
             self.builtin_args(family, m, args, span)?;
         }
         let mut recv = self.finish_value(recv, recv_span)?;
-        let javascript_instance = self.in_javascript() && family.is_some();
+        let javascript_instance = self.in_javascript()
+            && (family.is_some()
+                || recv.ty.is_nullable()
+                || matches!(recv.ty, Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Union(_)) && recv.ty.field(m).is_none());
         // `f.call(thisArg, ...args)` / `f.apply(thisArg, args)` choose the receiver. A function that
         // reads `this` is a receiver function at run time, so the checked dispatcher binds it.
-        let function_receiver = matches!(recv.ty.non_null(), Ty::Fn(..)) && matches!(m, "call" | "apply");
+        let function_receiver = matches!(recv.ty.non_null(), Ty::Fn(..))
+            && (matches!(m, "call" | "apply") || m == "bind" && self.in_javascript());
         if recv.ty == Ty::Dynamic || javascript_instance || function_receiver {
+            if family.is_none() {
+                self.missing_method_call(m, m_span);
+            }
             if recv.ty == Ty::Dynamic || javascript_instance {
                 self.mark_job_suspends();
             } else {
@@ -12762,6 +13346,18 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     let d = argv.first().map(|a| a.php.clone()).unwrap_or_else(|| "0".into());
                     Out::atom(format!("\\SpacePress\\Js::toFixed({}, {d})", recv.php), Ty::Str)
                 }
+                "toPrecision" | "toExponential" => {
+                    let argv = self.plain_args(args)?;
+                    let digits = arg_or_undefined(&argv, 0);
+                    Out::atom(
+                        format!(
+                            "\\SpacePress\\Js::dynamicCallMethod({}, {}, new \\SpacePress\\JsArray([{digits}]))",
+                            recv.php,
+                            php_str(m)
+                        ),
+                        Ty::Str,
+                    )
+                }
                 "toString" => Out::atom(format!("\\SpacePress\\Js::numStr({})", recv.php), Ty::Str),
                 "toLocaleString" => {
                     let argv = self.plain_args(args)?;
@@ -12785,6 +13381,17 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         return err(span, format!("test() needs a string, not {}", s.ty.describe()));
                     }
                     Out::atom(format!("{}->test({})", recv.wrapped(), s.php), Ty::Bool)
+                }
+                "exec" => {
+                    let argv = self.plain_args(args)?;
+                    let s = argv.first().ok_or_else(|| Diag::new(span, "exec() needs a string"))?;
+                    if !s.ty.is_str() {
+                        return err(span, format!("exec() needs a string, not {}", s.ty.describe()));
+                    }
+                    Out::atom(
+                        format!("\\SpacePress\\Js::dynamicRegExpExec({}, {})", recv.php, s.php),
+                        types::regex_match().nullable(),
+                    )
                 }
                 _ => return err(m_span, format!("regular expressions have no method `{m}`")),
             },
@@ -13032,6 +13639,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             "toLowerCase" => Out::atom(format!("\\mb_strtolower({}, 'UTF-8')", s.php), Ty::Str),
             "toUpperCase" => Out::atom(format!("\\mb_strtoupper({}, 'UTF-8')", s.php), Ty::Str),
             "trim" | "trimStart" | "trimEnd" => js(m, &[]),
+            "normalize" => js(m, &[a(0)]),
             "includes" | "startsWith" | "endsWith" => {
                 let needle = need_str(0, self)?;
                 // A TS string annotation on an unchecked property is insufficient to skip coercion.
@@ -13115,10 +13723,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     return err(span, "match() needs a regular expression");
                 }
                 Out {
-                    ty: Ty::Array(Box::new(Ty::union([Ty::Str, Ty::Undefined]))).nullable(),
+                    ty: types::regex_match().nullable(),
                     ..js("strMatch", &[a(0)])
                 }
             }
+            "trimLeft" | "trimRight" | "toLocaleLowerCase" | "toLocaleUpperCase" => Out::atom(dispatch(), Ty::Str),
+            "codePointAt" => Out::atom(dispatch(), Ty::union([Ty::Num, Ty::Undefined])),
             "toString" => s.clone(),
             "length" => return err(m_span, "`length` is a property: write `s.length`"),
             _ => return err(m_span, format!("strings have no method `{m}` in SpacePress code")),
@@ -13197,7 +13807,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         };
                         (**target).clone()
                     }
-                    _ => el,
+                    _ => self.kept_elements(args, &el),
                 };
                 Out::atom(
                     format!("\\SpacePress\\Js::filter({}, {})", a.php, f.php),
@@ -13213,7 +13823,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         };
                         (**target).clone()
                     }
-                    _ => el,
+                    _ => self.kept_elements(args, &el),
                 };
                 Out::atom(
                     format!("\\SpacePress\\Js::{m}({}, {})", a.php, f.php),
@@ -13545,7 +14155,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
             return Err(d);
         }
-        self.kept_refuses(span, "`db`")?;
+        self.apart_refuses(span, "`db`")?;
         let db_mode = self.fx().db_mode;
         if !db_mode.allows_read() {
             return Err(Diag::new(span, "field access rules can't query the database")
@@ -14543,7 +15153,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
             return Err(d);
         }
-        self.kept_refuses(span, "private files")?;
+        self.apart_refuses(span, "private files")?;
         if self.fx().db_mode.is_restricted() {
             return Err(Diag::new(
                 span,
@@ -15289,6 +15899,35 @@ fn logical_result_type(op: LogOp, left: &Ty, right: &Ty) -> Ty {
 /// it is called. The type checker says it is a function, but a type assertion or parsed JSON can
 /// make it a string or an array at run time, and PHP would call the PHP function a string names
 /// (`"system"`, `"SpacePress\\Db::..."`) with the arguments the program passes.
+/// The fields `...(on ? { a } : {})` or `...(on && { a })` may add: each one is optional unless every
+/// object has it. None when a part isn't an object, a boolean or empty text, which add nothing.
+fn spread_union(ty: &Ty) -> Option<IndexMap<String, (Ty, bool)>> {
+    let Ty::Union(parts) = ty else { return None };
+    let mut objects = Vec::new();
+    let mut nothing = false;
+    for part in parts {
+        match part {
+            Ty::Obj(fields) | Ty::ObjLiteral(fields) => objects.push(fields),
+            Ty::Bool | Ty::BoolLit(_) | Ty::FreshBoolLit(_) => nothing = true,
+            // What `...(query && { a })` is when the text is empty.
+            Ty::StrLit(text) | Ty::FreshStrLit(text) if text.is_empty() => nothing = true,
+            _ => return None,
+        }
+    }
+    let mut out: IndexMap<String, (Ty, bool)> = IndexMap::new();
+    for (name, _) in objects.iter().flat_map(|fields| fields.iter()) {
+        if !out.contains_key(name) {
+            let found: Vec<_> = objects.iter().filter_map(|fields| fields.get(name)).collect();
+            let optional = nothing || found.len() < objects.len() || found.iter().any(|(_, optional)| *optional);
+            out.insert(
+                name.clone(),
+                (Ty::union(found.iter().map(|(ty, _)| ty.clone())), optional),
+            );
+        }
+    }
+    (!objects.is_empty()).then_some(out)
+}
+
 fn checked_function(f: Out) -> Out {
     Out::atom(format!("\\SpacePress\\Js::callback({})", f.php), f.ty)
 }
@@ -15301,6 +15940,20 @@ fn boolean_function() -> Out {
         Ty::Fn(vec![Ty::Unknown], Box::new(Ty::Bool)),
     )
 }
+
+/// The global functions that JavaScript may pass on, as in `parts.map(encodeURIComponent)`.
+const GLOBAL_FUNCTIONS: &[&str] = &[
+    "String",
+    "Number",
+    "parseInt",
+    "parseFloat",
+    "isNaN",
+    "isFinite",
+    "encodeURI",
+    "encodeURIComponent",
+    "decodeURI",
+    "decodeURIComponent",
+];
 
 fn number_is_finite_function() -> Out {
     Out::atom(
@@ -15608,15 +16261,18 @@ fn accepts_omission(ty: &Ty) -> bool {
     }
 }
 
-fn parameter_default_suffix(parameters: &[Param], types: &[Ty]) -> &'static str {
-    if parameters
-        .iter()
-        .zip(types)
-        .all(|(parameter, ty)| parameter.rest || accepts_omission(ty))
-    {
-        " = \\SpacePress\\JsUndefined::Value"
-    } else {
-        ""
+/// The PHP default of the first of `parameters`. One with a default in JavaScript is told apart, for `length`
+/// (Js::parameter_count).
+fn parameter_default_suffix(parameters: &[Param], types: &[Ty], always: bool) -> &'static str {
+    let omissible = always
+        || parameters
+            .iter()
+            .zip(types)
+            .all(|(parameter, ty)| parameter.rest || accepts_omission(ty));
+    match omissible {
+        true if parameters[0].default.is_some() => " = \\SpacePress\\JsUndefined::OMITTED",
+        true => " = \\SpacePress\\JsUndefined::Value",
+        false => "",
     }
 }
 
@@ -16372,6 +17028,7 @@ fn builtin_instance_class(name: &str) -> Option<&'static str> {
         "AbortController" => "JsAbortController",
         "AbortSignal" => "JsAbortSignal",
         "FormData" => "JsFormData",
+        "Headers" => "FetchHeaders",
         _ => return None,
     })
 }
@@ -16676,6 +17333,44 @@ fn safe_data_media_url(tag: &str, attr: &str, url: &str) -> bool {
         "video" => is_video,
         "source" => is_image || is_audio || is_video,
         _ => false,
+    }
+}
+
+/// The text of a JSON-LD block: a `<script>` whose `type` is written out as `application/ld+json`, whose
+/// text is one value, and that loads nothing. A spread could change any of that.
+fn json_ld_text(jsx: &Jsx) -> Option<&Expr> {
+    let mut typed = false;
+    let mut html = None;
+    for attr in &jsx.attrs {
+        let JsxAttr::Named { name, value, .. } = attr else {
+            return None;
+        };
+        match (name.to_ascii_lowercase().as_str(), &value.kind) {
+            ("type", ExprKind::Str(text)) if name == "type" && !typed => {
+                typed = text.trim().eq_ignore_ascii_case("application/ld+json");
+                if !typed {
+                    return None;
+                }
+            }
+            ("type" | "src" | "children", _) => return None,
+            ("dangerouslysetinnerhtml", ExprKind::Object(props))
+                if name == "dangerouslySetInnerHTML" && html.is_none() =>
+            {
+                let [Prop::KV(PropKey::Static(key), text)] = props.as_slice() else {
+                    return None;
+                };
+                if key != "__html" {
+                    return None;
+                }
+                html = Some(text);
+            }
+            ("dangerouslysetinnerhtml", _) => return None,
+            _ => {}
+        }
+    }
+    match (typed, html, jsx.children.as_slice()) {
+        (true, Some(text), []) | (true, None, [text]) => Some(text),
+        _ => None,
     }
 }
 

@@ -443,7 +443,7 @@ trait ComponentTexts {
 			'evaluated' => array(),
 		);
 		try {
-			AppRouter::instance()->render_fixed_page( $path, $viewer );
+			AppRouter::instance()->render_fixed_page( Address::of( $path ), $viewer );
 		} finally {
 			self::$evaluated = self::$preview['evaluated'];
 			self::$preview   = null;
@@ -460,7 +460,7 @@ trait ComponentTexts {
 
 	/** The guarded paths this viewer may not open. */
 	private function closed( array $spec, array $field ): array {
-		return array_filter( $spec['guarded'][ $field['on'] ], static fn ( string $path ): bool => ! AppRouter::instance()->may_open( $path ) );
+		return array_filter( $spec['guarded'][ $field['on'] ], static fn ( string $path ): bool => ! AppRouter::instance()->may_open( Address::of( $path ) ) );
 	}
 
 	/**

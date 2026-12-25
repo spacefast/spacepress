@@ -686,6 +686,7 @@ final class Receiver {
 					if ( $canSyncPublic ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 						\SpacePress\Wp\PublicFiles::syncSymlinks( \SpacePress\Wp\Runtime::plugin() );
 					}
+					self::hide( $root, $deployment['manifest'] );
 					$pending = Site::pending();
 					unset( $pending[ $id ] );
 					update_option( Site::PENDING, $pending, false );
@@ -868,9 +869,30 @@ final class Receiver {
 						error_log( '[spacepress] the next request links the root files: ' . $error->getMessage() );
 					}
 				}
+				self::hide( $root, $manifest );
 				// phpcs:enable WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase
 			}
 		);
+	}
+
+	/** Closes earlier builds' copies of files that the live build sends only after its rules. */
+	private static function hide( string $root, array $manifest ): void {
+		$schema = Site::appPlugin( $root, $manifest ) . '/sp/app/schema.php';
+		$open   = is_file( $schema ) ? ( require $schema )['guarded'] ?? null : null;
+		if ( ! is_array( $open ) ) {
+			return;
+		}
+		// The folder is the whole network's, and another site may run the earlier build.
+		if ( is_multisite() ) {
+			error_log( '[spacepress] earlier builds\' copies of files behind this build\'s rules stay in ' . Site::assets() . ', which every site of the network shares. Remove them there if no other site needs them.' );
+			return;
+		}
+		try {
+			Trees::hide( $root, Site::assets(), (string) $manifest['name'], $open );
+		} catch ( \Throwable $error ) {
+			// The build is live. Someone has to read this and close the file.
+			error_log( '[spacepress] ' . $error->getMessage() );
+		}
 	}
 }
 

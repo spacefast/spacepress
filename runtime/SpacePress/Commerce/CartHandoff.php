@@ -58,7 +58,7 @@ final class CartHandoff {
 		}
 		$id  = Module::checkoutPage( $plugin );
 		$url = $id > 0 ? wp_parse_url( get_permalink( $id ) ) : array();
-		if ( ! isset( $url['path'] ) || rtrim( $url['path'], '/' ) !== rtrim( AppRouter::requestPath(), '/' ) ) {
+		if ( ! isset( $url['path'] ) || rtrim( $url['path'], '/' ) !== rtrim( explode( '?', \SpacePress\Wp\Address::here()?->uri() ?? '', 2 )[0], '/' ) ) {
 			return false; }
 		// Plain permalinks select the page in the query. Reject query variables that would route elsewhere.
 		wp_parse_str( $url['query'] ?? '', $checkout );

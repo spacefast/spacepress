@@ -369,7 +369,14 @@ fn compile_request(request: Request) -> String {
             // Browser builds return `app_plugin::package` directly: unlike CLI `emit::app_files`,
             // they do not attach the external GPL-2.0 `LICENSE` text from runtime assets because
             // the MIT WASM binary neither reads runtime archives nor embeds GPL text.
-            let (schema_php, mut packaged) = crate::app_plugin::package(&built, migrations, public);
+            let (schema_php, mut packaged) = match crate::app_plugin::package(&built, migrations, public) {
+                Ok(packaged) => packaged,
+                Err(message) => {
+                    let refused = [diag::Diag::new(diag::Span::NONE, message)];
+                    let check = diag::envelope(&refused, &project);
+                    return serde_json::to_string(&Response { check, output: None }).expect("response serializes");
+                }
+            };
             packaged.extend(seeds);
             let mut app_plugin = BTreeMap::new();
             let mut app_plugin_binary = BTreeMap::new();
@@ -420,7 +427,7 @@ fn compile_request(request: Request) -> String {
                 warnings: built.warnings,
                 unsupported_plugins: built.unsupported_plugins,
                 style_warnings: built.style_warnings,
-                hints: built.hints,
+                hints: built.hints.into_iter().chain(built.code_warnings).collect(),
             };
             (Vec::new(), Some(output))
         }

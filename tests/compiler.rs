@@ -8501,6 +8501,138 @@ fn an_installed_component_library_supplies_blocks_styles_and_islands() {
     );
 }
 
+/// A published package holds its markup as calls to `react/jsx-runtime`. A component from one that needs
+/// no browser renders in PHP, with the values the page has, and a JSON-LD block keeps its text.
+#[test]
+fn a_packages_compiled_markup_and_json_ld_render_in_php() {
+    let project = |package: &str, page: &str| {
+        let tmp = tempfile::tempdir().unwrap();
+        for (file, text) in [
+            ("spacepress.config.ts", "export default {};\n"),
+            (
+                "node_modules/facts/package.json",
+                r#"{"name":"facts","version":"1.0.0","exports":{".":{"import":"./index.mjs"}}}"#,
+            ),
+            ("node_modules/facts/index.mjs", package),
+            ("sp/components/Page.tsx", page),
+        ] {
+            let path = tmp.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        tmp
+    };
+    let refused = |package: &str, page: &str, message: &str| {
+        let tmp = project(package, page);
+        let out = first().arg("check").arg(tmp.path()).output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{message}: {stderr}");
+        assert!(stderr.contains(message), "{message}: {stderr}");
+    };
+    let package = r#"import { Fragment, jsx, jsxs as jsxs2 } from "react/jsx-runtime";
+const known = (_, value) => value === null || typeof value === "function" ? undefined : value;
+const safe = (data) => JSON.stringify({ ...data, gone: null, list: data.items?.concat(null) }, known).replace(/<\/script>/gi, "\\u003C/script>");
+function Block({ data, id }) {
+  if (data == null) return null;
+  return /* @__PURE__ */ jsx("script", { type: "application/ld+json", id, dangerouslySetInnerHTML: { __html: safe(data) } }, id);
+}
+export function Facts({ items, name }) {
+  return jsx(Block, { data: { "@type": "FAQPage", name, items: items.map((item) => ({ "@type": "Question", ...item })) }, id: "facts" });
+}
+export const List = ({ items, children }) => jsxs2("ul", { className: "list", children: [items.map((item) => jsx("li", { children: item }, item)), jsx(Fragment, { children })] });
+"#;
+    let page = r#"import { Facts, List } from "facts";
+export function Page({ name, show, raw }: { name: string; show: boolean; raw: string }) {
+  return (
+    <main>
+      {show && <Facts name={name} items={[{ q: "Why?" }]} />}
+      <List items={["a", name]}><b>{name}</b></List>
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify({ name }) }} />
+      <script type="application/ld+json">{raw}</script>
+    </main>
+  );
+}
+"#;
+    let tmp = project(package, page);
+    let functions = tmp.path().join("functions.php");
+    // The command compiles on a large stack too.
+    std::thread::scope(|scope| {
+        let compile = || {
+            let program = spacepress::loader::load(&tmp.path().join("spacepress.config.ts")).unwrap();
+            let previous = || Ok(spacepress::pipeline::Previous::none());
+            let built = spacepress::pipeline::build(tmp.path(), &program, previous).unwrap();
+            std::fs::write(&functions, &built.functions_php).unwrap();
+        };
+        let large = std::thread::Builder::new().stack_size(64 << 20);
+        large.spawn_scoped(scope, compile).unwrap().join().unwrap();
+    });
+    let render = |show: bool| {
+        let out = Command::new("php")
+            .args(["-r", r#"require $argv[1]; require $argv[2];
+                $name = 'A </script><!--<b>& é';
+                echo SpacePress\Html::child(SpacePressApp\component__components_page__page(new SpacePress\JsObject(['name' => $name, 'show' => '1' === $argv[3], 'raw' => '{"a":"</SCRIPT >"}'])));"#])
+            .arg(root().join("runtime/SpacePress/bootstrap.php"))
+            .arg(&functions)
+            .arg(if show { "1" } else { "0" })
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let name = r"A \u003C/script>\u003C!--\u003Cb>& é";
+    let text = "A &lt;/script&gt;&lt;!--&lt;b&gt;&amp; é";
+    let rest = format!(
+        r#"<ul class="list"><li>a</li><li>{text}</li><b>{text}</b></ul><script type="application/ld+json">{{"name":"{name}"}}</script><script type="application/ld+json">{{"a":"\u003C/SCRIPT >"}}</script></main>"#
+    );
+    assert_eq!(
+        render(true),
+        format!(
+            r#"<main><script type="application/ld+json" id="facts">{{"@type":"FAQPage","name":"{name}","items":[{{"@type":"Question","q":"Why?"}}],"list":[{{"@type":"Question","q":"Why?"}},null]}}</script>{rest}"#
+        )
+    );
+    assert_eq!(render(false), format!("<main>{rest}"));
+
+    // Only a block that says it is JSON-LD, and nothing else, keeps its text.
+    let own = |tag: &str| {
+        format!(
+            "export function Page({{ a, more }}: {{ a: string; more: {{ type?: string }} }}) {{ return <p title={{a + more.type}}>{tag}</p>; }}\n"
+        )
+    };
+    for tag in [
+        r#"<script dangerouslySetInnerHTML={{ __html: a }} />"#,
+        r#"<script type="text/javascript" dangerouslySetInnerHTML={{ __html: a }} />"#,
+        r#"<script type="application/ld+json" type="module" dangerouslySetInnerHTML={{ __html: a }} />"#,
+        r#"<script type="application/ld+json" {...more} dangerouslySetInnerHTML={{ __html: a }} />"#,
+        r#"<script type={a} dangerouslySetInnerHTML={{ __html: a }} />"#,
+        r#"<script type="application/ld+json" src="/a.js" dangerouslySetInnerHTML={{ __html: a }} />"#,
+    ] {
+        refused("export const x = 1;", &own(tag), "a component can't render `<script>`");
+    }
+    // Markup a package makes in any other way isn't read back.
+    let facts =
+        "import { Facts } from \"facts\";\nexport function Page({ a }: { a: string }) { return <Facts a={a} />; }\n";
+    for (package, message) in [
+        (
+            r#"import { jsx } from "react/jsx-runtime"; export const Facts = (props) => jsx("p", props);"#,
+            "whose props aren't written out",
+        ),
+        (
+            r#"import { jsx } from "react/jsx-runtime"; const make = jsx; export const Facts = ({ a }) => make("p", { children: a });"#,
+            "react/jsx-runtime",
+        ),
+        (
+            r#"import { jsx } from "react/jsx-runtime"; export const Facts = ({ a }) => jsx("p", { dangerouslySetInnerHTML: { __html: a } });"#,
+            "`dangerouslySetInnerHTML` isn't supported",
+        ),
+        (
+            r#"import { jsx } from "react/jsx-runtime"; import { useState } from "react"; export const Facts = ({ a }) => jsx("p", { children: useState(a)[0] });"#,
+            "react",
+        ),
+    ] {
+        refused(package, facts, message);
+    }
+}
+
 /// A package hoisted out of the project (a workspace's `node_modules` one folder up) builds the same
 /// output and the same plugin lock wherever the checkout sits: islands and lock files are named by
 /// package, not by path.
@@ -8757,4 +8889,122 @@ fn the_migration_planner_keeps_its_public_signature() {
     use spacepress::migrate::{fold, plan_forward_only};
     let empty = fold(&[]).unwrap();
     assert!(plan_forward_only(&empty, &empty.to_snapshot(), &[]).unwrap().is_none());
+}
+
+/// An import read only in types needs no `type` keyword. Types also read values: a table behind
+/// `typeof`, a field map, and a class.
+#[test]
+fn a_type_can_name_an_import_written_without_the_type_keyword() {
+    let tmp = tempfile::tempdir().unwrap();
+    let write = |file: &str, text: &str| {
+        let path = tmp.path().join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(
+        "spacepress.config.ts",
+        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"types\" });\n",
+    );
+    write(
+        "sp/schema.ts",
+        "import { table, f } from \"spacepress\";\nexport const items = table({ name: f.text() });\nexport const input = { label: f.text() };\n",
+    );
+    write(
+        "sp/lib/box.ts",
+        "export class Box { size = 1; }\nclass Crate { size = 2; }\nexport default Crate;\nexport interface Seed { name: string }\nexport type Pair = [string, number];\n",
+    );
+    write("sp/lib/again.ts", "export * from \"./box\";\n");
+    for (n, (imports, ty, read)) in [
+        (
+            r#"import type { InferSelectModel } from "spacepress"; import { items } from "../schema";"#,
+            "InferSelectModel<typeof items>",
+            "a.name",
+        ),
+        (
+            r#"import { InferSelectModel } from "spacepress"; import { items } from "../schema";"#,
+            "InferSelectModel<typeof items>[\"name\"]",
+            "a",
+        ),
+        (
+            r#"import { InferInsertModel } from "spacepress"; import { items } from "../schema";"#,
+            "InferInsertModel<typeof items>",
+            "a.name",
+        ),
+        (
+            r#"import { InferSelectModel } from "spacepress"; import * as schema from "../schema";"#,
+            "InferSelectModel<typeof schema.items>",
+            "a.name",
+        ),
+        (
+            r#"import { f } from "spacepress"; import { input } from "../schema";"#,
+            "f.infer<typeof input>",
+            "a.label",
+        ),
+        (
+            r#"import { f } from "spacepress"; import * as schema from "../schema";"#,
+            "f.infer<typeof schema.input>",
+            "a.label",
+        ),
+        (
+            r#"import { Box } from "./box";"#,
+            "Box | null",
+            "a === null ? 0 : a.size",
+        ),
+        (r#"import { Box } from "./again";"#, "Box", "a.size"),
+        (r#"import Crate from "./box";"#, "Crate", "a.size"),
+        (r#"import { Seed } from "./box";"#, "Seed", "a.name"),
+        (r#"import { Pair } from "./box";"#, "Pair", "a[0]"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        write(
+            &format!("sp/lib/form{n}.ts"),
+            &format!("{imports}\nexport function read(a: {ty}) {{ return {read}; }}\n"),
+        );
+        write(
+            &format!("sp/app/form{n}/page.tsx"),
+            &format!(
+                "import {{ read }} from \"../../lib/form{n}\";\nexport default function Page() {{ return <p>{{typeof read}}</p>; }}\n"
+            ),
+        );
+    }
+    // Two files that name each other's types aren't a cycle.
+    write(
+        "sp/lib/one.ts",
+        "import { Two } from \"./two\";\nexport interface One { two: Two | null }\nexport const one = 1;\n",
+    );
+    write(
+        "sp/lib/two.ts",
+        "import { One } from \"./one\";\nexport interface Two { one: One | null }\nexport const two = 2;\n",
+    );
+    write(
+        "sp/app/page.tsx",
+        "import { one } from \"../lib/one\";\nimport { two } from \"../lib/two\";\nexport default function Page() { return <p>{one + two}</p>; }\n",
+    );
+    let out = first().arg("check").arg(tmp.path()).output().expect("run first");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    // Two files that pass on each other's names are a cycle, and are refused as one, also for a type.
+    for (n, (a, b)) in [
+        (
+            "export interface T { a: number }\nexport * from \"./b\";\n",
+            "export { T } from \"./a\";\nexport interface V { b: number }\n",
+        ),
+        ("export { T } from \"./b\";\n", "export { T } from \"./a\";\n"),
+        ("export { T } from \"./a\";\n", ""),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        write("sp/lib/a.ts", a);
+        write("sp/lib/b.ts", b);
+        write(
+            "sp/app/page.tsx",
+            "import { T } from \"../lib/a\";\nexport default function Page() { const t: T | null = null; return <p>{typeof t}</p>; }\n",
+        );
+        let out = first().arg("check").arg(tmp.path()).output().expect("run first");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{n}: {stderr}");
+        assert!(stderr.contains("import cycle through"), "{n}: {stderr}");
+    }
 }

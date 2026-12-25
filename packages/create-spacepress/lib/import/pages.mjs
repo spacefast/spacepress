@@ -655,7 +655,7 @@ function island(plan, file, route, app, id) {
   browserModule(plan, file);
   if (app) browserModule(plan, app);
   plan.pagesShim = plan.shim = true;
-  plan.files.set(out, `// @ts-nocheck\n/** @jsxImportSource react */\n"use client";\n${app ? `import App from ${JSON.stringify(relativeImport(out, place(plan, app)) + renamed(app, place(plan, app)))};\n` : ''}import Page from ${JSON.stringify(relativeImport(out, place(plan, file)) + renamed(file, place(plan, file)))};\nimport { PageRoot } from ${JSON.stringify(relativeImport(out, PAGES_SHIM))};\n\nexport const islandRuntime = "react";\n\nexport function ${id}({ json }: { json: string }) {\n  return <div id="__next"><PageRoot json={json}${app ? ' app={App}' : ''} page={Page} /></div>;\n}\n`);
+  plan.files.set(out, `// @ts-nocheck\n"use client";\n${app ? `import App from ${JSON.stringify(relativeImport(out, place(plan, app)) + renamed(app, place(plan, app)))};\n` : ''}import Page from ${JSON.stringify(relativeImport(out, place(plan, file)) + renamed(file, place(plan, file)))};\nimport { PageRoot } from ${JSON.stringify(relativeImport(out, PAGES_SHIM))};\n\nexport const islandRuntime = "react";\n\nexport function ${id}({ json }: { json: string }) {\n  return <div id="__next"><PageRoot json={json}${app ? ' app={App}' : ''} page={Page} /></div>;\n}\n`);
   plan.islands.set(`${file}#default#page`, { id, file: out });
   return out;
 }

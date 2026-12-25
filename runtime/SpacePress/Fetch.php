@@ -183,7 +183,8 @@ final class Fetch {
 			$init = $init instanceof JsObject ? $init->p : ( is_array( $init ) ? $init : array() );
 			// The compiler checks literal init objects. Validate computed keys without dropping explicit null headers.
 			foreach ( $init as $key => $value ) {
-				if ( JsUndefined::Value === $value ) {
+				// Nothing is cached here, so there is nothing to tell a cache. Only this one needs an answer from it.
+				if ( JsUndefined::Value === $value || 'next' === $key || ( 'cache' === $key && 'only-if-cached' !== $value ) ) {
 					unset( $init[ $key ] );
 				} elseif ( null !== $value && ! in_array( $key, array( 'method', 'headers', 'body', 'redirect', 'signal' ), true ) ) {
 					throw new JsError( "fetch() init option $key isn't available in SpacePress code", 'TypeError' );

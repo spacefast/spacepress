@@ -506,10 +506,15 @@ class Flow {
   loops(node) { for (let at = this.parent(node), from = node; at && !runnable(at); from = at, at = this.parent(at)) if (at.type === 'WhileStatement') return at.test === from && !this.has(at.body, (item) => /^(Break|Return|Throw)Statement$/.test(item.type)); return false; }
   /** A new object from the browser's or Node's own classes, such as a URL. */
   fresh(node, env, ...from) {
-    const same = from[0] instanceof Set && [...from[0]].find((item) => item.kind === 'data' && item.kept === env.kept);
-    const made = same || this.make(node, env, 'data', { whole: true });
-    if (from.some((item) => this.asks(item.list ? this.every(item) : item))) this.into(made.any, this.request);
-    this.into(made.any, this.plain(...from.map((item) => item.list ? this.every(item) : item)));
+    const marks = union(this.plain(...from.map((item) => item.list ? this.every(item) : item)), from.some((item) => this.asks(item.list ? this.every(item) : item)) ? this.request : NOTHING);
+    const data = from[0] instanceof Set ? [...from[0]].filter((item) => item.kind === 'data') : [];
+    // A method's answer counts as the object itself, unless that would put on it what only the arguments, or another
+    // caller's object, are made of.
+    const same = data.find((item) => item.kept === env.kept && [...marks].every((mark) => item.any.has(mark)));
+    if (same) return new Set([same]);
+    const made = this.make(node, env, 'data', { whole: true });
+    made.json = data.length > 0 && data.every((item) => item.json);
+    this.into(made.any, marks);
     return new Set([made]);
   }
 

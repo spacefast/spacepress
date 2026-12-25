@@ -29,6 +29,10 @@ pub struct SourceBundle {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub binary: BTreeMap<String, String>,
     pub canonical: BTreeMap<String, String>,
+    /// The app has rules that run before its files (`schema.guarded`), and `binary` has the files of `public/` that
+    /// only PHP may send. A compiler from before such rules stops at this field: it would build the site without them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub guarded: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -299,9 +303,6 @@ fn capture_after_build(
         let bundle = if is_vendor(path) { &mut vendor } else { &mut app };
         bundle.canonical.insert(path.clone(), canonical.clone());
     }
-    let app = serde_json::to_string(&app).map_err(|e| failure(e.to_string()))?;
-    let vendor = serde_json::to_string(&vendor).map_err(|e| failure(e.to_string()))?;
-    let manifest = manifest_for(&built.schema.name, &app, &vendor);
     let mut public_files = Vec::new();
     capture_assets(&scoped, &project.join("public"), project, &mut public_files)?;
     public_files.sort();
@@ -312,6 +313,30 @@ fn capture_after_build(
         crate::assets::require_react_islands(&built.schema, present)?;
         crate::assets::require_browser_imports(program, &built.schema, &scoped, &project.join("public"))?;
     }
+    if crate::app_plugin::guarded(&built.schema) {
+        // A host publishes the files in the list by itself, so the others go with the app's code, which it keeps.
+        app.guarded = true;
+        let (open, private): (Vec<_>, Vec<_>) = public_files
+            .into_iter()
+            .partition(|file| crate::app_plugin::stays_open(file.strip_prefix("public/").unwrap_or(file)));
+        public_files = open;
+        for file in private {
+            if !crate::assets::shippable_public_path(file.strip_prefix("public/").unwrap_or(&file)) {
+                continue;
+            }
+            if is_vendor(&file) {
+                return Err(failure(format!(
+                    "{file}: rename the folder. A host takes nothing below a node_modules folder for a file of the app"
+                )));
+            }
+            let bytes = scoped.read(&project.join(&file)).map_err(io)?;
+            app.files.remove(&file);
+            app.binary.insert(file, crate::assets::base64_encode(&bytes));
+        }
+    }
+    let app = serde_json::to_string(&app).map_err(|e| failure(e.to_string()))?;
+    let vendor = serde_json::to_string(&vendor).map_err(|e| failure(e.to_string()))?;
+    let manifest = manifest_for(&built.schema.name, &app, &vendor);
     let client = if discover_browser {
         built.client_text()
     } else {
@@ -440,6 +465,7 @@ pub(crate) fn write_sources(project: &Path, destination: &Path, packages: bool) 
         destination,
         [(APP_FILE, &captured.app), (VENDOR_FILE, &captured.vendor)],
         &captured.manifest,
+        &captured.public_files,
     )
 }
 
@@ -450,13 +476,19 @@ pub(crate) fn write_capture(
     destination: &Path,
     bundles: [(&str, &String); 2],
     manifest: &str,
+    public: &[String],
 ) -> Result<Manifest, Diag> {
     std::fs::create_dir(destination).map_err(io)?;
     for (name, text) in bundles {
         std::fs::write(destination.join(name), text).map_err(io)?;
     }
     std::fs::write(destination.join(MANIFEST_FILE), manifest).map_err(io)?;
-    public_assets(&project.join("public"), Some(&destination.join("public")))?;
+    public_assets(&project.join("public"), None)?;
+    for file in public {
+        let to = destination.join(file);
+        std::fs::create_dir_all(to.parent().expect("below public/")).map_err(io)?;
+        std::fs::copy(project.join(file), to).map_err(io)?;
+    }
     serde_json::from_str(manifest).map_err(|e| failure(e.to_string()))
 }
 
@@ -692,6 +724,7 @@ pub(crate) fn check_bundles(files: [(&str, Vec<u8>, &String); 2]) -> Result<Sour
         {
             return Err(failure("app and vendor module ownership mismatch"));
         }
+        sources.guarded |= bundle.guarded;
         sources.files.extend(bundle.files);
         sources.binary.extend(bundle.binary);
         sources.canonical.extend(bundle.canonical);
@@ -1036,6 +1069,10 @@ fn matches_js_pattern(source: &str, flags: &str, text: &str) -> Option<bool> {
         return None;
     }
     if flags.contains('m') && text.chars().any(|c| matches!(c, '\r' | '\u{2028}' | '\u{2029}')) {
+        return None;
+    }
+    // `i` there also ties `ſ` to `s` and the Kelvin sign to `k`, which JavaScript doesn't without `u`.
+    if flags.contains('i') && (!source.is_ascii() || source.contains("\\u") || source.contains("\\x")) {
         return None;
     }
     if !text.is_ascii()
@@ -2270,7 +2307,7 @@ pub(crate) fn compile_tree(
     {
         return Err(failure("invalid source bundle format or app name"));
     }
-    let sources = read_bundles(
+    let mut sources = read_bundles(
         source,
         [(APP_FILE, &manifest.app_sha256), (VENDOR_FILE, &manifest.vendor_sha256)],
     )?;
@@ -2321,6 +2358,24 @@ pub(crate) fn compile_tree(
             Ok((name.to_owned(), text.clone()))
         })
         .collect::<Result<Vec<_>, Diag>>()?;
+    let marked = sources.guarded;
+    let mut private_paths = Vec::new();
+    let mut private = Vec::new();
+    if marked {
+        for (file, text) in &sources.binary {
+            if let Some(path) = file.strip_prefix("public/")
+                && !crate::app_plugin::stays_open(path)
+            {
+                let bytes =
+                    crate::assets::base64_decode(text).ok_or_else(|| failure(format!("invalid base64 for {file}")))?;
+                private_paths.push(format!("/{path}"));
+                private.push((path.to_string(), bytes));
+            }
+        }
+        sources
+            .binary
+            .retain(|file, _| file.strip_prefix("public/").is_none_or(crate::app_plugin::stays_open));
+    }
     let fs = Rc::new(CapturedFs {
         root: root.clone(),
         sources,
@@ -2355,6 +2410,24 @@ pub(crate) fn compile_tree(
     let seeds = seed_records(&*fs, &root, &built.schema, false)?;
     let public = assets.join("public");
     public_assets(&public, None)?;
+    if crate::app_plugin::guarded(&built.schema) {
+        if !marked {
+            return Err(failure(
+                "this app has rules that run before its files, and the capture is from a SpacePress that didn't know them. Capture it again with this version",
+            ));
+        }
+        let mut given = Vec::new();
+        capture_assets(&loader::Disk, &public, assets, &mut given)?;
+        if let Some(file) = given
+            .iter()
+            .find(|file| !crate::app_plugin::stays_open(file.strip_prefix("public/").unwrap_or(file)))
+        {
+            return Err(failure(format!(
+                "{file} is beside the capture, where the host publishes it before app/proxy.ts and the config's rules run"
+            ))
+            .help("publish only the files the capture lists (`publicFiles`). The others are in the capture, and the app sends them"));
+        }
+    }
     crate::assets::require_frontend_styles(&program, |file| public.join(file).is_file())?;
     crate::assets::require_browser_imports(&program, &built.schema, &loader::Disk, &public)?;
     std::fs::create_dir(output).map_err(io)?;
@@ -2409,7 +2482,7 @@ pub(crate) fn compile_tree(
     )
     .map_err(io)?;
     std::fs::write(output.join(crate::storage::FILE), crate::storage::bytes(&built.schema)).map_err(io)?;
-    crate::emit::emit_generated(assets, &migrations, &output.join("plugins"), &built, runtime).map_err(io)?;
+    crate::emit::emit_generated(assets, &migrations, &output.join("plugins"), &built, runtime, private).map_err(io)?;
     let client = output.join("client");
     for (name, bytes) in &built.client_files {
         std::fs::create_dir_all(&client).map_err(io)?;
@@ -2475,6 +2548,9 @@ pub(crate) fn compile_tree(
         .iter()
         .map(|(path, method)| serde_json::json!({"method": method, "path": path}))
         .collect();
+    let has_pages = !page_paths.is_empty();
+    // The files that only the app sends, by their names as they are. `*` would be a pattern to the host.
+    page_paths.extend(private_paths.into_iter().filter(|path| !path.contains("/*")));
     page_paths.sort();
     page_paths.dedup();
     // What a host shows and routes without reading SpacePress's generated files (docs/host-contract.md).
@@ -2494,7 +2570,7 @@ pub(crate) fn compile_tree(
     let summary = serde_json::json!({"name": schema.name, "collections": collections, "tables": tables, "actions": actions,
         "identity": schema.collections.values().any(|c| c.auth), "admin": schema.admin});
     let owns_frontend = schema.frontend.is_none()
-        && (!page_paths.is_empty()
+        && (has_pages
             || schema.app.as_ref().is_some_and(|app| app.not_found.is_some())
             || schema.collections.values().any(|c| c.url.is_some()));
     let mut manifest = serde_json::json!({"format":"spacepress.hosted.v1", "hostContract":crate::host_contract::HOST_CONTRACT, "compiler":VERSION, "app":built.schema.name,
@@ -3178,6 +3254,8 @@ export default defineConfig({ name: "dated", seed: true });
         assert_eq!(super::matches_js_pattern(r"^bar$", "m", "foo\rbar"), None);
         assert_eq!(super::matches_js_pattern(r"^\A$", "", "A"), None);
         assert_eq!(super::matches_js_pattern(r"^\w+$", "", "café"), None);
+        assert_eq!(super::matches_js_pattern("^ſ$", "i", "s"), None);
+        assert_eq!(super::matches_js_pattern(r"^\u212a$", "i", "k"), None);
         // Plain ASCII regexes still validate deterministically.
         assert_eq!(super::matches_js_pattern(r"^[a-z0-9-]+$", "", "ok-1"), Some(true));
         assert_eq!(super::matches_js_pattern(r"^[a-z0-9-]+$", "", "BAD!"), Some(false));

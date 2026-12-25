@@ -367,6 +367,8 @@ pub const SERVER_EXPORTS: &[&str] = &[
     "parseCsv",
     "parseMinorUnits",
     "formatMinorUnits",
+    "headers",
+    "cookies",
 ];
 /// Type-only exports of `"spacepress/server"`: importable, erased.
 const SERVER_TYPES: &[&str] = &[
@@ -909,6 +911,20 @@ impl<'p> Evaluator<'p> {
                 c.props.borrow_mut().insert(key.to_string(), value);
                 Ok(())
             }
+            Value::Class(c)
+                if self.program.modules[c.env.module].dynamic
+                    && !matches!(key, "prototype" | "name" | "length" | "__proto__")
+                    && !c
+                        .class
+                        .methods
+                        .iter()
+                        .any(|(name, is_static, _)| *is_static && name == key)
+                    && !c.class.accessors.iter().any(|a| a.is_static && a.name == key) =>
+            {
+                c.statics.borrow_mut().insert(key.to_string(), value);
+                Ok(())
+            }
+            Value::Refused(refused) => Err(Ctl::Err((**refused).clone())),
             other => err(span, format!("can't set `{key}` on {}", other.describe())),
         }
     }
@@ -1154,6 +1170,9 @@ impl<'p> Evaluator<'p> {
         // Node built-ins resolve through the same lookup as `import` (`builtins::module`).
         if let Some(module) = crate::builtins::module(spec) {
             return Ok(node_default(module));
+        }
+        if let Some(refused) = self.program.refused.get(&(from, spec.to_string())) {
+            return Ok(Value::Refused(refused.clone()));
         }
         let Some(&target) = self.program.resolved.get(&(from, spec.to_string())) else {
             return err(
@@ -1566,6 +1585,7 @@ impl<'p> Evaluator<'p> {
                     Value::Object(obj) => obj,
                     // A function's own properties (`const { types } = require("ret")`).
                     Value::Closure(c) => &c.props,
+                    Value::Refused(refused) => return Err(Ctl::Err((**refused).clone())),
                     _ => return err(*span, format!("can't destructure {} as an object", value.describe())),
                 };
                 for (key, p) in props {
@@ -1673,6 +1693,7 @@ impl<'p> Evaluator<'p> {
                 let obj: &ObjCell = match &value {
                     Value::Object(obj) => obj,
                     Value::Closure(c) => &c.props,
+                    Value::Refused(refused) => return Err(Ctl::Err((**refused).clone())),
                     _ => return err(*span, format!("can't destructure {} as an object", value.describe())),
                 };
                 let mut taken = Vec::new();
@@ -2149,7 +2170,7 @@ impl<'p> Evaluator<'p> {
                     base,
                     builtin_base,
                     env: scope.clone(),
-                    statics,
+                    statics: std::cell::RefCell::new(statics),
                     symbol_keys,
                     symbol_field_keys,
                     prototype_symbols: Default::default(),
@@ -2675,6 +2696,9 @@ impl<'p> Evaluator<'p> {
                         }
                         return Ok(Value::Coll(Rc::new(crate::value::CollVal { set, entries })));
                     }
+                    Value::Builtin(Builtin::Global("RegExp")) => {
+                        return static_regexp(&argv, e.span);
+                    }
                     Value::Builtin(Builtin::Global(kind @ ("WeakMap" | "WeakSet"))) => {
                         Value::Weak(Rc::new(WeakVal { set: kind == "WeakSet" }))
                     }
@@ -3062,6 +3086,7 @@ impl<'p> Evaluator<'p> {
                 None => Ok(Value::Undef),
             },
             Value::Class(c) if prop == "prototype" => Ok(Value::Prototype(c.clone())),
+            Value::Refused(refused) => Err(Ctl::Err((**refused).clone())),
             other => err(span, format!("can't read `{prop}` of {}", other.describe())),
         }
     }
@@ -3175,6 +3200,7 @@ impl<'p> Evaluator<'p> {
     fn call(&mut self, f: &Value, args: Vec<Value>, span: Span) -> R<Value> {
         match f {
             Value::Closure(c) => self.call_closure(c, args, span),
+            Value::Refused(refused) => Err(Ctl::Err((**refused).clone())),
             Value::Builtin(b) => self.call_builtin(b, args, span),
             Value::Bound(..) => err_help(
                 span,
@@ -3775,6 +3801,11 @@ impl<'p> Evaluator<'p> {
                 self.built.push(value.clone());
                 Ok(value)
             }
+            Builtin::RequestHeaders | Builtin::RequestCookies => err_help(
+                span,
+                "headers() and cookies() read the request, and there is none while a file loads",
+                "call them in a page, a layout, `metadata` or a route",
+            ),
             Builtin::ParseCsv | Builtin::ParseMinorUnits | Builtin::FormatMinorUnits => err_help(
                 span,
                 "CSV and money helpers run in PHP at request time",
@@ -3893,6 +3924,18 @@ impl<'p> Evaluator<'p> {
                 format!("`{name}` from \"spacepress/content\" can't run while the config is built"),
                 "call it in a page, layout or component",
             ),
+            Builtin::App("perRequest") => match args.as_slice() {
+                [Value::Closure(make)]
+                    if make.func.params.is_empty() && !make.func.is_async && !make.func.is_generator =>
+                {
+                    Ok(Value::PerRequest(make.clone()))
+                }
+                _ => err_help(
+                    span,
+                    "perRequest() takes one function without parameters",
+                    "write `const origin = perRequest(() => process.env.ORIGIN || \"https://example.com\")`",
+                ),
+            },
             Builtin::App(name) => err_help(
                 span,
                 format!("`{name}` from \"spacepress/app\" can't run while the config is built"),
@@ -5524,6 +5567,8 @@ fn server_export(name: &str, span: Span) -> R<Value> {
         "parseCsv" => Builtin::ParseCsv,
         "parseMinorUnits" => Builtin::ParseMinorUnits,
         "formatMinorUnits" => Builtin::FormatMinorUnits,
+        "headers" => Builtin::RequestHeaders,
+        "cookies" => Builtin::RequestCookies,
         "bytes" => Builtin::NodeModule(crate::builtins::BuiltinModule::ServerBytes, None),
         n if SERVER_TYPES.contains(&n) => return Ok(Value::Undef),
         n if SP_EXPORTS.contains(&n) => {
@@ -5803,6 +5848,24 @@ fn hoist(body: &[Stmt], scope: &Rc<Scope>) {
 
 /// `var` belongs to the nearest function or module, even when its declaration
 /// sits in a branch that never executes. Do not traverse nested functions.
+/// `RegExp(pattern, flags?)`, with or without `new`, for strings.
+fn static_regexp(args: &[Value], span: Span) -> R<Value> {
+    let flags = match args.get(1) {
+        None | Some(Value::Undef) => Some(Rc::from("")),
+        Some(Value::Str(flags)) => Some(flags.clone()),
+        Some(_) => None,
+    };
+    let (Some(Value::Str(pattern)), Some(flags)) = (args.first(), flags) else {
+        return err_help(
+            span,
+            "RegExp needs its pattern and flags as strings while the config is evaluated",
+            "pass strings, or make the expression inside the function that uses it",
+        );
+    };
+    crate::builtins::check_regex(pattern, &flags, span).map_err(Ctl::Err)?;
+    Ok(Value::Regex(pattern.clone(), flags))
+}
+
 fn hoist_vars(body: &[Stmt], scope: &Rc<Scope>) {
     // Only `var x: T` types its binding: in `var { a }: { a: T }` the type is the whole pattern's.
     fn binding(pat: &Pat, ann: &Option<TyAnn>, scope: &Rc<Scope>) {
@@ -5984,6 +6047,9 @@ fn call_global(g: &str, args: &[Value], span: Span) -> R<Value> {
             }
         };
         return Ok(Value::Symbol(Rc::new(SymbolVal::Unique(description))));
+    }
+    if g == "RegExp" {
+        return static_regexp(args, span);
     }
     if let ("String", Some(Value::Symbol(symbol))) = (g, args.first()) {
         return Ok(Value::str(&format!(

@@ -206,6 +206,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         // Private statics live on the descriptor, never in the public statics object.
         let (private_static_data, public_static_data): (IndexMap<_, _>, IndexMap<_, _>) = class
             .statics
+            .borrow()
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .partition(|(k, _)| k.starts_with('#'));
@@ -234,6 +235,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 accessors: HashMap::new(),
             },
         );
+        for value in class.statics.borrow().values() {
+            validate_captured_data(value, c.span, &mut HashSet::new())?;
+        }
         let mut privates = HashMap::new();
         for field in &c.fields {
             let Some(name) = field.name() else { continue };
@@ -256,7 +260,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     // Static initializers already ran exactly once during module evaluation.
                     // Instance initializers must never run effects merely to infer a type.
                     let value = if field.is_static {
-                        class.statics[name].clone()
+                        class.statics.borrow()[name].clone()
                     } else {
                         if !data_initializer(init) {
                             return Err(inference_error());
@@ -277,7 +281,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 ty
             };
             if field.is_static {
-                let value = &class.statics[name];
+                let value = &class.statics.borrow()[name].clone();
                 validate_captured_data(value, field.span, &mut HashSet::new())?;
                 if !assignable(&ty_of_data(value), &ty) {
                     return err(field.span, "static field initializer does not match its declared type");
@@ -751,6 +755,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
         }
         let shape = statics.unwrap_or_else(|| receiver.ty.non_null());
         let Some((ty, _)) = shape.field(prop) else {
+            if is_static && prop == "length" && self.in_javascript() {
+                return Ok(Out::atom(
+                    format!("\\SpacePress\\Js::dynamicGet({}, 'length')", receiver.php),
+                    Ty::Dynamic,
+                ));
+            }
             return Err(self.no_field(&shape, prop, span));
         };
         let php = if is_static {
@@ -791,6 +801,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
             if is_static { "true" } else { "false" }
         );
         Ok(Out::atom(php, *ret))
+    }
+
+    pub(super) fn has_static_method(&self, class: usize, name: &str) -> bool {
+        self.classes[&class].methods.contains_key(&(true, name.to_string()))
     }
 
     pub(super) fn class_access_guard(&self, span: Span) -> Result<()> {

@@ -35,6 +35,7 @@ pub(super) fn build(
         .iter_mut()
         .map(|route| (route, None))
         .chain(app.not_found.iter_mut().map(|route| (route, Some("not-found"))))
+        .chain(app.not_found_in.values_mut().map(|route| (route, Some("not-found"))))
         .chain(app.login.iter_mut().map(|route| (route, Some("login"))))
     {
         let files = route

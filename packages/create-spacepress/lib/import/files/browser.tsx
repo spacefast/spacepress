@@ -1,21 +1,28 @@
-/** @jsxImportSource react */
-// Browser stand-ins for the router, link and image APIs this app used before SpacePress.
+// Stands in for `next/navigation` and TanStack's router in the browser. tsconfig.json gives it that name.
 // WordPress serves every page. Links and the router show the next one without loading a new document, so
 // what the layout's components hold stays. An address with a query loads in full, unless a page declares
 // each of its names in `search`: a plugin may act on it. Yours to edit or replace.
-import { lazy, Suspense, createContext, createElement, useCallback, useContext, useMemo, useRef, useSyncExternalStore } from "react";
-import type { AnchorHTMLAttributes, ComponentType, ImgHTMLAttributes, MouseEvent, ReactNode, Ref } from "react";
+import { createContext, useContext, useMemo, useSyncExternalStore } from "react";
+import type { AnchorHTMLAttributes, ComponentType, MouseEvent, ReactNode } from "react";
 
 const listen = (change: () => void) => {
   const events = ["popstate", "hashchange", "sp:navigated"] as const;
   for (const name of events) { window.addEventListener(name, change); document.addEventListener(name, change); }
   return () => { for (const name of events) { window.removeEventListener(name, change); document.removeEventListener(name, change); } };
 };
-const useAddress = () => useSyncExternalStore(listen, () => window.location.pathname + window.location.search, () => "/");
+/** The build draws a component for the page it is on, and says here which one that is. */
+type Drawn = { path: string; read: boolean };
+const drawing = () => (globalThis as unknown as Record<symbol, Drawn | undefined>)[Symbol.for("spacepress.address")];
+const drawn = () => { const at = drawing(); if (at) at.read = true; return at?.path ?? "/"; };
+/** Without its query, which the build can't know. React asks again right after the first render. */
+const first = () => (typeof window === "undefined" ? drawn() : window.location.pathname);
+const useAddress = () => useSyncExternalStore(listen, () => window.location.pathname + window.location.search, first);
 const trimmed = (path: string) => (path.length > 1 ? path.replace(/\/$/, "") : path);
 
 export const usePathname = () => trimmed(useAddress().split("?")[0]);
 export function useSearchParams() {
+  // The query is the visitor's own. As on a static page of Next.js, the Suspense boundary around this shows its fallback.
+  if (drawing()) throw new Error("it reads the address's query outside of a Suspense boundary");
   const search = useAddress().split("?")[1] ?? "";
   return useMemo(() => new URLSearchParams(search), [search]);
 }
@@ -63,9 +70,29 @@ export const useRouter = () => router;
 export const useServerInsertedHTML = (_render: () => unknown) => {};
 export const redirect = (href: string): never => { window.location.replace(href); throw new Error("Leaving this page"); };
 export const notFound = (): never => { throw new Error("This page could not be found"); };
-const Params = createContext<Record<string, string | string[]>>({});
-export const PageParams = Params.Provider;
-export const useParams = <T = Record<string, string | string[]>>() => useContext(Params) as T;
+/** This site's addresses with parts that change, as in the folders of the old app. */
+const ROUTES: string[] = [];
+/** A part of the address as Next.js gives it: `x%3Ay` for `x:y`. */
+function encoded(part: string): string { try { return encodeURIComponent(decodeURIComponent(part)); } catch { return part; } }
+function paramsOf(path: string): Record<string, string | string[]> {
+  const given = path.split("/").filter(Boolean);
+  route: for (const route of ROUTES) {
+    const found: Record<string, string | string[]> = {};
+    const parts = route.split("/").filter(Boolean);
+    for (const [i, part] of parts.entries()) {
+      const [, optional, rest, name] = /^\[(\[?)(\.\.\.)?([^\]]+)\]+$/.exec(part) ?? [];
+      if (rest) { if (given.length > i) found[name] = given.slice(i).map(encoded); else if (!optional) continue route; return found; }
+      if (given[i] === undefined || (!name && given[i] !== part)) continue route;
+      if (name) found[name] = encoded(given[i]);
+    }
+    if (given.length === parts.length) return found;
+  }
+  return {};
+}
+export function useParams<T = Record<string, string | string[]>>(): T {
+  const path = usePathname();
+  return useMemo(() => paramsOf(path), [path]) as T;
+}
 
 export type Address = string | { pathname?: string; query?: Record<string, unknown>; hash?: string };
 /** `{ pathname: "/users/[id]", query: { id: 7 } }` is /users/7. What the path doesn't use is the search. */
@@ -84,13 +111,8 @@ export function address(href: Address): string {
   const search = new URLSearchParams(Object.entries(query).filter(([key, value]) => value != null && !used.has(key)).flatMap(([key, value]) => [value].flat().map((one) => [key, String(one)]))).toString();
   return path + (search ? "?" + search : "") + (href.hash ?? "");
 }
-type NextLinkProps = Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "href"> & { href: Address; as?: Address; replace?: boolean; scroll?: boolean; shallow?: boolean; prefetch?: unknown; children?: ReactNode };
-/** `as` is the address the visitor sees, and WordPress finds the page by it. */
-export function NextLink({ href, as, replace, scroll, shallow: _shallow, prefetch: _prefetch, onClick, ...rest }: NextLinkProps) {
-  return <a {...rest} href={address(as ?? href)} onClick={(event) => { onClick?.(event); follow(event, { replace, scroll }, as === undefined ? undefined : address(href)); }} />;
-}
 /** Leaves every click to the browser that isn't a plain one on a link of this site. */
-function follow(event: MouseEvent<HTMLAnchorElement>, move: Move, page?: string) {
+export function follow(event: MouseEvent<HTMLAnchorElement>, move: Move, page?: string) {
   const link = event.currentTarget;
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   if ((link.target && link.target !== "_self") || link.hasAttribute("download") || link.origin !== window.location.origin) return;
@@ -98,40 +120,6 @@ function follow(event: MouseEvent<HTMLAnchorElement>, move: Move, page?: string)
   event.preventDefault();
   if (page === undefined || !mask.open?.(page, link.href, move)) navigate(link.href, move);
 }
-type ImageSource = string | { src: string; width?: number; height?: number } | { default: { src: string } };
-type NextImageProps = Omit<ImgHTMLAttributes<HTMLImageElement>, "src"> & { ref?: Ref<HTMLImageElement>; src: ImageSource; fill?: boolean; priority?: boolean; preload?: boolean; layout?: string; objectFit?: string; objectPosition?: string; quality?: unknown; placeholder?: unknown; blurDataURL?: unknown; unoptimized?: boolean; loader?: unknown };
-/** What the old `layout` prop did, as Next.js still reads it. */
-const LAYOUTS: Record<string, object> = { responsive: { width: "100%", height: "auto" }, intrinsic: { maxWidth: "100%", height: "auto" } };
-export function NextImage({ src, layout, objectFit, objectPosition, fill = layout === "fill", priority, preload, quality: _q, placeholder: _p, blurDataURL: _b, unoptimized: _u, loader: _l, style, ref, ...rest }: NextImageProps) {
-  // An image in the page's first HTML can load, or fail, before React listens. Its `src` set again tells React, as in Next.js.
-  const listens = Boolean(rest.onLoad ?? rest.onError);
-  const started = useRef(false);
-  const own = useCallback((img: HTMLImageElement | null) => {
-    if (img && !started.current) { started.current = true; if (img.complete && listens) img.src = img.src; }
-    if (typeof ref === "function") return ref(img);
-    if (ref) ref.current = img;
-  }, [ref, listens]);
-  const url = typeof src === "string" ? src : "default" in src ? src.default.src : src.src;
-  const cover = fill ? { position: "absolute" as const, inset: 0, width: "100%", height: "100%" } : undefined;
-  return <img loading={priority || preload ? "eager" : "lazy"} decoding="async" {...rest} ref={own} src={url} style={{ ...cover, ...(objectFit || objectPosition ? { objectFit, objectPosition } as object : undefined), ...style, ...(layout ? LAYOUTS[layout] : undefined) }} />;
-}
-export function dynamic<P extends object>(load: (() => Promise<ComponentType<P> | { default: ComponentType<P> }>) | { loader: () => Promise<ComponentType<P> | { default: ComponentType<P> }>; loading?: ComponentType }, options: { loading?: ComponentType; ssr?: boolean } = {}) {
-  const run = typeof load === "function" ? load : load.loader;
-  const Loading = options.loading ?? (typeof load === "function" ? undefined : load.loading);
-  const Loaded = lazy(async () => { const found = await run(); return "default" in found ? found : { default: found as ComponentType<P> }; });
-  // The build can't wait for the file, so its HTML and the first render both show the loading state.
-  return function Dynamic(props: P) {
-    const here = useSyncExternalStore(never, () => true, () => false);
-    const wait = Loading ? <Loading /> : null;
-    return here ? <Suspense fallback={wait}>{createElement(Loaded as unknown as ComponentType<P>, props)}</Suspense> : wait;
-  };
-}
-const never = () => () => {};
-
-export type ImageProps = NextImageProps;
-export type LinkProps = NextLinkProps;
-export type StaticImageData = { src: string; width: number; height: number; blurDataURL?: string };
-export type ImageLoaderProps = { src: string; width: number; quality?: number };
 export type Metadata = Record<string, unknown>;
 export type NextPage<_Props = any, _Initial = any> = ComponentType<any>;
 export type NextPageContext = any;

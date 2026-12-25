@@ -14,7 +14,7 @@ namespace SpacePress\Wp;
  * - its permalink and canonical URL are the route's URL, and `/` is the front page (`page_on_front`);
  * - it keeps one ID per route across builds (the route ID is its `_sp_route` meta and the key of
  *   the option below), so a menu item that points at it keeps working;
- * - a route with a page or layout guard stores its Page private, so search, feeds, the REST API and the
+ * - a route with a page or layout guard, or one the config's request rules lead away from or app/proxy.ts runs for, stores its Page private, so search, feeds, the REST API and the
  *   sitemap never list it. WordPress answers 404 for a private front page, so with a guard on `/` the
  *   site has no front page and the router alone answers there;
  * - it is absent from the wp-admin Pages list, its counts and REST `context=edit` lists, and
@@ -61,7 +61,7 @@ final class RoutePages {
 			$routes[ (string) $route['id'] ] = array(
 				'pattern' => $pattern,
 				'title'   => self::title( $app['files'][ $page ] ?? array(), $pattern ),
-				'status'  => array() !== $route['guards'] ? 'private' : 'publish',
+				'status'  => array() !== $route['guards'] || RequestRules::proxied( $plugin->schema, Address::of( $pattern ) ) || RequestRules::hides( $plugin, AppRouter::instance(), Address::of( $pattern ) ) ? 'private' : 'publish',
 			);
 		}
 		if ( array() === $routes ) {
@@ -487,12 +487,11 @@ final class RoutePages {
 		if ( null === $route ) {
 			return;
 		}
-		$have  = '/' . trim( (string) wp_parse_url( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), PHP_URL_PATH ), '/' );
-		$base  = rtrim( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ), '/' );
-		$path  = '' !== $base && str_starts_with( $have, $base ) ? ( '/' . ltrim( substr( $have, strlen( $base ) ), '/' ) ) : $have;
+		$here  = Address::here() ?? Address::of( '/' );
+		$asked = $here->at( rtrim( $here->path, '/' ) ?: '/' ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
 		$query = wp_unslash( array_filter( $_GET, 'is_string' ) );
 		// The front page can declare one of these names for itself.
-		$own = '/' === $path && ! AppRouter::wordPressHomeQuery( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ) ) ? array() : array_intersect_key(
+		$own = '/' === $asked->path && ! AppRouter::wordPressHomeQuery( $here ) ? array() : array_intersect_key(
 			$query,
 			array(
 				'page_id'  => 1,
@@ -500,10 +499,9 @@ final class RoutePages {
 				'pagename' => 1,
 			)
 		);
-		$asked = rtrim( $path, '/' ) ?: '/'; // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
 		// Pages of `/about` and `/home/about` both want the slug `about`, so WordPress can find either
 		// one for `/about`. An address the app has a page for is that page's.
-		if ( array() === $own && ( rawurldecode( $asked ) === $this->routes[ $route ]['pattern'] || null !== AppRouter::instance()?->templateFor( $asked ) ) ) {
+		if ( array() === $own && ( rawurldecode( $asked->path ) === $this->routes[ $route ]['pattern'] || null !== AppRouter::instance()?->templateFor( $asked ) ) ) {
 			return;
 		}
 		wp_safe_redirect( add_query_arg( urlencode_deep( array_diff_key( $query, $own ) ), home_url( AppRouter::address( $this->routes[ $route ]['pattern'] ) ) ), 301 );

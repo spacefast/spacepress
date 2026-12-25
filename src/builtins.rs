@@ -284,7 +284,7 @@ const fn overload(
 /// The built-in Error constructors SpacePress models: callable, constructible, extendable, and
 /// `instanceof` targets. The one list for the evaluator, the compiler and (through the generated
 /// `Builtins::ERROR_CONSTRUCTORS`) the PHP runtime.
-pub const ERROR_CONSTRUCTORS: &[&str] = &["Error", "TypeError", "RangeError", "SyntaxError"];
+pub const ERROR_CONSTRUCTORS: &[&str] = &["Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError"];
 
 // Columns: surface, names, overload, evaluator arity, emitter arity, runtime arity.
 #[rustfmt::skip]
@@ -350,7 +350,9 @@ pub const CONTRACTS: &[(&str, &[&str], Contract)] = &[
     ("Object", &["defineProperty"], overload("target: plain object | function, key: string | symbol (run time only), descriptor: data or accessor descriptor", arity(3, 3), None, arity(3, 3))),
     ("Object", &["getOwnPropertyDescriptor"], overload("build time only: target: object | function | primitive, key: string", arity(2, 2), None, None)),
     ("Object", &["getPrototypeOf"], overload("target: plain object | compiled class instance | prototype (checked JavaScript only)", None, None, arity(1, 1))),
-    ("Object", &["create"], overload("build time only: prototype: null | Object.prototype (no properties argument)", arity(1, 2), None, None)),
+    ("Object", &["create"], overload("prototype: null | Object.prototype | a class's prototype (checked JavaScript at run time; no properties argument at build time), properties?: descriptors", arity(1, 2), None, arity(1, 2))),
+    ("Object", &["getOwnPropertyDescriptors"], overload("target: plain object | compiled class instance (checked JavaScript only)", None, None, arity(1, 1))),
+    ("Object", &["is"], overload("left: unknown, right: unknown (checked JavaScript only)", None, None, arity(2, 2))),
     ("Object", &["freeze"], overload("checked JavaScript only: freeze a plain object or return a primitive", None, None, arity(0, VARIADIC))),
     ("Object", &["assign"], overload("build time only in typed code; checked JavaScript also at run time: target: object | function (build time) | object or array (run time), ...sources: object", arity(1, VARIADIC), None, arity(1, VARIADIC))),
     ("Reflect", &["ownKeys"], overload("target: object or array (checked JavaScript only)", None, None, arity(1, 1))),
@@ -374,17 +376,19 @@ pub const CONTRACTS: &[(&str, &[&str], Contract)] = &[
     ("string", &["replace", "replaceAll"], overload("pattern: string|RegExp, replacement: string|function (evaluator: string)", arity(2, 2), arity(2, 2), arity(2, 2))),
     ("string", &["concat"], overload("...values: string[]", None, arity(0, VARIADIC), arity(0, VARIADIC))),
     ("string", &["indexOf", "lastIndexOf"], overload("search: string, position?: number", None, arity(1, 2), arity(0, 2))),
+    ("string", &["substr"], overload("start?: number, length?: number (checked JavaScript only)", None, None, arity(0, 2))),
     ("string", &["substring"], overload("start?: number, end?: number", None, arity(0, 2), arity(0, 2))),
     ("string", &["padStart", "padEnd"], overload("target: number, fill?: string", None, arity(1, 2), arity(1, 2))),
     ("string", &["charAt"], overload("index?: number", None, arity(0, 1), arity(0, 1))),
+    ("string", &["normalize"], overload("form?: \"NFC\" | \"NFD\" | \"NFKC\" | \"NFKD\"", None, arity(0, 1), arity(0, 1))),
     ("string", &["at"], overload("index: number", None, arity(1, 1), arity(0, 1))),
     ("string", &["charCodeAt"], overload("index?: number", None, None, arity(0, 1))),
     ("string", &["match"], overload("pattern: RegExp", None, arity(1, 1), arity(0, 1))),
     ("string", &["localeCompare"], overload("that: string, locales?: string | string[], options?: object", None, arity(1, 3), arity(0, 3))),
     ("number", &["toFixed"], overload("digits?: number (0..100)", None, arity(0, 1), arity(0, 1))),
     ("number", &["toLocaleString"], overload("locales?: string | string[], options?: object", None, arity(0, 2), arity(0, 2))),
-    ("global", &["RegExp"], overload("pattern?: string|RegExp, flags?: string", None, arity(0, 2), arity(0, 2))),
-    ("constructor", &["RegExp"], overload("pattern?: string|RegExp, flags?: string", None, arity(0, 2), arity(0, 2))),
+    ("global", &["RegExp"], overload("pattern?: string|RegExp, flags?: string (evaluator: strings)", arity(1, 2), arity(0, 2), arity(0, 2))),
+    ("constructor", &["RegExp"], overload("pattern?: string|RegExp, flags?: string (evaluator: strings)", arity(1, 2), arity(0, 2), arity(0, 2))),
     ("constructor", &["Date"], overload("value?: unknown | (year, month, day?, hours?, minutes?, seconds?, ms?)", None, arity(0, 7), arity(0, VARIADIC))),
     ("constructor", ERROR_CONSTRUCTORS, overload("message?: string; options without cause", arity(0, 2), arity(0, 2), arity(0, 2))),
     ("constructor", &["Map", "Set"], overload("entries?: iterable (evaluator: array of static data; read-only)", arity(0, 1), arity(0, 1), arity(0, 1))),
@@ -406,9 +410,9 @@ pub const CONTRACTS: &[(&str, &[&str], Contract)] = &[
     ("promise", &["then"], overload("onFulfilled?: function, onRejected?: function", None, arity(0, 2), arity(0, 2))),
     ("promise", &["catch", "finally"], overload("callback?: function", None, arity(0, 1), arity(0, 1))),
     ("generator", &["next", "return", "throw"], overload("value?: unknown", None, None, arity(0, 1))),
-    ("number", &["toString"], overload("decimal; checked JavaScript: radix 2..36 for safe integers", arity(0, 0), arity(0, 0), arity(0, 1))),
-    ("array", &["map", "filter", "find", "findIndex", "some", "every", "flatMap", "forEach"], overload("callback: function (thisArg refused)", arity(1, 1), arity(1, 1), arity(1, 1))),
-    ("array", &["findLast", "findLastIndex"], overload("callback: function (thisArg refused)", None, arity(1, 1), arity(1, 1))),
+    ("number", &["toString"], overload("decimal; checked JavaScript: radix 2..36", arity(0, 0), arity(0, 0), arity(0, 1))),
+    ("array", &["map", "filter", "find", "findIndex", "some", "every", "flatMap", "forEach"], overload("callback: function (thisArg: checked JavaScript at run time only)", arity(1, 1), arity(1, 1), arity(1, 2))),
+    ("array", &["findLast", "findLastIndex"], overload("callback: function (thisArg: checked JavaScript at run time only)", None, arity(1, 1), arity(1, 2))),
     ("array", &["reduce"], overload("callback: function, initial?: unknown", arity(1, 2), arity(1, 2), arity(1, 2))),
     ("array", &["includes", "indexOf"], overload("value: unknown, from?: number", arity(1, 2), arity(1, 2), arity(0, 2))),
     ("array", &["lastIndexOf"], overload("value: unknown, from?: number", None, arity(1, 2), arity(0, 2))),
@@ -430,7 +434,7 @@ pub const CONTRACTS: &[(&str, &[&str], Contract)] = &[
     ("date", &["toLocaleString", "toLocaleDateString", "toLocaleTimeString"], overload("locales?: string | string[], options?: object", None, arity(0, 2), arity(0, 2))),
     ("array", &["toLocaleString"], overload("locales?: string | string[], options?: object", None, arity(0, 2), arity(0, 2))),
     ("regex", &["test"], overload("text: string", None, arity(1, 1), arity(0, 1))),
-    ("regex", &["exec"], overload("text: string", None, None, arity(0, 1))),
+    ("regex", &["exec"], overload("text: string", None, arity(1, 1), arity(0, 1))),
     ("set", &["has"], overload("value: unknown", arity(1, 1), arity(1, 1), arity(0, VARIADIC))),
     ("set", &["add", "delete"], overload("value: unknown", None, arity(1, 1), arity(0, 1))),
     ("map", &["get", "has"], overload("key: unknown", arity(1, 1), arity(1, 1), arity(0, 1))),
@@ -468,23 +472,45 @@ pub const CONTRACTS: &[(&str, &[&str], Contract)] = &[
     ("regex", &["toString", "valueOf"], overload("no semantic arguments", None, None, arity(0, VARIADIC))),
     ("set", &["toString", "valueOf"], overload("no semantic arguments", None, None, arity(0, VARIADIC))),
     ("map", &["toString", "valueOf"], overload("no semantic arguments", None, None, arity(0, VARIADIC))),
-    ("object", &["constructor", "hasOwnProperty", "isPrototypeOf", "propertyIsEnumerable", "toLocaleString", "__defineGetter__", "__defineSetter__", "__lookupGetter__", "__lookupSetter__", "__proto__"], overload("inherited Object prototype properties are unsupported", None, None, None)),
+    ("object", &["hasOwnProperty", "propertyIsEnumerable"], overload("key: propertyKey (checked JavaScript only)", None, None, arity(0, 1))),
+    ("object", &["constructor", "isPrototypeOf", "toLocaleString", "__defineGetter__", "__defineSetter__", "__lookupGetter__", "__lookupSetter__", "__proto__"], overload("inherited Object prototype properties are unsupported", None, None, None)),
     ("object", &["toString", "valueOf"], overload("no semantic arguments", None, None, arity(0, VARIADIC))),
     ("boolean", &["toString", "valueOf"], overload("no semantic arguments", None, None, arity(0, VARIADIC))),
     ("function", &["call"], overload("thisArg?: unknown, ...arguments: unknown[]", None, None, arity(0, VARIADIC))),
     ("function", &["apply"], overload("thisArg?: unknown, arguments?: array-like", None, None, arity(0, 2))),
-    ("function", &["bind"], overload("Set.prototype.has only: thisArg?: unknown, ...arguments: unknown[]", None, None, arity(0, VARIADIC))),
+    ("function", &["bind"], overload("thisArg?: unknown, ...arguments: unknown[]", None, None, arity(0, VARIADIC))),
     ("function", &["valueOf"], overload("no semantic arguments", None, None, arity(0, VARIADIC))),
 
-    ("array", &["copyWithin", "reduceRight", "toSpliced", "with"], overload("unimplemented native methods are refused", None, None, None)),
-    ("string", &["anchor", "big", "blink", "bold", "codePointAt", "fontcolor", "fontsize", "fixed", "isWellFormed", "italics", "link", "matchAll", "normalize", "search", "small", "strike", "sub", "substr", "sup", "toWellFormed", "trimLeft", "trimRight", "toLocaleLowerCase", "toLocaleUpperCase"], overload("unimplemented native methods are refused", None, None, None)),
-    ("number", &["toExponential", "toPrecision"], overload("unimplemented native methods are refused", None, None, None)),
+    ("string", &["trimLeft", "trimRight"], overload("no arguments", None, arity(0, 0), arity(0, VARIADIC))),
+    ("string", &["toLocaleLowerCase", "toLocaleUpperCase"], overload("locales?: string | string[]", None, arity(0, 1), arity(0, VARIADIC))),
+    ("string", &["codePointAt"], overload("index?: number", None, arity(0, 1), arity(0, VARIADIC))),
+    ("string", &["matchAll", "search"], overload("pattern: string|RegExp (checked JavaScript only)", None, None, arity(0, VARIADIC))),
+    ("string", &["isWellFormed", "toWellFormed"], overload("no arguments (checked JavaScript only)", None, None, arity(0, VARIADIC))),
+    ("number", &["toExponential", "toPrecision"], overload("digits?: number", None, arity(0, 1), arity(0, VARIADIC))),
+    ("array", &["reduceRight"], overload("callback: function, initial?: unknown (checked JavaScript only)", None, None, arity(1, VARIADIC))),
+    ("array", &["toSpliced"], overload("start?: number, deleteCount?: number, ...values: unknown[] (checked JavaScript only)", None, None, arity(0, VARIADIC))),
+    ("array", &["with"], overload("index: number, value: unknown (checked JavaScript only)", None, None, arity(0, VARIADIC))),
+    ("array", &["copyWithin"], overload("target: number, start?: number, end?: number (checked JavaScript only)", None, None, arity(0, VARIADIC))),
+    ("set", &["difference", "intersection", "isSubsetOf", "isSupersetOf", "isDisjointFrom", "symmetricDifference", "union"], overload("other: Set | Map | { size, has, keys } (checked JavaScript only)", None, None, arity(1, VARIADIC))),
+    ("iterator", &["map", "filter", "flatMap", "take", "drop", "toArray", "reduce", "forEach", "some", "every", "find"], overload("as Iterator.prototype has it (checked JavaScript only)", None, None, arity(0, VARIADIC))),
+    ("iterator", &["return"], overload("as an iterator helper has it (checked JavaScript only)", None, None, arity(0, VARIADIC))),
+    ("Object", &["groupBy"], overload("items: iterable, callback: function (checked JavaScript only)", None, None, arity(2, VARIADIC))),
+    ("Map", &["groupBy"], overload("items: iterable, callback: function (checked JavaScript only)", None, None, arity(2, VARIADIC))),
+    ("Object", &["getOwnPropertyNames", "getOwnPropertySymbols", "isFrozen"], overload("value: unknown (checked JavaScript only)", None, None, arity(1, VARIADIC))),
+    ("Object", &["defineProperties"], overload("target: plain object, descriptors: object (checked JavaScript only)", None, None, arity(2, VARIADIC))),
+    ("Reflect", &["has"], overload("target: object, key: propertyKey (checked JavaScript only)", None, None, arity(2, VARIADIC))),
+    ("Reflect", &["apply"], overload("target: function, thisArg: unknown, arguments: array-like (checked JavaScript only)", None, None, arity(3, VARIADIC))),
+    ("Array", &["fromAsync"], overload("source: async iterable | iterable | array-like, mapper?: function, thisArg?: unknown (checked JavaScript only)", None, None, arity(1, VARIADIC))),
+    ("Number", &["isSafeInteger"], overload("value?: unknown (checked JavaScript only)", None, None, arity(0, VARIADIC))),
+    ("Math", &["fround"], overload("value: number (checked JavaScript only)", None, None, arity(0, VARIADIC))),
+
+    ("string", &["anchor", "big", "blink", "bold", "fontcolor", "fontsize", "fixed", "italics", "link", "small", "strike", "sub", "sup"], overload("unimplemented native methods are refused", None, None, None)),
     ("regex", &["compile"], overload("unimplemented native methods are refused", None, None, None)),
     ("date", &["toTemporalInstant"], overload("unimplemented native methods are refused", None, None, None)),
-    ("set", &["difference", "intersection", "isSubsetOf", "isSupersetOf", "isDisjointFrom", "symmetricDifference", "union"], overload("unimplemented native methods are refused", None, None, None)),
     ("map", &["getOrInsert", "getOrInsertComputed"], overload("unimplemented native methods are refused", None, None, None)),
     ("function", &["toString"], overload("unimplemented native methods are refused", None, None, None)),
-    ("Math", &["fround", "f16round"], overload("unimplemented native methods are refused", None, None, None)),
+    ("intl", &["formatRange", "formatRangeToParts", "selectRange"], overload("unimplemented native methods are refused", None, None, None)),
+    ("Math", &["f16round"], overload("unimplemented native methods are refused", None, None, None)),
 ];
 
 /// A comparator that subtracts the same numeric key of its two parameters, as
@@ -743,8 +769,94 @@ pub fn contract(surface: &str, name: &str) -> Option<Contract> {
     INDEX.get(&(surface, name)).copied()
 }
 
-/// What to write instead of a method that no phase supports.
-fn instead(surface: &str, name: &str) -> Option<&'static str> {
+/// Static functions Node has and checked JavaScript doesn't: calling one throws when PHP runs.
+const MISSING_STATICS: &[(&str, &[&str])] = &[
+    (
+        "Object",
+        &[
+            "isExtensible",
+            "isSealed",
+            "preventExtensions",
+            "seal",
+            "setPrototypeOf",
+        ],
+    ),
+    (
+        "Reflect",
+        &[
+            "construct",
+            "defineProperty",
+            "deleteProperty",
+            "get",
+            "getOwnPropertyDescriptor",
+            "getPrototypeOf",
+            "isExtensible",
+            "preventExtensions",
+            "set",
+            "setPrototypeOf",
+        ],
+    ),
+    ("Intl", &["getCanonicalLocales", "supportedValuesOf"]),
+];
+
+/// Whether `owner.name(...)` on a JavaScript global is a function of Node's that throws when PHP runs.
+pub fn missing_static(owner: &str, name: &str) -> bool {
+    match contract(owner, name) {
+        Some(c) => c.runtime.is_none(),
+        None => MISSING_STATICS
+            .iter()
+            .any(|(surface, names)| *surface == owner && names.contains(&name)),
+    }
+}
+
+/// The types of `CONTRACTS` whose names are methods of a JavaScript value. The others are globals and
+/// SpacePress's own builders.
+const VALUE_TYPES: &[&str] = &[
+    "string",
+    "number",
+    "bigint",
+    "boolean",
+    "symbol",
+    "function",
+    "object",
+    "array",
+    "regex",
+    "date",
+    "set",
+    "map",
+    "weakset",
+    "weakmap",
+    "iterator",
+    "generator",
+    "promise",
+    "intl",
+    "url",
+    "urlsearchparams",
+    "abortsignal",
+    "abortcontroller",
+];
+
+/// The type whose method `name` is, when no value in checked JavaScript has a method of that name
+/// unless the code made one itself.
+pub fn missing_method(name: &str) -> Option<&'static str> {
+    // `x.constructor(...)` calls the class an object came from.
+    if name == "constructor" {
+        return None;
+    }
+    let mut missing = None;
+    for (surface, names, c) in CONTRACTS {
+        if VALUE_TYPES.contains(surface) && names.contains(&name) {
+            if c.runtime.is_some() {
+                return None;
+            }
+            missing = missing.or(Some(*surface));
+        }
+    }
+    missing
+}
+
+/// What to write instead of a method that no phase supports, or not typed code.
+pub fn instead(surface: &str, name: &str) -> Option<&'static str> {
     Some(match (surface, name) {
         ("set", "union") => "`b` must be a Set or Map: write `new Set([...a, ...b.keys()])`",
         ("set", "intersection") => {
@@ -786,10 +898,10 @@ pub fn check(surface: &str, name: &str, count: usize, phase: Phase, span: Span) 
             .filter(|phase| c.accepted(*phase).is_some())
             .map(Phase::place)
             .collect();
-        return Err(Diag::new(span, message).help(if places.is_empty() {
-            instead(surface, name).unwrap_or(c.overload).to_string()
-        } else {
-            format!("it works {}: {}", places.join(" and "), c.overload)
+        return Err(Diag::new(span, message).help(match instead(surface, name) {
+            Some(instead) => instead.to_string(),
+            None if places.is_empty() => c.overload.to_string(),
+            None => format!("it works {}: {}", places.join(" and "), c.overload),
         }));
     };
     if (accepted.min..=accepted.max).contains(&count) {
@@ -799,6 +911,53 @@ pub fn check(surface: &str, name: &str, count: usize, phase: Phase, span: Span) 
     Err(Diag::new(span, message).help(format!("accepted contract: {}", c.overload)))
 }
 
+/// Whether a group without captures tries to match nothing only after everything longer. JavaScript drops a
+/// repetition that took nothing and PCRE keeps it, which is the same then: both go on from the same place. An
+/// alternative or a lazy quantifier can try nothing first, and PCRE would stop there.
+fn empty_last(body: &str) -> bool {
+    let body = body.strip_prefix("?:").unwrap_or(body);
+    let mut in_class = false;
+    let mut before = ' ';
+    let mut chars = body.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+                before = ' ';
+                continue;
+            }
+            '[' => in_class = true,
+            ']' => in_class = false,
+            '|' if !in_class => return false,
+            '?' if !in_class && matches!(before, '*' | '+' | '?' | '}') => return false,
+            _ => {}
+        }
+        before = if in_class { ' ' } else { c };
+    }
+    true
+}
+
+/// How long a class range of surrogates only is at the start of `rest`, such as `\u{D800}-\u{DFFF}`.
+fn surrogate_range(rest: &str) -> Option<usize> {
+    fn half(text: &str) -> Option<(usize, u32)> {
+        let text = text.strip_prefix("\\u")?;
+        let (length, hex) = match text.strip_prefix('{') {
+            Some(braced) => {
+                let hex = braced.split_once('}')?.0;
+                (hex.len() + 4, hex)
+            }
+            None => (6, text.get(..4)?),
+        };
+        let code = u32::from_str_radix(hex, 16).ok()?;
+        (0xd800..=0xdfff).contains(&code).then_some((length, code))
+    }
+    let (first, low) = half(rest)?;
+    let (second, high) = half(rest[first..].strip_prefix('-')?)?;
+    (low <= high).then_some(first + 1 + second)
+}
+
+/// Whether every match of a group's text takes at least one character. `^` and `$` hold on empty text, so asking
+/// whether it matches that covers them. What else only looks around is left out, because it can't add a match.
 fn consuming_group_body(body: &str) -> bool {
     let body = if let Some(named) = body.strip_prefix("?<") {
         let Some((_, body)) = named.split_once('>') else {
@@ -808,25 +967,49 @@ fn consuming_group_body(body: &str) -> bool {
     } else {
         body.strip_prefix("?:").unwrap_or(body)
     };
+    let mut kept = String::new();
     let mut in_class = false;
-    let mut escaped = false;
-    for c in body.chars() {
-        if escaped {
-            if !in_class && matches!(c, 'b' | 'B' | 'k' | '1'..='9') {
-                return false;
+    // Open groups, and for each whether it only looks around.
+    let mut groups: Vec<bool> = Vec::new();
+    let mut looking = 0;
+    let mut chars = body.char_indices();
+    while let Some((at, c)) = chars.next() {
+        let mut part = String::from(c);
+        let mut closes = false;
+        match c {
+            '\\' => {
+                let Some((_, next)) = chars.next() else { return false };
+                if !in_class && matches!(next, 'k' | '1'..='9') {
+                    return false;
+                }
+                part.push(next);
+                if !in_class && matches!(next, 'b' | 'B') {
+                    part.clear();
+                }
             }
-            escaped = false;
-        } else if c == '\\' {
-            escaped = true;
-        } else if c == '[' {
-            in_class = true;
-        } else if c == ']' {
-            in_class = false;
-        } else if !in_class && matches!(c, '^' | '$') {
-            return false;
+            '[' => in_class = true,
+            ']' => in_class = false,
+            '(' if !in_class => {
+                let looks = ["?=", "?!", "?<=", "?<!"]
+                    .iter()
+                    .any(|kind| body[at + 1..].starts_with(kind));
+                groups.push(looks);
+                looking += usize::from(looks);
+            }
+            ')' if !in_class => closes = groups.pop().unwrap_or(false),
+            _ => {}
+        }
+        if looking == 0 {
+            kept.push_str(&part);
+        }
+        if closes {
+            looking -= 1;
+            if looking == 0 {
+                kept.push_str("(?:)");
+            }
         }
     }
-    regex::Regex::new(body).is_ok_and(|re| !re.is_match(""))
+    regex::Regex::new(&kept).is_ok_and(|re| !re.is_match(""))
 }
 
 /// ECMAScript EscapeRegExpPattern, used by source and string conversion.
@@ -889,10 +1072,6 @@ pub fn check_regex_literals(args: &[crate::ir::ArrEl], span: Span) -> Result<(),
 
 /// Refuse engine-specific capture retention rather than emulate a regex engine.
 pub fn check_regex(pattern: &str, flags: &str, span: Span) -> Result<(), Diag> {
-    if !flags.contains('u') && pattern.chars().any(|c| u32::from(c) > 0xffff) {
-        return Err(Diag::new(span, "astral regex literals require Unicode mode")
-            .help("add the u flag so each pattern atom is a Unicode code point"));
-    }
     let bytes = pattern.as_bytes();
     let mut stack = Vec::new();
     let mut captures = 0;
@@ -925,30 +1104,32 @@ pub fn check_regex(pattern: &str, flags: &str, span: Span) -> Result<(), Diag> {
                     };
                     if let Some(cp) = hex.and_then(|hex| u32::from_str_radix(hex, 16).ok())
                         && (0xd800..=0xdfff).contains(&cp)
+                        && in_class
+                        && flags.contains('u')
                     {
-                        if !flags.contains('u') {
-                            return Err(Diag::new(span, "surrogate regex escapes require Unicode mode")
-                                .help("add the u flag or use a Unicode scalar character"));
+                        let paired = !braced
+                            && cp <= 0xdbff
+                            && pattern.get(i + 6..i + 8) == Some("\\u")
+                            && pattern
+                                .get(i + 8..i + 12)
+                                .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+                                .is_some_and(|lo| (0xdc00..=0xdfff).contains(&lo));
+                        if paired {
+                            i += 12;
+                            class_dash = false;
+                            continue;
                         }
-                        if in_class {
-                            let paired = !braced
-                                && cp <= 0xdbff
-                                && pattern.get(i + 6..i + 8) == Some("\\u")
-                                && pattern
-                                    .get(i + 8..i + 12)
-                                    .and_then(|hex| u32::from_str_radix(hex, 16).ok())
-                                    .is_some_and(|lo| (0xdc00..=0xdfff).contains(&lo));
-                            if paired {
-                                i += 12;
-                                class_dash = false;
-                                continue;
-                            }
-                            return Err(Diag::new(
-                                span,
-                                "lone surrogate escapes in regex character classes aren't supported",
-                            )
-                            .help("use a Unicode scalar character or a valid surrogate pair with the u flag"));
+                        // Text here is UTF-8, which holds no half of a pair, so a range of them matches nothing.
+                        if let Some(length) = surrogate_range(&pattern[i..]) {
+                            i += length;
+                            class_dash = false;
+                            continue;
                         }
+                        return Err(Diag::new(
+                            span,
+                            "lone surrogate escapes in regex character classes aren't supported",
+                        )
+                        .help("use a Unicode scalar character or a valid surrogate pair with the u flag"));
                     }
                 }
                 class_dash = false;
@@ -994,6 +1175,7 @@ pub fn check_regex(pattern: &str, flags: &str, span: Span) -> Result<(), Diag> {
                     if captures == before {
                         if bytes.get(i + 1).is_some_and(|b| matches!(b, b'*' | b'+' | b'?' | b'{'))
                             && !consuming_group_body(&pattern[start + 1..i])
+                            && !(matches!(bytes.get(i + 1), Some(b'*' | b'?')) && empty_last(&pattern[start + 1..i]))
                         {
                             return Err(
                                 Diag::new(span, "quantified regex groups must have a provably nonempty body")
@@ -1005,7 +1187,18 @@ pub fn check_regex(pattern: &str, flags: &str, span: Span) -> Result<(), Diag> {
                             return Err(Diag::new(span, "capturing lookbehind isn't supported")
                                 .help("use noncapturing lookbehind or match the prefix outside the assertion"));
                         }
-                        if bytes.get(i + 1).is_some_and(|b| matches!(b, b'*' | b'+' | b'{')) {
+                        // JavaScript clears the captures inside a group each time it repeats, and PCRE keeps
+                        // them. A group that is the only capture itself is set anew each time in both, unless
+                        // its own text refers back to it.
+                        let body = &pattern[start + 1..i];
+                        let itself = captures == before + 1 && (!body.starts_with('?') || body.starts_with("?<"));
+                        let refers = pattern
+                            .as_bytes()
+                            .windows(2)
+                            .any(|w| w[0] == b'\\' && matches!(w[1], b'1'..=b'9' | b'k'));
+                        if bytes.get(i + 1).is_some_and(|b| matches!(b, b'*' | b'+' | b'{'))
+                            && !(itself && !refers && consuming_group_body(body))
+                        {
                             return Err(
                                 Diag::new(span, "repeated regex groups containing captures aren't supported")
                                     .help("remove the capture or repeat the captured text outside the group"),
@@ -1050,7 +1243,7 @@ pub fn array_mutation(name: &str) -> Option<ArrayMutation> {
         "push" | "unshift" => (0, None),
         "splice" => (2, None),
         "fill" => (0, Some(1)),
-        "pop" | "shift" | "sort" | "reverse" => (0, Some(0)),
+        "pop" | "shift" | "sort" | "reverse" | "copyWithin" => (0, Some(0)),
         _ => return None,
     };
     Some(ArrayMutation {
@@ -1125,6 +1318,31 @@ mod tests {
             php,
             "regenerate the runtime contract"
         );
+    }
+
+    #[test]
+    fn a_method_is_missing_only_when_no_value_has_one_of_its_name() {
+        assert_eq!(missing_method("bold"), Some("string"));
+        assert_eq!(missing_method("formatRange"), Some("intl"));
+        // Dates, arrays and numbers have toLocaleString; functions alone lack toString.
+        // `response.text()` and `rows.where()` share a name with SpacePress's builders.
+        for name in [
+            "toLocaleString",
+            "toString",
+            "search",
+            "union",
+            "constructor",
+            "ownMethod",
+            "text",
+            "where",
+            "json",
+        ] {
+            assert_eq!(missing_method(name), None, "{name}");
+        }
+        assert!(missing_static("Reflect", "construct"));
+        assert!(missing_static("Object", "getOwnPropertyDescriptor"));
+        assert!(!missing_static("Object", "groupBy"));
+        assert!(!missing_static("Object", "ownMethod"));
     }
 
     #[test]

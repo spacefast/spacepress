@@ -7,8 +7,9 @@ export class ImportError extends Error {}
 export function parseModule(text, file, extra = []) {
   try {
     return parse(text, {
-      sourceType: 'module', sourceFilename: file, allowReturnOutsideFunction: false,
-      plugins: [...(/\.(ts|mts)$/.test(file) ? ['typescript'] : /\.tsx$/.test(file) ? ['typescript', 'jsx'] : ['jsx']), 'importAttributes', ...extra],
+      // Node wraps a CommonJS file in a function, and doesn't read it in strict mode.
+      sourceType: /\.cjs$/.test(file) ? 'unambiguous' : 'module', sourceFilename: file, allowReturnOutsideFunction: /\.c[jt]s$/.test(file),
+      plugins: [...(/\.[cm]?ts$/.test(file) ? ['typescript'] : /\.tsx$/.test(file) ? ['typescript', 'jsx'] : ['jsx']), 'importAttributes', ...extra],
     }).program;
   } catch (error) {
     throw new ImportError(`${file}:${error.loc?.line ?? 1}: can't parse this file: ${error.message.replace(/ \(\d+:\d+\)$/, '')}`);
@@ -107,14 +108,14 @@ export function source(value) {
  * The value of an expression that needs no program run: literals, templates, module constants and
  * calls to small pure functions. Never executes project code. `scope(name)` finds a declaration as
  * `{ node, scope }`. With `text(node)`, parts that depend on a request come back as `Code`; without it
- * they make the whole value `undefined`.
+ * they make the whole value `undefined`. `most` limits the work.
  */
-export function evaluate(root, rootScope, text) {
+export function evaluate(root, rootScope, text, most = 2000) {
   let steps = 0;
-  function call(found, args) {
+  function call(found, args, outer) {
     const fn = found.node;
     if (fn.async || fn.generator) throw NONE;
-    const env = {};
+    const env = { ...outer };
     fn.params.forEach((param, index) => {
       if (param.type === 'Identifier') env[param.name] = args[index];
       else if (param.type === 'ObjectPattern') for (const item of param.properties) {
@@ -132,7 +133,7 @@ export function evaluate(root, rootScope, text) {
   }
   function visit(raw, env, scope) {
     const node = unwrap(raw);
-    if (!node || ++steps > 2000) throw NONE;
+    if (!node || ++steps > most) throw NONE;
     try { return known(node, env, scope); } catch (error) {
       if (error === NONE && text && env === null) return new Code(text(node));
       throw error;
@@ -185,6 +186,18 @@ export function evaluate(root, rootScope, text) {
       }
       case 'NewExpression': if (node.callee.name === 'URL' && node.arguments.length === 1) return visit(node.arguments[0], env, scope); throw NONE;
       case 'CallExpression': {
+        // `paths.map((path) => ({ source: path }))`, with a function that is written here.
+        const callee = unwrap(node.callee);
+        if (callee.type === 'MemberExpression' && !callee.computed && /^(map|flatMap|filter|concat)$/.test(callee.property.name)) {
+          const list = visit(callee.object, env, scope);
+          if (!Array.isArray(list)) throw NONE;
+          if (callee.property.name === 'concat') return list.concat(...node.arguments.map((item) => visit(item, env, scope)));
+          const [raw, ...more] = node.arguments;
+          const fn = unwrap(raw);
+          const found = isFunction(fn) ? { node: fn, scope } : fn?.type === 'Identifier' ? scope(fn.name) : undefined;
+          if (more.length || !isFunction(found?.node)) throw NONE;
+          return list[callee.property.name]((item, i) => { const value = call(found, [item, i], found.node === fn ? env : undefined); return callee.property.name === 'filter' ? truth(value) : value; });
+        }
         const found = node.callee.type === 'Identifier' ? scope(node.callee.name) : undefined;
         if (!isFunction(found?.node)) throw NONE;
         return call(found, node.arguments.map((item) => visit(item, env, scope)));

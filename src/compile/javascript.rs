@@ -205,6 +205,144 @@ impl Compiler<'_, '_> {
         Ok(self.finish_value(value, expr.span)?.php)
     }
 
+    /// `Array(n)` or `new Array(n)` whose places are read as undefined right away (`Array(n).join(" ")`), so it
+    /// makes no difference that JavaScript leaves them empty.
+    pub(super) fn empty_slots(&mut self, e: &Expr) -> Result<Option<Out>> {
+        let (ExprKind::Call { callee, args, .. } | ExprKind::New { callee, args, .. }) = &e.kind else {
+            return Ok(None);
+        };
+        let [ArrEl::Item(length)] = args.as_slice() else {
+            return Ok(None);
+        };
+        if !self.in_javascript() || !self.is_global(callee, "Array") {
+            return Ok(None);
+        }
+        let length = self.value(length)?;
+        Ok(Some(Out::atom(
+            format!("\\SpacePress\\Js::emptySlots({})", length.php),
+            Ty::Dynamic,
+        )))
+    }
+
+    /// Any other `Array(...)`. Lists have no empty places here, so a length alone is refused when it isn't 0.
+    pub(super) fn array_constructor(&mut self, args: &[ArrEl]) -> Result<Out> {
+        let argv = self.javascript_args(args)?;
+        Ok(Out::atom(
+            format!("\\SpacePress\\Js::arrayConstructor({argv})"),
+            Ty::Dynamic,
+        ))
+    }
+
+    /// `a?.b.c`: when `a` is null or undefined, the rest of the chain isn't run and the value is undefined.
+    pub(super) fn javascript_chain(&mut self, chain: &Expr, refused: Diag) -> Result<Out> {
+        // The first `?.` decides about everything after it, so its receiver moves into a variable.
+        fn split(e: &mut Expr, name: &str) -> Option<Expr> {
+            let (receiver, optional) = match &mut e.kind {
+                ExprKind::Member { obj, optional, .. } | ExprKind::Index { obj, optional, .. } => (obj, optional),
+                ExprKind::Call {
+                    callee,
+                    optional: false,
+                    ..
+                } => return split(callee, name),
+                ExprKind::As(inner, _) | ExprKind::NonNull(inner) => return split(inner, name),
+                _ => return None,
+            };
+            if let Some(found) = split(receiver, name) {
+                return Some(found);
+            }
+            if !std::mem::take(optional) {
+                return None;
+            }
+            let name = Expr {
+                kind: ExprKind::Ident(name.into()),
+                span: receiver.span,
+            };
+            Some(std::mem::replace(&mut **receiver, name))
+        }
+        let tmp = self.tmp_var();
+        let name = format!("%chain {tmp}");
+        let mut rest = chain.clone();
+        let Some(receiver) = split(&mut rest, &name) else {
+            return Err(refused);
+        };
+        let receiver = self.value(&receiver)?;
+        // No source token names this variable, so nothing that writes to a binding can reach it.
+        self.fx().scopes.push(HashMap::from([(
+            name,
+            Local {
+                php: tmp.clone(),
+                ty: Ty::Dynamic,
+                constraint: Ty::Dynamic,
+                mutable: false,
+                binding: Span::NONE,
+                view: Vec::new(),
+                native_parameter: None,
+                initialized: true,
+                self_closure: None,
+                is_sync_closure: false,
+            },
+        )]));
+        let rest = Expr {
+            span: rest.span,
+            kind: ExprKind::Chain(Box::new(rest)),
+        };
+        let value = self.value(&rest);
+        self.fx().scopes.pop();
+        Ok(Out::atom(
+            undefined_if_nullish(&tmp, &receiver.php, &value?.php),
+            Ty::Dynamic,
+        ))
+    }
+
+    /// A JavaScript value where the runtime needs text, a number or a boolean: checked when it gets there.
+    /// Any other type is left to the caller to refuse.
+    pub(super) fn checked_scalar(&self, v: Out, want: &Ty) -> Out {
+        match scalar_kinds(want) {
+            Some(kinds) if v.ty == Ty::Dynamic => Out::atom(
+                format!("\\SpacePress\\Js::dynamicAs({}, {})", v.php, php_str(&kinds)),
+                want.clone(),
+            ),
+            _ => v,
+        }
+    }
+
+    /// The props JavaScript gives a component whose props are typed. Text, numbers and booleans are checked
+    /// when they get there, and children when they are printed. Props of any other type stay refused.
+    pub(super) fn checked_props(&self, props: Out, want: &Ty) -> Out {
+        let Ty::Obj(fields) = want.non_null() else { return props };
+        if !self.in_javascript() || assignable(&props.ty, want) {
+            return props;
+        }
+        let mut kinds = Vec::new();
+        for (name, (ty, optional)) in &fields {
+            let given = match &props.ty {
+                Ty::Dynamic => Ty::Dynamic,
+                Ty::Obj(given) | Ty::ObjLiteral(given) => match given.get(name) {
+                    Some((ty, _)) => ty.clone(),
+                    None if *optional => continue,
+                    None => return props,
+                },
+                _ => return props,
+            };
+            let ty = if *optional {
+                Ty::union([ty.clone(), Ty::Undefined])
+            } else {
+                ty.clone()
+            };
+            if name == "children" && given == Ty::Dynamic || assignable(&given, &ty) {
+                continue;
+            }
+            match scalar_kinds(&ty) {
+                Some(found) if given == Ty::Dynamic => kinds.push(format!("{} => {}", php_str(name), php_str(&found))),
+                _ => return props,
+            }
+        }
+        Out::atom(
+            format!("\\SpacePress\\Js::dynamicProps({}, [{}])", props.php, kinds.join(", ")),
+            want.clone(),
+        )
+    }
+
     /// `...expr` passed to JavaScript: any iterable, spread into the PHP argument list.
     pub(super) fn javascript_spread_arg(&mut self, expr: &Expr) -> Result<String> {
         let value = self.expr(expr)?;
@@ -409,6 +547,26 @@ impl Compiler<'_, '_> {
             );
         }
     }
+}
+
+/// What `typeof` says of a type's values, when they are all text, numbers, booleans, null or undefined.
+fn scalar_kinds(ty: &Ty) -> Option<String> {
+    let parts = match ty {
+        Ty::Union(parts) => parts.as_slice(),
+        ty => std::slice::from_ref(ty),
+    };
+    let kinds: Option<Vec<&str>> = parts
+        .iter()
+        .map(|part| match part {
+            Ty::Str => Some("string"),
+            Ty::Num => Some("number"),
+            Ty::Bool => Some("boolean"),
+            Ty::Undefined => Some("undefined"),
+            Ty::Null => Some("null"),
+            _ => None,
+        })
+        .collect();
+    kinds.map(|kinds| kinds.join("|"))
 }
 
 pub(super) struct VarBinding<'a> {

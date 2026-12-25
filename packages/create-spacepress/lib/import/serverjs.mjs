@@ -6,8 +6,9 @@ import { join, posix } from 'node:path';
 import { Edits, isFunction, keyOf, line, runsCode, unwrap, walk } from './ast.mjs';
 import { claim } from './claim.mjs';
 import { FRAMEWORK } from './client.mjs';
-import { isScript, isStyle, manifestAt } from './project.mjs';
+import { isImage, isScript, isStyle, manifestAt } from './project.mjs';
 import { bound, declared, isType, reachable, units, uses } from './scope.mjs';
+import { PROXY, PROXY_NAMES } from './proxy.mjs';
 import { stripTypes } from './types.mjs';
 
 const nameOf = (part) => part.type === 'ImportDefaultSpecifier' ? 'default' : part.type === 'ImportNamespaceSpecifier' ? '*' : part.imported.name ?? part.imported.value;
@@ -298,6 +299,8 @@ export function environment(node, source, edits, block, production) {
   else if (HOSTS.test(name ?? '')) block(node, hosted(name));
 }
 function packageImport(plan, entry, item, block, spec = item.source) {
+  // A proxy's own next/server is a file beside it.
+  if (item.source === 'next/server' && plan.proxy !== undefined && item.live.every((part) => part.type === 'ImportSpecifier' && PROXY_NAMES.has(text(part.imported)))) return `import { ${item.live.map((part) => text(part.imported) === part.local.name ? part.local.name : `${text(part.imported)} as ${part.local.name}`).join(', ')} } from ${JSON.stringify(toward(entry.out, PROXY))};`;
   if (FRAMEWORK.test(item.source)) { block(item.node, `${item.live.map((part) => part.local.name).join(', ') || 'this import'} from ${item.source} has no equivalent in a data loader`); return ''; }
   const main = item.live.find((part) => part.type === 'ImportDefaultSpecifier');
   const all = item.live.find((part) => part.type === 'ImportNamespaceSpecifier');
@@ -429,11 +432,14 @@ function nodeModule(plan, entry) {
   for (const item of entry.imports) {
     if (item.target && !isScript(item.target)) {
       if (isStyle(item.target) || !item.live.length) continue;
+      // Its address is only known on the site. data/content.mjs refuses an answer that holds this one.
+      if (isImage(item.target) && item.live.every((part) => part.type === 'ImportDefaultSpecifier')) { parts.push(`const ${item.live[0].local.name} = { src: ${JSON.stringify(`/spacepress-image/${item.target}`)}, get width() { throw new Error("this image's size isn't known in the build"); }, get height() { throw new Error("this image's size isn't known in the build"); } };`); continue; }
       if (/\.json$/.test(item.target) && item.live.every((part) => part.type === 'ImportDefaultSpecifier')) parts.push(`const ${item.live[0].local.name} = ${JSON.stringify(plan.project.json(item.target))};`); else block(item.node, `a data loader can't import ${posix.basename(item.target)}`);
       continue;
     }
     const other = item.target && plan.scripts.get(`node:${item.target}`);
     if (item.target && (!other || other.common)) continue;
+    if (item.source === 'next/server' && item.live.every((part) => /^Next(Response|Request)$/.test(nameOf(part)))) { for (const part of item.live) parts.push(`const ${part.local.name} = ${nameOf(part).slice(4)};`); continue; }
     const spec = other ? toward(entry.out, other.out) : nodePath(plan.project, item.source);
     if (item.node.type === 'ImportDeclaration') parts.push(other ? packageImport(plan, entry, { ...item, source: spec }, block, spec) : packageImport(plan, entry, item, block, spec));
     else if (item.node.type === 'ExportAllDeclaration') parts.push(`export * from ${JSON.stringify(spec)};`);

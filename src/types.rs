@@ -1087,6 +1087,11 @@ pub fn route_request() -> Ty {
     ])
 }
 
+/// What `text.match(re)` and `re.exec(text)` find: the match, then its groups, undefined where one took no part.
+pub fn regex_match() -> Ty {
+    Ty::Array(Box::new(Ty::union([Ty::Str, Ty::Undefined])))
+}
+
 /// `req.query`: URLSearchParams' read methods over the raw query string, names byte-exact and every
 /// value kept in order (runtime/SpacePress/QueryString.php).
 pub fn route_query() -> Ty {
@@ -1098,6 +1103,41 @@ pub fn route_query() -> Ty {
             "entries",
             Ty::Fn(vec![], Box::new(Ty::Array(Box::new(Ty::Tuple(vec![Ty::Str, Ty::Str]))))),
         ),
+    ])
+}
+
+/// `cookies()`: reads by name, each cookie as `{ name, value }`.
+pub fn request_cookies() -> Ty {
+    let cookie = || obj(&[("name", Ty::Str), ("value", Ty::Str)]);
+    obj(&[
+        (
+            "get",
+            Ty::Fn(vec![Ty::Str], Box::new(Ty::union([cookie(), Ty::Undefined]))),
+        ),
+        ("getAll", Ty::Fn(vec![], Box::new(Ty::Array(Box::new(cookie()))))),
+        ("has", Ty::Fn(vec![Ty::Str], Box::new(Ty::Bool))),
+    ])
+}
+
+/// What `app/proxy.ts` answers: with a `status` that is the response, without one the request goes on.
+pub fn proxy_result() -> Ty {
+    let text = || Ty::Map(Box::new(Ty::Str));
+    let fields = [
+        ("status", Ty::Num),
+        (
+            "headers",
+            Ty::union([text(), Ty::Array(Box::new(Ty::Tuple(vec![Ty::Str, Ty::Str])))]),
+        ),
+        ("body", Ty::Str),
+        ("rewrite", Ty::Str),
+        ("requestHeaders", text()),
+        ("requestCookies", text()),
+    ];
+    Ty::union([
+        Ty::Host(HostTy::Response),
+        Ty::Undefined,
+        Ty::Null,
+        Ty::Obj(fields.into_iter().map(|(k, t)| (k.to_string(), (t, true))).collect()),
     ])
 }
 

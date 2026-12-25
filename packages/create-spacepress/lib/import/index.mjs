@@ -1,22 +1,25 @@
 // `create-spacepress --import`: turns a Next.js or TanStack Start app into a SpacePress app.
 // Everything is planned and compiled in a temporary copy. The project changes only if that works. Planning runs the
-// app's own Sass and MDX packages, so an import, or a dry run, trusts them as the app's build does.
+// app's own Sass and MDX packages and the functions that read its content files, so an import, or a dry run, trusts them
+// as the app's build does.
 import { execFile, spawn } from 'node:child_process';
 import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { Edits, ImportError, parseModule, source, walk } from './ast.mjs';
+import { CONTENT } from './content.mjs';
 import { lasting } from './kept.mjs';
-import { SERVER_IMPORT, SHIM, place, renamed, shimSource } from './client.mjs';
+import { SERVER_IMPORT, SHIM, browserModule, place, renamed, shimSource, standSource } from './client.mjs';
 import { BACKUP, KEPT, apply, installed, leaves, undo } from './apply.mjs';
 import { isNext, planNext } from './next.mjs';
 import { outside } from './starts.mjs';
 import { loadersIn } from './pages.mjs';
 import { GOOGLE_SHIM, PAGES_SHIM, STATIC, googleShimSource, pagesShimSource } from './pages-shim.mjs';
-import { Project, isScript, isStyle, manifestAt, relativeImport } from './project.mjs';
-import { finishDocument } from './route.mjs';
+import { noteHostHeaders } from './proxy.mjs';
+import { Project, isCode, isScript, isStyle, manifestAt, relativeImport } from './project.mjs';
+import { ACTIVE_LINKS, finishDocument } from './route.mjs';
 import { references } from './styles.mjs';
 import { isTanStack, planTanStack } from './tanstack.mjs';
 
@@ -24,38 +27,44 @@ const exec = promisify(execFile);
 const FRAMEWORK_PACKAGES = /^(next|@next\/(?!eslint-plugin-next).*|@tanstack\/(react-router|react-start|react-router-devtools|react-devtools|router-.*|start-.*|react-router-ssr-query|devtools-vite)|nitro|vinxi|vite|@vitejs\/.*|vite-tsconfig-paths|babel-plugin-react-compiler|server-only|geist|tailwindcss|@tailwindcss\/(postcss|vite)|postcss|autoprefixer)$/;
 
 /** `still` holds the pages whose getStaticProps only runs before the build, and why PHP can't run it. */
-export function plan(root, forced = new Set(), version = undefined, unchecked = new Set(), react = new Set(), still = new Map()) {
-  const state = planOnce(root, forced, version, unchecked, react, still);
+export function plan(root, forced = new Set(), version = undefined, unchecked = new Set(), react = new Set(), still = new Map(), named = new Set(), loose = new Set()) {
+  const state = planOnce(root, forced, version, unchecked, react, still, named, loose);
   if (!state.blocks.length || !state.live.size) return state;
   // Running a loader on the site is extra. It must not stop an app that imports without it.
   const known = new Map(still);
   for (const { at, reason } of state.blocks) for (const page of loadersIn(state, at.replace(/:\d+$/, ''))) if (!known.has(page)) known.set(page, reason);
   if (known.size === still.size) for (const page of state.live) known.set(page, 'the importer can\'t follow this app\'s server code with it');
-  const next = plan(root, forced, version, unchecked, react, known);
+  const next = plan(root, forced, version, unchecked, react, known, named, loose);
   if (next.blocks.length >= state.blocks.length) return state;
   for (const [page, reason] of next.still) still.set(page, reason);
   return next;
 }
-function planOnce(root, forced, version, unchecked, react, still) {
+function planOnce(root, forced, version, unchecked, react, still, named, loose) {
   const project = new Project(root);
   const blocks = new Map();
   const notes = new Map();
   const state = {
-    project, forced, version, unchecked, react, still, live: new Set(), native: new Map(), renders: new Map(), places: new Map(), files: new Map(), copies: new Map(), browser: new Map(), server: new Map(), islands: new Map(), tails: new Map(), claimed: new Map(), styles: new Map(),
-    browserFixes: new Map(), moved: new Set(), origins: new Map(), uses: new Map(), unrendered: new Set(), fonts: new Map(), fontCss: new Set(), env: new Set(), serverCode: new Map(), bodyClasses: [], routes: [],
+    project, forced, version, unchecked, react, still, loose, live: new Set(), native: new Map(), renders: new Map(), places: new Map(), files: new Map(), copies: new Map(), browser: new Map(), server: new Map(), islands: new Map(), tails: new Map(), claimed: new Map(), styles: new Map(),
+    browserFixes: new Map(), moved: new Set(), origins: new Map(), uses: new Map(), unrendered: new Set(), fonts: new Map(), fontCss: new Set(), env: new Set(), stands: new Set(), addressed: new Set(), names: new Map(), serverCode: new Map(), bodyClasses: [], routes: [],
     block: (at, reason) => blocks.set(`${at} ${reason}`, { at, reason }), note: (at, reason) => notes.set(`${at} ${reason}`, { at, reason }),
     serves: (path) => state.routes.some((route) => route.path === path.replace(/[?#].*$/, '')),
   };
   if (isNext(project)) { state.framework = 'Next.js'; planNext(state); }
   else if (isTanStack(project)) { state.framework = 'TanStack Start'; planTanStack(state); }
   else throw new ImportError(`${project.root} isn't a Next.js or TanStack Start app: package.json lists neither next nor @tanstack/react-start.`);
+  // Files the browser build loads by a name worked out while the code runs are browser code like any other.
+  for (const file of named) {
+    browserModule(state, file);
+    if (place(state, file) !== file) state.block(file, 'browser code works out this file\'s name while it runs, and the import has to rename it. Import it by its own name');
+  }
   const major = Number(/\d+/.exec(project.dependency('react') ?? '')?.[0]);
   if (state.islands.size && major && major < 18) state.block('package.json', `browser components need React 18 or later, and this app uses ${major}. Upgrade react and react-dom first`);
   lasting(state);
-  contexts(state);
+  noteHostHeaders(state);
   finishDocument(state);
   references(state);
-  if (state.unrendered.size) state.note('sp/components/islands/', `${state.unrendered.size} browser component${state.unrendered.size === 1 ? '' : 's'} with data from the request (${[...state.unrendered].slice(0, 4).join(', ')}${state.unrendered.size > 4 ? ', …' : ''}) run as React with values known only at request time, so they appear once their JavaScript runs. A component that uses only useState, useEffect and useRef is compiled to PHP instead and is in the HTML. Props travel as JSON, so a Date arrives as text`);
+  sharedStyles(state);
+  if (state.unrendered.size) state.note('sp/components/islands/', `${state.unrendered.size} browser component${state.unrendered.size === 1 ? '' : 's'} with data from the request (${[...state.unrendered].slice(0, 4).join(', ')}${state.unrendered.size > 4 ? ', …' : ''}) run as React. The build draws the ones on pages whose addresses it finds, in generateStaticParams, links and the sitemap. One that gets data known only at request time appears once its JavaScript runs, and the build names those pages. A component that uses only useState, useEffect and useRef is compiled to PHP instead and is in the HTML. Props travel as JSON, so a Date arrives as text`);
   if (state.native.size) state.note([...state.native.values()][0].file, `${state.native.size} browser component${state.native.size === 1 ? '' : 's'} (${[...state.native.values()].slice(0, 4).map((item) => item.id).join(', ')}${state.native.size > 4 ? ', …' : ''}) now compile${state.native.size === 1 ? 's' : ''} to PHP and WordPress's Interactivity API, so ${state.native.size === 1 ? 'its' : 'their'} HTML has the request's data and needs no React`);
   if (state.env.size) state.note('.env', `browser code reads renamed variables: ${[...state.env].join(', ')}. Rename them where you set them`);
   output(state);
@@ -64,56 +73,54 @@ function planOnce(root, forced, version, unchecked, react, still) {
   return state;
 }
 
-/**
- * In the browser, an island inside another one's children renders within it, so contexts reach it.
- * The build renders each island alone. There, the providers in the root layout go around it.
- */
-function contexts(state) {
-  const { files } = state;
-  const list = [...state.islands.values()].filter((item) => item.body);
-  const hosts = list.filter((item) => [...files.values()].some((text) => text.includes(`</${item.id}>`)));
-  if (!hosts.length) return;
-  // The components around the page in the root layout, outermost first, when their props are fixed.
-  const layout = files.get('sp/app/layout.tsx') ?? '';
-  const around = [];
-  const open = [];
-  for (const [, close, id, props, end] of layout.matchAll(/<(\/?)(\w+Island\d*)((?:"(?:\\.|[^"\\])*"|[^">])*?)(\/?)>/g)) {
-    if (close) open.pop(); else if (!end) open.push({ id, json: /json=\{("(?:\\.|[^"\\])*")\}/.exec(props)?.[1] });
-    if (/\{children\}/.test(layout.slice(layout.indexOf(`<${id}`)).split(`</${id}>`)[0]) && !close && !end) around.push(open.at(-1));
+/** A stylesheet that server code uses too is one file for both, in sp/. So both get the same class names, and a page links it once. */
+function sharedStyles(state) {
+  if (!state.styles.size) return;
+  for (const [file, text] of state.browser) {
+    if (!text) continue;
+    const edits = new Edits(text);
+    const here = place(state, file);
+    for (const { source: from } of parseModule(text, here).body) {
+      if (!from?.value.match(/\.(css|s[ac]ss)$/)) continue;
+      const to = state.styles.get(state.project.locate(here, from.value) ?? '') ?? state.styles.get(state.project.locate(file, from.value) ?? '');
+      if (!to) continue;
+      const path = relative(dirname(here), to).split(sep).join('/');
+      edits.replace(from.start, from.end, JSON.stringify(path.startsWith('.') ? path : `./${path}`));
+    }
+    if (edits.list.length) state.browser.set(file, edits.render());
   }
-  const providers = around.every((item) => item.json) ? around.map((item) => ({ ...item, island: list.find((one) => one.id === item.id) })).filter((item) => item.island) : [];
-  for (const item of list) {
-    // A provider's own view must not hold itself.
-    const outer = providers.slice(0, providers.some((one) => one.island === item) ? providers.findIndex((one) => one.island === item) : undefined);
-    if (!outer.length) continue;
-    const names = outer.map((one, i) => `Around${i}`);
-    const imports = outer.map((one, i) => `import ${one.island.name === 'default' ? names[i] : `{ ${one.island.name} as ${names[i]} }`} from ${JSON.stringify(one.island.local ? relativeImport(item.file, place(state, one.island.target)) : one.island.target)};\n`).join('');
-    const first = outer.reduceRight((inner, one, i) => `<${names[i]} {...JSON.parse(${one.json})}>${inner}</${names[i]}>`, item.body);
-    files.set(item.file, files.get(item.file)
-      .replace('\nexport const islandRuntime', `${imports}\nexport const islandRuntime`)
-      .replace(`  return ${item.body};`, `  // The build renders this alone, so it adds the layout's providers. In the browser they are already around it.\n  if (typeof window === "undefined") return ${first};\n  return ${item.body};`));
-    state.unchecked.add(item.file);
-  }
+}
+
+/** The routes with a part that changes, most exact first, and a fixed one only when it would match them too. */
+function changing(routes) {
+  const paths = [...new Set(routes.map(({ path }) => path))];
+  const weight = (path) => path.split('/').map((part) => /^\[\[/.test(part) ? 3 : /^\[\.\.\./.test(part) ? 2 : /^\[/.test(part) ? 1 : 0).join('');
+  const matches = (path) => new RegExp(`^${path.split('/').slice(1).map((part) => /^\[\[/.test(part) ? '(/.*)?' : /^\[\.\.\./.test(part) ? '/.+' : /^\[/.test(part) ? '/[^/]+' : `/${part.replace(/[^\w/]/g, '\\$&')}`).join('')}$`);
+  const moving = paths.filter((path) => path.includes('['));
+  const tests = moving.map(matches);
+  return [...paths.filter((path) => !path.includes('[') && tests.some((test) => test.test(path))), ...moving].sort((a, b) => weight(a).localeCompare(weight(b)));
 }
 
 function output(state) {
   const { project, files } = state;
   for (const [file, text] of state.browser) if (text !== null) files.set(place(state, file), text);
-  if (state.shim) files.set(SHIM, `${state.unchecked.has(SHIM) ? '// @ts-nocheck\n' : ''}${shimSource}`);
+  if (state.shim) files.set(SHIM, `${state.unchecked.has(SHIM) ? '// @ts-nocheck\n' : ''}${shimSource.replace('const ROUTES: string[] = [];', () => `const ROUTES: string[] = ${JSON.stringify(changing(state.routes))};`)}`);
+  for (const file of state.stands) if (file !== SHIM) files.set(file, `${state.unchecked.has(file) ? '// @ts-nocheck\n' : ''}${standSource(file)}`);
+  if (state.names.size) files.set(...project.withNames(state.names));
+  for (const file of state.loose) if (files.has(file)) files.set(file, `"use javascript";\n${files.get(file)}`);
   if (state.googleShim) files.set(GOOGLE_SHIM, `${state.unchecked.has(GOOGLE_SHIM) ? '// @ts-nocheck\n' : ''}${googleShimSource}`);
   if (state.pagesShim) files.set(PAGES_SHIM, `${state.unchecked.has(PAGES_SHIM) ? '// @ts-nocheck\n' : ''}${pagesShimSource}`);
   const name = (project.manifest.name ?? basename(project.root)).replace(/^@[^/]+\//, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'site';
-  const options = { name, ...(state.tailwind ? { browser: true } : {}), ...(state.fonts.size ? { style: { fonts: { bundle: [...state.fonts.values()] } } } : {}) };
-  files.set('spacepress.config.ts', `import { defineConfig } from "spacepress";\n\nexport default defineConfig(${source(options)});\n`);
+  const options = { name, ...(state.tailwind ? { browser: true } : {}), ...(state.fonts.size ? { style: { fonts: { bundle: [...state.fonts.values()] } } } : {}), ...(state.islands.size ? { reactApp: state.framework === 'Next.js' ? 'next' : 'vite' } : {}) };
+  files.set('spacepress.config.ts', `import { defineConfig } from "spacepress";\n\nexport default defineConfig(${configSource(options, state)});\n`);
   if (state.tailwind) files.set('browser/index.ts', '// Turns on the browser build, which compiles Tailwind. Import browser code from pages instead.\nexport {};\n');
   const react = state.islands.size > 0;
   if (state.moves) for (const { file } of state.islands.values()) files.set(file, files.get(file).replace('export const islandRuntime = "react";\n', 'export const islandRuntime = "react";\n/** Its links show the next page without loading a new document. */\nexport const islandRouter = true;\n'));
   for (const { file } of state.islands.values()) if (state.unchecked.has(file) && !files.get(file).startsWith('// @ts-nocheck')) files.set(file, `// @ts-nocheck\n${files.get(file)}`);
   files.set('sp/tsconfig.json', `${JSON.stringify({ compilerOptions: { target: 'ES2022', module: 'ESNext', moduleResolution: 'bundler', strict: true, noEmit: true, allowImportingTsExtensions: true, jsx: 'react-jsx', jsxImportSource: 'spacepress', rootDirs: ['..', './_generated/types/'], types: ['node'], ...(react ? {} : { paths: { react: ['../node_modules/spacepress/types/react-shim.d.ts'] } }) }, include: ['../spacepress.config.ts', '.'], exclude: ['dist'] }, null, 2)}\n`);
-  const sources = new Set([...state.moved, ...state.browser.keys(), 'package.json']);
+  const sources = new Set([...state.moved, ...state.browser.keys(), 'package.json', project.settings?.file]);
   if (react) for (const dep of ['@types/react', '@types/react-dom']) if (!project.dependency(dep)) state.typesFor = true;
   for (const file of [...files.keys(), ...state.copies.keys()]) if (existsSync(join(project.root, file)) && !sources.has(file)) state.block(file, 'the import needs to write this file, and it already exists. Rename yours first');
-  wordPressQueries(state);
   follow(state);
   state.remove = removable(state);
   for (const file of new Set([...files.keys(), ...state.copies.keys(), ...state.copies.values(), ...state.remove])) if (leaves(project.root, file)) state.block(file, 'this path is outside the project, or behind a symbolic link. Put the file itself in the project');
@@ -140,15 +147,13 @@ function output(state) {
   state.ignore = `${ignore}# SpacePress\n.sp/\nsp/dist/\nsp/_generated/*\n!sp/_generated/migrations/\n!sp/_generated/wp-plugins.lock.json\n!sp/_generated/plugins.lock.json\npublic/spacepress-assets/\npublic/spacepress-styles/\npublic/spacepress-islands/\n`;
 }
 
-/** WordPress's own query names. On the home page it answers them itself, and `feed` everywhere. */
-const RESERVED = /^(m|p|posts|w|cat|withcomments|withoutcomments|s|search|exact|sentence|calendar|page|paged|more|tb|pb|author|order|orderby|year|monthnum|day|hour|minute|second|name|category_name|tag|feed|author_name|pagename|page_id|error|attachment|attachment_id|subpost|subpost_id|preview|robots|favicon|taxonomy|term|cpage|post_type|embed|post_format|rest_route|sitemap(-subtype|-stylesheet)?)$/;
-function wordPressQueries(state) {
-  for (const [file, text] of state.files) {
-    if (!/^sp\/app\/(.*\/)?page\.tsx$/.test(file)) continue;
-    const home = !file.split('/').slice(2, -1).some((part) => !/^\(.*\)$/.test(part));
-    const names = [...(/^export const search = \{(.*)\};$/m.exec(text)?.[1] ?? '').matchAll(/"([^"]+)": f\./g)].map(([, name]) => name).filter((name) => home ? RESERVED.test(name) : name === 'feed');
-    if (names.length) state.block(state.origins.get(file) ?? file, `this page reads ${names.map((name) => `?${name}=`).join(', ')}, which WordPress answers itself ${home ? 'on the home page' : 'on every page'}. Rename ${names.length === 1 ? 'it' : 'them'}, and the links that use ${names.length === 1 ? 'it' : 'them'}`);
-  }
+/** The config as code, with each request rule on a line of its own. */
+function configSource(options, { requests = {}, trailingSlash }) {
+  const list = (rules, indent) => `[\n${rules.map((rule) => `${indent}  ${source(rule)},\n`).join('')}${indent}]`;
+  // The app never had WordPress's feeds, archives and query names, and may use those addresses itself.
+  const rows = Object.entries({ ...options, ...(trailingSlash === undefined ? {} : { trailingSlash }), wordpressUrls: false }).map(([key, value]) => `${key}: ${source(value)}`);
+  for (const [key, rules] of Object.entries(requests)) rows.push(`${key}: ${Array.isArray(rules) ? list(rules, '  ') : `{\n${Object.entries(rules).map(([name, group]) => `    ${name}: ${list(group, '    ')},\n`).join('')}  }`}`);
+  return `{\n${rows.map((row) => `  ${row},\n`).join('')}}`;
 }
 
 /** Tests and other scripts that import a moved browser file follow it to its new place. */
@@ -180,7 +185,7 @@ function mentions(state, file) {
   const found = [];
   if (!isScript(file)) {
     // A .cjs script, a shell script or a config can load a file by its own relative path.
-    if (isStyle(file) || /\.(mdx?|txt|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|pdf|mp4|lock|map)$/.test(file)) return found;
+    if (isStyle(file) || /\.(mdx?|txt|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|pdf|mp4|lock|map|tsbuildinfo)$/.test(file)) return found;
     const text = project.read(file);
     if (text.length < 1_000_000 && !text.includes('\0')) for (const [, path] of text.matchAll(/["'`\s](\.{1,2}\/[^"'`\s)]+)/g)) { const target = project.locate(file, path); if (target) found.push(target); }
     return found;
@@ -211,6 +216,8 @@ function removable(state) {
     const file = queue.pop();
     for (const target of mentions(state, file)) keep(file, target);
     if (!state.browser.has(file)) for (const target of named(state, file, remove)) keep(file, target);
+    // A page that moves to another folder may name none, and its loader's files have been carried over.
+    else if (dirname(place(state, file)) === dirname(file)) for (const target of project.module(file).matches) keep(file, target);
     if (isStyle(file)) for (const [, path] of project.read(file).matchAll(/["'(]([^"'()\s]+\.\w+)["')]/g)) { const target = project.locate(file, path.startsWith('.') ? path : `./${path}`); if (target) keep(file, target); }
   }
   return [...remove];
@@ -219,7 +226,7 @@ function removable(state) {
 const READS_ALL = /^(\.|tsconfig|jsconfig|eslint|tailwind|postcss|prettier|biome|components\.json|(vitest|jest|playwright|cypress|next|vite|app|tsr)\.|package-lock|npm-shrinkwrap|CODEOWNERS|knip|turbo)/;
 /** Paths and globs to converted files, written in any other text file: a config, a shell script. */
 function named({ project }, file, candidates) {
-  if (!candidates.size || isStyle(file) || /\.(mdx?|txt|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|pdf|mp4|lock|map)$|(^|\/)(pnpm-lock\.yaml|package\.json)$/.test(file) || READS_ALL.test(basename(file))) return [];
+  if (!candidates.size || isStyle(file) || /\.(mdx?|txt|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|pdf|mp4|lock|map|tsbuildinfo)$|(^|\/)(pnpm-lock\.yaml|package\.json)$/.test(file) || READS_ALL.test(basename(file))) return [];
   const text = project.read(file);
   if (text.length > 1_000_000 || text.includes('\0')) return [];
   const words = [...new Set(text.match(/[\w@.*{},[\]()$-]*\/[\w@./*{},[\]()$-]+/g) ?? [])].map((word) => word.replace(/^(\.{1,2}\/)+/, '').replace(/[,)\].]+$/, ''));
@@ -290,6 +297,8 @@ function scripts(state, before) {
   }
   // Static pages get their data first. A missing .env file is fine: the host may set the variables.
   if (state.files.has(STATIC)) for (const [name, command] of Object.entries(after)) after[name] = command.replace(/\bspacepress (dev|build)\b/g, (all) => `node --env-file-if-exists=.env --env-file-if-exists=.env.local ${STATIC} && ${all}`);
+  // Content files are read before each build, and again while dev runs.
+  if (state.files.has(CONTENT)) for (const [name, command] of Object.entries(after)) after[name] = command.replace(/\bspacepress (dev|build)\b/g, (all, verb) => `node --env-file-if-exists=.env --env-file-if-exists=.env.local ${CONTENT}${verb === 'dev' ? '' : ' &&'} ${all}`);
   if (changed.length) state.note('package.json', `scripts changed. ${changed.join('; ')}`);
   return after;
 }
@@ -356,9 +365,22 @@ async function loaders(state, stage) {
   return undefined;
 }
 
+/** Runs the getters that read content files, so that the check sees what they answer. Route handlers wait for the build. */
+async function contents(state, stage) {
+  if (!state.content) return undefined;
+  try { await exec(process.execPath, [CONTENT, '--content'], { cwd: stage, timeout: 120_000, maxBuffer: 16 * 1024 * 1024 }); } catch (error) {
+    const [first] = `${error.stderr || error.message}`.split('\n').filter((row) => row.trim());
+    const [, at, reason] = /^([^\s:]+\.\w+): (.*)$/.exec(first) ?? [];
+    return { at: at ?? CONTENT, reason: reason ?? `reading the content files failed: ${first}` };
+  }
+  for (const { out } of state.content) state.files.set(out, await readFile(join(stage, out), 'utf8'));
+  return undefined;
+}
+
 /** Builds the browser code. An app whose types are fine can still fail here. */
-async function bundles(bin, stage) {
-  try { await exec(bin, ['frontend', stage], { maxBuffer: 64 * 1024 * 1024 }); return undefined; } catch (error) {
+async function bundles(bin, stage, state) {
+  const loaded = join(stage, '.sp-loaded');
+  try { await exec(bin, ['frontend', stage], { maxBuffer: 64 * 1024 * 1024, env: { ...process.env, SP_FRONTEND_LOADED: loaded } }); return strangers(state, await realpath(stage), await readFile(loaded, 'utf8').catch(() => undefined)); } catch (error) {
     const text = `${error.stderr || error.stdout || error.message}`.replaceAll(`${stage}/`, '');
     const lines = text.split('\n').map((item) => item.trim());
     const why = lines.find((item) => /^(\[(?!MODULE_LEVEL)[A-Z_]+\]|\[plugin (?!rolldown)|Error:)/.test(item)) ?? lines.find((item) => /^error/.test(item)) ?? 'the browser build failed';
@@ -368,6 +390,70 @@ async function bundles(bin, stage) {
   }
 }
 
+/**
+ * Whatever the build read for visitors must be code the import followed and checked, whichever way it found the file.
+ * `follow` lists files that browser code names by a pattern, such as `./views/${name}.tsx`: they are checked next.
+ */
+export function strangers(state, stage, loaded) {
+  if (loaded === undefined) return state.islands.size ? { at: 'browser build', reason: 'this SpacePress compiler doesn\'t say which files it bundled, so the import can\'t check them. Use the compiler of this version' } : undefined;
+  const known = new Set([
+    ...[...state.browser.keys()].map((file) => place(state, file)),
+    // What the import wrote for the browser itself.
+    ...state.stands, SHIM, PAGES_SHIM, GOOGLE_SHIM, 'browser/index.ts', ...(state.files.has(ACTIVE_LINKS) ? [ACTIVE_LINKS] : []), ...[...state.islands.values()].map((item) => item.file),
+    ...state.addressed,
+  ]);
+  const named = new Set();
+  // A data file counts when browser code names it, from its new place too. Code has to be in the list above.
+  for (const file of state.browser.keys()) {
+    const { imports, matches } = state.project.module(file);
+    for (const target of matches) named.add(target);
+    for (const target of [...imports.map((item) => item.target), ...matches]) if (target && !isCode(target)) known.add(target);
+  }
+  for (const [to, from] of state.copies) if (known.has(from) && !isCode(from)) known.add(to);
+  const follow = [];
+  let stranger;
+  for (const id of new Set(loaded.split('\n').filter(Boolean))) {
+    const file = relative(stage, id).split(sep).join('/');
+    if (file.startsWith('../') || isAbsolute(file) || /(^|\/)node_modules\//.test(file) || !(isCode(file) || file.endsWith('.json')) || known.has(file)) continue;
+    // The build's own entry files, one for each island.
+    if (/^(public|sp\/_generated|\.sp)\//.test(file) && !state.project.has(file)) continue;
+    if (named.has(file)) follow.push(file); else stranger ??= file;
+  }
+  // The files `follow` lists may be what names the others. Once they are checked, a real stranger is still one.
+  return follow.length ? { at: follow[0], reason: 'browser code works out this file\'s name while it runs, and the import can\'t check it. Import it by its own name', follow } : stranger && { at: stranger, reason: 'the browser build reads this file, and the import never checked it. It could hold server code. Import it by a relative path with its extension' };
+}
+
+/** Whether a file the import wrote for the server can start with `"use javascript"`. */
+const runsLoose = (state, file) => /^sp\/.*\.tsx?$/.test(file ?? '') && state.files.has(file) && !clientText(state.files.get(file));
+/** Whether a file's text says that it runs in the browser. */
+const clientText = (text) => /^\s*(?:(?:\/\*[^]*?\*\/|\/\/[^\n]*|(["'])(?!use (?:client|interactive)\1).*?\1;?)\s*)*(["'])use (?:client|interactive)\2/.test(text);
+/** The server files that a server file takes values from. */
+function uses(state, name) {
+  const found = [];
+  for (const { source: from, importKind } of parseModule(state.files.get(name), name).body) {
+    if (!from?.value?.startsWith('.') || importKind === 'type') continue;
+    const target = posix.join(posix.dirname(name), from.value);
+    found.push(...[target, `${target}.ts`, `${target}.tsx`].filter((one) => runsLoose(state, one)));
+  }
+  return found;
+}
+/** A server file and every server file it imports, itself or through others. */
+function imported(state, file) {
+  const found = new Set([file]);
+  for (const one of found) for (const other of uses(state, one)) found.add(other);
+  return found;
+}
+/** A server file and every server file that imports it, itself or through others. */
+function importers(state, file) {
+  const users = new Map();
+  for (const name of state.files.keys()) if (runsLoose(state, name)) for (const one of uses(state, name)) users.set(one, [...users.get(one) ?? [], name]);
+  const found = new Set([file]);
+  for (const one of found) for (const user of users.get(one) ?? []) found.add(user);
+  return found;
+}
+
+/** What the compiler refused, at the file it came from. */
+const reported = (state, problems) => problems.map(({ file, line, message, help }) => ({ at: state.origins.get(file) ?? file ?? 'project', reason: `${message}${help ? ` (${help})` : ''}${file ? ` [${file}:${line}]` : ''}` }));
 /** Compiles the plan in a copy. Components PHP can't run become browser components, then it tries again. */
 async function check(root, bin, scratch, version) {
   const forced = new Set();
@@ -375,54 +461,85 @@ async function check(root, bin, scratch, version) {
   const react = new Set();
   const still = new Map();
   const why = new Map();
+  const named = new Set();
+  const loose = new Set();
+  let refused;
   for (let round = 0; ; round++) {
-    const state = plan(root, forced, version, unchecked, react, still);
+    const state = plan(root, forced, version, unchecked, react, still, named, loose);
     if (state.blocks.length) {
       // Only when moving files to the browser would solve every problem. Any other one must be seen.
       const solvable = state.blocks.every(({ at, reason }) => state.browserFixes.has(`${at} ${reason}`));
       const fixes = (solvable ? [...new Set(state.browserFixes.values())] : []).filter((file) => !forced.has(file) && canRunInBrowser(state, file, state.server.get(file) ?? [...state.origins].find(([, from]) => from === file)?.[0] ?? ''));
-      if (!fixes.length || round > 12) return state;
+      if (!fixes.length || round > 12) {
+        // Handing a component back to React can be impossible. Then the reason to try it is what has to be fixed.
+        if (refused) state.blocks = [...refused, ...(refused.some(({ at }) => /node_modules\//.test(at)) ? state.blocks : [])];
+        return state;
+      }
       for (const file of fixes) { forced.add(file); why.set(file, 'it passes components or functions to browser components'); }
       continue;
     }
+    refused = undefined;
     const stage = join(scratch, `app-${round}`);
     await mkdir(stage);
     const removed = new Set(state.remove);
     await Promise.all(state.project.files.filter((file) => !removed.has(file) && !/(^|\/)\.env(\.|$)/.test(file)).map(async (file) => { await mkdir(dirname(join(stage, file)), { recursive: true }); await copyFile(join(root, file), join(stage, file)); }));
     await write(state, stage);
     await modules(await realpath(join(root, 'node_modules')), join(stage, 'node_modules'), state.tailwind3);
+    const unread = await contents(state, stage);
+    if (unread) { state.blocks = [unread]; return state; }
     let result;
     try { result = JSON.parse((await exec(bin, ['check', stage, '--json'], { maxBuffer: 64 * 1024 * 1024 })).stdout); }
     catch (error) { try { result = JSON.parse(error.stdout); } catch { throw new ImportError(`the SpacePress compiler failed: ${error.stderr || error.message}`); } }
     const problems = [...(result.diagnostics ?? []).filter((item) => item.severity !== 'warning').map((item) => ({ file: item.location?.file, line: item.location?.line, message: item.message, help: item.help })),
       ...(result.typeDiagnostics ?? []).filter((item) => item.severity === 'error').map((item) => ({ file: item.file, line: item.line, message: item.message, typed: true }))];
+    // Calls that throw if a page gets to them, by the compiler's own line. A check may stand before each.
+    const calls = (result.warnings ?? []).flatMap((text) => { const [, file, at, reason] = /^(.*?):(\d+):\d+: ([^]*)$/.exec(text) ?? []; return file && !file.includes('node_modules/') ? [{ at: `${file}:${at}`, reason }] : []; });
+    for (const note of calls) if (!state.notes.some((one) => one.at === note.at && one.reason === note.reason)) state.notes.push(note);
     // A package's own type declarations can be wrong or missing. That doesn't stop a build.
     const foreign = problems.filter((item) => item.typed && (/(^|\/)(node_modules|\.sp\/types)\//.test(item.file ?? '') || (state.project.has(item.file) && !state.files.has(item.file))));
     for (const item of foreign) problems.splice(problems.indexOf(item), 1);
     if (foreign.length) state.notes.push({ at: 'package.json', reason: `spacepress check may report type errors in ${[...new Set(foreign.map((item) => /.*node_modules\/((?:@[^/]+\/)?[^/]+)/.exec(item.file)?.[1] ?? item.file))].join(', ')}. The build isn't affected. Update ${foreign.length > 1 ? 'these packages' : 'the package'} to fix them` });
+    // The app's own files are checked by its own settings, so what they report was there before.
+    const mine = problems.filter((item) => item.typed && [...state.browser.keys()].some((name) => place(state, name) === item.file));
+    for (const item of mine) problems.splice(problems.indexOf(item), 1);
+    if (mine.length) { const own = [...new Set(mine.map((item) => item.file))]; state.notes.push({ at: own[0], reason: `spacepress check reports ${mine.length} type error${mine.length === 1 ? '' : 's'} in ${own.length} browser file${own.length === 1 ? '' : 's'} (${own.slice(0, 4).join(', ')}${own.length > 4 ? ', …' : ''}), by your own ${state.project.settings?.file ?? 'tsconfig.json'}. The build isn't affected, but a script that runs spacepress check fails until you fix them` }); }
+    // The same for a server file that runs as JavaScript: only the compiler decides whether it works.
+    const untyped = problems.filter((item) => item.typed && loose.has(item.file));
+    for (const item of untyped) problems.splice(problems.indexOf(item), 1);
+    if (untyped.length) { const own = [...new Set(untyped.map((item) => state.origins.get(item.file) ?? item.file))]; state.notes.push({ at: own[0], reason: `spacepress check reports ${untyped.length} type error${untyped.length === 1 ? '' : 's'} in ${own.length} server file${own.length === 1 ? '' : 's'} (${own.slice(0, 4).join(', ')}${own.length > 4 ? ', …' : ''}). The build isn't affected, but a script that runs spacepress check fails until you fix them` }); }
+    if (loose.size) state.notes.push({ at: [...loose][0], reason: `${loose.size} server file${loose.size === 1 ? '' : 's'} (${[...loose].slice(0, 4).join(', ')}${loose.size > 4 ? ', …' : ''}) start${loose.size === 1 ? 's' : ''} with "use javascript", because the types there don't say enough to compile by. Values are checked when the code runs, as in Node` });
     state.stage = stage;
     if (!problems.length && (state.islands.size || state.tailwind)) {
-      const failed = await loaders(state, stage) ?? await bundles(bin, stage);
-      if (failed) { state.blocks = [failed]; return state; }
+      const failed = await loaders(state, stage) ?? await bundles(bin, stage, state);
+      const more = (failed?.follow ?? []).filter((file) => !named.has(file));
+      if (more.length) { for (const file of more) named.add(file); continue; }
+      if (failed) { state.blocks = [{ at: failed.at, reason: failed.reason }]; return state; }
     }
-    if (!problems.length) { const own = [...unchecked].filter((name) => state.project.has(name)); if (own.length) state.notes.push({ at: own[0], reason: `type checking is off in ${own.length} browser file${own.length === 1 ? '' : 's'} (${own.slice(0, 4).join(', ')}${own.length > 4 ? ', …' : ''}), which SpacePress's stricter check refuses. They run as before. Remove // @ts-nocheck when you fix their types` }); for (const [file, reason] of why) state.notes.push({ at: file, reason: `runs in the browser as React, so everything written in this file is now public. PHP can't run it: ${reason}` }); return state; }
+    if (!problems.length) { for (const [file, reason] of why) state.notes.push({ at: file, reason: `runs in the browser as React, so everything written in this file is now public. PHP can't run it: ${reason}` }); return state; }
     let retry = false;
     // A loader the compiler refuses still runs before each build.
     for (const { file, message } of problems) for (const page of loadersIn(state, state.origins.get(file) ?? (/node_modules\//.test(file) ? file : undefined))) if (!still.has(page)) { still.set(page, message); retry = true; }
     if (retry) continue;
+    // Next.js never compiled by types, and PHP does. A server file whose types don't say enough runs as JavaScript does,
+    // and so do the files that take values from it.
+    const before = loose.size;
+    for (const { file } of problems) if (runsLoose(state, file)) for (const one of loose.has(file) ? imported(state, file) : importers(state, file)) loose.add(one);
+    if (loose.size > before) continue;
     // Back to React for a component the compiler refuses, here or where a page renders it.
-    for (const { file } of problems) for (const name of [...[...state.native.values()].filter((item) => item.file === file).map((item) => item.source), ...(state.renders.get(file) ?? [])]) if (!react.has(name)) { react.add(name); retry = true; }
-    if (retry) continue;
-    // Browser code runs as it did before. A type it never had doesn't stop that, so its check is turned off.
-    const browser = new Map([...[...state.browser.keys()].map((name) => [place(state, name), name]), ...[SHIM, PAGES_SHIM, GOOGLE_SHIM].map((name) => [name, name]), ...[...state.islands.values()].map((item) => [item.file, item.file])]);
-    for (const { file, typed } of problems) if (typed && browser.has(file) && !unchecked.has(browser.get(file))) { unchecked.add(browser.get(file)); retry = true; }
+    const rendered = new Set([...state.renders.values()].flatMap((names) => [...names]));
+    const inPackage = (file) => { const name = /.*node_modules\/((?:@[^/]+\/)?[^/]+)/.exec(file ?? '')?.[1]; return [...rendered].filter((one) => name && (one === name || one.startsWith(`${name}/`))); };
+    for (const { file } of problems) for (const name of [...[...state.native.values()].filter((item) => item.file === file).map((item) => item.source), ...(state.renders.get(file) ?? []), ...inPackage(file)]) if (!react.has(name)) { react.add(name); retry = true; }
+    if (retry) { refused = reported(state, problems); continue; }
+    // The import wrote these files. Where they don't suit the app's types, their check is turned off.
+    const written = new Set([...state.stands, SHIM, PAGES_SHIM, GOOGLE_SHIM, ...[...state.islands.values()].map((item) => item.file)]);
+    for (const { file, typed } of problems) if (typed && written.has(file) && !unchecked.has(file)) { unchecked.add(file); retry = true; }
     for (const { file, message } of problems) {
       const from = state.origins.get(file);
       if (from && !forced.has(from) && canRunInBrowser(state, from, file)) { forced.add(from); why.set(from, message); retry = true; }
     }
     if (!retry && state.live.size) { for (const page of state.live) still.set(page, problems[0].message); continue; }
     if (!retry || round > 12) {
-      state.blocks = problems.map(({ file, line, message, help }) => ({ at: state.origins.get(file) ?? file ?? 'project', reason: `${message}${help ? ` (${help})` : ''}${file ? ` [${file}:${line}]` : ''}` }));
+      state.blocks = reported(state, problems);
       return state;
     }
   }

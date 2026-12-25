@@ -290,7 +290,7 @@ fn image(spec: &str, role: &Role, read: &impl Fn(&str) -> Option<Vec<u8>>) -> Re
         return Err(format!("meta.{key} `{spec}` doesn't exist"));
     };
     if let Some(public) = rel.strip_prefix("public/")
-        && crate::assets::root_public_path(public)
+        && crate::assets::root_public_path(public, true)
     {
         return Ok(Image::Public(format!("/{public}")));
     }

@@ -5,15 +5,19 @@
 //   node --test packages/create-spacepress/test/import/import.browser.mjs
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { cp, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:https';
 import { createRequire } from 'node:module';
+import { connect } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { inflateSync } from 'node:zlib';
+import { answers } from './garden.ask.mjs';
 
 const exec = promisify(execFile);
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -38,11 +42,15 @@ after(async () => {
 });
 
 /** `more` is for the environment of the build and the site. */
+/** Sends bytes as they are, for requests fetch() refuses to make. */
+const raw = (url, text) => new Promise((done, fail) => { let answer = ''; const { hostname, port } = new URL(url); const socket = connect(Number(port), hostname, () => socket.write(text)); socket.setEncoding('utf8').on('data', (part) => { answer += part; }).on('end', () => done(answer)).on('error', fail); });
+
 async function imported(name, more = {}) {
   const project = join(work, name);
   await cp(join(here, name), project, { recursive: true });
   await exec('npm', ['install', '--no-audit', '--no-fund', '--ignore-scripts', '--no-package-lock', '--legacy-peer-deps', '--prefer-offline'], { cwd: project });
   await exec(process.execPath, [join(here, '../../bin/create-spacepress.mjs'), '--import', project, '--allow-dirty', '--no-install'], { env });
+  if (existsSync(join(project, 'data/content.mjs'))) await exec(process.execPath, ['data/content.mjs'], { cwd: project, env });
   if (more.CMS_URL) await exec(process.execPath, ['data/build.mjs'], { cwd: project, env: { ...env, ...more, CMS_URL: more.CMS_BUILD } });
   await exec(bin, ['build', project, '--quiet'], { env, maxBuffer: 16 * 1024 * 1024 });
   const server = spawn('php', ['-d', 'memory_limit=512M', join(repo, 'tests/php/serve_built.php'), join(project, 'sp/dist/wp-content')], { env: { ...env, ...more, SP_WP_THEMES: '1' }, stdio: ['ignore', 'pipe', 'inherit'] });
@@ -64,7 +72,9 @@ test('an imported Next.js app serves its pages, islands, metadata and API routes
   assert.deepEqual(await page.$$eval('main li a', (links) => links.map((link) => new URL(link.href).pathname.replace(/\/$/, ''))), ['/blog/first', '/blog/second']);
   assert.equal(await page.$eval('meta[name="theme-color"]', (tag) => tag.content), '#112233');
   assert.match(await page.$eval('meta[property="og:image"]', (tag) => tag.content), /\/og\.png$/);
-  assert.match(await page.getAttribute('body', 'class'), /font-inter-variable antialiased bg-white/);
+  // Each element keeps its own classes, as in Next.js.
+  assert.equal(await page.getAttribute('html', 'class'), 'font-inter-variable');
+  assert.match(await page.getAttribute('body', 'class'), /antialiased bg-white/);
   assert.match(await page.$eval('body', (body) => getComputedStyle(body).getPropertyValue('--font-inter')), /Inter/);
   assert.equal(await page.$eval('h1', (node) => getComputedStyle(node).fontSize), '30px', 'Tailwind classes apply');
   assert.equal(await page.textContent('nav a.font-bold'), 'Home');
@@ -98,6 +108,35 @@ test('an imported Next.js app serves its pages, islands, metadata and API routes
   const manifest = JSON.parse(await readFile(join(project, 'package.json'), 'utf8'));
   assert.ok(!manifest.dependencies.next && manifest.devDependencies.spacepress);
   assert.equal(manifest.scripts.dev, 'spacepress dev');
+});
+
+test('an app that reads content files and makes values when it loads answers as Next.js does', async () => {
+  const { project, url, page, errors, open } = await imported('content', { GARDEN_ORIGIN: 'https://live.garden.example' });
+  await open('/');
+  assert.deepEqual(await page.$$eval('#entries li', (items) => items.map((item) => item.textContent)), ['Seed swap', 'First frost']);
+  assert.equal(await page.textContent('#gardeners'), 'Ada 4, Grace 7');
+  assert.equal(await page.textContent('#beds'), 'north: bean pea; south: pea artichoke');
+  assert.equal(await page.textContent('#labels'), 'Bean at 3 a packet, Pea at 2 a packet, Artichoke at 9 a packet');
+  assert.equal(await page.textContent('#sorted'), 'Artichoke Bean Pea');
+  // The site's own variable, and not the one the build ran with.
+  assert.equal(await page.textContent('#origin'), 'https://live.garden.example https://live.garden.example/feed.json');
+  assert.equal(await page.textContent('#visits'), '42');
+  await open('/entries/first-frost');
+  assert.equal(await page.title(), 'First frost');
+  assert.equal(await page.textContent('#tags'), 'Cold, Soil');
+  assert.equal(await page.textContent('#body'), 'The beans are done. Cover the beds \u{1F331} before Friday.');
+  assert.equal(await page.textContent('#plain'), 'The beans are done Cover the beds  before Friday');
+  for (const path of ['/entries/nope', '/entries/constructor', '/label/rose', '/label/constructor']) assert.equal((await fetch(url + path)).status, 404, path);
+  assert.deepEqual(await (await fetch(`${url}/feed.json`)).json(), [{ title: 'Seed swap', url: 'https://live.garden.example/entries/seed-swap' }, { title: 'First frost', url: 'https://live.garden.example/entries/first-frost' }]);
+  const label = await fetch(`${url}/label/pea`);
+  assert.equal(label.status, 200);
+  assert.equal(label.headers.get('content-type'), 'image/x-label');
+  assert.match(label.headers.get('cache-control'), /max-age=86400/);
+  assert.equal(inflateSync(Buffer.from(await label.arrayBuffer())).toString(), 'Pea label');
+  assert.deepEqual(errors, []);
+  // The content folder stays out of what is deployed, and its parser out of the server code.
+  const built = await readdir(join(project, 'sp/dist/wp-content'), { recursive: true });
+  assert.ok(!built.some((file) => /first-frost\.md$|gardeners\.yml$/.test(file)));
 });
 
 test('an imported TanStack Start app serves its layouts, loaders, islands and server routes', async () => {
@@ -196,5 +235,117 @@ add_filter( 'http_request_args', static fn ( $args, $url ) => str_contains( $url
   assert.ok(seen.every((line) => line.endsWith('Bearer a-secret')));
   for (const path of ['/', '/posts/later']) assert.doesNotMatch(await html(path), /a-secret|CMS_KEY/);
   assert.deepEqual(errors, []);
+});
+
+// garden.next.json holds Next.js's answers for the same app. `different` lists what the import answers otherwise, on purpose.
+test('an imported app answers its rules, proxy and own files as Next.js does', async () => {
+  const { project, url, page, errors, open } = await imported('garden');
+  const host = new URL(url).host;
+  const moved = (location) => ({ status: 307, type: '', location, frame: 'DENY', body: location });
+  const different = {
+    // Next.js compares this address with the proxy's text as it stands, then finds no page. SpacePress decodes it first, so the check runs.
+    '/%6Dembers': () => moved('/open?next=%2Fmembers'),
+    // Next.js fails on text that isn't UTF-8. Here no address with rules is read that has no clear meaning.
+    '/beds/%FF': () => ({ status: 400, type: 'text/plain', body: 'Bad Request' }),
+    // A redirect() in a page: Next.js sends the layout's HTML with it, and here nothing is sent.
+    '/plots/old': (answer) => ({ status: 307, type: ours['/plots/old'].type, location: answer.location, frame: 'DENY', cookies: answer.cookies, links: [] }),
+    // The proxy throws. Next.js's error page lacks the config's headers.
+    '/seen {"cookie":"seed=broken"}': (answer) => ({ ...answer, frame: 'DENY' }),
+    // Not in generateStaticParams, and its props hold the parameter: the browser draws the component.
+    '/beds/x%3Ay': ({ text: _, ...answer }) => answer,
+  };
+  const next = JSON.parse(await readFile(join(here, 'garden.next.json'), 'utf8'));
+  const ours = await answers(host);
+  const wrong = {};
+  for (const [name, wanted] of Object.entries(next)) {
+    const want = different[name]?.(wanted) ?? wanted;
+    for (const key of new Set([...Object.keys(want), ...Object.keys(ours[name])])) if (JSON.stringify(want[key]) !== JSON.stringify(ours[name][key])) (wrong[name] ??= {})[key] = { next: want[key], ours: ours[name][key] };
+  }
+  assert.deepEqual(wrong, {});
+
+  // What the build drew for an address goes out only with that address's own answer.
+  const raw = async (path, headers = {}) => { const answer = await fetch(url + path, { headers, redirect: 'manual' }); return `${answer.status} ${await answer.text()}`; };
+  assert.match(await raw('/beds/north'), /secret-north/);
+  assert.match(await raw('/beds/members-bed', { cookie: 'pass=yes' }), /secret-members-bed/);
+  const drawn = (await readdir(join(project, 'sp/dist'), { recursive: true })).filter((file) => /(^|\/)drawn\/[^/]+$/.test(file)).map((file) => `/${file.slice(file.indexOf('wp-content/'))}`);
+  // `/beds/closed-bed.md` is a bed of that name, as in Next.js.
+  const kept = ['/beds/closed-bed', '/beds/members-bed'].flatMap((path) => [path, `${path}/`, `${path}.md`, `${path}?a=1`, `${path}/feed`, `${path}/embed`, path.toUpperCase()]);
+  const lists = ['/wp-json/', '/wp-json/wp/v2/pages', '/wp-json/wp/v2/search?search=bed', '/?rest_route=/wp/v2/pages', '/sitemap.xml', '/llms.txt'];
+  for (const headers of [{}, { accept: 'text/markdown' }, { 'x-sp-navigate': '1' }]) for (const path of [...kept, ...lists, ...drawn]) {
+    // This proxy lets a request for Markdown past its check, here and in Next.js (the table has it).
+    if (headers.accept && path.includes('members-bed')) continue;
+    assert.doesNotMatch(await raw(path, headers), /secret-(closed|members)-bed(?!\.md)/, `${path} ${JSON.stringify(headers)}`);
+  }
+
+  await open('/beds/north');
+  await page.click('button');
+  assert.match(await page.textContent('main p'), /bed north at \/beds\/north secret-north open/);
+  assert.deepEqual(errors, []);
+});
+
+test('files and pages behind a proxy open only for whom it lets in, and content never depends on the build machine', async () => {
+  const { project, url } = await imported('closed');
+  const ask = async (path, headers = {}, method = 'GET') => { const answer = await fetch(url + path, { headers, method, redirect: 'manual' }); return { status: answer.status, headers: answer.headers, body: await answer.text() }; };
+  const files = { '/members/My%20plan.pdf': ['application/pdf', 'garden-secret on paper'], '/bearbeitung-%C3%BC/plan.csv': ['text/csv; charset=utf-8', 'garden-secret auf Papier'] };
+  const pass = { cookie: 'pass=1' };
+  for (const [path, [type, text]] of Object.entries(files)) {
+    const open = await ask(path, pass);
+    assert.deepEqual([open.status, open.headers.get('content-type'), open.body], [200, type, text], path);
+    assert.match(open.headers.get('cache-control'), /private/);
+    const part = await ask(path, { ...pass, range: 'bytes=0-5' });
+    assert.deepEqual([part.status, part.body, part.headers.get('content-range')], [206, 'garden', `bytes 0-5/${text.length}`]);
+    assert.equal((await ask(path, { ...pass, 'if-none-match': open.headers.get('etag') })).status, 304);
+    const head = await ask(path, pass, 'HEAD');
+    assert.deepEqual([head.status, head.body, head.headers.get('content-length')], [200, '', String(text.length)]);
+    assert.deepEqual([(await ask(path)).status, (await ask(path)).body], [401, 'members only'], path);
+    assert.equal((await ask(path, { cookie: 'pass=1; seed=broken' })).status, 500, path);
+    for (const more of ['?a=1', '?rest_route=/', '?rest_route[]=1', '/', '.md']) assert.doesNotMatch((await ask(path + more)).body, /garden-secret/, path + more);
+  }
+  // What a visitor sends never answers for the proxy: Next.js takes these names from the request first.
+  const spoofs = [{ 'x-middleware-next': '1' }, { 'x-middleware-rewrite': '/' }, { 'x-middleware-rewrite': `${url}/copies` }, { 'x-middleware-override-headers': 'cookie', 'x-middleware-request-cookie': 'pass=1' }, { 'x-middleware-set-cookie': 'pass=1; Path=/' }, { 'x-middleware-skip': '1' }, { 'x-matched-path': '/' }, { 'x-original-url': '/' }, { 'x-sp-navigate': '1' }, { 'set-cookie': 'pass=1' }, { location: '/' }, {}];
+  for (const headers of spoofs) for (const path of ['/copies', '/copies/plan.pdf']) {
+    const answer = await ask(path, headers);
+    assert.deepEqual([answer.status, answer.body, answer.headers.get('x-path')], [403, 'no copies', path], `${path} ${JSON.stringify(headers)}`);
+  }
+  for (const headers of spoofs) assert.doesNotMatch((await ask('/', headers)).body, /garden-secret/);
+  // The address a proxy reads is the one that is shown, whatever the visitor calls the host.
+  for (const host of ['x?', 'x#', 'x/', 'x\\y', 'garden.test:80?', 'garden.test']) for (const path of ['/copies', '/copies/plan.pdf', '/members', '/members/My%20plan.pdf']) {
+    const answer = await raw(url, `GET ${path} HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`);
+    assert.match(answer, host === 'garden.test' ? /^HTTP\/1\.1 40[13] / : /^HTTP\/1\.1 400 /, `${host} ${path}`);
+    assert.doesNotMatch(answer, /garden-secret/);
+  }
+  assert.match((await ask('/copies', pass)).body, /garden-secret page/);
+  assert.equal((await ask('/copies/plan.pdf', pass)).body, 'garden-secret copies');
+  // A file has one address. The matcher is about that one, and a folder's isn't its index.html's.
+  assert.deepEqual([(await ask('/docs/index.html')).status, (await ask('/docs/index.html', pass)).body], [401, '<p>garden-secret docs</p>']);
+  for (const path of ['/docs/', '/docs', '/docs/index.html/', '/docs//index.html', '/docs/%69ndex.html', '/index.php/docs/index.html', '/wp-content/uploads/c/docs/index.html', '/wp-content/uploads/sp/c/docs/index.html']) assert.doesNotMatch((await ask(path)).body, /garden-secret/, path);
+  // Every file of the build, at the address a web server gives it.
+  const built = (await readdir(join(project, 'sp/dist/wp-content'), { recursive: true, withFileTypes: true })).filter((entry) => entry.isFile() && /spacepress-app-/.test(entry.parentPath)).map((entry) => join(entry.parentPath, entry.name));
+  const holds = [];
+  for (const file of built) {
+    if (!(await readFile(file)).includes('garden-secret')) continue;
+    holds.push(file);
+    const address = `/wp-content${file.slice(join(project, 'sp/dist/wp-content').length)}`;
+    for (const headers of [{}, pass]) assert.doesNotMatch((await ask(address, headers)).body, /garden-secret/, address);
+  }
+  assert.equal(holds.filter((file) => /\/sp\/app\/files\/[0-9a-f]+\.php$/.test(file)).length, 4);
+  assert.deepEqual(holds.filter((file) => !file.endsWith('.php')), []);
+  for (const [path, text] of [['/robots.txt', /Disallow: \/members/], ['/.well-known/security.txt', /garden@example/], ['/logo.svg', /<svg/]]) assert.match((await ask(path)).body, text);
+  assert.equal((await ask('/members')).status, 401);
+  assert.match((await ask('/members', pass)).body, /beds kept/);
+  const out = await ask('/logout', { cookie: 'session=x' });
+  assert.deepEqual([out.status, out.headers.get('location'), out.headers.getSetCookie()], [307, '/', ['session=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT']]);
+
+  // zod reads all of process.env, and this machine shows drafts.
+  const drafts = join(work, 'drafts');
+  await cp(join(here, 'closed'), drafts, { recursive: true });
+  await cp(join(project, 'node_modules'), join(drafts, 'node_modules'), { recursive: true });
+  for (const [file, text] of Object.entries({
+    'content/plan.md': 'draft garden-secret', '.env.local': 'SHOW_DRAFTS=1\n', 'lib/env.ts': 'import { z } from "zod";\nexport const env = z.object({ SHOW_DRAFTS: z.string().optional() }).parse(process.env);\n',
+    'lib/content.ts': 'import fs from "node:fs";\nimport path from "node:path";\nimport { env } from "./env";\nexport function read(name: string): string | null {\n  const file = path.join(process.cwd(), "content", name + ".md");\n  if (!fs.existsSync(file)) return null;\n  const text = fs.readFileSync(file, "utf8");\n  return text.startsWith("draft") && env.SHOW_DRAFTS !== "1" ? null : text;\n}\n',
+    'app/page.tsx': 'import { read } from "../lib/content";\nexport default function Page() { return <p>{read("plan") ?? "hidden"}</p>; }\n',
+  })) { await mkdir(join(drafts, file, '..'), { recursive: true }); await writeFile(join(drafts, file), text); }
+  const refused = await exec(process.execPath, [join(here, '../../bin/create-spacepress.mjs'), '--import', drafts, '--allow-dirty', '--no-install'], { env }).then(() => assert.fail('it was imported'), (error) => error);
+  assert.match(`${refused.stdout}${refused.stderr}`, /lib\/content\.ts[^]*reads SHOW_DRAFTS, whose value here isn't the site's/);
 });
 });

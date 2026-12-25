@@ -95,7 +95,7 @@ final class Revalidate {
 		if ( null === $plugin || null !== $plugin->unavailable() || self::build() !== $build ) {
 			return;
 		}
-		$page = AppRouter::instance()?->kept_page( self::encoded( $path ) );
+		$page = AppRouter::instance()?->kept_page( \SpacePress\Wp\Address::of( self::encoded( $path ) ) );
 		if ( null === $page ) {
 			return;
 		}

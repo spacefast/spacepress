@@ -512,7 +512,7 @@ mod tests {
             app: Some(app),
             ..Default::default()
         };
-        let doc: Value = serde_json::from_str(&render_edge_rules_json(&schema)).unwrap();
+        let doc: Value = serde_json::from_str(&render_edge_rules_json(&schema, &[])).unwrap();
         let covered = doc["coverage"]["coveredStaticRoutes"].as_array().unwrap();
         assert_eq!(covered[0], "/zzz");
         assert_eq!(covered[1], "/a00");

@@ -694,6 +694,7 @@ impl ParseConfigHost for Host {
 /// The OS file system with files laid over it from memory: the embedded declarations under
 /// `<project>/.sp/` and the build's generated declarations under `<dir>/_generated/`. An
 /// overlaid file wins over one on disk at the same path. Writes are refused: the check emits nothing.
+#[derive(Clone)]
 struct Overlay {
     os: &'static dyn FS,
     case_sensitive: bool,

@@ -497,7 +497,15 @@ wp_set_current_user( 1 );
 $site->actAs( null );
 \SpacePress\Render\Prebuilt::stale( array( "/notes/$slug/" ) );
 $out['staged withdrawal'] = array( is_file( $staged[1] ), is_file( $staged[1] . '.gz' ) );
+// A page that a later batch would build is dropped meanwhile, and nothing announces it. Its files are
+// from an earlier build.
+$field = \SpacePress\Render\Prebuilt::dir() . '/tags/field';
+wp_mkdir_p( dirname( $field ) );
+file_put_contents( "$field.html", 'Built before.' );
+file_put_contents( "$field.md", 'Built before.' );
+update_option( 'prebuilt_drop', 'field, lab notes' );
 $drain();
+$out['dropped between batches'] = array( is_file( "$field.html" ), is_file( "$field.md" ) );
 $out['withdrawn after activation'] = array( is_file( "$cold/c/notes/$slug/index.html" ), is_file( "$cold/c/notes/$slug/index.html.gz" ) );
 $out['after last batch'] = array(
 	is_file( "$cold/c/notes/page-1/index.html" ),

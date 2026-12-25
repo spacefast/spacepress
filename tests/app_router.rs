@@ -123,7 +123,7 @@ export default function Links() {
   return <main>
     <Link href="/?s=drives" prefetch={undefined} requireAuth={undefined}>Search</Link>
     <Link href="/?p=1#article" prefetch>Post</Link>
-    <Link href="/?feed=rss2" prefetch>Feed</Link>
+    <Link href="/?feed=rss2" prefetch aria-label="Subscribe to the feed">Feed</Link>
     <Link href="/?view=compact#section" prefetch>App</Link>
     <Link href="/links?view=compact#section" prefetch reloadDocument>Reload</Link>
     <Link href="/" requireAuth={false} reloadDocument>Reload home</Link>
@@ -2560,6 +2560,7 @@ fn prebuilt_pages_serve_before_wordpress_and_rebuild_after_writes() {
     assert_eq!(seen["revoked batch"], false);
     assert_eq!(seen["staged withdrawal"], json!([false, false]));
     assert_eq!(seen["withdrawn after activation"], json!([false, false]));
+    assert_eq!(seen["dropped between batches"], json!([false, false]));
     assert_eq!(seen["after last batch"], json!([true, true]));
     assert_eq!(seen["targeted batch"], json!([true, true]));
     assert_eq!(seen["warm generation"], false);

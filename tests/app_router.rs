@@ -7387,7 +7387,7 @@ fn a_page_that_never_changes_is_prebuilt() {
         ),
         (
             "sp/lib/clock.ts".into(),
-            "import { year } from \"../components/varies\";\nexport const clock = { year, read() { return this.year(); } };\n".into(),
+            "export const clock = { year() { return new Date().getFullYear(); }, read() { return this.year(); } };\n".into(),
         ),
         (
             "sp/components/slogan.tsx".into(),

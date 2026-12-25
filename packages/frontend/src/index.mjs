@@ -778,15 +778,7 @@ function expected(at) {
   return Date.now() - since.get(at) < WAIT;
 }
 
-// React takes over the server's HTML after hydrateRoot() returns. New props before this has run would make it
-// drop that HTML and report an error, so they wait.
-function Started({ run, children }) {
-  useEffect(() => { queueMicrotask(run); }, [run]);
-  return children;
-}
-
 function render(el, state) {
-  if (state.starting) return;
   if (!state.root) {
     if (!readable(el)) { waiting.add(el); return; }
     const host = findHost(el);
@@ -819,21 +811,12 @@ function render(el, state) {
   }
   const tree = createElement(state.island.component, props);
   if (adopt) {
-    state.starting = true;
-    state.run = () => {
-      if (!state.starting) return;
-      state.starting = false;
-      if (roots.get(el) === state) render(el, state);
-    };
-    // One that throws never gets there, and one that waits for data may not for long.
-    const onUncaughtError = (error) => { report(error); queueMicrotask(state.run); };
-    setTimeout(state.run, WAIT);
-    // The visitor left it, so nobody misses the HTML that React drops.
+    // React takes over the HTML after this returns. If the visitor leaves the page before, nobody misses it.
     const onRecoverableError = (error) => { if (!state.left) report(error); };
-    state.root = hydrateRoot(el, createElement(Started, { run: state.run }, tree), { onUncaughtError, onRecoverableError });
+    state.root = hydrateRoot(el, tree, { onRecoverableError });
   } else {
     state.root ??= state.host ? guestRoot(state.host, el) : createRoot(el);
-    state.root.render(state.run ? createElement(Started, { run: state.run }, tree) : tree);
+    state.root.render(tree);
   }
   state.props = spProps;
   state.children = spHasChildren;
@@ -892,7 +875,6 @@ function update(el) {
     }
     roots.delete(el);
     current.cancel?.();
-    // Now, before React starts it: none of its effects may run once the visitor is on another page.
     current.left = !el.isConnected;
     current.root?.unmount();
     delete el.dataset.spScheduled;

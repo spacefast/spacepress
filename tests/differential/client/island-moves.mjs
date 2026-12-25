@@ -270,33 +270,11 @@ cases.backAtStart = async (page) => {
   await page.waitForFunction(() => { document.querySelector("#waits")?.click(); return /waits [1-9]/.test(document.querySelector("#waits")?.textContent); });
   return [stayed, await page.evaluate(() => [location.pathname, window.mark, document.querySelectorAll("#waits").length])];
 };
-// It gets new props: they are shown in the server's own elements, which can hold what a visitor typed.
-cases.propsAtStart = async (page) => {
-  await atStart(page, "/alone", "#count", 'island.dataset.spProps = JSON.stringify({ ...JSON.parse(island.dataset.spProps), name: "new" })');
-  await page.waitForFunction(() => document.querySelector("#count").textContent === "new 0");
-  return page.evaluate(() => window.button.isConnected);
-};
 // It is taken out, and what it would do at its start doesn't happen any more.
 cases.removedAtStart = async (page) => {
   await atStart(page, "/waits?now=1", "#waits", "island.remove()");
   await settled(page);
   return page.evaluate(() => [location.pathname, location.search, window.mark]);
-};
-// It throws, and gets another try with new props.
-cases.throwsAtStart = async (page) => {
-  await open(page, "/alone/");
-  await page.evaluate(async () => {
-    window.addEventListener("error", (event) => { window.thrown = event.message; event.preventDefault(); });
-    const html = new DOMParser().parseFromString(await (await fetch("/alone/")).text(), "text/html");
-    window.island = document.importNode(html.querySelector("#count").closest("[data-sp-react-island]"), true);
-    window.props = island.dataset.spProps;
-    island.dataset.spProps = JSON.stringify({ name: "third" });
-    document.body.append(island);
-  });
-  await page.waitForFunction(() => window.thrown && !island.querySelector("#count"));
-  await page.evaluate(() => { island.dataset.spProps = window.props; });
-  await page.waitForFunction(() => island.querySelector("#count")?.textContent === "first 0", null, { timeout: 2000 });
-  return page.evaluate(() => /undefined/.test(window.thrown));
 };
 cases.acts = async (page) => {
   const seen = {};

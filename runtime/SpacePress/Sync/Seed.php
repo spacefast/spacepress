@@ -9,6 +9,7 @@ use SpacePress\HttpError;
 use SpacePress\Js;
 use SpacePress\JsError;
 use SpacePress\Seam;
+use SpacePress\Wp\EditableTsx;
 use SpacePress\Wp\LockBusy;
 use SpacePress\Wp\Migrator;
 use SpacePress\Wp\Plugin;
@@ -144,7 +145,7 @@ final class Seed {
 					array(
 						'code'   => 'sp_seed_skipped_existing',
 						'count'  => $skipped,
-						'detail' => 'Existing editable records kept their site content. Run spacepress sync to merge file edits.',
+						'detail' => 'Existing editable records kept their site content. Run ' . EditableTsx::sync_command() . ' to merge file edits.',
 					),
 				);
 			}

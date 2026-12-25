@@ -26,7 +26,6 @@ final class EditableTsx {
 	use ComponentTexts;
 
 	public const POST_TYPE   = 'sp_tsx_page';
-	private const SYNC_COMMAND = 'spacepress sync';
 	private const REST_BASE  = 'sp-tsx-pages';
 	private const ROUTE_META = '_sp_tsx_route';
 	private const SOURCE     = '_spSource';
@@ -1142,11 +1141,13 @@ final class EditableTsx {
 		);
 	}
 
+	private const SYNC_COMMAND = 'spacepress sync';
+
 	/** The command that pulls edits into the project. A host with a CLI of its own names that one. */
 	public static function sync_command(): string {
 		$command = apply_filters( 'sp_sync_command', self::SYNC_COMMAND );
 
-		return is_string( $command ) && '' !== trim( $command ) ? $command : self::SYNC_COMMAND;
+		return is_string( $command ) && '' !== trim( $command ) ? trim( $command ) : self::SYNC_COMMAND;
 	}
 
 	public static function update_required( string $pending = 'edits to text in component files' ): HttpError {

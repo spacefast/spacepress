@@ -522,6 +522,8 @@ $got = array( count( EditableTsx::changes( 0 )['records'] ) );
 wp_set_current_user( $editor );
 $got[] = count( EditableTsx::changes( 0 )['records'] );
 $running->setValue( null, $editing );
+$export_pages = static fn () => \SpacePress\Wp\Facade::route( $site->plugin(), 'GET', '/sync/pages/export', array(), '' );
+eq( 'As a CLI that knows no edits to a page\'s code', $as_host( ' host pull --pages ', $export_pages ), 'This site has pending TSX page edits. Update your CLI and run host pull --pages before pushing.' );
 update_option( 'sp_words_tsx_' . hash( 'sha256', (string) $story_id ), $own_edit, true );
 eq( 'Nor do they get the saved edits of a page that does not opt in, and an editor does', $got, array( 0, 1 ) );
 check( 'An editor finds the documents they can open', $found( 'sp-tsx' ) > 0 );

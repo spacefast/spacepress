@@ -180,6 +180,31 @@ pub(crate) struct LateImport {
     pub depth: usize,
 }
 
+/// The at-rules whose own words are never the name of an animation. In another one, such as `@property` or
+/// `@function`, a word can be, and nothing renames it there.
+const WITHOUT_ANIMATIONS: [&str; 20] = [
+    "charset",
+    "container",
+    "counter-style",
+    "custom-media",
+    "document",
+    "font-face",
+    "font-feature-values",
+    "font-palette-values",
+    "import",
+    "keyframes",
+    "layer",
+    "media",
+    "namespace",
+    "page",
+    "position-try",
+    "scope",
+    "starting-style",
+    "supports",
+    "view-transition",
+    "viewport",
+];
+
 pub(crate) struct Prepared {
     pub read: Read,
     /// By the number in the name of the rule that marks the place.
@@ -189,7 +214,8 @@ pub(crate) struct Prepared {
     pub height: usize,
 }
 
-/// Reads `source`, which has `depth` blocks and imports around it. `mentioned` gets every name in a custom property.
+/// Reads `source`, which has `depth` blocks and imports around it. `mentioned` gets every name in a custom property
+/// and in an at-rule that can name an animation.
 pub(crate) fn prepare(
     source: &Source,
     depth: usize,
@@ -1182,6 +1208,15 @@ impl<'i> Writer<'_, 'i> {
         }
     }
 
+    /// Records the names in tokens that nothing renames, as one can be an animation's.
+    fn mention(&mut self, range: Range<usize>) {
+        for i in range {
+            if let Token::Ident(name) | Token::QuotedString(name) = self.token(i) {
+                self.mentioned.insert(name.to_string());
+            }
+        }
+    }
+
     fn at_rule(&mut self, start: usize, end: usize, place: Place) -> Result<usize, Refusal> {
         let Token::AtKeyword(name) = self.token(start) else {
             unreachable!("called for an at-rule");
@@ -1192,6 +1227,9 @@ impl<'i> Writer<'_, 'i> {
         let block = (stop < end && *self.token(stop) == Token::CurlyBracketBlock).then_some(stop);
         let next = if stop < end { self.after(stop) } else { end };
         let whole = start..next;
+        if place != Place::Declarations && !WITHOUT_ANIMATIONS.contains(&unprefixed(&name)) {
+            self.mention(whole.clone());
+        }
         let rules = match place {
             Place::Style | Place::Scope => place,
             _ if name == "scope" => Place::Scope,

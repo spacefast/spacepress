@@ -697,6 +697,49 @@ fn animation_names_are_found_wherever_a_value_can_hold_one() {
         true,
     );
     assert_eq!(sheet.unwrap().pinned, ["fade"]);
+    // Nor what is in a rule kept as tokens.
+    for rule in [
+        "@property --enter { syntax: \"*\"; inherits: false; initial-value: fade 1s }",
+        "@function --enter() { result: fade 1s }",
+        "@media print { @function --enter() { result: fade 1s } }",
+        "@apply --enter(fade 1s);",
+    ] {
+        let text = format!("{rule} @keyframes fade {{ to {{ opacity: 0 }} }}").leak();
+        assert_eq!(read(&[("a.css", text)], true).1.unwrap().pinned, ["fade"], "{rule}");
+    }
+    // A number must not make a name that such a file defines.
+    let (_, sheet) = read(
+        &[
+            (
+                "a.css",
+                "@import \"./b.css\"; @import url(\"https://example.com/c.css\");",
+            ),
+            ("b.css", "@keyframes fade2 { to { opacity: 0 } }"),
+        ],
+        false,
+    );
+    let sheet = sheet.unwrap();
+    assert!(sheet.emitted.contains("fade2") && !sheet.borrowed.contains("fade2"));
+    // These names are no animation's.
+    for rule in [
+        "@layer reset, fade;",
+        "@view-transition { navigation: auto; types: fade }",
+        "@font-feature-values Font One { @styleset { fade: 12 } }",
+        "@counter-style fade { system: cyclic; symbols: \"-\" }",
+    ] {
+        let text = format!("{rule} @keyframes fade {{ to {{ opacity: 0 }} }}").leak();
+        let sheet = read(&[("a.css", text)], true).1.unwrap();
+        assert!(sheet.pinned.is_empty() && !sheet.borrowed.contains("fade"), "{rule}");
+    }
+}
+
+#[test]
+fn words_that_only_look_like_an_animation_stay() {
+    let (_, out) = scoped(
+        "@keyframes print { to { top: 0 } } .a { animation-name: if(media(print): print; else: none) } .b { animation-name: attr(print type(<custom-ident>), print) }",
+    );
+    assert!(out.contains("media(print)") && out.contains("attr(print "), "{out}");
+    assert_eq!(out.matches("x_print").count(), 3, "{out}");
 }
 
 #[test]

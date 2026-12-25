@@ -694,6 +694,7 @@ impl Compiler<'_, '_> {
                 "rel",
                 "target",
                 "aria-current",
+                "aria-label",
             ],
             _ => &[],
         };

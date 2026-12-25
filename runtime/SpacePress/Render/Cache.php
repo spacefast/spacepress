@@ -46,6 +46,8 @@ final class Cache {
 
 	/** The edge window for a cacheable page, in seconds; `sp_app_cache_window` changes it. */
 	public const WINDOW = 300;
+	/** Seconds a page that shows a private file's link may be shared: the link works for `Files::TTL`. */
+	private const EXPIRING = 60;
 	/** Rows recorded per render; a page that reads more records its kinds as listings. */
 	public const MAX_IDS = 500;
 	/**
@@ -127,6 +129,23 @@ final class Cache {
 	/** What the page shows is out of date at $until: no shared cache may keep this response longer, whatever a filter says. */
 	public static function limit( int $until ): void {
 		self::$until = min( $until, self::$until ?? $until );
+	}
+
+	/**
+	 * The page shows a link that works for a few minutes ({@see \SpacePress\Media\Files::present()}). Batcache
+	 * may keep it for one of them. The WP Cloud edge may not, as it can serve a copy past its `s-maxage`
+	 * (`Wp\PageCaches`), and nor may a prebuilt file. A feed that shows one is not shared at all.
+	 */
+	public static function expiring(): void {
+		self::limit( time() + self::EXPIRING );
+		headers_sent() || header( self::EDGE_HEADER . ': no-cache' );
+		self::feeding() && self::guard( self::PRIVATE, false );
+		Prebuilt::unrecorded( Prebuilt::EXPIRING );
+	}
+
+	/** Whether WordPress is printing a feed that shared caches may keep: its open answer has no policy of ours ({@see guard()}). */
+	public static function feeding(): bool {
+		return null !== self::$answer && null === self::$answer[1];
 	}
 
 	public static function limited(): bool {

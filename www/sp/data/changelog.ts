@@ -75,7 +75,7 @@ export const releases: Release[] = [
       {
         topic: "Search",
         href: "/docs/core/queries-and-access#search",
-        text: "Most searches in a collection with thousands of records are much faster on MariaDB and MySQL. Without an `orderBy`, SpacePress’s own lists now show matches by ID, lowest first. Set one if your site relies on another order.",
+        text: "Most searches in a collection with thousands of records are much faster on MariaDB and MySQL. Without an `orderBy`, SpacePress’s own lists now show matches by ID, lowest first. Set one if your site relies on another order. Records you restore from deletion are found again. After the upgrade, each site rebuilds its search entries once in the background, which also brings back records restored earlier.",
       },
       {
         topic: "Back and Forward",
@@ -160,7 +160,7 @@ export const releases: Release[] = [
       {
         topic: "React islands",
         href: "/docs/core/pages-and-islands#publish-a-react-island-from-source",
-        text: "Run `spacepress frontend` before a host captures source. The compiler flags missing bundles. Navigation and browser history reuse a mounted island without duplicating its server-rendered children.",
+        text: "Run `spacepress frontend` before a host captures source. The compiler flags missing bundles. Navigation and browser history reuse a mounted island without duplicating its server-rendered children. The build no longer needs `/** @jsxImportSource react */` in an island's file. `spacepress check` can still ask for it in a component without `\"use client\"` that an island renders.",
       },
       {
         topic: "Rendering",

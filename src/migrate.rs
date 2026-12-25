@@ -310,10 +310,7 @@ pub fn snapshot_with(schema: &Schema, queried: &std::collections::BTreeSet<(Stri
         if is_shadow(def) || adopted(def) {
             continue;
         }
-        // Without `queried`: a column on both lists gets one index, named for the reference.
-        let mut declared = def.clone();
-        declared.as_object_mut().unwrap().shift_remove("queried");
-        let leading: Vec<String> = indexes(t, &declared)
+        let leading: Vec<String> = indexes(t, def)
             .into_iter()
             .filter_map(|(_, _, cols)| cols.into_iter().next())
             .collect();

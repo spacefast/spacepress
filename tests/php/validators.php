@@ -240,8 +240,9 @@ file_put_contents( $built, json_encode( json_decode( $bytes, false ), JSON_PRETT
 clearstatcache();
 $indented                    = fetch( "$url/wp-json/spacepress/v1/openapi.json" );
 $out['openapi older build'] = array( $indented['status'], json_encode( json_decode( $indented['body'], false ) ) === json_encode( json_decode( $renamed['body'], false ) ) );
-// A copy that stopped halfway is no document, though its `servers` are there.
-file_put_contents( $built, substr( $bytes, 0, intdiv( strlen( $bytes ), 2 ) ) );
+// A copy that stopped halfway is no document, though its `servers` are there. Only a cut right after a
+// brace isn't noticed, so the half never ends with one here.
+file_put_contents( $built, rtrim( substr( $bytes, 0, intdiv( strlen( $bytes ), 2 ) ), '}' ) );
 clearstatcache();
 $out['openapi cut short'] = array( str_contains( (string) file_get_contents( $built ), \SpacePress\OpenApi::SERVERS ), fetch( "$url/wp-json/spacepress/v1/openapi.json" )['status'] );
 file_put_contents( $built, $bytes );

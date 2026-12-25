@@ -1225,9 +1225,13 @@ impl Types {
         if same && self.since.is_some_and(|since| since.elapsed() < self.kept) {
             // An edit that the earlier pass didn't get to has the whole time.
             (self.started, self.checks) = (None, 0);
-            // Judging it must not accept one that this pass has reported as refused.
-            let Self { planned, refused, .. } = self;
-            planned.retain(|(file, text)| !refused.iter().any(|(path, source, _)| path == file && source == text));
+            // It is judged without the refused ones, because those are not written.
+            self.planned.retain(|(file, text)| {
+                !self
+                    .refused
+                    .iter()
+                    .any(|(path, source, _)| path == file && source == text)
+            });
             return;
         }
         *self = Types {
@@ -1291,7 +1295,7 @@ impl Types {
                 );
                 self.refused
                     .extend(edits.into_iter().map(|(path, text)| (path, text, reason.clone())));
-                self.refused.extend(suspects);
+                self.judge_each(project, suspects);
                 return;
             };
             let Some((_, first)) = errors.first() else { break None };
@@ -1335,14 +1339,14 @@ impl Types {
         self.accepted.extend(edits);
     }
 
-    /// The edit of another file can have caused the error in one of these. One that there is no time to
-    /// check again is refused with that error, and told so.
+    /// The edit of another file can have caused the error in one of these. One that can't be
+    /// checked again within the limits is refused with that error, and told so.
     fn judge_each(&mut self, project: &Path, suspects: Vec<(PathBuf, String, String)>) {
         for (path, text, error) in suspects {
             let edits = vec![(path.clone(), text.clone())];
             let error = match self.added(project, &edits) {
                 Err(Late) => {
-                    format!("{error}\nThere was no time to check this edit alone, so another edit can be the cause.")
+                    format!("{error}\nThis edit was not checked alone, so another edit can be the cause.")
                 }
                 Ok(errors) => {
                     let own = errors.iter().find(|(file, _)| file.as_ref() == Some(&path));
@@ -2931,8 +2935,25 @@ mod tests {
         for (path, text) in [&edits[3], &edits[2]] {
             let error = types.error(project, path, text).unwrap();
             assert!(error.contains(path.file_name().unwrap().to_str().unwrap()), "{error}");
-            assert!(error.contains("no time to check this edit alone"), "{error}");
+            assert!(error.contains("not checked alone"), "{error}");
         }
+        // Here none is left to check the edit that causes the error in the other one's file.
+        let mut types = Types {
+            checks: CHECKS - 2,
+            ..Types::default()
+        };
+        let both = [edit(&word, "New", "Sale"), edit(&same, "SAME:", "/* more */ SAME:")];
+        for (path, text) in &both {
+            types.plan(path, text);
+        }
+        let [cause, suspect] = both
+            .each_ref()
+            .map(|(path, text)| types.error(project, path, text).unwrap());
+        assert!(cause.contains("could not be type-checked"), "{cause}");
+        assert!(
+            suspect.contains("same.ts") && suspect.contains("not checked alone"),
+            "{suspect}"
+        );
         // Once the time is up, nothing more is accepted. What was checked before stays.
         let mut types = Types::default();
         assert_eq!(types.error(project, &free, &edits[0].1), None);

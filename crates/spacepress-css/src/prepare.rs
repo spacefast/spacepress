@@ -180,8 +180,8 @@ pub(crate) struct LateImport {
     pub depth: usize,
 }
 
-/// The at-rules whose own words never use an animation. In another one, such as `@property` or `@function`, a
-/// word can, and nothing renames it there.
+/// The at-rules whose own words never use an animation, or that no browser reads (`@nest`, `@custom-selector`).
+/// In another one, such as `@property` or `@function`, a word can, and nothing renames it there.
 const WITHOUT_ANIMATIONS: [&str; 22] = [
     "charset",
     "container",

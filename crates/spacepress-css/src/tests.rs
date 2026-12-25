@@ -846,6 +846,29 @@ fn nested_rules_are_counted_wherever_they_are_printed() {
     assert!(limit(refusal(&[("a.css", emitted), ("b.css", part)])));
 }
 
+/// What the output adds to a selector counts too: a module's file name, and text kept as written.
+#[test]
+fn nested_rules_are_counted_as_long_as_they_are_printed() {
+    let text: &'static str = format!(".a{} {{ {} }}", " .a".repeat(300), "&:hover { top: 0 }".repeat(1000)).leak();
+    let long: &'static str = format!("{}.module.css", "s".repeat(200)).leak();
+    assert!(read(&[("a.module.css", text)], true).1.is_ok());
+    let message = read(&[(long, text)], true).1.unwrap_err().message;
+    assert!(message.contains("without nesting"), "{message}");
+
+    let kept = format!("li::part({})::before::marker", "a".repeat(20_000));
+    let text = format!("{kept} {{ {} }}", "&:hover { top: 0 }".repeat(1000)).leak();
+    assert!(refused(text, false).0.contains("without nesting"));
+}
+
+#[test]
+fn classes_that_all_compose_a_long_list_are_refused() {
+    let names = |separator: &str| (0..2000).map(|i| format!(".c{i}")).collect::<Vec<_>>().join(separator);
+    let composed = names(" ").replace('.', "");
+    let text = format!("{} {{ composes: {composed}; }}", names(",")).leak();
+    let (message, _) = refused(text, true);
+    assert!(message.contains("compose more than 8 MB of names"), "{message}");
+}
+
 #[test]
 fn imports_that_grow_without_end_are_refused() {
     let name = |i: usize| -> &'static str { format!("{i}.css").leak() };
@@ -866,17 +889,18 @@ fn imports_that_grow_without_end_are_refused() {
 
 #[test]
 fn long_lists_are_read_once() {
-    let started = std::time::Instant::now();
+    let quick = |what: &str, text: String| {
+        let files = [("a.css", &*text.leak()), ("b.css", ".b { top: 0 }")];
+        let started = std::time::Instant::now();
+        read(&files, false).1.unwrap().css(&Names::default());
+        // Asking about every item for each item takes minutes in a debug build.
+        assert!(started.elapsed().as_secs() < 15, "{what}: {:?}", started.elapsed());
+    };
     let sets = vec!["image-set(url(./a.png) 1x)"; 20_000].join(",");
-    css(format!(".a {{ background: {sets} }}").leak());
-    css(format!("{}@layer a;", ";".repeat(100_000)).leak());
-    css(format!(
-        ".a {{ transition: {} }}",
-        (0..10_000).map(|i| format!("--p{i} 1s")).collect::<Vec<_>>().join(",")
-    )
-    .leak());
-    // Each took minutes in a debug build.
-    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+    quick("image-set()", format!(".a {{ background: {sets} }}"));
+    quick("`;`", format!("{}@import \"./b.css\";", ";".repeat(100_000)));
+    let items: Vec<_> = (0..40_000).map(|i| format!("--p{i} 1s")).collect();
+    quick("transition", format!(".a {{ transition: {} }}", items.join(",")));
 }
 
 /// `.a { &form {} }` never worked in browsers. Written out, it does.

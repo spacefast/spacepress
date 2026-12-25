@@ -60,3 +60,46 @@ add_action(
 	},
 	99
 );
+// `POST /__sp_test/signatures?op=reset|add|rename|remove|list`: another visitor's writes, for live-rows.mjs.
+add_action(
+	'init',
+	static function (): void {
+		if ( '/__sp_test/signatures' !== parse_url( (string) ( $_SERVER['REQUEST_URI'] ?? '' ), PHP_URL_PATH ) ) {
+			return;
+		}
+		wp_set_current_user( 1 );
+		\SpacePress\Wp\Runtime::plugin()->app();
+		$db   = \SpacePress\db();
+		$id   = array( 'id' => (int) ( $_GET['id'] ?? 0 ) );
+		$name = array( 'name' => (string) ( $_GET['name'] ?? '' ) );
+		$rows = static fn (): array => $db->findMany( 'signatures', array( 'orderBy' => array( 'id' => 'asc' ) ) );
+		$out  = true;
+		switch ( $_GET['op'] ?? '' ) {
+			case 'reset':
+				foreach ( $rows() as $row ) {
+					$db->delete( 'signatures', array( 'id' => (int) $row['id'] ), true );
+				}
+				foreach ( array( 'A', 'B', 'C' ) as $letter ) {
+					$db->insert( 'signatures', array( 'name' => $letter ) );
+				}
+				$out = array_map( static fn ( $row ): int => (int) $row['id'], $rows() );
+				break;
+			case 'add':
+				$db->insert( 'signatures', $name );
+				break;
+			case 'rename':
+				$db->update( 'signatures', $name, $id );
+				break;
+			case 'remove':
+				$db->delete( 'signatures', $id, true );
+				break;
+			case 'list':
+				$out = array_map( static fn ( $row ): string => (string) $row['name'], $rows() );
+				break;
+		}
+		header( 'Content-Type: application/json' );
+		echo json_encode( $out );
+		exit;
+	},
+	99
+);

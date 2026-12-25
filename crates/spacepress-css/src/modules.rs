@@ -13,6 +13,7 @@ use lightningcss::{
     selector::{Component, PseudoClass, PseudoElement, Selector},
     stylesheet::{PrinterOptions, StyleSheet},
     traits::ToCss,
+    vendor_prefix::VendorPrefix,
     visit_types,
     visitor::{Visit, VisitTypes, Visitor},
 };
@@ -144,8 +145,11 @@ impl<F: FnMut(Name, &str) -> Option<String>> Walk<F> {
                         *token = TokenOrValue::Token(Token::Ident(renamed.into()));
                     }
                 }
-                // `end` in it is no name.
-                TokenOrValue::Function(function) if function.name.0.eq_ignore_ascii_case("steps") => {}
+                // `end` in `steps()` is no name, and `style()` asks for a custom property.
+                TokenOrValue::Function(function)
+                    if ["steps", "style"]
+                        .iter()
+                        .any(|name| function.name.0.eq_ignore_ascii_case(name)) => {}
                 TokenOrValue::Function(function) => self.tokens(&mut function.arguments, shorthand),
                 TokenOrValue::Var(var) => {
                     if let Some(fallback) = &mut var.fallback {
@@ -290,7 +294,8 @@ fn keyframes_name<'a>(name: &'a KeyframesName<'_>) -> &'a str {
 fn unconditional_keyframes<'a>(rules: &'a [CssRule<'static>], names: &mut HashSet<&'a str>) {
     for rule in rules {
         match rule {
-            CssRule::Keyframes(rule) => {
+            // Every browser reads these two.
+            CssRule::Keyframes(rule) if rule.vendor_prefix.intersects(VendorPrefix::None | VendorPrefix::WebKit) => {
                 names.insert(keyframes_name(&rule.name));
             }
             CssRule::LayerBlock(layer) => unconditional_keyframes(&layer.rules.0, names),

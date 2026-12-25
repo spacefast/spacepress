@@ -7,7 +7,7 @@ use lightningcss::{
         Property, PropertyId,
         animation::AnimationName,
         css_modules::Specifier,
-        custom::{Token, TokenList, TokenOrValue},
+        custom::{Token, TokenOrValue},
     },
     rules::{CssRule, CssRuleList, keyframes::KeyframesName},
     selector::{Component, PseudoClass, PseudoElement, Selector},
@@ -228,7 +228,7 @@ impl<'i, F: FnMut(Name, &str) -> Option<String>> Visitor<'i> for Walk<F> {
                 ) =>
             {
                 let shorthand = matches!(unparsed.property_id, PropertyId::Animation(_));
-                self.tokens(&mut unparsed.value, shorthand);
+                self.tokens(&mut unparsed.value.0, shorthand);
             }
             _ => {}
         }

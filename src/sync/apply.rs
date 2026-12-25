@@ -1186,7 +1186,8 @@ fn sources(project: &Path, root: &Path) -> Sources {
                 continue;
             }
             // Code of the app can be a link, and a package of the same workspace is one to the folder that
-            // people work in. Another link to a folder, such as one to an archive, can hold anything.
+            // people work in. Another link to a folder, such as one to an archive, can hold anything, and so can
+            // one among the public files, which have no types.
             if meta.is_symlink()
                 && name != "node_modules"
                 && let Ok(linked) = path.canonicalize()
@@ -1194,7 +1195,7 @@ fn sources(project: &Path, root: &Path) -> Sources {
                 && let Ok(meta) = linked.metadata()
             {
                 if meta.is_dir() {
-                    if packages || path.starts_with(root) {
+                    if packages || (path.starts_with(root) && !path.starts_with(root.join("public"))) {
                         folders.push(linked);
                     }
                 } else {

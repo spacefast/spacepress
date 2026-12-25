@@ -61,7 +61,7 @@ export interface Output {
    * Every file of the `spacepress-app-<name>` plugin `spacepress build` writes, by path below the plugins
    * directory: the migration folders under `sp/_generated/migrations/` in the request and this
    * compile's new migrations. Its `sp/app/openapi.json` is the app's API as an OpenAPI 3.1
-   * document, the file `spacepress build` also writes to `sp/_generated/openapi.json`.
+   * document, which `spacepress build` also writes, indented, to `sp/_generated/openapi.json`.
    */
   appPlugin: Record<string, string>;
   appPluginBinary?: Record<string, string>;

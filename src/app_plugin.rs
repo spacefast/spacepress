@@ -286,11 +286,9 @@ fn build_files(
     if let Some(references) = &built.references {
         files.push((at("sp/app/references.php"), php_return(references)));
     }
-    // The API's description, which the site serves at /wp-json/spacepress/v1/openapi.json (SpacePress\OpenApi).
-    files.push((
-        at("sp/app/openapi.json"),
-        crate::openapi::render(&built.openapi).into_bytes(),
-    ));
+    // The API's description, which the site serves at /wp-json/spacepress/v1/openapi.json with its own
+    // address in `servers` (SpacePress\OpenApi). sp/_generated/openapi.json is the same document, indented.
+    files.push((at("sp/app/openapi.json"), built.openapi.to_string().into_bytes()));
     // Native Atomic / WP Cloud edge rules and Nginx static-serving configuration.
     files.push((
         at("sp/app/edge-rules.json"),

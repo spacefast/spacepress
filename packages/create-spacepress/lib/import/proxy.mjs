@@ -13,6 +13,37 @@ export const PROXY_NAMES = new Set(['NextResponse', 'NextRequest', 'NextURL']);
 const HOST_SETTINGS = new Set(['runtime', 'regions', 'preferredRegion', 'maxDuration', 'unstable_allowDynamic']);
 /** Names in Next.js's request that hold something about the visitor or the request SpacePress can't give. */
 const NO_REQUEST = /^(ip|geo|signal|formData|arrayBuffer|blob|bytes|page|ua|buildId)$/;
+/** Request headers that one host's own servers add. On another host only a visitor sends them. */
+const OLD_HOST = /^(x-(vercel|now|nf|netlify|appengine|azure|amz|amzn|ms-client|render|railway|fastly|akamai|edgescape|arr)-|(cf|fly|cloudfront|fastly|akamai|do)-(?!turnstile)|x-(zeit|bb-ip|country|geo-))/i;
+/** Those that any server in front of a site may set. */
+const PROXIED = /^(x-real-ip|x-forwarded-[a-z-]+|forwarded|via|x-client-ip|x-cluster-client-ip|x-original-(for|host|url)|x-envoy-external-address|true-client-ip|client-ip)$/i;
+
+/** The names of such headers a file reads: every text with one, except where it sets or deletes one. */
+function hostHeaders(module) {
+  const out = [];
+  walk(module.program, (node, ancestors) => {
+    const text = node.type === 'StringLiteral' ? node.value : node.type === 'TemplateElement' ? node.value.cooked : undefined;
+    if (typeof text !== 'string' || !(OLD_HOST.test(text) || PROXIED.test(text)) || /\s/.test(text)) return;
+    const [parent, , above] = ancestors;
+    if (/CallExpression$/.test(parent?.type) && parent.arguments[0] === node && ['set', 'append', 'delete', 'setHeader'].includes(parent.callee.property?.name)) return;
+    // `{ headers: { "x-…": … } }` and `new Headers({ "x-…": … })` are what the app sends.
+    if (parent?.type === 'ObjectProperty' && parent.key === node && ((above?.type === 'ObjectProperty' && (above.key.name ?? above.key.value) === 'headers') || (above?.type === 'NewExpression' && above.callee.name === 'Headers'))) return;
+    // Ordinary words, unless a header is asked for by them.
+    if (/^(via|forwarded)$/i.test(text) && !(/CallExpression$/.test(parent?.type) && ['get', 'has'].includes(parent.callee.property?.name))) return;
+    out.push({ node, name: text.toLowerCase() });
+  });
+  return out;
+}
+/** Says of each file outside the proxy which of these headers it reads: nobody but the new host makes them true. */
+export function noteHostHeaders(plan) {
+  for (const file of plan.project.files) {
+    if (!/\.[cm]?[jt]sx?$/.test(file) || /(^|\/)(tests?|__tests__|e2e|scripts|public|node_modules)\/|\.(test|spec|stories|d)\.[cm]?[jt]sx?$/.test(file) || plan.proxied?.has(file) || !/x-|cf-|fly-|forwarded|client-ip|cloudfront-|fastly-|akamai-|["'`]via["'`]/i.test(plan.project.read(file))) continue;
+    let module;
+    try { module = plan.project.module(file); } catch { continue; /* Nothing of the app's loads it, or the import would have stopped there. */ }
+    for (const { node, name } of hostHeaders(module)) plan.note(`${file}:${line(module.text, node.start)}`, `reads the request header ${name}. ${OLD_HOST.test(name) ? 'Your old host set it, and any visitor can send it here' : 'Any visitor can send it'} unless your new host sets or removes it. Don't decide by it who may see or do something`);
+  }
+}
+
 /** Files browsers fetch for a page, as in src/assets.rs. The web server sends these itself. */
 const FOR_PAGES = /\.(css|m?js|map|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf|eot|webmanifest)$/i;
 
@@ -32,8 +63,14 @@ export function proxyFile(plan, file) {
   const script = serverScript(plan, file, [name]);
   plan.proxy = file;
   const reached = [...plan.scripts.values()].filter((entry) => entry.target === 'php' && uses(plan, script, entry.out)).map((entry) => entry.file);
-  for (const one of new Set([file, ...reached])) {
+  plan.proxied = new Set([file, ...reached]);
+  for (const one of plan.proxied) {
     const found = project.module(one);
+    for (const { node, name } of hostHeaders(found)) {
+      const place = `${one}:${line(found.text, node.start)}`;
+      if (OLD_HOST.test(name)) plan.block(place, `this reads the request header ${name}, which only your old host set. Here any visitor can send it. If this is a check, read a header your new host sets, or remove it`);
+      else plan.note(place, `reads the request header ${name}, which any visitor can send unless your new host sets or removes it. If this is a check, make sure that it does`);
+    }
     walk(found.program, (node, [parent]) => {
       if (node.type === 'BinaryExpression' && node.operator === 'instanceof' && node.right.name === 'Response') plan.block(`${one}:${line(found.text, node.start)}`, 'a NextResponse is no `Response` in sp/app/proxy.ts, so this would take another way than in Next.js. Ask for `instanceof NextResponse`');
       const key = /MemberExpression$/.test(node.type) ? node.property : node.type === 'ObjectProperty' && parent?.type === 'ObjectPattern' ? node.key : undefined;

@@ -703,11 +703,26 @@ test('middleware.ts and proxy.ts keep their code and run before every address th
   assert.match(plan(await app(t, { ...lib, 'proxy.ts': `${code.replace('function NAME', 'default function other')} function proxy() {} export { proxy };`.replace('export export', 'export') })).files.get('sp/app/proxy.ts'), /import \{ proxy as run/);
 });
 
+test('a header that a server in front sets is named with its line, and the app is imported', async (t) => {
+  const state = plan(await app(t, {
+    'proxy.ts': 'import { NextResponse } from "next/server";\nexport function proxy(request: any) {\n  if (request.headers.get("x-real-ip") === "1.1.1.1") return new NextResponse("no", { status: 403, headers: { "x-vercel-cache": "no" } });\n  return NextResponse.next();\n}\n',
+    'app/api/where/route.ts': 'export async function GET(request: Request) {\n  return Response.json({ from: request.headers.get("x-vercel-ip-country"), by: "via" });\n}\n',
+  }));
+  assert.equal(reasons(state), '');
+  const notes = state.notes.filter(({ reason }) => /request header/.test(reason)).map(({ at, reason }) => `${at} ${reason}`);
+  assert.equal(notes.length, 2);
+  assert.match(notes.find((note) => note.startsWith('proxy.ts:3 ')), /x-real-ip, which any visitor can send/);
+  assert.match(notes.find((note) => note.startsWith('app/api/where/route.ts:2 ')), /x-vercel-ip-country\. Your old host set it, and any visitor can send it here/);
+});
+
 test('a proxy that can\'t run before everything it guards is refused', async (t) => {
   const run = (body, more = '') => `import { NextResponse } from "next/server"; export function proxy(request: any, event: any) { ${body} } ${more}`;
   const check = 'if (!request.cookies.has("a")) return new NextResponse("no", { status: 401 });';
   for (const [files, expected] of [
     [{ 'proxy.ts': run('if (request.ip !== "1.1.1.1") return new NextResponse("no", { status: 403 });') }, /proxy\.ts:1 sp\/app\/proxy\.ts has no `ip` on its request/],
+    [{ 'proxy.ts': run('if (request.headers.get("X-Vercel-Forwarded-For") !== "1.1.1.1") return new NextResponse("no", { status: 403 });') }, /proxy\.ts:1 this reads the request header x-vercel-forwarded-for, which only your old host set/],
+    [{ 'proxy.ts': run('if (allowed(request)) return new NextResponse("no", { status: 403 });').replace('export', 'import { allowed } from "./lib/net"; export'), 'lib/net.ts': 'const names = ["cf-connecting-ip"];\nexport const allowed = (request: any) => names.some((name) => request.headers.get(name) === "1.1.1.1");' }, /lib\/net\.ts:1 this reads the request header cf-connecting-ip/],
+    [{ 'proxy.ts': run('', 'export const config = { matcher: [{ source: "/a", has: [{ type: "header", key: "x-nf-country", value: "de" }] }] };') }, /reads the request header x-nf-country/],
     [{ 'proxy.ts': run('const { geo } = request; if (geo) return new NextResponse("no", { status: 403 });') }, /has no `geo` on its request/],
     [{ 'proxy.ts': run('', 'export const config = { matcher: process.env.ONLY };') }, /can't read `settings` in this config|can't read `matcher`/],
     [{ 'proxy.ts': run('', 'export const config = { matcher: ["/a"], other: true };') }, /can't read `other` in this config/],

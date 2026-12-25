@@ -9,6 +9,7 @@ import { existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:https';
 import { createRequire } from 'node:module';
+import { connect } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -41,6 +42,9 @@ after(async () => {
 });
 
 /** `more` is for the environment of the build and the site. */
+/** Sends bytes as they are, for requests fetch() refuses to make. */
+const raw = (url, text) => new Promise((done, fail) => { let answer = ''; const { hostname, port } = new URL(url); const socket = connect(Number(port), hostname, () => socket.write(text)); socket.setEncoding('utf8').on('data', (part) => { answer += part; }).on('end', () => done(answer)).on('error', fail); });
+
 async function imported(name, more = {}) {
   const project = join(work, name);
   await cp(join(here, name), project, { recursive: true });
@@ -304,6 +308,12 @@ test('files and pages behind a proxy open only for whom it lets in, and content 
     assert.deepEqual([answer.status, answer.body, answer.headers.get('x-path')], [403, 'no copies', path], `${path} ${JSON.stringify(headers)}`);
   }
   for (const headers of spoofs) assert.doesNotMatch((await ask('/', headers)).body, /garden-secret/);
+  // The address a proxy reads is the one that is shown, whatever the visitor calls the host.
+  for (const host of ['x?', 'x#', 'x/', 'x\\y', 'garden.test:80?', 'garden.test']) for (const path of ['/copies', '/copies/plan.pdf', '/members', '/members/My%20plan.pdf']) {
+    const answer = await raw(url, `GET ${path} HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`);
+    assert.match(answer, host === 'garden.test' ? /^HTTP\/1\.1 40[13] / : /^HTTP\/1\.1 400 /, `${host} ${path}`);
+    assert.doesNotMatch(answer, /garden-secret/);
+  }
   assert.match((await ask('/copies', pass)).body, /garden-secret page/);
   assert.equal((await ask('/copies/plan.pdf', pass)).body, 'garden-secret copies');
   // A file has one address. The matcher is about that one, and a folder's isn't its index.html's.

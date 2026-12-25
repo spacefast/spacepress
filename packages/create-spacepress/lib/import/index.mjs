@@ -17,6 +17,7 @@ import { isNext, planNext } from './next.mjs';
 import { outside } from './starts.mjs';
 import { loadersIn } from './pages.mjs';
 import { GOOGLE_SHIM, PAGES_SHIM, STATIC, googleShimSource, pagesShimSource } from './pages-shim.mjs';
+import { noteHostHeaders } from './proxy.mjs';
 import { Project, isCode, isScript, isStyle, manifestAt, relativeImport } from './project.mjs';
 import { ACTIVE_LINKS, finishDocument } from './route.mjs';
 import { references } from './styles.mjs';
@@ -59,6 +60,7 @@ function planOnce(root, forced, version, unchecked, react, still, named, loose) 
   const major = Number(/\d+/.exec(project.dependency('react') ?? '')?.[0]);
   if (state.islands.size && major && major < 18) state.block('package.json', `browser components need React 18 or later, and this app uses ${major}. Upgrade react and react-dom first`);
   lasting(state);
+  noteHostHeaders(state);
   finishDocument(state);
   references(state);
   sharedStyles(state);

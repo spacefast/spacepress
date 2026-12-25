@@ -232,6 +232,24 @@ pub fn apply_overrides(file: &str, source: &str, overrides: &Map<String, Value>)
     patch(source, overrides, &|source| extract(file, source).0)
 }
 
+/// Brings a site's edits of `file` into its `source`. `imported` is what [`imported_by_pages`] found.
+pub fn write_back(
+    imported: &HashSet<PathBuf>,
+    file: &str,
+    source: &str,
+    overrides: &Map<String, Value>,
+) -> Result<WritebackResult, String> {
+    if !is_component_path(file) {
+        return Err("invalid component path in content page export".into());
+    }
+    if !imported.contains(Path::new(file)) {
+        return Ok(WritebackResult::Conflict(
+            "no page of this checkout imports the file".into(),
+        ));
+    }
+    apply_overrides(file, source, overrides)
+}
+
 /// A read's place, and whether its value goes straight into the markup.
 type Read = ((u32, u32), bool);
 
@@ -817,13 +835,12 @@ fn names<'a>(files: impl Iterator<Item = &'a String>) -> Vec<String> {
         .collect()
 }
 
-/// The files that the pages of this checkout import, as the compiler follows imports. A site can only
-/// name such a file for `spacepress sync` to change.
-pub fn imported_by_pages(root: &Path) -> HashSet<PathBuf> {
-    let fs = crate::loader::Disk;
+/// The files below the app's source `root` that its pages import, as the compiler follows imports. A site
+/// can only name such a file for `spacepress sync` to change.
+pub fn imported_by_pages(fs: &dyn crate::loader::Fs, root: &Path) -> HashSet<PathBuf> {
     let mut seen = HashSet::new();
-    let Ok(root) = root.canonicalize() else { return seen };
-    let Ok(table) = crate::app::discover(&fs, &root) else {
+    let Ok(root) = fs.canonicalize(root) else { return seen };
+    let Ok(table) = crate::app::discover(fs, &root) else {
         return seen;
     };
     let mut pending: Vec<PathBuf> = table
@@ -833,10 +850,11 @@ pub fn imported_by_pages(root: &Path) -> HashSet<PathBuf> {
         .map(|file| root.join(file))
         .collect();
     while let Some(path) = pending.pop() {
-        if !path.starts_with(&root) || !seen.insert(path.clone()) {
+        let Ok(file) = path.strip_prefix(&root) else { continue };
+        if !seen.insert(file.to_owned()) {
             continue;
         }
-        let Ok(source) = std::fs::read_to_string(&path) else {
+        let Ok(source) = fs.read_to_string(&path) else {
             continue;
         };
         let alloc = Allocator::default();
@@ -850,7 +868,7 @@ pub fn imported_by_pages(root: &Path) -> HashSet<PathBuf> {
             };
             if let Some(spec) = spec.filter(|spec| spec.starts_with('.'))
                 && let Ok(next) =
-                    crate::loader::resolve_source(&fs, &path.with_file_name(spec), spec, crate::diag::Span::NONE)
+                    crate::loader::resolve_source(fs, &path.with_file_name(spec), spec, crate::diag::Span::NONE)
             {
                 pending.push(next);
             }

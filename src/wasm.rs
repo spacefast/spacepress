@@ -555,6 +555,7 @@ pub fn operation(operation: &str, request: &str) -> String {
                     };
                     Ok(serde_json::json!({ "check": check }))
                 }
+                "writeback" => write_back(&*fs, &project, &request),
                 _ => Err("unknown operation".into()),
             }
         })();
@@ -562,6 +563,32 @@ pub fn operation(operation: &str, request: &str) -> String {
             Ok(value) => value.to_string(),
             Err(error) => serde_json::json!({"error":error}).to_string(),
         }
+    })
+}
+
+/// A site's edits of one file, brought into its `source` as `spacepress sync` does. `file` is below
+/// `root`, the app's source root. `component` says that the edits are of component text, not of a page's own.
+fn write_back(
+    fs: &dyn Fs,
+    project: &Path,
+    request: &serde_json::Value,
+) -> std::result::Result<serde_json::Value, String> {
+    use crate::editable_tsx::{WritebackResult, apply_overrides, components};
+    let text = |name: &str| request[name].as_str().ok_or_else(|| format!("{name} must be a string"));
+    let (root, file, source) = (text("root")?, text("file")?, text("source")?);
+    let overrides = request["overrides"].as_object().ok_or("overrides must be an object")?;
+    let result = if request["component"] == true {
+        let layout = crate::layout::Layout::new(root).map_err(|d| d.message)?;
+        let imported = components::imported_by_pages(fs, &layout.root_path(project));
+        components::write_back(&imported, file, source, overrides)
+    } else {
+        apply_overrides(source, overrides)
+    };
+    Ok(match result {
+        Ok(WritebackResult::Unchanged) => serde_json::json!({ "status": "unchanged" }),
+        Ok(WritebackResult::Updated(source)) => serde_json::json!({ "status": "updated", "source": source }),
+        Ok(WritebackResult::Conflict(reason)) => serde_json::json!({ "status": "conflict", "reason": reason }),
+        Err(reason) => serde_json::json!({ "status": "invalid", "reason": reason }),
     })
 }
 
@@ -622,6 +649,7 @@ mod abi {
     }
     operation!(sp_sources, "sources");
     operation!(sp_check, "check");
+    operation!(sp_writeback, "writeback");
 }
 
 #[cfg(test)]
@@ -685,6 +713,48 @@ mod tests {
             fs.canonicalize(Path::new("/p/nothing")).unwrap_err().kind(),
             std::io::ErrorKind::NotFound
         );
+    }
+
+    #[test]
+    fn a_host_brings_edits_back_into_the_files_that_pages_import() {
+        let text = "export const editable = true;\nexport function A() { return <p>Text</p>; }\n";
+        let page = "import { A } from '../components/a'; export default () => <><h1>Home</h1><A /></>;";
+        let run = |file: &str, source: &str, component: bool, overrides: serde_json::Value| -> serde_json::Value {
+            let request = serde_json::json!({
+                "project": "/project",
+                "files": {
+                    "cms/app/page.tsx": page,
+                    "cms/components/a.tsx": text,
+                    "cms/components/unused.tsx": text,
+                },
+                "root": "cms", "file": file, "source": source, "component": component, "overrides": overrides,
+            });
+            serde_json::from_str(&operation("writeback", &request.to_string())).unwrap()
+        };
+        let edit = serde_json::json!({ "text_1": "New <b>" });
+        let updated = run("components/a.tsx", text, true, edit.clone());
+        let source = text.replace("Text", "New &lt;b&gt;");
+        assert_eq!(updated, serde_json::json!({ "status": "updated", "source": source }));
+        assert_eq!(
+            run("components/a.tsx", &source, true, edit.clone())["status"],
+            "unchanged"
+        );
+        let unused = run("components/unused.tsx", text, true, edit.clone());
+        assert_eq!(unused["reason"], "no page of this checkout imports the file");
+        let missing = run("components/a.tsx", text, true, serde_json::json!({ "text_9": "x" }));
+        assert_eq!(missing["status"], "conflict");
+        for file in ["../a.tsx", "/etc/a.tsx", "app/layout.tsx", "node_modules/a.tsx"] {
+            assert_eq!(run(file, text, true, edit.clone())["status"], "invalid", "{file}");
+        }
+        assert_eq!(
+            run("components/a.tsx", text, true, serde_json::json!({ "text_1": 1 }))["status"],
+            "invalid"
+        );
+        let heading = serde_json::json!({ "heading_1": "Welcome" });
+        let own = run("app/page.tsx", page, false, heading.clone());
+        assert_eq!(own["source"], page.replace("Home", "Welcome"));
+        // The page's own text is no component text.
+        assert_eq!(run("app/page.tsx", page, true, heading)["status"], "conflict");
     }
 
     #[test]

@@ -1153,7 +1153,7 @@ pub(crate) struct Types {
     /// The errors it had then.
     known: Option<Vec<String>>,
     told: bool,
-    /// The files that a page imports. No edit of a text changes that.
+    /// The files that pages import. No edit of a text changes that.
     imported: Option<std::collections::HashSet<PathBuf>>,
 }
 
@@ -1506,13 +1506,10 @@ fn sync_page(
         let Some(source) = local.as_deref() else {
             return conflict("local TSX file is missing");
         };
-        let imported = || components::imported_by_pages(root);
-        let mut imports = |path: PathBuf| types.imported.get_or_insert_with(imported).contains(&path);
-        if component && !root.canonicalize().is_ok_and(|root| imports(root.join(file))) {
-            return conflict("no page of this checkout imports the file");
-        }
         let patched = if component {
-            components::apply_overrides(file, source, overrides)
+            let find = || components::imported_by_pages(&crate::loader::Disk, root);
+            let imported = types.imported.get_or_insert_with(find);
+            components::write_back(imported, file, source, overrides)
         } else {
             apply_overrides(source, overrides)
         };

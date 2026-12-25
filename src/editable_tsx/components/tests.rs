@@ -305,8 +305,8 @@ fn only_files_a_page_imports_can_be_named() {
     );
     write("lib/words.ts", "export const WORDS = { a: \"Text\" };");
     write("components/unused.tsx", "export function U() { return <p>Text</p>; }");
-    let (root, files) = (dir.path().canonicalize().unwrap(), imported_by_pages(dir.path()));
-    let imported = |file: &str| files.contains(&root.join(file));
+    let files = imported_by_pages(&crate::loader::Disk, dir.path());
+    let imported = |file: &str| files.contains(Path::new(file));
     assert!(imported("components/a.tsx") && imported("lib/words.ts"));
     assert!(!imported("components/unused.tsx") && !imported("components/none.tsx"));
 }

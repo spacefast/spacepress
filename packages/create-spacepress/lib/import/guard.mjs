@@ -3,7 +3,7 @@
 // package that might.
 import { isFunction, keyOf, references, shadowed, tagName, unwrap, walk } from './ast.mjs';
 import { isScript } from './project.mjs';
-import { isType } from './scope.mjs';
+import { bound, isType, uses } from './scope.mjs';
 
 // Reading a request does nothing by itself: a layout that could act on it, by a redirect, an error or by leaving its
 // children out, is refused for that.
@@ -58,12 +58,18 @@ function* reached(project, file, nodes) {
 export function layoutGuard(plan, file, runs, views) {
   const { project } = plan;
   const refuse = (what) => plan.block(file, `${what}, so it may protect the pages below it. SpacePress protects pages with access rules: use \`export const access\` in the layout, or put the check in each page`);
-  for (const { file: from, node: root } of [...reached(project, file, [...runs, ...views.filter((view) => !view.from)]), ...views.flatMap((view) => view.from ? [...reached(project, view.from.file, exported(project, view.from.file, view.from.name).map((item) => item.node))] : [])]) {
+  const code = [...reached(project, file, [...runs, ...views.filter((view) => !view.from)]), ...views.flatMap((view) => view.from ? [...reached(project, view.from.file, exported(project, view.from.file, view.from.name).map((item) => item.node))] : [])];
+  const asked = requestValues(project, code);
+  for (const { file: from, node: root } of code) {
     if (!root) { refuse('this layout uses code from a package that the importer can\'t read'); continue; }
     const outside = new Map(project.module(from).imports.flatMap((item) => item.target || item.typeOnly || item.node?.type !== 'ImportDeclaration' ? [] : item.node.specifiers.filter((part) => part.importKind !== 'type' && !QUIET.test(item.source) && !QUIET_NAMES.test(part.imported?.name ?? '')).map((part) => [part.local.name, item.source])));
-    walk(root, (node, [parent]) => {
+    walk(root, (node, above) => {
+      const [parent] = above;
       if (/^TS(Type|Interface)/.test(node.type)) return false;
       if (node.type === 'ThrowStatement') refuse('this layout can throw an error');
+      if (node.generator || (/^(For|While|DoWhile)/.test(node.type) && !ends(node))) refuse('this layout has a loop that may not end (`for (const item of list)` always does)');
+      const why = fails(node, above, asked.get(from));
+      if (why) refuse(why);
       if (node.type !== 'Identifier' || /^(Import|Export)/.test(parent?.type ?? '')) return;
       if ((parent?.type === 'MemberExpression' && parent.property === node && !parent.computed) || (parent?.type === 'ObjectProperty' && parent.key === node && !parent.shorthand)) return;
       if (outside.has(node.name)) refuse(`this layout uses ${node.name} from ${outside.get(node.name)}`);
@@ -76,12 +82,85 @@ export function layoutGuard(plan, file, runs, views) {
   }
 }
 
+/** Whether a loop runs over a list that it doesn't make longer, or counts to a limit. */
+function ends(loop) {
+  if (/^(While|DoWhile)/.test(loop.type)) return false;
+  const grows = (name) => { let found = false; walk(loop.body, (node) => { if (/CallExpression$/.test(node.type) && unwrap(node.callee.object)?.name === name && /^(push|unshift|splice|add|set)$/.test(node.callee.property?.name ?? '')) found = true; }); return found; };
+  if (loop.type !== 'ForStatement') return ![...references(loop.right)].some(grows);
+  const { test, update } = loop;
+  const counter = update?.argument?.name ?? (update?.left?.name && update.right.type === 'NumericLiteral' && update.right.value > 0 ? update.left.name : undefined);
+  if (!counter || !loop.init || !bound(loop.init.declarations?.[0]).has(counter) || test?.type !== 'BinaryExpression' || test.left.name !== counter) return false;
+  if (!(/^(\+\+|\+=)$/.test(update.operator) ? /^<=?$/ : /^(--|-=)$/.test(update.operator) ? /^>=?$/ : /^$/).test(test.operator)) return false;
+  let kept = true;
+  walk(loop.body, (node) => { if ((node.type === 'AssignmentExpression' && bound(node.left).has(counter)) || (node.type === 'UpdateExpression' && node.argument.name === counter)) kept = false; });
+  return kept && ![...references(test.right)].some(grows);
+}
+
+/**
+ * The names that hold something of the request, by file: all that comes from next/headers. `maybe`: those that hold what a
+ * visitor may not have sent.
+ */
+function requestValues(project, code) {
+  const all = new Map(code.map(({ file }) => [file, Object.assign(new Set(), { maybe: new Set() })]));
+  for (const [file, names] of all) for (const { node } of project.module(file).imports) if (node?.type === 'ImportDeclaration' && node.source.value === 'next/headers') for (const part of node.specifiers) names.add(part.local.name);
+  for (let size = -1, now = 0; size !== now;) {
+    size = now;
+    for (const { file, node: root } of code) if (root) walk(root, (node) => {
+      if (isType(node)) return false;
+      const names = all.get(file);
+      if (node.type === 'VariableDeclarator' && node.init && holds(node.init, names)) for (const name of bound(node.id)) names.add(name);
+      if (node.type === 'VariableDeclarator' && node.init && missing(node.init, names) && node.id.type === 'Identifier') names.maybe.add(node.id.name);
+      if (node.type === 'AssignmentExpression' && holds(node.right, names)) for (const name of bound(node.left)) names.add(name);
+      // A function that gives one.
+      const [name, fn] = isFunction(node) ? [node.id?.name, node] : node.type === 'VariableDeclarator' && isFunction(unwrap(node.init)) ? [node.id.name, unwrap(node.init)] : [];
+      if (name && gives(fn, names)) names.add(name);
+      if (name && gives(fn, names, missing)) names.maybe.add(name);
+      const called = node.type === 'CallExpression' && component(project, file, node.callee);
+      if (called) { for (const [i, item] of node.arguments.entries()) if (holds(item, names)) for (const name of bound(called.node.params[i] ?? called.node.params.at(-1))) { all.get(called.file)?.add(name); if (missing(item, names)) all.get(called.file)?.maybe.add(name); } const theirs = all.get(called.file); if (called.file !== file && theirs) { if (gives(called.node, theirs)) names.add(node.callee.name); if (gives(called.node, theirs, missing)) names.maybe.add(node.callee.name); } }
+    });
+    now = [...all.values()].reduce((sum, names) => sum + names.size + names.maybe.size, 0);
+  }
+  return all;
+}
+/** `cookies().get(…)`, or a name that holds one. */
+const missing = (raw, names) => { const node = unwrap(raw); return names.maybe.has(node.name) || (node.type === 'AwaitExpression' && missing(node.argument, names)) || (node.type === 'CallExpression' && names.maybe.has(node.callee.name)) || (node.type === 'CallExpression' && node.callee.property?.name === 'get' && holds(node.callee.object, names)); };
+const holds = (node, names) => [...references(node)].some((name) => names.has(name));
+function gives(fn, names, what = holds) {
+  if (fn.body.type !== 'BlockStatement') return what(fn.body, names);
+  let found = false;
+  walk(fn.body, (node) => { if (isFunction(node)) return false; if (node.type === 'ReturnStatement' && node.argument && what(node.argument, names)) found = true; });
+  return found;
+}
+
+const mentions = (raw, name) => { const node = unwrap(raw); return node.name === name || (node.type === 'LogicalExpression' && node.operator === '&&' && (mentions(node.left, name) || mentions(node.right, name))); };
+
+/** Functions of the language that never throw for a text or nothing. */
+const SAFE = /^(String|Boolean|Number|parseInt|parseFloat|isNaN|isFinite|Array|Object|Math|console|JSON\.stringify)(\.|$)/;
+/** Why this node can throw for some visitors, or undefined. */
+function fails(node, above, asked) {
+  if (above.some((item, at) => item.type === 'TryStatement' && item.handler && (above[at - 1] ?? node) === item.block)) return undefined;
+  if (node.type === 'MemberExpression' && !node.optional && missing(node.object, asked)) {
+    const { name } = unwrap(node.object);
+    // `user && user.value`, `user ? user.value : ""` and `if (user) …`.
+    const known = name && above.some((item, at) => { const child = above[at - 1] ?? node; return (item.type === 'LogicalExpression' && item.operator === '&&' && item.right === child && mentions(item.left, name)) || (/^(ConditionalExpression|IfStatement)$/.test(item.type) && item.consequent === child && mentions(item.test, name)); });
+    if (!known) return 'this layout reads a cookie or header that a visitor may not send, and then throws. Read it with `?.`';
+  }
+  if (/^(CallExpression|NewExpression)$/.test(node.type) && node.arguments.some((item) => holds(item, asked))) {
+    const callee = unwrap(node.callee);
+    const name = callee.type === 'Identifier' ? callee.name : callee.type === 'MemberExpression' && callee.object.type === 'Identifier' ? `${callee.object.name}.${callee.property.name}` : '';
+    if (!SAFE.test(name) && (/^(JSON|Intl|Reflect|WebAssembly|Temporal|Buffer)\./.test(name) || /^(decodeURI|decodeURIComponent|encodeURI|encodeURIComponent|atob|btoa|BigInt|eval|Function|structuredClone|Symbol|URL|RegExp|Proxy)$/.test(name))) return `this layout gives a value of the request to ${name}(), which throws for some. Put that in \`try\` with a \`catch\``;
+  }
+  return undefined;
+}
+
 /** The function behind a component's name or expression. */
 function component(project, file, node) {
   const value = unwrap(node);
   if (isFunction(value)) return { file, node: value };
   if (value?.type !== 'Identifier') return undefined;
   const { program, imports } = project.module(file);
+  // Another value later.
+  if (uses(program).found.some((use) => use.write && use.name === value.name)) return undefined;
   for (const statement of program.body) {
     const part = statement.declaration ?? statement;
     if (isFunction(part) && part.id?.name === value.name) return { file, node: part };
@@ -158,7 +237,26 @@ function changes(value, above) {
     || /^(ArrayPattern|RestElement|AssignmentPattern)$/.test(user.type) || (user.type === 'ObjectProperty' && above[at + 1]?.type === 'ObjectPattern') || (/CallExpression$/.test(user.type) && user.callee === value);
 }
 
-const PLAIN = /^(Suspense|Fragment|StrictMode|ViewTransition|React\.(Suspense|Fragment|StrictMode))$/;
+/** Whether an object the function was given can hold something else later. */
+function rewritten(fn, name) {
+  let places = 0;
+  walk(fn.body, (node, [parent]) => { if (node.type === 'Identifier' && node.name === name && parent.type !== 'JSXSpreadAttribute' && !(/MemberExpression$/.test(parent.type) && parent.property === node && !parent.computed)) places += 1; });
+  return places > 0;
+}
+
+const PLAIN = /^(Suspense|Fragment|StrictMode|ViewTransition)$/;
+/** Elements whose content a browser doesn't show, or not at first. */
+const UNSEEN = /^(template|noscript|script|style|textarea|title|select|option|optgroup|datalist|iframe|object|video|audio|canvas|head|dialog|details)$/;
+/** The import behind a tag: { from, name }, or undefined for another name. */
+function importedTag(project, file, tag) {
+  const [first, member] = tag.split('.');
+  for (const { node, target } of project.module(file).imports) {
+    const part = node?.type === 'ImportDeclaration' && node.specifiers.find((one) => one.local.name === first);
+    if (part) return { from: node.source.value, target, name: member ?? (part.type === 'ImportSpecifier' ? part.imported.name ?? part.imported.value : 'default') };
+  }
+  return undefined;
+}
+
 /** Whether every render of `fn` includes its children: one return, with them in plain JSX. */
 function shows(plan, file, fn, seen = new Set()) {
   if (seen.has(fn)) return false;
@@ -177,6 +275,29 @@ function shows(plan, file, fn, seen = new Set()) {
     result = last.argument;
   }
   const isChildren = (node) => (node?.type === 'Identifier' && names.has(node.name)) || (props && node?.type === 'MemberExpression' && !node.computed && unwrap(node.object).name === props && node.property.name === 'children');
+  const own = new Set();
+  walk(fn, (node) => { if (isType(node)) return false; if (node.type === 'VariableDeclarator' || (node !== fn && node.id && /^(Function|Class)/.test(node.type))) bound(node, own); if (isFunction(node)) for (const item of node.params) bound(item, own); });
+  /** What is left of the props, such as `rest` in `{ children, ...rest }`. What it holds is checked where it is given. */
+  const rests = new Set(param?.type === 'ObjectPattern' ? param.properties.filter((item) => item.type === 'RestElement').map((item) => item.argument.name) : []);
+  const constant = (node, depth = 0) => {
+    let fine = depth < 5;
+    walk(node, (one) => { if (isFunction(one) || /^(Call|New|Await|TaggedTemplate)/.test(one.type)) fine = false; });
+    const { program } = project.module(file);
+    return fine && [...references(node)].every((name) => { const item = !own.has(name) && program.body.map((statement) => statement.declaration ?? statement).find((statement) => statement.kind === 'const' && statement.declarations.some((one) => one.id.name === name)); return Boolean(item) && constant(item.declarations.find((one) => one.id.name === name).init, depth + 1); });
+  };
+  // Around the children, nothing may hide them or take their place for some visitors. A class name may: the text is in
+  // the page then, for everyone, in Next.js too.
+  const open = ({ openingElement }) => openingElement.attributes.every((item) => {
+    if (item.type === 'JSXSpreadAttribute') {
+      const given = unwrap(item.argument);
+      return rests.has(given.name) && !rewritten(fn, given.name) || (given.type === 'ObjectExpression' && given.properties.every((part) => part.type === 'ObjectProperty' && !part.computed && !/^(hidden|popover|style|children|dangerouslySetInnerHTML)$/.test(keyOf(part))));
+    }
+    const { name } = item.name;
+    if (/^(dangerouslySetInnerHTML|children|popover)$/.test(name)) return false;
+    const value = item.value?.type === 'JSXExpressionContainer' ? unwrap(item.value.expression) : item.value;
+    if (name === 'hidden') return value?.type === 'BooleanLiteral' && !value.value;
+    return name !== 'style' || (Boolean(value) && constant(value));
+  });
   const has = (raw) => {
     const node = unwrap(raw);
     if (!node) return false;
@@ -188,10 +309,13 @@ function shows(plan, file, fn, seen = new Set()) {
     if (node.type === 'JSXFragment') return node.children.some(has);
     if (node.type !== 'JSXElement') return false;
     const tag = tagName(node);
-    if (tag === 'Outlet') return true;
+    // A name of this function's own can be another component for some visitors.
+    if (own.has(tag.split('.')[0]) || !open(node)) return false;
+    const source = importedTag(project, file, tag);
+    if (tag === 'Outlet' && source?.from.startsWith('@tanstack/')) return true;
     if (!node.children.some(has)) return false;
-    if (/^[a-z]/.test(tag) || PLAIN.test(tag)) return true;
-    const source = project.module(file).imports.find((item) => item.node?.specifiers?.some((part) => part.local.name === tag));
+    if (/^[a-z][^.]*$/.test(tag)) return !UNSEEN.test(tag);
+    if (source?.from === 'react') return PLAIN.test(source.name);
     // An island's children are always in the page. Packages that gate theirs are refused where they're used.
     if (source && (!source.target || project.module(source.target).client)) return true;
     const inner = component(project, file, node.openingElement.name.type === 'JSXIdentifier' ? { type: 'Identifier', name: tag } : undefined);

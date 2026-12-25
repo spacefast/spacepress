@@ -456,6 +456,34 @@ test('a layout that can hold its pages back is refused', async (t) => {
   await refuses(t, files('export const Route = createFileRoute("/admin")({ loader: async () => ({ ok: false }), component: Admin }); function Admin() { const data = Route.useLoaderData(); return data.ok ? <Outlet /> : <p>No</p>; }'), /may protect the pages below it/, start);
 });
 
+test('a layout shows its children to everyone, whatever its names, elements and loops are', async (t) => {
+  const reader = 'import { cookies } from "next/headers"; import { Suspense as Wait, Activity } from "react";';
+  const box = 'function Box({ children }: any) { return <div>{children}</div>; }';
+  const one = (body, more = '') => app(t, { 'app/page.tsx': page, 'app/a/page.tsx': page, 'app/a/layout.tsx': `${reader} ${more} export default async function L({ children, ...rest }: any) { const store = await cookies(); const ok = store.has("p"); ${body} }` });
+  for (const [body, more, why = /always shows its children/] of [
+    // Another component of the same name.
+    ['const Box = ({ children }: any) => ok ? <div>{children}</div> : <p>no</p>; return <Box>{children}</Box>;', box],
+    ['const Wait = ({ children }: any) => ok ? children : null; return <Wait>{children}</Wait>;'],
+    ['return <Suspense>{children}</Suspense>;', 'function Suspense() { return <p>none</p>; }'],
+    ['return <div><Outlet /></div>;', 'function Outlet() { return <p>none</p>; }'],
+    ['return <Box>{children}</Box>;', `let Box = ({ children }: any) => <div>{children}</div>; Box = () => <p>no</p>;`],
+    ['return <Activity mode="hidden">{children}</Activity>;'],
+    // Something on the way to them hides them or takes their place.
+    ['return <div hidden={!ok}>{children}</div>;'], ['return <div style={{ display: ok ? "block" : "none" }}>{children}</div>;'], ['const style = { display: ok ? "" : "none" }; return <div style={style}>{children}</div>;'],
+    ['const more = ok ? {} : { dangerouslySetInnerHTML: { __html: "no" } }; return <div {...more}>{children}</div>;'], ['const more: any = ok ? {} : { children: <p>no</p> }; return <Box {...more}>{children}</Box>;', box], ['rest.hidden = !ok; return <div {...rest}>{children}</div>;'],
+    ['return <Box hidden={!ok}>{children}</Box>;', 'function Box({ children, ...rest }: any) { return <div {...rest}>{children}</div>; }', /always shows|hidden/], ['return <template>{children}</template>;'], ['return <div popover="auto">{children}</div>;'],
+    // It never gets that far.
+    ['while (!ok) {} return <div>{children}</div>;', '', /a loop that may not end/], ['for (;;) if (ok) break; return <div>{children}</div>;', '', /a loop that may not end/], ['for (let i = 0; i < 9; ok ? i++ : i) {} return <div>{children}</div>;', '', /a loop that may not end/], ['const list = [1]; for (const item of list) if (!ok) list.push(item); return <div>{children}</div>;', '', /a loop that may not end/],
+    ['const user = store.get("p")!.value; return <div title={user}>{children}</div>;', '', /visitor may not send/], ['const user = store.get("p"); return <div title={(user as any).value}>{children}</div>;', '', /visitor may not send/], ['const user = await read(); return <div title={user!.value}>{children}</div>;', 'const read = async () => (await cookies()).get("p");', /visitor may not send/], ['return <div title={name((await cookies()).get("p"))}>{children}</div>;', 'const name = (user: any) => user.value;', /visitor may not send/],
+    ['const user = JSON.parse(store.get("p")?.value ?? "null"); return <div title={user?.name}>{children}</div>;', '', /gives a value of the request to JSON\.parse\(\)/],
+  ]) { const said = reasons(plan(await one(body, more))); assert.match(said, why, body); assert.match(said, /may protect the pages below/, body); }
+  for (const [body, more] of [
+    ['return <Wait fallback={<p>…</p>}><Box>{children}</Box></Wait>;', box], ['return <div style={box}>{children}</div>;', 'const box = { padding: 4 };'], ['return <div {...rest}>{children}</div>;'], ['return <div hidden={false} style={{ color: "red" }}>{children}</div>;'],
+    ['const user = store.get("p"); return <div title={user ? user.value : ""}>{children}</div>;'], ['return <div title={store.get("p")?.value ?? ""}><aside hidden={!ok}>menu</aside>{children}</div>;'],
+    ['let theme = "light"; try { theme = JSON.parse(store.get("t")?.value ?? "{}").name; } catch {} return <div className={theme}>{children}</div>;'], ['const out: number[] = []; for (const item of [1, 2]) out.push(item); for (let i = 0; i < 3; i++) out.push(i); return <div title={out.join()}>{children}</div>;'],
+  ]) assert.doesNotMatch(reasons(plan(await one(body, more))), /may protect the pages below/, body);
+});
+
 test('variants of the same mistakes are refused too', async (t) => {
   const child = { 'app/page.tsx': page, 'app/admin/page.tsx': page };
   const auth = { 'lib/auth.ts': 'import { redirect } from "next/navigation"; export async function requireUser() { redirect("/login"); }', 'lib/index.ts': 'export * from "./auth"; export const other = 1;', 'app/gate.tsx': 'export default function Gate({ content, open }: any) { return <div>{open ? content : null}</div>; }' };

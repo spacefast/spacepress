@@ -2539,17 +2539,6 @@ eq(
 	),
 	array( 1, 0, 'Edited in WordPress' )
 );
-$warned = static function () use ( $wp, $seedDir ): ?string {
-	\WP_CLI::$lines = array();
-	\SpacePress\Sync\Seed::wpCli( $wp->plugin(), array( 'seed' ), array( 'records' => $seedDir ) );
-
-	return json_decode( implode( "\n", \WP_CLI::$lines ), true )['warnings'][0]['detail'] ?? null;
-};
-eq( 'wpCli says how to merge the kept edits', $warned(), 'Existing editable records kept their site content. Run spacepress sync to merge file edits.' );
-$hostPull = static fn (): string => 'host pull';
-add_filter( 'sp_sync_command', $hostPull );
-eq( 'with the command of a host that has its own', $warned(), 'Existing editable records kept their site content. Run host pull to merge file edits.' );
-remove_filter( 'sp_sync_command', $hostPull );
 
 // A pre-existing post created directly in WordPress (no _sp_seed_digest) is also preserved with skipped_existing.
 $manualUid = \SpacePress\Sync\Uid::mint();

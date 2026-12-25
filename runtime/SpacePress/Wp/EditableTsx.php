@@ -1143,8 +1143,8 @@ final class EditableTsx {
 
 	private const SYNC_COMMAND = 'spacepress sync';
 
-	/** The command that pulls edits into the project. A host with a CLI of its own names that one. */
-	public static function sync_command(): string {
+	/** The command that pulls edits to pages into the project. A host with a CLI of its own names that one. */
+	private static function sync_command(): string {
 		$command = apply_filters( 'sp_sync_command', self::SYNC_COMMAND );
 
 		return is_string( $command ) && '' !== trim( $command ) ? trim( $command ) : self::SYNC_COMMAND;

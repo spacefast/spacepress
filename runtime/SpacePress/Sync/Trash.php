@@ -7,7 +7,6 @@ namespace SpacePress\Sync;
 use SpacePress\HttpError;
 use SpacePress\Viewer;
 use SpacePress\Wp\CompositeStore;
-use SpacePress\Wp\EditableTsx;
 use SpacePress\Wp\Plugin;
 
 use function SpacePress\db;
@@ -56,7 +55,7 @@ final class Trash {
 		// With WordPress's trash turned off, wp_trash_post() deletes the post for good, with nobody
 		// having chosen to. A sync never deletes: it refuses, before anything is written.
 		if ( defined( 'EMPTY_TRASH_DAYS' ) && ! EMPTY_TRASH_DAYS ) {
-			throw new HttpError( 409, 'trash_disabled', "This site turns WordPress's trash off (EMPTY_TRASH_DAYS is 0), so " . EditableTsx::sync_command() . " can't move $collection items to it, and won't delete them. Delete the item in wp-admin, or turn the trash on." );
+			throw new HttpError( 409, 'trash_disabled', "This site turns WordPress's trash off (EMPTY_TRASH_DAYS is 0), so spacepress sync can't move $collection items to it, and won't delete them. Delete the item in wp-admin, or turn the trash on." );
 		}
 		db()->requireDeleteVisibility( $collection, $row, $viewer );
 		$pk         = (int) $row[ $spec['primaryKey'] ];

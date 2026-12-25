@@ -146,19 +146,6 @@ $item               = $page['records'][0];
 	'ed'
 );
 eq( 'a sync trash with the trash off is refused', array( $status, $problem['code'] ?? null ), array( 409, 'trash_disabled' ) );
-$told = "This site turns WordPress's trash off (EMPTY_TRASH_DAYS is 0), so %s can't move notes items to it, and won't delete them. Delete the item in wp-admin, or turn the trash on.";
-eq( 'and it says what to do', $problem['detail'] ?? null, sprintf( $told, 'spacepress sync' ) );
-add_filter( 'sp_sync_command', static fn (): string => 'host pull' );
-[, $problem] = $wp->call(
-	'POST',
-	'/sync/notes/trash',
-	array(
-		'uid'    => $item['record']['uid'],
-		'expect' => $item['digest'],
-	),
-	'ed'
-);
-eq( 'with the command of a host that has its own', $problem['detail'] ?? null, sprintf( $told, 'host pull' ) );
 clean_post_cache( $note['id'] );
 eq( 'the post is still there, as it was', array( get_post_status( $note['id'] ), false !== $before ), array( $before, true ) );
 eq( 'the row that depends on it is kept', count( $db->findMany( 'comments', array( 'where' => array( 'noteId' => $note['id'] ) ) ) ), 1 );

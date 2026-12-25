@@ -4,7 +4,8 @@ declare(strict_types=1);
 
 /*
  * Asks a built project over HTTP and prints what it answered (tests/app_router.rs `ask`). Reads
- * [[path, header, method], ...] as JSON from standard input. `{id}` in a path asks for every stored post.
+ * [[path, header, method], ...] as JSON from standard input. `{id}` in a path asks for every stored post,
+ * and /draft-preview for an editor's preview of a draft.
  * Prints "path header" => { status, headers, text: the page's first paragraph, canonical, body }.
  *
  *   SP_WP_THEMES=1 php tests/php/ask.php <wp-content dir> < requests.json
@@ -30,9 +31,24 @@ $ask  = static function ( string $path, string $header, string $method ) use ( $
 };
 $ask( '/', '', 'GET' ); // The first request stores the app's Pages.
 global $wpdb;
+wp_set_current_user( 1 );
+$written = static fn ( string $title, string $text, string $status ): int => wp_insert_post(
+	array(
+		'post_type'    => 'page',
+		'post_title'   => $title,
+		'post_content' => "<!-- wp:paragraph --><p>$text</p><!-- /wp:paragraph -->",
+		'post_status'  => $status,
+	)
+);
+$written( 'Note from WordPress', 'Written in WordPress', 'publish' );
+$draft = $written( 'Draft', 'Only a draft', 'draft' );
 $last = (int) $wpdb->get_var( "SELECT MAX(ID) FROM {$wpdb->posts}" );
 $seen = array();
 foreach ( $requests as [$path, $header, $method] ) {
+	if ( '/draft-preview' === $path ) {
+		$seen[ $path ] = $ask( "/?page_id=$draft&preview=true", 'Cookie: ' . $site->loginCookie( 'admin' ), 'GET' );
+		continue;
+	}
 	$ids   = str_contains( $path, '{id}' ) ? range( 1, $last ) : array( 0 );
 	$found = array_map( static fn ( int $id ): array => $ask( str_replace( '{id}', (string) $id, $path ), $header, $method ), $ids );
 	$first = $found[0];

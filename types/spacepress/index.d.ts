@@ -1841,6 +1841,13 @@ export interface ConfigInput<TLocales extends LocalesConfig = LocalesConfig> {
    * project root, or to a custom folder (e.g. `"cms"`) when coexisting with another app.
    */
   dir?: string;
+  /**
+   * `false`: only the app's pages and files answer, and pages written in WordPress. That turns off feeds, search,
+   * author, category, tag and date archives, embeds, sitemaps, `?p=1` and the like, and what SpacePress adds for
+   * agents: `/llms.txt` and the Markdown copy of each page. The app can then have a `feed` folder, or a
+   * `robots.txt` of its own. The dashboard, REST and previews keep working. Default `true`.
+   */
+  wordpressUrls?: boolean;
   webhooks?: Webhook[];
   /** Import synced content when the standalone plugin starts. Existing editorial content is preserved. */
   seed?: boolean;

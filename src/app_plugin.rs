@@ -193,7 +193,7 @@ pub(crate) fn package(
 
     let mut manifest: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
     for (path, bytes) in &public {
-        if !crate::assets::root_public_path(path) {
+        if !crate::assets::root_public_path(path, built.schema.wordpress_urls) {
             continue;
         }
         let page_key = path.strip_suffix("/index.html").unwrap_or(path).trim_matches('/');

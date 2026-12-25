@@ -301,6 +301,7 @@ return array(
 	'SpacePress\\Wp\\ThemeStyles'                  => __DIR__ . '/Wp/ThemeStyles.php',
 	'SpacePress\\Wp\\Uploads'                      => __DIR__ . '/Wp/Uploads.php',
 	'SpacePress\\Wp\\UserMeta'                     => __DIR__ . '/Wp/UserMeta.php',
+	'SpacePress\\Wp\\WordPressUrls'                => __DIR__ . '/Wp/WordPressUrls.php',
 	'SpacePress\\Wp\\WpAuth'                       => __DIR__ . '/Wp/WpAuth.php',
 	'SpacePress\\Wp\\WpFiles'                      => __DIR__ . '/Wp/WpFiles.php',
 	'SpacePress\\Wp\\WpMedia'                      => __DIR__ . '/Wp/WpMedia.php',

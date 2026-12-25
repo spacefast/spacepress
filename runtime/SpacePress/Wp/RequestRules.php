@@ -90,7 +90,7 @@ final class RequestRules {
 		}
 		$found = self::resolve( $rules, $router, $path, $query );
 		// Next.js has no Markdown copies. One is as open as its page: the page's rules decide.
-		if ( null !== $found && array( $path, $query ) === $found && str_ends_with( $path, '.md' ) && ! $router->has( $path, false ) ) {
+		if ( $plugin->schema->wordpress_urls() && null !== $found && array( $path, $query ) === $found && str_ends_with( $path, '.md' ) && ! $router->has( $path, false ) ) {
 			$page  = '/index.md' === $path ? '/' : substr( $path, 0, -3 );
 			$found = self::resolve( $rules, $router, $page, $query );
 			if ( null !== $found ) {
@@ -456,7 +456,7 @@ final class RequestRules {
 			error_log( 'SpacePress app/proxy.ts failed: ' . $error::class . ': ' . $error->getMessage() ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- An operator reads why the site answers 500.
 			return array(
 				'status'  => 500,
-				'headers' => array( array( 'content-type', 'text/plain; charset=utf-8' ) ),
+				'headers' => array( array( 'content-type', 'text/plain' ) ),
 				'body'    => 'Internal Server Error',
 				'rewrite' => null,
 				'request' => null,
@@ -567,6 +567,7 @@ final class RequestRules {
 		if ( ! isset( self::$headers['content-type'] ) ) {
 			self::untyped();
 		}
+		ini_set( 'default_charset', '' ); // phpcs:ignore WordPress.PHP.IniSet.Risky -- PHP would add a charset to the type the app chose.
 		if ( 'HEAD' !== ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) ) {
 			echo $answer['body']; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- The app's own answer.
 		}

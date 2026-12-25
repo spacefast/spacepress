@@ -93,6 +93,10 @@ const NOT_USED: &[(&str, &str)] = &[
     ("defineConfig.redirects", REQUEST_RULES),
     ("defineConfig.rewrites", REQUEST_RULES),
     ("defineConfig.trailingSlash", REQUEST_RULES),
+    (
+        "defineConfig.wordpressUrls",
+        "the example has feeds and Markdown copies; tests/app_router.rs turns them off",
+    ),
     // `reactApp` is for an app imported from Next.js or Vite.
     (
         "defineConfig.reactApp",

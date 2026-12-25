@@ -974,6 +974,9 @@ pub(super) fn register(
     blocks: &[super::BlockRoot],
     diagnostics: &mut Vec<Diag>,
 ) {
+    if ext.schema.wordpress_urls {
+        diagnostics.extend(program.app.shadows.iter().cloned());
+    }
     // Markdown-only routes have no TypeScript module. A layout alone can wrap native Pages.
     if program.app.routes.is_empty() && program.app.files.is_empty() {
         return;

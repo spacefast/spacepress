@@ -121,7 +121,7 @@ final class MarkdownTwins {
 	 * @return ?array{status: int, headers: array<string, string>, body: string}
 	 */
 	public static function negotiate( string $uri ): ?array {
-		if ( Runtime::plugin() === null ) {
+		if ( Runtime::plugin()?->schema->wordpress_urls() !== true ) {
 			return null;
 		}
 		if ( function_exists( 'batcache_cancel' ) ) {

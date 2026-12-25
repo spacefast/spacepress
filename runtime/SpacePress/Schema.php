@@ -284,6 +284,11 @@ final class Schema {
 		return ( $this->raw['trailingSlash'] ?? true ) !== false;
 	}
 
+	/** `wordpressUrls: false`: feeds, archives, search and the rest are off ({@see Wp\WordPressUrls}). */
+	public function wordpress_urls(): bool {
+		return ( $this->raw['wordpressUrls'] ?? true ) !== false;
+	}
+
 	/** Whether the config says how addresses end. */
 	public function trailing_slash_set(): bool {
 		return isset( $this->raw['trailingSlash'] );

@@ -189,6 +189,7 @@ const CONFIG_KEYS: &[&str] = &[
     "redirects",
     "rewrites",
     "trailingSlash",
+    "wordpressUrls",
     "sealed",
     "use",
     "frontend",
@@ -576,6 +577,12 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
     )?;
     out.schema.xmlrpc = bool_option(&cfg_map, "xmlrpc", false, span_of(ev, config, "xmlrpc", config_span))?;
     out.schema.pings = bool_option(&cfg_map, "pings", true, span_of(ev, config, "pings", config_span))?;
+    out.schema.wordpress_urls = bool_option(
+        &cfg_map,
+        "wordpressUrls",
+        true,
+        span_of(ev, config, "wordpressUrls", config_span),
+    )?;
     out.schema.trailing_slash = match cfg_map.get("trailingSlash") {
         None | Some(Value::Undef) => None,
         Some(_) => {

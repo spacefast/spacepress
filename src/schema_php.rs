@@ -532,7 +532,7 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
     let _ = writeln!(
         out,
         "    'reserved' => [{}],",
-        php_strs(crate::kind_url::RESERVED_SP_SEGMENTS)
+        php_strs(crate::kind_url::reserved_segments(schema.wordpress_urls))
     );
     // The complete allow-list (docs/sealed.md), the same one the build's manifests carry: the runtime
     // reads it here and decides nothing itself.
@@ -566,6 +566,9 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
     }
     if let Some(rules) = &schema.requests {
         let _ = writeln!(out, "    'requests' => {},", php_json(rules));
+    }
+    if !schema.wordpress_urls {
+        out.push_str("    'wordpressUrls' => false,\n");
     }
     if let Some(slash) = schema.trailing_slash {
         let _ = writeln!(out, "    'trailingSlash' => {slash},");
@@ -1011,10 +1014,11 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
         );
         // Precompute PublicFiles::routes_fingerprint() hash identically at compile time
         // (reserved paths, literal app routes and managed image patterns).
-        let mut reserved_sorted: Vec<String> = crate::kind_url::app_reserved_segments(schema.has_native_posts())
-            .iter()
-            .map(|r| (*r).to_string())
-            .collect();
+        let mut reserved_sorted: Vec<String> =
+            crate::kind_url::app_reserved_segments(schema.has_native_posts(), schema.wordpress_urls)
+                .iter()
+                .map(|r| (*r).to_string())
+                .collect();
         reserved_sorted.sort();
         literal_patterns.sort();
         let fp_json = serde_json::json!({
@@ -1083,7 +1087,10 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
         let _ = writeln!(
             out,
             "        'reserved' => [{}],",
-            php_strs(crate::kind_url::app_reserved_segments(schema.has_native_posts()))
+            php_strs(crate::kind_url::app_reserved_segments(
+                schema.has_native_posts(),
+                schema.wordpress_urls
+            ))
         );
         if !app.content.is_empty() {
             out.push_str(&crate::content_page::schema_php(app));

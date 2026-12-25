@@ -205,12 +205,14 @@ final class AppRouter {
 				return null;
 			}
 			$decoded = rawurldecode( $raw );
-			if ( '.' === $decoded || '..' === $decoded || str_contains( $decoded, '/' ) || ! mb_check_encoding( $decoded, 'UTF-8' ) ) {
+			if ( '.' === $decoded || '..' === $decoded || ! mb_check_encoding( $decoded, 'UTF-8' ) ) {
 				return null;
 			}
 			$segments[] = $decoded;
 		}
-		$literal = $index['literal'][ '/' . implode( '/', $segments ) ] ?? null;
+		// `/a%2Fb` is one segment, which holds a slash: a value for a parameter, and never the page at /a/b.
+		$slash   = str_contains( implode( '', $segments ), '/' );
+		$literal = $slash ? null : ( $index['literal'][ '/' . implode( '/', $segments ) ] ?? null );
 		if ( null !== $literal ) {
 			return array(
 				'route'  => $routes[ $literal ],
@@ -232,6 +234,9 @@ final class AppRouter {
 		$seg_count = count( $segments );
 		foreach ( $candidates as $candidate ) {
 			$route = $routes[ $candidate ];
+			if ( $slash && isset( $route['kind'] ) ) {
+				continue; // An item has one address.
+			}
 			if ( is_array( $specs ) && isset( $specs[ $candidate ] ) ) {
 				$spec     = $specs[ $candidate ];
 				$catchAll = (bool) $spec['catchAll']; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase
@@ -279,7 +284,7 @@ final class AppRouter {
 	/** WordPress's and SpacePress's own entry points (the compiler's list): never a page, never the app's 404 (spec §5). */
 	private function reserved( string $path ): bool {
 		$first = strtolower( rawurldecode( explode( '/', ltrim( $path, '/' ), 2 )[0] ) );
-		return in_array( $first, $this->app['reserved'] ?? array(), true ) || str_starts_with( $first, 'wp-sitemap' );
+		return in_array( $first, $this->app['reserved'] ?? array(), true ) || ( str_starts_with( $first, 'wp-sitemap' ) && $this->plugin->schema->wordpress_urls() );
 	}
 
 	/**
@@ -594,6 +599,9 @@ final class AppRouter {
 			return false;
 		}
 		parse_str( $query, $vars );
+		if ( null !== self::$instance && ! self::$instance->plugin->schema->wordpress_urls() ) {
+			return array_key_exists( 'rest_route', $vars );
+		}
 		return array_diff( array_intersect( array_keys( $vars ), $wp->public_query_vars ?? get_class_vars( \WP::class )['public_query_vars'] ), self::$instance?->home_names() ?? array() ) !== array();
 	}
 
@@ -787,7 +795,8 @@ final class AppRouter {
 		if ( is_singular() && ! is_404() && ! $this->owns( $match ) ) {
 			$post = get_queried_object();
 			if ( $post instanceof \WP_Post ) {
-				if ( 'publish' === $post->post_status && Editing::untouched_starter_page( $post ) ) {
+				if ( 'publish' === $post->post_status && ( Editing::untouched_starter_page( $post )
+					|| ( ! $this->plugin->schema->wordpress_urls() && ( 'attachment' === $post->post_type || Editing::untouched_starter_post( $post ) ) ) ) ) {
 					$this->notFound();
 				}
 				if ( null !== $this->plugin->unavailable() ) {

@@ -1756,6 +1756,22 @@ fn refuses_route_shapes_and_exports_with_a_fix() {
             &format!("sp/app/{folder}"),
         );
     }
+    // The app may have them once WordPress's own are off, and never an entry point.
+    let own = "import { defineConfig } from \"spacepress\"; export default defineConfig({ name: \"x\", wordpressUrls: false });";
+    accepts(
+        &dir,
+        &[
+            ("spacepress.config.ts", own),
+            ("sp/app/category/page.tsx", page),
+            ("sp/app/feed/page.tsx", page),
+        ],
+    );
+    rejects(
+        &dir,
+        &[("spacepress.config.ts", own), ("sp/app/wp-admin/page.tsx", page)],
+        "would shadow /wp-admin",
+        "sp/app/wp-admin",
+    );
     // WordPress finds a page.md's stored Page without regard to capitals, so members would read the staff's.
     rejects(
         &dir,
@@ -9474,6 +9490,126 @@ fn a_proxy_runs_for_every_way_a_page_leaves() {
             .as_str()
             .is_some_and(|cache| cache.starts_with("public"));
         assert!(!shared || path == "/open.txt", "{path}: {got}");
+    }
+    let _ = std::fs::remove_dir_all(&project);
+}
+
+/// `wordpressUrls: false`: feeds, archives, search, sitemaps, copies and WordPress's query names give way to the
+/// app's own pages and files, or to its 404. The dashboard, REST and pages written in WordPress stay.
+#[test]
+fn wordpress_urls_leave_the_app_its_addresses() {
+    let project = fixture("own-urls", "serve");
+    build(&project);
+    let cases = [
+        // path, status, type, text
+        (
+            "/robots.txt",
+            200,
+            "text/plain;charset=UTF-8",
+            "User-agent: *\nDisallow: /private",
+        ),
+        ("/llms.txt", 200, "text/plain;charset=UTF-8", "# Garden"),
+        ("/sitemap.xml", 200, "application/xml", ""),
+        ("/favicon.ico", 200, "image/x-icon", "icon"),
+        ("/site.webmanifest", 200, "application/manifest+json", "Garden"),
+        ("/feed", 200, "text/html; charset=UTF-8", "our feed"),
+        ("/tag/red", 200, "text/html; charset=UTF-8", "our tag red"),
+        (
+            "/?s=beans&page=2",
+            200,
+            "text/html; charset=UTF-8",
+            "front s=beans page=2",
+        ),
+        ("/?p=1", 200, "text/html; charset=UTF-8", "front s=null"),
+        ("/?page_id=2", 200, "text/html; charset=UTF-8", "front s=null"),
+        ("/?feed=rss2", 200, "text/html; charset=UTF-8", "front s=null"),
+        ("/?author=1", 200, "text/html; charset=UTF-8", "front s=null"),
+        ("/?pagename=a", 200, "text/html; charset=UTF-8", "front s=null"),
+        ("/?attachment_id=1", 200, "text/html; charset=UTF-8", "front s=null"),
+        ("/a/b?name=x&embed=1", 200, "text/html; charset=UTF-8", "a and b"),
+        ("/plots/a%2Fb", 200, "text/html; charset=UTF-8", "plot a/b"),
+        ("/plots/50%25", 200, "text/html; charset=UTF-8", "plot 50%"),
+        ("/docs/a%2Fb/c", 200, "text/html; charset=UTF-8", "docs a/b|c"),
+        ("/a%2Fb", 404, "text/html; charset=UTF-8", "Page not found"),
+        ("/a/b.md", 404, "text/html; charset=UTF-8", "Page not found"),
+        ("/index.md", 404, "text/html; charset=UTF-8", "Page not found"),
+        ("/a/b/feed", 404, "text/html; charset=UTF-8", "Page not found"),
+        ("/a/b/embed", 404, "text/html; charset=UTF-8", "Page not found"),
+        ("/a/b/page/2", 404, "text/html; charset=UTF-8", "Page not found"),
+        ("/comments/feed", 404, "text/html; charset=UTF-8", "Page not found"),
+        ("/author/admin", 404, "text/html; charset=UTF-8", "Page not found"),
+        (
+            "/category/uncategorized",
+            404,
+            "text/html; charset=UTF-8",
+            "Page not found",
+        ),
+        ("/search/beans", 404, "text/html; charset=UTF-8", "Page not found"),
+        ("/2026", 404, "text/html; charset=UTF-8", "Page not found"),
+        ("/2026/12", 404, "text/html; charset=UTF-8", "Page not found"),
+        ("/hello-world", 404, "text/html; charset=UTF-8", "Page not found"),
+        ("/wp-sitemap.xml", 404, "text/html; charset=UTF-8", "Page not found"),
+        (
+            "/wp-sitemap-posts-page-1.xml",
+            404,
+            "text/html; charset=UTF-8",
+            "Page not found",
+        ),
+        (
+            "/markdown-export.json",
+            404,
+            "text/html; charset=UTF-8",
+            "Page not found",
+        ),
+        ("/wp-login.php", 200, "text/html; charset=UTF-8", ""),
+        (
+            "/wp-json/wp/v2/types/post",
+            200,
+            "application/json; charset=UTF-8",
+            "Posts",
+        ),
+        (
+            "/?rest_route=/wp/v2/types/post",
+            200,
+            "application/json; charset=UTF-8",
+            "Posts",
+        ),
+        (
+            "/note-from-wordpress",
+            200,
+            "text/html; charset=UTF-8",
+            "Note from WordPress",
+        ),
+        ("/draft-preview", 200, "text/html; charset=UTF-8", "Draft"),
+    ];
+    let asked = cases.iter().map(|case| serde_json::json!([case.0, "", "GET"]));
+    let seen = ask(&project, &asked.collect());
+    let off: Vec<String> = cases
+        .iter()
+        .filter(|(path, status, kind, text)| {
+            let got = &seen[path];
+            got["status"] != *status
+                || got["headers"]["content-type"] != *kind
+                || !got["text"].as_str().unwrap().contains(text)
+        })
+        .map(|(path, ..)| {
+            let got = &seen[path];
+            format!(
+                "{path}: {} {} {}",
+                got["status"], got["headers"]["content-type"], got["text"]
+            )
+        })
+        .collect();
+    assert!(off.is_empty(), "{off:#?}");
+    let head = &seen["/a/b?name=x&embed=1"]["body"];
+    for made in [
+        "text/markdown",
+        "application/rss+xml",
+        "oembed",
+        "generator",
+        "api.w.org",
+    ] {
+        assert!(!head.as_str().unwrap().contains(made), "{made}: {head}");
     }
     let _ = std::fs::remove_dir_all(&project);
 }

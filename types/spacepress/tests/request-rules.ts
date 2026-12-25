@@ -2,6 +2,7 @@ import { defineConfig } from "spacepress";
 
 defineConfig({
   trailingSlash: false,
+  wordpressUrls: false,
   headers: [{ source: "/(.*)", headers: [{ key: "X-Frame-Options", value: "DENY" }] }],
   redirects: [
     { source: "/old/:slug", destination: "/blog/:slug", permanent: true },

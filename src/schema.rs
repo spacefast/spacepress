@@ -890,6 +890,8 @@ pub struct Schema {
     /// `defineConfig({ pings: false })`: pingbacks and trackbacks closed in and out. `true` (the
     /// default) leaves them to WordPress and the site's Discussion settings.
     pub pings: bool,
+    /// `defineConfig({ wordpressUrls: false })`: only the app's own pages and files answer, and pages written in WordPress.
+    pub wordpress_urls: bool,
     /// `defineConfig({ headers, redirects, rewrites, trailingSlash })`, compiled (`crate::request_rules`).
     pub requests: Option<Json>,
     /// `defineConfig({ trailingSlash })`: how the one address of a page ends. `None` is WordPress's way, with a slash.
@@ -995,6 +997,7 @@ impl Default for Schema {
             public_authors: false,
             xmlrpc: false,
             pings: true,
+            wordpress_urls: true,
             requests: None,
             trailing_slash: None,
             sealed: None,

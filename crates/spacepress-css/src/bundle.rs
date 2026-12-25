@@ -162,7 +162,8 @@ struct Bundler<'h, H> {
     font_faces: Vec<Vec<String>>,
     notices: Vec<CowArcStr<'static>>,
     held: Held,
-    /// Every name in a custom property, and every animation a file that isn't inlined uses.
+    /// Every name in a custom property or an at-rule kept as tokens, and every animation a file that isn't inlined
+    /// defines or uses.
     mentioned: HashSet<String>,
     warnings: Vec<Warning>,
     /// What it may print before that counts as growth: twice what it read.
@@ -305,7 +306,9 @@ impl<H: Host> Bundler<'_, H> {
                     if ahead || (remote && (conditional || position > 0)) {
                         let mut sheet = printable(rules);
                         let modules::Locals {
-                            classes, animations, ..
+                            classes,
+                            keyframes,
+                            animations,
                         } = modules::locals(&mut sheet, self.module);
                         // The emitted file isn't part of the module, so nothing would rename these.
                         if !classes.is_empty() {
@@ -322,6 +325,8 @@ impl<H: Host> Bundler<'_, H> {
                             }));
                         }
                         self.mentioned.extend(animations);
+                        self.mentioned
+                            .extend(keyframes.into_iter().map(|keyframes| keyframes.name));
                         self.count(&sheet)?;
                         rule.url = self.host.emit(&source, crate::print(sheet, &self.held))?.into();
                         out.push(CssRule::Import(rule));

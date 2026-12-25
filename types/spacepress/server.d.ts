@@ -101,7 +101,20 @@ export declare const bytes: {
  * The request's headers, as `sp/app/proxy.ts` left them, in pages, layouts, `metadata`, routes and what they call.
  * A page that reads them is never shared between visitors.
  */
-export declare function headers(): Headers;
+export declare function headers(): RequestHeaders;
+
+/** What `headers()` gives: a `Headers` object, or its reading part in a project without the browser's types. */
+export type RequestHeaders = typeof globalThis extends { Headers: { prototype: infer Own } } ? Own : ReadHeaders;
+interface ReadHeaders {
+  get(name: string): string | null;
+  has(name: string): boolean;
+  getSetCookie(): string[];
+  forEach(callback: (value: string, name: string) => void): void;
+  entries(): IterableIterator<[string, string]>;
+  keys(): IterableIterator<string>;
+  values(): IterableIterator<string>;
+  [Symbol.iterator](): IterableIterator<[string, string]>;
+}
 
 /** The request's cookies, with the ones `sp/app/proxy.ts` just set. Reading one keeps the page out of shared caches. */
 export declare function cookies(): {

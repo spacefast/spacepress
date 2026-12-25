@@ -1906,7 +1906,7 @@ final class AppRouter {
 			throw new \SpacePress\HttpError( 404, 'not_found', 'No page at ' . $path );
 		}
 		$route = $match['route'];
-		if ( RequestRules::hides( $this->plugin, $this, $path, false ) ) {
+		if ( RequestRules::hides( $this->plugin, $this, $path, false, $query ) ) {
 			throw new \SpacePress\HttpError( 404, 'not_found', 'No page at ' . $path );
 		}
 		if ( ! $this->page_allowed( $route['guards'], $viewer ) ) {
@@ -1927,7 +1927,7 @@ final class AppRouter {
 		try {
 			$captured = \SpacePress\Render\Live::capture(
 				$region,
-				function () use ( $page, $layouts, $match, $viewer, $path ): string {
+				function () use ( $page, $layouts, $match, $viewer, $path, $query ): string {
 					$props = self::page_props( $match['params'], $viewer );
 					if ( ( $page['search'] ?? null ) !== null ) {
 						$props->p['search'] = $this->search( $page['search'] );

@@ -202,3 +202,31 @@ test('a hook file gives server code its types and plain values, and nothing else
   // Calling the hook on the server is still refused.
   assert.match(reasons(plan(await page('import useCount from "../lib/use-count"; export default function Page() { return <p>{useCount({ n: 1 })}</p>; }'))), /useState from React has no server equivalent/);
 });
+
+test('an answer worked out before the build can\'t depend on this machine or on today', async (t) => {
+  const lib = (imports, test) => `import fs from "fs";\nimport path from "path";\n${imports}\nexport function read(name: string): string | null { const file = path.join(process.cwd(), "content", name + ".md"); if (!fs.existsSync(file)) return null; const text = fs.readFileSync(file, "utf8"); return ${test} ? text : null; }`;
+  const page = 'import { read } from "../lib/content"; export default function Page() { return <p>{read("a")}</p>; }';
+  const files = { 'content/a.md': 'draft 2020-01-01', 'app/page.tsx': page };
+  for (const [more, expected] of [
+    [{ 'lib/settings.ts': 'export const drafts = process.env.SHOW_DRAFTS === "1";', 'lib/content.ts': lib('import { drafts } from "./settings";', 'drafts') }, /also reads SHOW_DRAFTS, whose value here isn't the site's/],
+    [{ 'lib/settings.ts': 'export const drafts = () => process.env.SHOW_DRAFTS === "1";', 'lib/content.ts': lib('import { drafts } from "./settings";', 'drafts()') }, /also reads SHOW_DRAFTS/],
+    [{ 'lib/now.ts': 'export const past = (day: string) => new Date(day).getTime() < Date.now();', 'lib/content.ts': lib('import { past } from "./now";', 'past(text.slice(6))') }, /also reads the clock/],
+    [{ 'lib/now.ts': 'export const today = new Date().toISOString();', 'lib/content.ts': lib('import { today } from "./now";', 'text.slice(6) < today') }, /also reads the clock/],
+    [{ 'node_modules/days/package.json': '{"name":"days","type":"module","main":"i.js"}', 'node_modules/days/i.js': 'export const past = (day) => +new Date(day) < +new Date();', 'lib/content.ts': lib('import { past } from "days";', 'past(text.slice(6))') }, /also reads the clock/],
+    [{ 'lib/pick.ts': 'export const pick = () => Math.random() > 0;', 'lib/content.ts': lib('import { pick } from "./pick";', 'pick()') }, /also uses a random value/],
+  ]) {
+    const root = await app(t, { ...files, ...more });
+    const state = plan(root);
+    assert.equal(reasons(state), '');
+    await write(root, state.files);
+    await assert.rejects(build(root, { SHOW_DRAFTS: '1' }), ({ stderr }) => { assert.match(stderr, expected); return true; });
+    assert.doesNotMatch(await readFile(join(root, 'sp/components/data/content/lib/content.ts'), 'utf8'), /draft/);
+  }
+  // A date in the content itself is the same on every machine and day.
+  const root = await app(t, { ...files, 'lib/content.ts': lib('const day = (text: string) => new Date(text.slice(6)).toISOString();', 'day(text) < "2021"') });
+  const state = plan(root);
+  assert.equal(reasons(state), '');
+  await write(root, state.files);
+  await build(root);
+  assert.match(await readFile(join(root, 'sp/components/data/content/lib/content.ts'), 'utf8'), /draft 2020/);
+});

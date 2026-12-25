@@ -146,10 +146,9 @@ export function builtHandler(plan, file, route, out) {
 export function writeContent(plan) {
   if (plan.source) writeScripts(plan.source);
   if (!plan.content && !plan.built) return;
-  const scripts = [...new Set([...plan.content ?? [], ...plan.built ?? []].map((item) => item.script))];
-  const load = (script) => `file${scripts.indexOf(script)}`;
+  const load = (script) => `() => import(${JSON.stringify(`./${posix.relative('data', script)}`)})`;
   plan.files.set(CONTENT, template);
-  plan.files.set(LIST, `// What ${CONTENT} runs: the functions that read content files, and the handlers that answer from the build.\n${scripts.map((script) => `import * as ${load(script)} from ${JSON.stringify(`./${posix.relative('data', script)}`)};`).join('\n')}\n\nexport const files = [\n${(plan.content ?? []).map(({ from, out, script, getters }) => `  { from: ${source(from)}, out: ${source(out)}, getters: [${getters.map((getter) => `{ ...${source(getter)}, run: ${load(script)}.${getter.name} }`).join(', ')}] },\n`).join('')}];\nexport const routes = [\n${(plan.built ?? []).map(({ from, out, script, params, path }) => `  { from: ${source(from)}, out: ${source(out)}, path: ${source(path)}, params: ${JSON.stringify(params)}, load: ${load(script)} },\n`).join('')}];\n`);
+  plan.files.set(LIST, `// What ${CONTENT} runs: the functions that read content files, and the handlers that answer from the build.\nexport const files = [\n${(plan.content ?? []).map(({ from, out, script, getters }) => `  { from: ${source(from)}, out: ${source(out)}, load: ${load(script)}, getters: ${JSON.stringify(getters)} },\n`).join('')}];\nexport const routes = [\n${(plan.built ?? []).map(({ from, out, script, params, path }) => `  { from: ${source(from)}, out: ${source(out)}, path: ${source(path)}, params: ${JSON.stringify(params)}, load: ${load(script)} },\n`).join('')}];\n`);
   if (plan.content) plan.note(CONTENT, `reads the content files behind ${plan.content.flatMap((item) => item.getters.map(({ name }) => `${name}()`)).slice(0, 4).join(', ')}${plan.content.flatMap((item) => item.getters).length > 4 ? ', …' : ''} before each build, and in "dev" when one changes. The site carries the answers in its PHP code, which visitors can't open`);
   for (const { from } of plan.built ?? []) plan.note(from, 'still runs in Node before each build, as `force-static` asked. The site sends the answers it gave, and 404 for any other address. Variables it reads count as they are where the build runs');
 }

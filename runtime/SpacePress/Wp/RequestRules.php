@@ -132,22 +132,22 @@ final class RequestRules {
 	/**
 	 * Whether the rules send someone who asks for a page's address somewhere else, so nothing may list the
 	 * page or show a copy of it. By default for a signed-out visitor with no cookies, since a list or a copy
-	 * is the same for everyone. Without `$plain`, for the visitor of this request.
+	 * is the same for everyone. Without `$plain`, for the visitor of this request, with the address's query.
 	 */
-	public static function hides( Plugin $plugin, AppRouter $router, string $path, bool $plain = true ): bool {
+	public static function hides( Plugin $plugin, AppRouter $router, string $path, bool $plain = true, string $query = '' ): bool {
 		$rules = $plugin->schema->requests();
 		if ( array() === $rules ) {
 			return false;
 		}
-		$key = ( $plain ? '' : ' ' ) . $path;
+		$key = ( $plain ? '' : ' ' ) . $path . '?' . $query;
 		if ( ! isset( self::$hides[ $key ] ) ) {
 			$before = array( self::$plain, self::$moved, self::$answer, self::$seen, self::$asking );
-			$asked  = self::plain( self::ascii( '/' === $path ? '/' : AppRouter::address( $path ) ) );
+			$asked  = array( self::plain( self::ascii( '/' === $path ? '/' : AppRouter::address( $path ) ) ), self::query( $query ) );
 			try {
 				self::$plain         = $plain;
 				self::$asking        = true;
 				self::$seen          = null;
-				self::$hides[ $key ] = array( $asked, array() ) !== self::resolve( $rules, $router, $asked, array() );
+				self::$hides[ $key ] = $asked !== self::resolve( $rules, $router, ...$asked );
 			} finally {
 				[self::$plain, self::$moved, self::$answer, self::$seen, self::$asking] = $before;
 			}
@@ -160,7 +160,7 @@ final class RequestRules {
 	 * `cookies()` the proxy would pass on there: for `$plain`, those of a visitor who sends none, as what
 	 * is made is the same for everyone.
 	 */
-	public static function within( Plugin $plugin, AppRouter $router, string $path, bool $plain, \Closure $render ): mixed {
+	public static function within( Plugin $plugin, AppRouter $router, string $path, bool $plain, \Closure $render, string $query = '' ): mixed {
 		$rules = $plugin->schema->requests();
 		if ( array() === $rules && ! $plain ) {
 			return $render();
@@ -171,7 +171,7 @@ final class RequestRules {
 			self::$asking = true;
 			self::$seen   = null;
 			self::$answer = null;
-			self::resolve( $rules, $router, self::plain( self::ascii( '/' === $path ? '/' : AppRouter::address( $path ) ) ), array() );
+			self::resolve( $rules, $router, self::plain( self::ascii( '/' === $path ? '/' : AppRouter::address( $path ) ) ), self::query( $query ) );
 			if ( null !== self::$answer ) {
 				self::pass_on( self::$answer );
 			}
@@ -366,7 +366,12 @@ final class RequestRules {
 		return array() === $match[3] && 'host' === $type ? array( 'host' => $last ) : $named;
 	}
 
-	/** @return array<string, string> the cookies in a header. PHP changes some of their names in `$_COOKIE`. */
+	/**
+	 * The cookies in a header for a rule's conditions: the first one of a name, as in Next.js. PHP changes some of
+	 * the names in `$_COOKIE`.
+	 *
+	 * @return array<string, string>
+	 */
 	private static function cookies( string $header ): array {
 		$out = array();
 		foreach ( explode( ';', $header ) as $part ) {
@@ -379,6 +384,27 @@ final class RequestRules {
 			$value        = strlen( $value ) > 1 && str_starts_with( $value, '"' ) ? substr( $value, 1, -1 ) : $value;
 			$decoded      = 1 === preg_match( '/%(?![0-9A-Fa-f]{2})/', $value ) ? $value : rawurldecode( $value );
 			$out[ $name ] = mb_check_encoding( $decoded, 'UTF-8' ) ? $decoded : mb_scrub( $value, 'UTF-8' );
+		}
+		return $out;
+	}
+
+	/**
+	 * The cookies in a header for the app: the last one of a name. files/next-proxy.js reads them the same way, so a
+	 * page can't see another value than the one its proxy checked.
+	 *
+	 * @return array<string, string>
+	 */
+	private static function own_cookies( string $header ): array {
+		$out = array();
+		foreach ( (array) preg_split( '/; */', $header ) as $pair ) {
+			if ( '' === $pair ) {
+				continue;
+			}
+			[$name, $value] = array_pad( explode( '=', (string) $pair, 2 ), 2, 'true' );
+			$decoded        = rawurldecode( $value );
+			if ( 1 !== preg_match( '/%(?![0-9A-Fa-f]{2})/', $value ) && mb_check_encoding( $decoded, 'UTF-8' ) ) {
+				$out[ $name ] = $decoded;
+			}
 		}
 		return $out;
 	}
@@ -535,10 +561,10 @@ final class RequestRules {
 	/** Gives the rest of the request what the proxy changed. */
 	private static function pass_on( array $answer ): void {
 		$headers = $answer['request'] ?? ( self::$plain ? self::plain_headers() : Facade::headers() );
-		$cookies = self::cookies( $headers['cookie'] ?? '' );
+		$cookies = self::own_cookies( $headers['cookie'] ?? '' );
 		foreach ( $answer['headers'] as [$name, $line] ) {
 			if ( 'set-cookie' === $name ) {
-				$cookies = array_replace( $cookies, self::cookies( explode( ';', $line, 2 )[0] ) );
+				$cookies = array_replace( $cookies, self::own_cookies( explode( ';', $line, 2 )[0] ) );
 			} elseif ( null === $answer['status'] ) {
 				// As in Next.js, a page reads the headers its proxy answers with.
 				$headers[ $name ] = $line;
@@ -593,7 +619,7 @@ final class RequestRules {
 	/** `cookies()` in compiled code. */
 	public static function cookies_seen(): JsObject {
 		self::read( 'cookies' );
-		$all    = self::$seen[1] ?? self::cookies( self::seen()['cookie'] ?? '' );
+		$all    = self::$seen[1] ?? self::own_cookies( self::seen()['cookie'] ?? '' );
 		$cookie = static fn ( string $name, string $value ): JsObject => new JsObject(
 			array(
 				'name'  => $name,

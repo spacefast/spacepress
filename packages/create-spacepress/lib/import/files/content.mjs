@@ -15,6 +15,8 @@ const command = only ? [] : process.argv.slice(2);
 const IMAGE = "/spacepress-image/";
 /** The files and folders a getter asked for during one call, or undefined between calls. */
 let opened;
+/** Whether the files of the getters are loading. */
+let loading = false;
 /** What a getter did that it can't do here. Kept, because the getter may catch the error. */
 let stopped;
 function stop(why) { stopped ??= new Error(why); throw stopped; }
@@ -39,11 +41,20 @@ function guard() {
   net.Socket.prototype.connect = function (...args) { if (opened) stop(NETWORK); return connect.apply(this, args); };
   const { fetch } = globalThis;
   globalThis.fetch = (...args) => { if (opened) stop(NETWORK); return fetch(...args); };
-  // A variable differs between this machine and the site, so an answer can't depend on one. A package's own settings,
-  // such as one for its debug output, are left to it.
+  // A variable differs between this machine and the site, and the clock between now and a visit, so an answer can't
+  // depend on them, nor on a value that a file made from one when it loaded. A package's own settings, such as one for
+  // its debug output, are left to it.
   const env = process.env;
   const own = () => !/[\\/]node_modules[\\/]|node:/.test(new Error().stack.split("\n")[3] ?? "");
-  process.env = new Proxy(env, { get(target, name) { if (opened && typeof name === "string" && name !== "NODE_ENV" && own()) stop(`a getter that reads content files also reads ${name}, whose value here isn't the site's`); return target[name]; } });
+  const NOW = "a getter that reads content files also reads the clock, and the site would keep the answer of this moment. Read the time in the function that calls it";
+  globalThis.Date = new Proxy(Date, {
+    construct(target, args, made) { if (!args.length && (opened || (loading && own()))) stop(NOW); return Reflect.construct(target, args, made === globalThis.Date ? target : made); },
+    apply(target) { if (opened || (loading && own())) stop(NOW); return target(); },
+    get(target, name) { if (name === "now" && (opened || (loading && own()))) stop(NOW); return target[name]; },
+  });
+  const { random } = Math;
+  Math.random = () => { if ((opened || loading) && !/[\\/]node_modules[\\/]|node:/.test(new Error().stack.split("\n")[2] ?? "")) stop("a getter that reads content files also uses a random value, which would be the same for every visitor"); return random(); };
+  process.env = new Proxy(env, { get(target, name) { if ((opened || loading) && typeof name === "string" && name !== "NODE_ENV" && own()) stop(`a getter that reads content files also reads ${name}, whose value here isn't the site's`); return target[name]; } });
 }
 
 /** Everything below a folder, without hidden files. */
@@ -156,7 +167,8 @@ function shape(values) {
 const literal = (value) => JSON.stringify(value).replace(/[\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16)}`);
 const entry = (key, value) => `  ${key === "__proto__" ? '["__proto__"]' : literal(key)}: ${literal(value)},\n`;
 
-async function write({ out, getters }) {
+async function write({ out, getters, failed: broken }) {
+  if (broken) throw broken;
   const parts = ["// Written by data/content.mjs from the app's content files. Change those instead.\n"];
   for (const getter of getters) {
     const { found, missing } = await answers(getter);
@@ -204,6 +216,14 @@ async function build() {
   process.env.NODE_ENV = "production";
   guard();
   const { files, routes } = await import("./content-list.mjs");
+  // The getters' files load first and alone: handlers may read this machine's variables.
+  for (const file of files) {
+    stopped = undefined;
+    loading = true;
+    try { const made = await file.load(); if (stopped) throw stopped; for (const getter of file.getters) getter.run = made[getter.name]; } catch (error) { file.failed = stopped ?? error; }
+    loading = false;
+  }
+  for (const route of routes) if (!only && !process.send) route.load = await route.load();
   for (const [list, work] of [[files, write], [only || process.send ? [] : routes, run]]) for (const file of list) {
     stopped = undefined;
     try { await work(file); } catch (error) { console.error(`${file.from}: ${error.message}`); process.exitCode = 1; }

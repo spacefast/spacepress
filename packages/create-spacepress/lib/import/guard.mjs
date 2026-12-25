@@ -116,6 +116,17 @@ function shows(plan, file, fn, seen = new Set()) {
     if (returns !== 1 || last?.type !== 'ReturnStatement') return false;
     result = last.argument;
   }
+  // `children = <p>No</p>` leaves them out too.
+  let replaced = false;
+  const written = (node) => { if (node.type === 'Identifier' ? names.has(node.name) || node.name === props : node.type === 'MemberExpression' ? node.object.name === props : false) replaced = true; };
+  walk(fn, (node) => {
+    if (node.type === 'AssignmentExpression') { if (/Pattern$/.test(node.left.type)) for (const name of references(node.left)) written({ type: 'Identifier', name }); else written(unwrap(node.left)); }
+    if (/^For(Of|In)Statement$/.test(node.type)) for (const name of references(node.left)) written({ type: 'Identifier', name });
+    if (node.type === 'UnaryExpression' && node.operator === 'delete') written(unwrap(node.argument));
+    // `Object.assign(props, …)`: a call that could change the object the children are in.
+    if (props && node.type === 'CallExpression' && node.arguments.some((item) => item.type === 'Identifier' && item.name === props)) replaced = true;
+  });
+  if (replaced) return false;
   const isChildren = (node) => (node?.type === 'Identifier' && names.has(node.name)) || (props && node?.type === 'MemberExpression' && !node.computed && node.object.name === props && node.property.name === 'children');
   const has = (raw) => {
     const node = unwrap(raw);

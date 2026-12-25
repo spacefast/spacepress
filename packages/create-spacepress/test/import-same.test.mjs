@@ -119,6 +119,11 @@ const proxies = {
     { headers: [['x-a', '1, 2'], ['set-cookie', 'a=b%20c%3B%C3%A9; Path=/x; Domain=a.test; Secure; HttpOnly; SameSite=lax'], ['set-cookie', 'gone=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT']] }],
   passed: [(q, { NextResponse }) => { q.cookies.set('new', 'v v'); const h = new Headers(q.headers); h.set('x-theme', 'dark'); h.delete('accept'); return NextResponse.next({ request: { headers: h } }); },
     { headers: [], requestHeaders: { cookie: 'k=v%20w; k2=a%3Db; flag=true; new=v%20v', host: 'site.test', 'x-one': '1', 'x-theme': 'dark' } }],
+  // A proxy made of several checks asks a response what it is by its headers.
+  chained: [(q, { NextResponse }) => { const out = NextResponse.next(); if (!out.headers.get('x-middleware-next')) return out; return NextResponse.redirect(new URL('/login', q.url)); }, { status: 307, headers: [['location', 'https://site.test/login']], body: '' }],
+  chosen: [(q, { NextResponse }) => { const out = NextResponse.rewrite(new URL('/login', q.url)); return out.headers.get('x-middleware-rewrite') ? out : NextResponse.next(); }, { headers: [], rewrite: 'https://site.test/login' }],
+  byHand: [(_q, { NextResponse }) => new NextResponse(null, { headers: { 'x-middleware-next': '1', 'x-a': 'b' } }), { headers: [['x-a', 'b']] }],
+  located: [(_q, { NextResponse }) => { const out = NextResponse.next(); out.headers.set('location', '/login'); return out; }, { status: 200, headers: [['location', '/login']], body: '' }],
   redirect: [(q, { NextResponse }) => NextResponse.redirect(new URL(`/login?from=${encodeURIComponent(q.nextUrl.pathname)}`, q.url)), { status: 307, headers: [['location', 'https://site.test/login?from=%2Fa%2520b%2Fc']], body: '' }],
   clone: [(q, { NextResponse }) => { const u = q.nextUrl.clone(); u.pathname = '/other'; u.searchParams.set('a', 'b c'); return NextResponse.rewrite(u); }, { headers: [], rewrite: 'https://site.test/other?q=x+y&q=z&a=b+c' }],
   json: [(_q, { NextResponse }) => NextResponse.json({ e: 1 }, { status: 401 }), { status: 401, headers: [['content-type', 'application/json']], body: '{"e":1}' }],

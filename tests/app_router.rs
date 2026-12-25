@@ -9401,6 +9401,13 @@ fn a_proxy_runs_for_every_way_a_page_leaves() {
         ("/wp-json/wp/v2/search?search=secret", ""),
         ("/wp-json/oembed/1.0/embed?url=http%3A%2F%2F127.0.0.1%2Fmembers", ""),
         ("/__sp/og/members", ""),
+        ("/teams?team=red", ""),
+        ("/teams?team=red", "X-SP-Navigate: 1"),
+        // A live region is asked for by its page's address, with the query.
+        (
+            r#"/wp-json/spacepress/v1/_live {"op":"page","args":{"url":"/teams?team=red","region":"team"}}"#,
+            "",
+        ),
     ];
     let open = [
         // path, header, method, status, the text, and one header the answer has
@@ -9450,6 +9457,15 @@ fn a_proxy_runs_for_every_way_a_page_leaves() {
             ("x-rule", "1"),
         ),
         ("/alias", "", "GET", 200, "from=alias", ("x-rule", "1")),
+        // The last cookie of a name counts, for the proxy and the page alike, as in Next.js.
+        (
+            "/teams?team=blue",
+            "Cookie: who=admin; who=ada",
+            "GET",
+            200,
+            "who=ada",
+            ("x-both", "proxy"),
+        ),
         ("/teapot", "", "GET", 418, "no coffee", ("x-pot", "1")),
         ("/broken", "", "GET", 500, "Internal Server Error", ("x-rule", "1")),
         ("/nowhere", "", "GET", 404, "Page not found", ("x-both", "proxy")),
@@ -9463,9 +9479,20 @@ fn a_proxy_runs_for_every_way_a_page_leaves() {
     let asked = closed
         .iter()
         .map(|(path, header)| serde_json::json!([path, header, "GET"]));
-    let asked = asked.chain(open.iter().map(|c| serde_json::json!([c.0, c.1, c.2])));
+    let blue = r#"/wp-json/spacepress/v1/_live {"op":"page","args":{"url":"/teams?team=blue","region":"team"}}"#;
+    let asked = asked
+        .chain(open.iter().map(|c| serde_json::json!([c.0, c.1, c.2])))
+        .chain([serde_json::json!([blue, "", "GET"])]);
     let seen = ask(&project, &asked.collect());
-    let secrets = ["secret plan", "secret notes", "secret file"];
+    let live = |team: &str| {
+        let query = format!(r#"{{"op":"page","args":{{"url":"/teams?team={team}","region":"team"}}}}"#);
+        seen[format!("/wp-json/spacepress/v1/_live {query}")]["body"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert!(live("blue").contains("plans of blue team"), "{}", live("blue"));
+    let secrets = ["secret plan", "secret notes", "secret file", "plans of red team"];
     let leaks: Vec<String> = closed
         .iter()
         .map(|(path, header)| format!("{path} {header}").trim().to_string())

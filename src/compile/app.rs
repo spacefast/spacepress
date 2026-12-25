@@ -176,6 +176,7 @@ impl Compiler<'_, '_> {
     /// `useFormState(subscribe)`: what the last submit of that action's form left for
     /// this page (docs/spec/rendering.md §4.2), read once.
     fn use_form_state(&mut self, args: &[ArrEl], span: Span) -> Result<Out> {
+        self.route_varies();
         let help = "pass the action the form posts to: `useFormState(subscribe)`";
         let [ArrEl::Item(arg)] = args else {
             return err_help(span, "`useFormState()` takes the form's action", help);
@@ -643,6 +644,11 @@ impl Compiler<'_, '_> {
             self.route_opaque(name);
         }
         let named = named_props(name, props, span, "write each prop out")?;
+        // A search form and page links are built from the request's address, and a `requireAuth` link
+        // asks who the visitor is.
+        if matches!(name, "Search" | "Pagination") || prop(&named, "requireAuth").is_some() {
+            self.route_varies();
+        }
         let allowed: &[&str] = match name {
             "EmailHtml" => &["lang", "children"],
             "EmailBody" | "EmailText" => &["children"],

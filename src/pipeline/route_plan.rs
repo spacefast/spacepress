@@ -77,6 +77,7 @@ pub(super) fn build(
                 });
             }
         }
+        let settled = is_settled(&pending, effects, calls);
         let (mut dependencies, reads_private, paged) =
             analyze(pending, data, effects, calls, &schema.collections, &schema.globals);
         private |= reads_private;
@@ -118,9 +119,21 @@ pub(super) fn build(
             && special.is_none()
             && matches!(class, CacheClass::Immutable | CacheClass::AnonymousPublic)
             && dependencies.iter().all(|dep| dep.purge_key().is_some());
-        if immutable
+        // Every visitor gets the same page, whenever it is rendered. An editor's text needs the render.
+        if settled
             && auto_prebuild
-            && page.is_some_and(|page| page.prerender.is_none() && page.revalidate.is_none() && page.methods.is_empty())
+            && special.is_none()
+            && !private
+            && dependencies.is_empty()
+            && search.is_none()
+            && route.is_literal()
+            && !route.editable_tsx
+            && page.is_some_and(|page| {
+                page.component.is_some()
+                    && page.prerender.is_none()
+                    && page.revalidate.is_none()
+                    && page.methods.is_empty()
+            })
         {
             route.prerender = true;
         }
@@ -197,6 +210,26 @@ fn field_read_policies<'a>(fields: &'a indexmap::IndexMap<String, crate::schema:
             field_read_policies(nested, pending);
         }
     }
+}
+
+/// Whether nothing these functions run reads data or can answer differently the next time.
+fn is_settled(roots: &[&str], effects: &RouteEffects, calls: &HashMap<String, HashSet<String>>) -> bool {
+    let mut pending = roots.to_vec();
+    let mut seen = HashSet::new();
+    while let Some(name) = pending.pop() {
+        if !seen.insert(name) {
+            continue;
+        }
+        if effects.varies.contains(name)
+            || effects.private.contains(name)
+            || effects.dependencies.get(name).is_some_and(|found| !found.is_empty())
+        {
+            return false;
+        }
+        let next = [calls.get(name), effects.shares.get(name)];
+        pending.extend(next.into_iter().flatten().flatten().map(String::as_str));
+    }
+    true
 }
 
 /// Follow the same helper calls and read policies for each independent render.

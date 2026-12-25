@@ -924,6 +924,7 @@ impl Compiler<'_, '_> {
     /// descriptor and token beside it for the browser's subscription. Typed `{ data, error,
     /// loading }`, with `data` as the kind query API types the read.
     pub(super) fn client_live_seed(&mut self, field: &str, span: Span) -> Result<Out> {
+        self.route_varies();
         let live_query = {
             let ctx = self.client();
             ctx.analysis

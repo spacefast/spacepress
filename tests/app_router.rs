@@ -7283,6 +7283,105 @@ fn a_page_with_a_shared_window_is_not_prebuilt() {
     assert_eq!(plans, [(true.into(), 300.into()), (false.into(), 20.into())]);
 }
 
+/// A fixed page built from components, props and constants is prebuilt by itself. One whose output can
+/// differ between two renders is not, however far from the page the difference is.
+#[test]
+fn a_page_that_never_changes_is_prebuilt() {
+    let project = tempfile::tempdir().unwrap();
+    let page = |imports: &str, body: &str| format!("{imports}export default function P() {{ return <p>{body}</p>; }}\n");
+    let saved = [
+        ("card", page("import { Card } from \"../../ui\";\n", "<Card title=\"One\" />")),
+        ("list", page("import { plans } from \"../../ui\";\n", "{plans.map((plan) => <b>{plan.name}</b>)}")),
+        ("shared", page("import { firstPlan } from \"../../ui\";\n", "{firstPlan()}")),
+        ("island", page("import { Counter } from \"../../counter\";\n", "<Counter start={2} />")),
+        ("digest", page("import { createHash } from \"node:crypto\";\n", "{createHash(\"sha256\").update(\"a\").digest(\"hex\")}")),
+        ("link", page("import { Link } from \"spacepress/app\";\n", "<Link href=\"/card\">Card</Link>")),
+        ("day", page("", "{new Intl.DateTimeFormat(\"en\").format(new Date(\"2026-01-02\"))}")),
+        (
+            "head",
+            "import { heading } from \"../../ui\";\nexport function metadata() { return { title: heading(\"Head\") }; }\nexport default function P() { return <p>x</p>; }\n".into(),
+        ),
+    ];
+    let rendered = [
+        ("clock", page("import { year } from \"../../varies\";\n", "{year()}")),
+        ("random", page("import { pick } from \"../../varies\";\n", "{pick()}")),
+        ("env", page("import { flag } from \"../../varies\";\n", "{flag()}")),
+        ("uuid", page("import { randomUUID } from \"node:crypto\";\n", "{randomUUID()}")),
+        ("today", page("", "{new Intl.DateTimeFormat(\"en\").format()}")),
+        ("nested", page("import { Footer } from \"../../varies\";\n", "<Footer />")),
+        ("search", page("import { Search } from \"spacepress/app\";\n", "<Search />")),
+        ("member", page("import { Link } from \"spacepress/app\";\n", "<Link href=\"/card\" requireAuth>Card</Link>")),
+        (
+            "form",
+            "import { useFormState } from \"spacepress/app\";\nimport { join } from \"../../actions\";\nexport default function P() { const state = useFormState(join); return <form action={join}><input name=\"email\" />{state.error ? \"no\" : \"\"}</form>; }\n".into(),
+        ),
+        (
+            "plainform",
+            "import { join } from \"../../actions\";\nexport default function P() { return <form action={join}><input name=\"email\" /></form>; }\n".into(),
+        ),
+        (
+            "visitor",
+            "import type { PageProps } from \"spacepress/app\";\nexport default function P({ user }: PageProps) { return <p>{user ? \"in\" : \"out\"}</p>; }\n".into(),
+        ),
+        (
+            "wholeprops",
+            "import type { PageProps } from \"spacepress/app\";\nexport default function P(props: PageProps) { return <p>{props.user ? \"in\" : \"out\"}</p>; }\n".into(),
+        ),
+        (
+            "headclock",
+            "import { year } from \"../../varies\";\nexport function metadata() { return { title: String(year()) }; }\nexport default function P() { return <p>x</p>; }\n".into(),
+        ),
+        ("asked", format!("export const prerender = false;\n{}", page("import { Card } from \"../../ui\";\n", "<Card title=\"No\" />"))),
+        ("editor", format!("export const editable = true;\n{}", page("import { Card } from \"../../ui\";\n", "Text <Card title=\"No\" />"))),
+        ("below/fixed", page("import { Card } from \"../../../ui\";\n", "<Card title=\"Below\" />")),
+    ];
+    let mut files: Vec<(String, String)> = vec![
+        (
+            "spacepress.config.ts".into(),
+            "import { defineConfig } from \"spacepress\";\nexport { join } from \"./sp/actions\";\nexport default defineConfig({ name: \"settled\" });\n".into(),
+        ),
+        (
+            "sp/actions.ts".into(),
+            "import { f, mutation } from \"spacepress\";\nexport const join = mutation({ access: \"anyone\", input: { email: f.text() } }, async (ctx, input) => ({ email: input.email }));\n".into(),
+        ),
+        (
+            "sp/ui.tsx".into(),
+            "export const plans = [{ name: \"Go\" }, { name: \"Pro\" }];\nexport function firstPlan() { return plans[0]?.name ?? \"\"; }\nexport function heading(text: string) { return text.toUpperCase(); }\nexport function Card({ title }: { title: string }) { return <article><h2>{heading(title)}</h2></article>; }\n".into(),
+        ),
+        (
+            "sp/varies.tsx".into(),
+            "export function year() { return new Date().getFullYear(); }\nexport function pick() { return Math.random() > 0.5 ? \"a\" : \"b\"; }\nexport function flag() { return process.env.SITE_FLAG === \"1\" ? \"on\" : \"off\"; }\nfunction Line() { return <small>{year()}</small>; }\nexport function Footer() { return <footer><Line /></footer>; }\n".into(),
+        ),
+        (
+            "sp/counter.tsx".into(),
+            "\"use client\";\nimport { useState } from \"react\";\nexport function Counter({ start }: { start: number }) { const [n, setN] = useState(start); return <button onClick={() => setN(n + 1)}>{n}</button>; }\n".into(),
+        ),
+        (
+            "sp/app/below/layout.tsx".into(),
+            "import type { LayoutProps } from \"spacepress/app\";\nimport { Footer } from \"../../varies\";\nexport default function L({ children }: LayoutProps) { return <div>{children}<Footer /></div>; }\n".into(),
+        ),
+    ];
+    for (name, source) in saved.iter().chain(&rendered) {
+        files.push((format!("sp/app/{name}/page.tsx"), source.clone()));
+    }
+    let files: Vec<(&str, &str)> = files.iter().map(|(path, source)| (path.as_str(), source.as_str())).collect();
+    write_files(project.path(), &files);
+    let out = first().args(["check", "--json"]).arg(project.path()).output().unwrap();
+    let seen: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let routes = seen["routePlan"].as_array().unwrap_or_else(|| panic!("{seen}"));
+    let prebuilt = |name: &str| {
+        let route = routes.iter().find(|route| route["pattern"] == format!("/{name}"));
+        route.unwrap_or_else(|| panic!("{name}: {seen}"))["prerender"].clone()
+    };
+    let wrong: Vec<_> = saved
+        .iter()
+        .map(|(name, _)| (*name, true))
+        .chain(rendered.iter().map(|(name, _)| (*name, false)))
+        .filter(|(name, want)| prebuilt(name) != *want)
+        .collect();
+    assert!(wrong.is_empty(), "(page, should be prebuilt): {wrong:?}");
+}
+
 /// What `export const revalidate` and `kept` refuse at build time. The answer `kept` loads is shown to
 /// everyone, so nothing in it, or in a function it calls, may tell one visitor from the next.
 #[test]

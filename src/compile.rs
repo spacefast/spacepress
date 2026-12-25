@@ -686,6 +686,8 @@ pub struct Compiler<'a, 'p> {
     /// Emitted helpers for captured values: (plugin owner, kind, allocation). The kind keeps
     /// addresses of different value kinds from colliding.
     data_helpers: HashMap<(usize, DataHelperKind, usize), String>,
+    /// The function each `data_helpers` entry was built for.
+    data_helper_users: HashMap<(usize, DataHelperKind, usize), String>,
     effects: effects::Effects,
     /// A folded element or fragment (`fold_element` / `fold_parts`), by the PHP it compiled to:
     /// its parts, so an enclosing folded element can splice them inline.
@@ -773,6 +775,12 @@ pub struct RouteEffects {
     pub dependencies: HashMap<String, HashSet<RouteDependency>>,
     pub private: HashSet<String>,
     pub literal_markup: HashSet<String>,
+    /// Functions whose output can differ between two renders though they read no data: an environment
+    /// variable, a random value, the visitor, the request's address, or something they write.
+    pub varies: HashSet<String>,
+    /// The function that first used a value built once per request, by the others that use it. The
+    /// value's effects are recorded on the first alone.
+    pub shares: HashMap<String, HashSet<String>>,
     /// Functions that render a paged `<CollectionLoop>`: their routes answer `?page=N`.
     pub paged: HashSet<String>,
     /// Text of component files each function can show.
@@ -786,6 +794,19 @@ struct EditableText<'a> {
     owner: &'a str,
     field: &'a crate::editable_tsx::EditableField,
     component: Option<crate::editable_tsx::components::FieldRef>,
+}
+
+/// Whether a page, layout or metadata function can read its `user` or `db` prop: it names one of
+/// them, or takes the props whole.
+fn reads_visitor(f: &Func) -> bool {
+    fn whole(pat: &Pat) -> bool {
+        match pat {
+            Pat::Obj { props, rest, .. } => rest.is_some() || props.iter().any(|(key, _)| key == "user" || key == "db"),
+            Pat::Default(inner, _) => whole(inner),
+            _ => true,
+        }
+    }
+    f.params.iter().any(|param| param.rest || whole(&param.pat))
 }
 
 fn literal_markup(f: &Func, layout: bool) -> bool {
@@ -955,6 +976,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             helper_closures: HashMap::new(),
             helper_types: HashMap::new(),
             data_helpers: HashMap::new(),
+            data_helper_users: HashMap::new(),
             effects: effects::Effects::default(),
             folded_parts: HashMap::new(),
             used_names: HashSet::new(),
@@ -1135,6 +1157,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
 
     /// Records that the function compiling now writes at `span` (`what`: "writes posts").
     fn writes(&mut self, span: Span, what: &'static str) {
+        self.route_varies();
         self.writes.entry(self.current.clone()).or_default().push((span, what));
     }
 
@@ -1243,6 +1266,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
     fn route_private(&mut self) {
         if self.schema.app.is_some() {
             self.route_effects.private.insert(self.current.clone());
+        }
+    }
+
+    /// The function compiling now can answer differently each time ([`RouteEffects::varies`]).
+    fn route_varies(&mut self) {
+        if self.schema.app.is_some() {
+            self.route_effects.varies.insert(self.current.clone());
         }
     }
 
@@ -2295,6 +2325,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 matches!(slot, Some(Slot::AppPage { file }) if file == "layout.tsx" || file.ends_with("/layout.tsx")),
             ) {
                 self.route_effects.literal_markup.insert(name.to_string());
+            }
+            if matches!(slot, Some(Slot::AppPage { .. } | Slot::AppMetadata { .. })) && reads_visitor(&f) {
+                self.route_varies();
             }
         }
         if slot.is_none() {
@@ -5781,7 +5814,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
             Resolved::ModuleBinding(cell) => Ok(self.module_binding_place(n, &cell, span)?.read),
             Resolved::Global("NaN") => Ok(Out::atom("NAN", Ty::Num)),
             Resolved::Global("Infinity") => Ok(Out::atom("INF", Ty::Num)),
-            Resolved::Global("Math") => Ok(Out::atom("\\SpacePress\\Js::dynamicNamespace('Math')", Ty::Dynamic)),
+            Resolved::Global("Math") => {
+                // Whoever holds the object can call `random`.
+                self.route_varies();
+                Ok(Out::atom("\\SpacePress\\Js::dynamicNamespace('Math')", Ty::Dynamic))
+            }
             Resolved::Global("Boolean") => Ok(boolean_function()),
             Resolved::Global("crypto") => Ok(self.web_crypto_value()),
             Resolved::Global("CryptoKey") => Ok(self.web_crypto_key_constructor()),
@@ -6046,12 +6083,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
             ),
             Value::Coll(c) => {
                 let key = (self.owner(), DataHelperKind::Coll, Rc::as_ptr(c) as *const () as usize);
-                let name = if let Some(name) = self.data_helpers.get(&key) {
+                let name = if let Some(name) = self.shared_helper(key) {
                     name.clone()
                 } else {
                     let name = self.unique_name("captured_collection");
                     let body = self.attempt(|this| {
-                        this.data_helpers.insert(key, name.clone());
+                        this.keep_helper(key, &name);
                         let mut body = format!(
                             "function {name}(): \\SpacePress\\{} {{\n\tstatic $value;\n\tif ($value === null) {{\n\t\t$value = new \\SpacePress\\{0}();\n",
                             if c.set { "JsSet" } else { "JsMap" }
@@ -6340,6 +6377,22 @@ impl<'a, 'p> Compiler<'a, 'p> {
         }
     }
 
+    fn shared_helper(&mut self, key: (usize, DataHelperKind, usize)) -> Option<String> {
+        let name = self.data_helpers.get(&key)?.clone();
+        if let Some(first) = self.data_helper_users.get(&key)
+            && *first != self.current
+        {
+            let first = first.clone();
+            self.route_effects.shares.entry(self.current.clone()).or_default().insert(first);
+        }
+        Some(name)
+    }
+
+    fn keep_helper(&mut self, key: (usize, DataHelperKind, usize), name: &str) {
+        self.data_helpers.insert(key, name.to_string());
+        self.data_helper_users.insert(key, self.current.clone());
+    }
+
     /// A call to a helper that builds one value per request (`static $value; return $value ??= ...`),
     /// emitted the first time the allocation at `address` is used. `build` writes the expression.
     fn memo_helper(
@@ -6351,12 +6404,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
         build: impl FnOnce(&mut Self) -> Result<String>,
     ) -> Result<String> {
         let key = (self.owner(), kind, address);
-        if let Some(name) = self.data_helpers.get(&key) {
+        if let Some(name) = self.shared_helper(key) {
             return Ok(format!("\\SpacePressApp\\{name}()"));
         }
         let value = build(self)?;
         let name = self.unique_name(base);
-        self.data_helpers.insert(key, name.clone());
+        self.keep_helper(key, &name);
         let _ = writeln!(
             self.output,
             "function {name}(): {ret} {{\n\tstatic $value;\n\treturn $value ??= {value};\n}}\n"
@@ -6419,11 +6472,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 });
             }
         };
-        if let Some(name) = self.data_helpers.get(&key) {
+        if let Some(name) = self.shared_helper(key) {
             return Ok(format!("\\SpacePressApp\\{name}()"));
         }
         let name = self.unique_name("captured");
-        self.data_helpers.insert(key, name.clone());
+        self.keep_helper(key, &name);
         let fields: Vec<(String, Value)> = match value {
             Value::Array(a) => a
                 .borrow()
@@ -6536,14 +6589,14 @@ impl<'a, 'p> Compiler<'a, 'p> {
             .help(ATTRIBUTE_HELP));
         }
         let key = (self.owner(), DataHelperKind::Receiver, Rc::as_ptr(o) as usize);
-        if let Some(name) = self.data_helpers.get(&key) {
+        if let Some(name) = self.shared_helper(key) {
             return Ok(format!("\\SpacePressApp\\{name}()"));
         }
         let name = self.unique_name("receiver");
         let fields: Vec<(String, Value)> = o.borrow().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         let arguments = if o.null_prototype() { "nullPrototype: true" } else { "" };
         let body = self.attempt(|this| {
-            this.data_helpers.insert(key, name.clone());
+            this.keep_helper(key, &name);
             let mut body = format!(
                 "function {name}(): \\SpacePress\\JsObject {{\n\tstatic $value;\n\tif ($value === null) {{\n\t\t$value = new \\SpacePress\\JsObject({arguments});\n"
             );
@@ -6784,6 +6837,10 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     .extend(dependencies);
             }
             self.route_effects.private.extend(added.private);
+            self.route_effects.varies.extend(added.varies);
+            for (name, users) in added.shares {
+                self.route_effects.shares.entry(name).or_default().extend(users);
+            }
             self.route_effects.paged.extend(added.paged);
             self.route_effects.literal_markup.extend(added.literal_markup);
             for (name, texts) in added.texts {
@@ -6799,6 +6856,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             self.helper_types.retain(|k, _| helper_types.contains(k));
             self.helper_values.retain(|k, _| helper_values.contains(k));
             self.data_helpers.retain(|k, _| data_helpers.contains(k));
+            self.data_helper_users.retain(|k, _| data_helpers.contains(k));
             self.output.truncate(output_len);
             self.uses.truncate(uses_len);
             self.wordpress_uses.truncate(wp_uses_len);
@@ -8337,6 +8395,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 return err(prop_span, format!("{} has no property `{prop}`", base.describe()));
             }
             (Ty::Intl(crate::types::IntlKind::DateTimeFormat), "format") => {
+                self.route_varies(); // Called without a date, it formats the current time.
                 let php = guarded(self, &|x| format!("({x})->get_property('format')"));
                 Out::atom(
                     php,
@@ -9076,6 +9135,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
         };
         let mut args = vec![php_str(&output_tag), attrs];
         // The return path and, for a signed-in render, the REST nonce, after the author's fields.
+        if form_action.is_some() {
+            self.route_varies();
+        }
         let form_fields = form_action
             .as_ref()
             .map(|action| format!("\\SpacePress\\Render\\Forms::fields({})", php_str(action)));
@@ -9585,6 +9647,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 format!("awaiting {} does nothing", v.ty.describe()),
                 "only await Promises, SpacePress database/fetch calls, and async functions",
             ),
+        }
+    }
+
+    /// `Intl.DateTimeFormat` formats the current time when it gets no date.
+    fn date_format_varies(&mut self, argv: &[Out]) {
+        if !argv.first().is_some_and(|date| matches!(date.ty, Ty::Date | Ty::Num)) {
+            self.route_varies();
         }
     }
 
@@ -11745,6 +11814,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 Ty::Undefined,
             ));
         }
+        self.route_varies();
         self.uses("timers", "setTimeout", span);
         let javascript = self.in_javascript();
         let callback = self.arg(args, 0, span, "a callback")?;
@@ -12869,10 +12939,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let part_ty = types::obj(&[("type", Ty::Str), ("value", Ty::Str)]);
         match (kind, m) {
             (IntlKind::DateTimeFormat, "format") => {
+                self.date_format_varies(&argv);
                 let v = arg_or_undefined(&argv, 0);
                 Ok(Out::atom(format!("{target}->format({v})"), Ty::Str))
             }
             (IntlKind::DateTimeFormat, "formatToParts") => {
+                self.date_format_varies(&argv);
                 let v = arg_or_undefined(&argv, 0);
                 Ok(Out::atom(
                     format!("{target}->formatToParts({v})"),
@@ -14936,6 +15008,7 @@ mod tests {
                 nested.route_private();
                 nested.route_opaque("discarded");
                 nested.route_effects.literal_markup.insert("root".into());
+                nested.route_varies();
                 nested
                     .calls
                     .entry("root".into())
@@ -14963,6 +15036,7 @@ mod tests {
         assert!(!compiler.personal.contains("root"));
         assert!(!compiler.route_effects.private.contains("root"));
         assert!(!compiler.route_effects.literal_markup.contains("root"));
+        assert!(!compiler.route_effects.varies.contains("root"));
         assert_eq!(
             compiler.route_effects.dependencies["root"],
             [RouteDependency::opaque("kept"), RouteDependency::opaque("accepted")].into()

@@ -2252,3 +2252,12 @@ test('code the build bundled and the import never checked stops the import', asy
   assert.equal(at(active, 'sp/app/active-links.client.ts'), undefined);
   assert.equal(at(active, 'sp/components/lib/db.client.ts'), 'sp/components/lib/db.client.ts');
 });
+
+test('a link on a server page keeps what SpacePress\'s own Link takes, and is a plain one otherwise', async (t) => {
+  const page = (props) => app(t, { 'app/page.tsx': `import Link from "next/link"; export default function Page() { return <Link href="/" ${props}>x</Link>; }` });
+  for (const [props, expected] of [['aria-label="Home"', /<Link href="\/" aria-label="Home">x<\/Link>/], ['aria-label={"Home " + 1}', /<Link href="\/" aria-label=\{"Home " \+ 1\}>x<\/Link>/], ['aria-hidden="true"', /<a href="\/" aria-hidden="true">x<\/a>/]]) {
+    const state = plan(await page(props));
+    assert.deepEqual(state.blocks, []);
+    assert.match(state.files.get('sp/app/page.tsx'), expected);
+  }
+});

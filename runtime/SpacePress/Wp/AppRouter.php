@@ -543,6 +543,8 @@ final class AppRouter {
 	private function native_page_route( \WP_Post $post ): array {
 		$source = $this->page_layout_path( $post->ID );
 		$layout = null !== $source ? $this->link_page( $source ) : ( $this->app['pageLayout'] ?? array() );
+		// With no layout at all, only the page's own content decides. A layout without a plan stays private.
+		$class = null === $source && ! isset( $this->app['pageLayout'] ) ? 'unknown' : ( $layout['plan']['class'] ?? 'request-private' );
 		return array(
 			'id'       => 'native-page:' . $post->ID,
 			'pattern'  => '',
@@ -554,7 +556,7 @@ final class AppRouter {
 			'preloads' => $layout['preloads'] ?? array(),
 			'guards'   => $layout['guards'] ?? array(),
 			'plan'     => array(
-				'class'      => $this->shares_native( $post ) && 'request-private' !== ( $layout['plan']['class'] ?? 'request-private' ) ? 'unknown' : 'request-private',
+				'class'      => $this->shares_native( $post ) && 'request-private' !== $class ? 'unknown' : 'request-private',
 				'search'     => array(),
 				'fixedPurge' => false,
 			),

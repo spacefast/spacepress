@@ -1,5 +1,5 @@
 // What one write purges (tests/app_router.rs `one_write_announces_its_purges_once`): a kind with a
-// URL, a home page that lists it, its item page, and a prebuilt page that reads one item.
+// URL, a home page that lists it, its prebuilt item page, and a prebuilt page that reads nothing.
 import { defineConfig, collection, f } from "spacepress";
 
 export const notes = collection({

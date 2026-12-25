@@ -34,13 +34,17 @@ export default function SidebarNavigationScreen( {
 	content,
 	animationDirection,
 	backMenuItem,
+	backLevelId,
 	navigationKey,
 	onNavigate,
 }: {
 	isRoot?: boolean;
 	title: string;
 	content: ReactNode;
+	/** The page Back opens. */
 	backMenuItem?: MenuItem;
+	/** The menu level Back shows: the parent's own level, or none for the main menu. */
+	backLevelId?: string;
 	animationDirection?: 'forward' | 'backward';
 	navigationKey?: string;
 	onNavigate: SidebarNavigate;
@@ -52,7 +56,7 @@ export default function SidebarNavigationScreen( {
 	const handleBackClick = async ( e: React.MouseEvent ) => {
 		e.preventDefault();
 		await navigate( { to: backMenuItem?.to ?? '' } );
-		onNavigate( { id: backMenuItem?.id, direction: 'backward' } );
+		onNavigate( { id: backLevelId, direction: 'backward' } );
 	};
 
 	return (

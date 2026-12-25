@@ -81,7 +81,7 @@ pub const HOOKS: &[(&str, &str, &str)] = &[
     (
         "sp_purge_urls",
         "action",
-        "the root-relative URLs a committed content write changed, for a host's page cache, each with the query string a page was cached under (only parameters the page declares as `search`; a request with any other parameter is answered `private, no-store` and never named here); `/*` after a new build goes live",
+        "the root-relative URLs a committed content write changed, for a host's page cache, each with the query string a page was cached under (only parameters the page declares as `search`; a request with any other parameter is answered `private, no-store` and never named here); `/*` after a new build goes live, when every page may have changed, and in place of more than 200 paths. A second argument has the paths that changed when `/*` only stands for too many of them",
     ),
     (
         "sp_private_probe_url",

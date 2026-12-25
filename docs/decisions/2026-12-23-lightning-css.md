@@ -20,4 +20,4 @@ Brackets and imports more than 64 deep are refused too, because Lightning CSS re
 
 Maths functions such as `calc()` and `rem()` are kept as written. Lightning CSS works some out wrongly (`rem(1, 0)`), panics for others (`scale: calc(1 + 50%)`), and reads the inside of one again for each type it could have, so the time doubles with every level.
 
-A plugin's approved browser entry is a hash that covers its stylesheets as built. This changes their bytes, so a plugin whose island imports CSS needs its `plugins.lock.json` entry approved again after the upgrade.
+A plugin's approved browser entry is a hash that covers its stylesheets as built. This can change their bytes, so a plugin whose island imports CSS that now prints differently needs its `plugins.lock.json` entry approved again after the upgrade.

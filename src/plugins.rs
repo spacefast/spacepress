@@ -777,7 +777,18 @@ pub fn settle(
                         // show that, a line of its own names them.
                         let mut next = inferred.clone();
                         let http = next.get_mut("http").expect("every kind");
-                        let kept = !granted["http"].contains("*") && !granted["http"].is_empty() && http.remove("*");
+                        // An approved island whose code changed is no new capability: that alone, which a
+                        // new compiler can cause too, doesn't lift an empty list.
+                        let path = |island: &str| island.rsplit_once('@').map(|(path, _)| path.to_string());
+                        let only_islands = uses
+                            .iter()
+                            .filter(|u| u.plugin == i && !covers(granted, u.kind, &u.value))
+                            .all(|u| {
+                                u.kind == "browser" && granted["browser"].iter().any(|b| path(b) == path(&u.value))
+                            });
+                        let kept = !granted["http"].contains("*")
+                            && (only_islands || !granted["http"].is_empty())
+                            && http.remove("*");
                         if kept {
                             http.extend(granted["http"].iter().cloned());
                         }
@@ -788,10 +799,12 @@ pub fn settle(
                         changes.extend(diff(granted, &next).into_iter().map(|l| format!("  {l}")));
                         if kept {
                             let hosts: Vec<_> = next["http"].iter().cloned().collect();
-                            changes.push(format!(
-                                "  http: URLs it builds at run time may reach only {}",
-                                hosts.join(", ")
-                            ));
+                            let reach = if hosts.is_empty() {
+                                "no host".to_string()
+                            } else {
+                                format!("only {}", hosts.join(", "))
+                            };
+                            changes.push(format!("  http: URLs it builds at run time may reach {reach}"));
                         }
                         ("updated", next)
                     }

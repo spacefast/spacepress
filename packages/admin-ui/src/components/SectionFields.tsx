@@ -195,7 +195,7 @@ function runsOf(lines: string[][], fields: Record<string, ContentField>): Run[] 
     for (const key of line) {
       const shared = fields[key]?.shared;
       const last = runs.at(-1);
-      if (last && last.shared?.name === shared?.name) {
+      if (last && last.shared?.id === shared?.id && last.shared?.name === shared?.name) {
         if (same) last.lines.at(-1)!.push(key);
         else last.lines.push([key]);
       } else {

@@ -74,9 +74,12 @@ final class EditableTsx {
 		add_filter( '_wp_post_revision_field_post_excerpt', array( $self, 'hide_revision_text' ), 10, 3 );
 		add_filter( 'get_the_excerpt', array( $self, 'hide_excerpt' ), PHP_INT_MAX, 2 );
 		add_filter( 'the_excerpt_export', static fn ( mixed $excerpt ): mixed => $self->hide_excerpt( $excerpt, get_post() ), PHP_INT_MAX );
+		add_filter( 'wxr_export_skip_postmeta', static fn ( mixed $skip, mixed $key = null ): mixed => self::COPIES === $key ? true : $skip, PHP_INT_MAX, 2 );
 		add_filter( 'xmlrpc_prepare_post', array( $self, 'hide_xmlrpc_text' ), PHP_INT_MAX, 2 );
 		add_filter( 'wp_insert_post_data', array( $self, 'protect_post' ), 10, 3 );
 		add_action( 'wp_after_insert_post', array( $self, 'on_save' ), 20, 2 );
+		add_action( 'deleted_post', static fn ( mixed $id, mixed $post = null ) => $self->drop_copy( $post ), 10, 2 );
+		add_action( 'post_updated', static fn ( mixed $id, mixed $post = null, mixed $before = null ) => $self->drop_copy( $before ), 10, 3 );
 		add_filter( 'block_editor_settings_all', array( $self, 'link_autosave' ), 10, 2 );
 	}
 
@@ -623,6 +626,8 @@ final class EditableTsx {
 		if ( ! is_array( $attrs ) ) {
 			return null;
 		}
+		// A restored revision still has it.
+		unset( $attrs[ self::GONE ] );
 		if ( null !== $texts ) {
 			$own   = self::$instance->component_fields( $page, false );
 			$texts = array_intersect_key( $attrs, $own );
@@ -761,7 +766,7 @@ final class EditableTsx {
 		if ( 'edit' === $request['context'] && null !== $page && isset( $response->data['content']['raw'] ) ) {
 			$attrs = self::document( $page, $revision->post_content );
 			if ( null !== $attrs ) {
-				$attrs                           += $this->given_texts( $route, $revision->post_excerpt );
+				$attrs                           += $this->given_texts( $route, $revision ) + ( self::gone( $revision->post_excerpt, $revision->post_parent ) ? array( self::GONE => true ) : array() );
 				$response->data['content']['raw'] = get_comment_delimited_block_content( $page['block'], $attrs, '' );
 			}
 		}
@@ -934,7 +939,19 @@ final class EditableTsx {
 		if ( ! is_array( $data ) || ! isset( $data['post_type'] ) ) {
 			return $data;
 		}
-		$sent = wp_parse_args( $sent );
+		$data = $this->protected_post( $data, $postarr, wp_parse_args( $sent ) );
+		$id   = (int) ( 'revision' === $data['post_type'] ? $data['post_parent'] ?? 0 : $postarr['ID'] ?? 0 );
+		$type = 'revision' === $data['post_type'] ? get_post_type( $id ) : $data['post_type'];
+		if ( self::POST_TYPE !== $type && self::TEXT_TYPE !== $type ) {
+			return $data;
+		}
+		$part = self::POST_TYPE === $type ? 'post_excerpt' : 'post_content';
+
+		// A new document has no meta yet, and this runtime writes none with text.
+		return $id > 0 && isset( $data[ $part ] ) ? array( $part => wp_slash( $this->put_away( wp_unslash( $data[ $part ] ), $id ) ) ) + $data : $data;
+	}
+
+	private function protected_post( array $data, array $postarr, array $sent ): array {
 		if ( self::TEXT_TYPE === $data['post_type'] ) {
 			return $this->protect_text( $data, $postarr, $sent );
 		}
@@ -1036,7 +1053,7 @@ final class EditableTsx {
 			}
 		}
 		foreach ( $this->own_files( $page ) as $file ) {
-			$texts = $this->stored_texts( $file, $post->post_excerpt );
+			$texts = $this->stored_texts( $file, $post->post_excerpt, $id );
 			if ( null !== $texts ) {
 				$this->store_texts( $file, $texts );
 			}

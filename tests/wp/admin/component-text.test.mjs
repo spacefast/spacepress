@@ -199,6 +199,29 @@ test('edit text of a shared component beside the page and sync it into its file'
   assert.equal(restore.status(), 409);
   assert.ok((await colleague()).content.raw.includes('Note by a colleague'));
 
+  // A revision whose component text is no longer stored says so before it is restored.
+  const past = await context.newPage();
+  past.setDefaultTimeout(20000);
+  await past.route(/sp-tsx-pages(\/|%2F)\d+(\/|%2F)revisions/, async (route) => {
+    const response = await route.fetch();
+    const body = (await response.text()).replace(/(wp:sp-tsx\\?\/page-\w+ \{)/g, '$1\\"_spGone\\":true,');
+    await route.fulfill({ response, body });
+  });
+  await past.goto(url + '/story/');
+  await past.locator('sp-dev-bar [data-edit]').click();
+  const pastHost = past.frameLocator('iframe[title="Edit page"]');
+  await expect(pastHost.frameLocator('iframe[name="editor-canvas"]').locator('main h1[data-sp-edit]')).toBeVisible({ timeout: 40000 });
+  const goneNotice = pastHost.locator('.components-notice', { hasText: 'Some text of this revision is no longer stored.' });
+  await expect(goneNotice).toHaveCount(0);
+  await pastHost.getByRole('tab', { name: 'Page', exact: true }).click();
+  await pastHost.getByRole('button', { name: /^Open revisions screen/ }).click();
+  await expect(goneNotice).toBeInViewport();
+  assert.equal(await goneNotice.evaluate((node) => { const { left, top, width, height } = node.getBoundingClientRect(); return node.contains(document.elementFromPoint(left + width / 2, top + height / 2)); }), true);
+  if (process.env.SP_COMPONENT_SHOT) await past.screenshot({ path: process.env.SP_COMPONENT_SHOT + '.gone.png', animations: 'disabled' });
+  await pastHost.getByRole('button', { name: 'Exit', exact: true }).click();
+  await expect(goneNotice).toHaveCount(0);
+  await past.close();
+
   // The page can be saved without the shared change made beside it.
   const mixed = await context.newPage();
   await mixed.goto(url + '/mixed/');

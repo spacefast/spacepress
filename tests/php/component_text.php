@@ -53,6 +53,17 @@ $hero   = 'components/hero.view.tsx';
 $banner = 'components/closing-banner.tsx';
 $story  = 'components/story.tsx';
 $words  = 'lib/words.ts';
+// A stored copy with the text it names.
+$copied = static function ( string $content ): string {
+	$block = parse_blocks( $content )[0];
+	$name  = 'sp-tsx/text' === $block['blockName'] ? $block['attrs']['_spFiles'] : null;
+	if ( ! is_string( $name ) ) {
+		return $content;
+	}
+	$row = $GLOBALS['wpdb']->get_var( $GLOBALS['wpdb']->prepare( "SELECT meta_value FROM {$GLOBALS['wpdb']->postmeta} WHERE meta_key = '_sp_tsx_texts' AND meta_value LIKE %s", '%' . $name . '%' ) );
+
+	return serialize_block( array( 'attrs' => array( '_spFiles' => null === $row ? array() : json_decode( $row, true )[1] ) ) + $block );
+};
 $texts  = static fn () => (int) $GLOBALS['wpdb']->get_var( "SELECT COUNT(*) FROM {$GLOBALS['wpdb']->posts} WHERE post_type = 'sp_tsx_text'" );
 
 // Discovery.
@@ -62,7 +73,7 @@ check( 'A page whose only text is in components can be edited', is_string( $rout
 eq( 'A guarded page cannot', $route( '/members/' ), null );
 eq( 'Nor a page that does not opt in', $route( '/plain/' ), null );
 eq( 'It opens no component either, not even one that opts in', array_column( $app['editableTsx'], 'components', 'path' )['/plain'] ?? null, array() );
-eq( 'A component that does not opt in, a browser component and a guarded page\'s component are no source of text', array_keys( $app['editableTsxFiles'] ), array( 'app/mixed/page.tsx', 'app/tags/page.tsx', $banner, 'components/gate.tsx', $hero, 'components/moon.tsx', 'components/planet.tsx', 'components/q&a.tsx', 'components/rating.tsx', 'components/secret-plan.tsx', 'components/shelf.tsx', 'components/site-footer.tsx', $story, 'components/tags.tsx', 'lib/hours.ts', $words ) );
+eq( 'A component that does not opt in, a browser component and a guarded page\'s component are no source of text', array_keys( $app['editableTsxFiles'] ), array( 'app/mixed/page.tsx', 'app/tags/page.tsx', $banner, 'components/gate.tsx', $hero, 'components/moon.tsx', 'components/planet.tsx', 'components/q&a.tsx', 'components/rating.tsx', 'components/secret-plan.tsx', 'components/shelf.tsx', 'components/site-footer.tsx', $story, 'components/tags.tsx', 'lib/hours.ts', 'lib/near.ts', 'lib/remote.ts', $words ) );
 $site->startServer();
 $GLOBALS['wp_object_cache']->save(); // from here both processes share every write
 $url   = $site->url();
@@ -258,7 +269,7 @@ $fail    = static fn () => throw new RuntimeException( 'Interrupted' );
 add_filter( 'rest_prepare_sp_tsx_text', $fail, 20 );
 eq( 'An interrupted save fails', $save( $current, array( $name( $banner, 'heading_1' ) => 'Lost' ), $home )->get_status(), 500 );
 remove_filter( 'rest_prepare_sp_tsx_text', $fail, 20 );
-eq( 'Its record is unchanged', array( get_option( 'sp_words_tsx_' . hash( 'sha256', "file:$banner" ) ), str_contains( get_post( $current['id'] )->post_content, 'Lost' ) ), array( $before, false ) );
+eq( 'Its record is unchanged', array( get_option( 'sp_words_tsx_' . hash( 'sha256', "file:$banner" ) ), str_contains( $copied( get_post( $current['id'] )->post_content ), 'Lost' ) ), array( $before, false ) );
 eq( 'And the same copy can be saved', $save( $current, array( $name( $banner, 'heading_1' ) => 'Closing kept' ), $home )->get_status(), 200 );
 
 // Text of a file that only this page renders is saved with the page.
@@ -433,6 +444,72 @@ eq( 'An administrator edits a prop only they see', $save( $record( $read( $one )
 eq( 'And a file only they see', $save( $record( $read( $one ), 'Secret plan' ), array( $name( $plan, 'text_1' ) => 'Quokka plan' ), $one )->get_status(), 200 );
 eq( 'And text saved with a page', $page_save( $tale, $read( $tale ), array( $note => 'Zebra note' ) )->get_status(), 200 );
 $ids = array( $record( $read( $one ), 'Rating' )['id'], $record( $read( $one ), 'Secret plan' )['id'] );
+// An earlier runtime can serve this database again, and it prints and searches what is stored.
+$plain = "post_content LIKE '%Zebra%' OR post_content LIKE '%Quokka%' OR post_content LIKE '%Story edit%' OR post_excerpt LIKE '%Zebra%' OR post_excerpt LIKE '%Quokka%' OR post_excerpt LIKE '%Story edit%'";
+eq( 'No document and no revision holds component text itself', $GLOBALS['wpdb']->get_col( "SELECT ID FROM {$GLOBALS['wpdb']->posts} WHERE $plain" ), array() );
+check( 'All three name it', str_contains( $copied( get_post( $tale )->post_excerpt ), 'Zebra note' ) && str_contains( $copied( get_post( $ids[0] )->post_content ), 'Zebra margin' ) && str_contains( $copied( get_post( $ids[1] )->post_content ), 'Quokka plan' ) );
+$steps = count( wp_get_post_revisions( $tale ) );
+eq( 'The same text saved again', $page_save( $tale, $read( $tale ), array( $note => 'Zebra note' ) )->get_status(), 200 );
+eq( 'Is no new step in the history', count( wp_get_post_revisions( $tale ) ), $steps );
+$rows = get_post_meta( $tale, '_sp_tsx_texts' );
+$open( '/story/' );
+eq( 'Opening the page adds no copy', get_post_meta( $tale, '_sp_tsx_texts' ), $rows );
+eq( 'And each is there once', count( array_unique( array_map( static fn ( string $row ): string => (string) wp_json_encode( json_decode( $row, true )[1] ), $rows ) ) ), count( $rows ) );
+// A reference counts in its own document only.
+$noted  = array_key_first( wp_get_post_revisions( $tale ) );
+$foreign = get_post( $tale )->post_excerpt;
+$stand_in = $open( '/faq/' );
+$faq_text = get_post( $stand_in )->post_excerpt;
+wp_update_post( wp_slash( array( 'ID' => $stand_in, 'post_excerpt' => $foreign ) ) );
+$texts_of = static fn ( int $id ): ?array => ( new ReflectionMethod( EditableTsx::class, 'stored_texts' ) )->invoke( ( new ReflectionProperty( EditableTsx::class, 'instance' ) )->getValue(), $story, $foreign, $id );
+eq( 'It leads to the text only from there', array( $texts_of( $tale )['text_1'] ?? null, $texts_of( $stand_in ) ), array( 'Zebra note', null ) );
+eq( 'In another one it brings nothing', $copied( get_post( $stand_in )->post_excerpt ), $copied( $faq_text ) );
+// Someone deletes the texts of the history.
+$rows = get_post_meta( $tale, '_sp_tsx_texts' );
+$seen_by_all = $visit( '/story/' );
+check( 'Visitors see the live text', str_contains( $seen_by_all, '<h1>Story kept</h1>' ), $seen_by_all );
+$log  = (string) ini_get( 'error_log' );
+$said = $site->dir . '/copies.log';
+ini_set( 'error_log', $said );
+delete_post_meta( $tale, '_sp_tsx_texts' );
+wp_restore_post_revision( array_key_last( wp_get_post_revisions( $tale ) ) );
+eq( 'A copy that is gone changes no text', $live( $story, 'text_1' ), 'Zebra note' );
+eq( 'Visitors see the same', $visit( '/story/' ), $seen_by_all );
+eq( 'The page opens and saves', $page_save( $tale, $read( $tale ), array( $note => 'Zebra later' ) )->get_status(), 200 );
+eq( 'With the new text', $live( $story, 'text_1' ), 'Zebra later' );
+ini_set( 'error_log', $log );
+$past = static fn ( string $of ): array => $rest( 'GET', "$of/revisions", array( 'context' => 'edit' ) )->get_data();
+$oldest = array_key_last( wp_get_post_revisions( $tale ) );
+$told = array_column( $past( "sp-tsx-pages/$tale" ), 'content', 'id' );
+check( 'The editor is told that its text is gone', str_contains( $told[ $oldest ]['raw'], '"_spGone":true' ), $told[ $oldest ] );
+eq( 'And can restore the rest of it', $rest( 'POST', "sp-tsx-pages/$tale", array( 'content' => $told[ $oldest ]['raw'], '_rev' => $read( $tale )['_rev'] ) )->get_status(), 200 );
+eq( 'Which changes no hidden text and stores no mark', array( $live( $story, 'text_1' ), str_contains( get_post( $tale )->post_content, '_spGone' ) ), array( 'Zebra later', false ) );
+check( 'One that has its text is not marked', ! str_contains( $told[ array_key_first( $told ) ]['raw'], '_spGone' ), $told );
+$kept_rows = get_post_meta( $ids[0], '_sp_tsx_texts' );
+$gone_of   = static fn (): array => array_unique( array_column( $rest( 'GET', "sp-tsx-text/$ids[0]/revisions", array( 'context' => 'edit', 'sp_page' => $one ) )->get_data(), 'textGone' ) );
+eq( 'Shared text has its history', $gone_of(), array( false ) );
+delete_post_meta( $ids[0], '_sp_tsx_texts' );
+eq( 'And says so when it is gone', $gone_of(), array( true ) );
+foreach ( $kept_rows as $row ) {
+	add_post_meta( $ids[0], '_sp_tsx_texts', wp_slash( $row ) );
+}
+check( 'And the log says why', str_contains( (string) file_get_contents( $said ), "The document $tale names a copy of component text that is not in its meta" ) );
+foreach ( $rows as $row ) {
+	add_post_meta( $tale, '_sp_tsx_texts', wp_slash( $row ) );
+}
+wp_restore_post_revision( $noted );
+eq( 'With them back, so is the history', $live( $story, 'text_1' ), 'Zebra note' );
+// The text goes with the last revision that has it.
+eq( 'Another text', $page_save( $tale, $read( $tale ), array( $note => 'Zebra once' ) )->get_status(), 200 );
+eq( 'And the first one again', $page_save( $tale, $read( $tale ), array( $note => 'Zebra note' ) )->get_status(), 200 );
+$holds = static fn ( string $text ): array => array_values( array_filter( get_post_meta( $tale, '_sp_tsx_texts' ), static fn ( string $row ): bool => str_contains( $row, $text ) ) );
+eq( 'Is kept for its revision', count( $holds( 'Zebra once' ) ), 1 );
+foreach ( wp_get_post_revisions( $tale ) as $revision ) {
+	if ( str_contains( $copied( $revision->post_excerpt ), 'Zebra once' ) ) {
+		wp_delete_post_revision( $revision->ID );
+	}
+}
+eq( 'And goes with it', array( $holds( 'Zebra once' ), count( $holds( 'Zebra note' ) ) > 0 ), array( array(), true ) );
 wp_set_current_user( $editor );
 $open( '/two/' );
 foreach ( array( "sp-tsx-text/$ids[0]/revisions", "sp-tsx-pages/$tale/revisions" ) as $history ) {
@@ -557,7 +634,7 @@ eq( 'Other people\'s records keep their names', $record( $read( $one ), 'Secret 
 wp_set_current_user( $editor );
 
 // Nor can an editor change it by another way of writing a post.
-$plant = static fn ( string $stored, string $was ): string => str_replace( (string) wp_json_encode( $was ), '"Planted"', $stored );
+$plant = static fn ( string $stored, string $was ): string => str_replace( (string) wp_json_encode( $was ), '"Planted"', $copied( $stored ), $planted ) . ( 1 === $planted ? '' : throw new RuntimeException( "No $was to replace" ) );
 wp_update_post( wp_slash( array( 'ID' => $tale, 'post_excerpt' => $plant( get_post( $tale )->post_excerpt, 'Zebra note' ) ) ) );
 wp_update_post( wp_slash( array( 'ID' => $ids[0], 'post_content' => $plant( get_post( $ids[0] )->post_content, 'Zebra margin' ) ) ) );
 eq( 'A save outside REST changes nothing hidden', array( $live( $story, 'text_1' ), $live( $rating, $margin_key ) ), array( 'Zebra note', 'Zebra margin' ) );
@@ -575,7 +652,7 @@ $history = static fn ( int $id ): array => array_map( static fn ( WP_Post $post 
 eq( 'Bulk edit works on their own page', $bulk( $mine, array( 'post_excerpt' => 'Mine' ) )['updated'], array( $mine ) );
 foreach ( array( $tale => 'excerpt', $ids[0] => 'content' ) as $id => $part ) {
 	$was = $history( $id );
-	$one_revision = array_key_first( array_filter( $was, static fn ( array $stored ): bool => str_contains( $stored[1] . $stored[2], 'Zebra' ) ) );
+	$one_revision = array_key_first( array_filter( $was, static fn ( array $stored ): bool => str_contains( $copied( $stored[1] ) . $copied( $stored[2] ), 'Zebra' ) ) );
 	$bulk( $one_revision, array( 'post_parent' => $mine ) );
 	$bulk( $one_revision, array( $part => 'Planted' ) );
 	eq( "A stored revision of $id stays where and as it is", $history( $id ), $was );
@@ -802,9 +879,9 @@ $page_save( $faq, $read( $faq ), array( $ask => 'Hi <img src=x onerror=alert(1)>
 check( 'But no script', ! str_contains( $live( $q, 'heading_1' ), 'onerror' ) && ! str_contains( EditableTsx::text( $route( '/faq/' ), $title, '' ), '<script' ), $live( $q, 'heading_1' ) );
 $page_save( $faq, $read( $faq ), array( $ask => ' ' ) );
 eq( 'A text of only spaces is an empty one, which a sync can write', $live( $q, 'heading_1' ), '' );
-$guess = static function ( string $text ) use ( $q ): string {
+$guess = static function ( string $text ) use ( $q, $copied ): string {
 	$id = wp_insert_post( wp_slash( array( 'post_content' => get_comment_delimited_block_content( 'sp-tsx/text', array( '_spFiles' => array( $q => array( 'texts' => array( 'text_1' => $text ) ) ) ), '' ) ) ) );
-	return parse_blocks( get_post( $id )->post_content )[0]['attrs']['_spFiles'][ $q ]['texts']['text_1'];
+	return parse_blocks( $copied( get_post( $id )->post_content ) )[0]['attrs']['_spFiles'][ $q ]['texts']['text_1'];
 };
 eq( 'An ordinary post does not tell what a text says', $guess( $tags ) === $tags, false );
 $page_save( $faq, $read( $faq ), array( $ask => 'Ends with <' ) );
@@ -877,7 +954,7 @@ eq( 'A build from before lists had a third kind still works', EditableTsx::list(
 // What the code said at each publish is a step in the history of both kinds of document.
 $count = count( wp_get_post_revisions( $ids[0] ) );
 update_option( $option( $rating ), array( 'sourceHash' => str_repeat( 'b', 64 ), 'overrides' => array() ) + get_option( $option( $rating ) ), true );
-$GLOBALS['wpdb']->update( $GLOBALS['wpdb']->posts, array( 'post_content' => str_replace( $app['editableTsxFiles'][ $rating ]['sourceHash'], str_repeat( 'b', 64 ), get_post( $ids[0] )->post_content ) ), array( 'ID' => $ids[0] ) );
+$GLOBALS['wpdb']->update( $GLOBALS['wpdb']->posts, array( 'post_content' => str_replace( $app['editableTsxFiles'][ $rating ]['sourceHash'], str_repeat( 'b', 64 ), $copied( get_post( $ids[0] )->post_content ) ) ), array( 'ID' => $ids[0] ) );
 clean_post_cache( $ids[0] );
 $open( '/one/' );
 eq( 'Opening a record after a publish adds one', count( wp_get_post_revisions( $ids[0] ) ), $count + 2 );
@@ -891,9 +968,51 @@ clean_post_cache( $tale );
 ( new ReflectionProperty( EditableTsx::class, 'seen' ) )->setValue( $self, array() );
 $empty = wp_save_post_revision( $tale );
 $open( '/story/' );
-check( 'Opening the page records it', str_contains( get_post( $tale )->post_excerpt, 'Edited while shared' ) );
+check( 'Opening the page records it', str_contains( $copied( get_post( $tale )->post_excerpt ), 'Edited while shared' ) );
 wp_restore_post_revision( $empty );
 eq( 'And a copy that says nothing about the file changes none of it', $live( $story, 'heading_1' ), 'Edited while shared' );
+
+// A file that only this page still shows moves to its document, although its own code stays the same.
+$entry = get_option( $heading );
+update_option( $heading, array( 'post' => $ids[0], 'record' => $ids[0] ) + $entry, true );
+( new ReflectionProperty( EditableTsx::class, 'values' ) )->setValue( $self, array() );
+( new ReflectionProperty( EditableTsx::class, 'seen' ) )->setValue( $self, array() );
+$site->actAs( 'admin' );
+eq( 'Until then its history has the file\'s name', array_column( EditableTsx::changes( 0, true )['records'], 'title', 'file' )[ $story ], $app['editableTsxFiles'][ $story ]['name'] );
+wp_set_current_user( $editor );
+$open( '/story/' );
+eq( 'With the edits it had', array( get_option( $heading )['post'], get_option( $heading )['overrides'] ), array( $tale, $entry['overrides'] ) );
+$site->actAs( 'admin' );
+$past = array_column( EditableTsx::changes( 0, true )['records'], null, 'file' )[ $story ];
+eq( 'And the history is that of the page', array( $past['postId'], $past['title'] ), array( $tale, get_post( $tale )->post_title ) );
+$zero = array_key_first( wp_get_post_revisions( $tale ) );
+update_metadata( 'post', $zero, ( new ReflectionClassConstant( \SpacePress\Wp\RevisionVersions::class, 'KEY' ) )->getValue(), '0' );
+eq( 'A version can be called 0', \SpacePress\Wp\RevisionVersions::of( $zero ), '0' );
+wp_set_current_user( $editor );
+
+// A shared file whose edits a page kept for a while: its record catches up when it is shared again.
+$site->actAs( 'admin' );
+$of_plan = $option( $plan );
+$before  = get_option( $of_plan );
+$later   = array( 'text_1' => 'Quokka kept by a page' );
+update_option( $of_plan, array( 'post' => $tale, 'overrides' => $later ) + $before, true );
+( new ReflectionProperty( EditableTsx::class, 'values' ) )->setValue( $self, array() );
+( new ReflectionProperty( EditableTsx::class, 'seen' ) )->setValue( $self, array() );
+$open( '/one/' );
+eq( 'It is the same record', get_option( $of_plan )['post'], $before['record'] ?? $before['post'] );
+wp_update_post( array( 'ID' => get_option( $of_plan )['post'], 'comment_status' => 'closed' ) );
+eq( 'A write that changes no text keeps the later one', $live( $plan, 'text_1' ), $later['text_1'] );
+check( 'Which is in its history', str_contains( implode( array_map( static fn ( WP_Post $old ): string => $copied( $old->post_content ), wp_get_post_revisions( get_option( $of_plan )['post'] ) ) ), $later['text_1'] ) );
+$past = array_column( EditableTsx::changes( 0, true )['records'], null, 'file' );
+eq( 'The history of shared text has its name, a page\'s the page\'s', array( $past[ $plan ]['title'], $past[ $story ]['title'] ), array( 'Secret plan', get_post( $tale )->post_title ) );
+wp_set_current_user( $editor );
+
+// One object with the texts of two files.
+$pair = $open( '/pair/' );
+$near = $name( 'lib/near.ts', 'copy_1' );
+$far  = $name( 'lib/remote.ts', 'copy_1' );
+eq( 'Both are edited', $page_save( $pair, $read( $pair ), array( $near => 'Near edit', $far => 'Remote edit' ) )->get_status(), 200 );
+check( 'And visitors see both edits', str_contains( $visit( '/pair/' ), '<p>Near edit</p><p>Remote edit</p>' ), $visit( '/pair/' ) );
 
 // Edits of a file that the build no longer has.
 $gone = array( 'post' => 0, 'save' => 'x', 'sourceHash' => str_repeat( 'c', 64 ), 'overrides' => array( 'text_1' => 'Left behind' ), 'file' => 'components/moved.tsx' );
@@ -947,8 +1066,8 @@ eq( 'And an earlier CLI is told to update', $pull( false, 50 ), array( 'tsx_sync
 wp_set_current_user( $editor );
 eq( 'But not to an editor', EditableTsx::can_export(), false );
 foreach ( array( $tale, $ids[0] ) as $id ) {
-	$old = array_key_first( array_filter( wp_get_post_revisions( $id ), static fn ( WP_Post $post ): bool => str_contains( $post->post_content . $post->post_excerpt, 'Zebra' ) ) );
-	$got = (string) wp_json_encode( array( wp_get_revision_ui_diff( $id, 0, $old ), apply_filters( 'xmlrpc_prepare_post', array( 'post_content' => get_post( $old )->post_content, 'post_excerpt' => get_post( $old )->post_excerpt ), get_post( $old, ARRAY_A ), array() ) ) );
+	$old = array_key_first( array_filter( wp_get_post_revisions( $id ), static fn ( WP_Post $post ): bool => str_contains( $copied( $post->post_content ) . $copied( $post->post_excerpt ), 'Zebra' ) ) );
+	$got = (string) wp_json_encode( array( wp_get_revision_ui_diff( $id, 0, $old ), apply_filters( 'xmlrpc_prepare_post', array( 'post_content' => $copied( get_post( $old )->post_content ), 'post_excerpt' => $copied( get_post( $old )->post_excerpt ) ), get_post( $old, ARRAY_A ), array() ) ) );
 	check( "Whom the build still keeps from the old text of $id", null !== $old && ! str_contains( $got, 'Zebra' ), $got );
 	eq( 'And from its document', array( current_user_can( 'read_post', $id ), current_user_can( 'edit_post', $id ), current_user_can( 'delete_post', $id ) ), array( false, false, false ) );
 }
@@ -961,6 +1080,34 @@ delete_option( $option( 'components/moved.tsx' ) );
 $instance->setValue( null, $was );
 $GLOBALS['wp_filter'] = $hooks;
 
+// Each revision keeps the text it had, and nobody brings back an older hidden text by naming its copy.
+$site->actAs( 'admin' );
+foreach ( array( 'Zebra first', 'Zebra second' ) as $text ) {
+	eq( "An administrator writes: $text", $page_save( $tale, $read( $tale ), array( $note => $text ) )->get_status(), 200 );
+}
+$name_of = static fn ( string $content ): string => parse_blocks( $content )[0]['attrs']['_spFiles'];
+$first   = null;
+foreach ( get_post_meta( $tale, '_sp_tsx_texts' ) as $row ) {
+	$row   = json_decode( $row, true );
+	$first = 'Zebra first' === ( $row[1][ $story ]['texts']['text_1'] ?? null ) ? $row[0] : $first;
+}
+$named = $name_of( get_post( $tale )->post_excerpt );
+$other_name = $named;
+check( 'Both texts are kept, under names of their own', is_string( $first ) && $first !== $named, array( $first, $named ) );
+wp_set_current_user( $editor );
+$forged = str_replace( $named, $first, get_post( $tale )->post_excerpt );
+wp_update_post( wp_slash( array( 'ID' => $tale, 'post_excerpt' => $forged ) ) );
+eq( 'An editor who names the older one outside REST changes nothing hidden', $live( $story, 'text_1' ), 'Zebra second' );
+eq( 'Nor through REST', array( $rest( 'POST', "sp-tsx-pages/$tale", array( 'excerpt' => $forged, 'content' => $read( $tale )['content']['raw'], '_rev' => $read( $tale )['_rev'] ) )->get_status(), $live( $story, 'text_1' ) ), array( 200, 'Zebra second' ) );
+wp_update_post( wp_slash( array( 'ID' => $mine, 'post_excerpt' => $forged, 'post_content' => $forged ) ) );
+check( 'In a page of their own it is only a name', ! str_contains( (string) wp_json_encode( $rest( 'GET', "pages/$mine", array( 'context' => 'edit' ) )->get_data() ) . get_the_excerpt( $mine ), 'Zebra' ) );
+check( 'And none of it reaches them', ! str_contains( (string) wp_json_encode( array( $read( $tale ), $rest( 'GET', "sp-tsx-pages/$tale/revisions", array( 'context' => 'edit' ) )->get_data() ) ), 'Zebra' ) );
+$site->actAs( 'admin' );
+$of_first = array_filter( wp_get_post_revisions( $tale ), static fn ( WP_Post $old ): bool => str_contains( $old->post_excerpt, $first ) );
+wp_restore_post_revision( array_key_first( $of_first ) );
+eq( 'An administrator who restores that revision gets its text', $live( $story, 'text_1' ), 'Zebra first' );
+wp_set_current_user( $editor );
+
 // Last, because core stops keeping revisions for the rest of a request that autosaves.
 $site->actAs( 'admin' );
 eq( 'An administrator writes the note again', $page_save( $tale, $read( $tale ), array( $note => 'Zebra note' ) )->get_status(), 200 );
@@ -969,7 +1116,7 @@ $copy                    = $read( $tale );
 $block                   = parse_blocks( $copy['content']['raw'] )[0];
 $block['attrs'][ $note ] = 'Planted';
 $auto                    = $rest( 'POST', "sp-tsx-pages/$tale/autosaves", array( 'content' => serialize_block( $block ) ) )->get_data()['id'];
-check( 'An autosave leaves out what they were not shown', ! str_contains( get_post( $auto )->post_excerpt, 'Planted' ) );
+check( 'An autosave leaves out what they were not shown', ! str_contains( $copied( get_post( $auto )->post_excerpt ), 'Planted' ) );
 wp_restore_post_revision( $auto );
 eq( 'Restoring it changes nothing hidden', $live( $story, 'text_1' ), 'Zebra note' );
 
@@ -979,7 +1126,7 @@ $copy  = $read( $faq );
 $block = parse_blocks( $copy['content']['raw'] )[0];
 $block['attrs'][ $title ] = 'Autosaved title';
 $auto  = get_post( $rest( 'POST', "sp-tsx-pages/$faq/autosaves", array( 'content' => serialize_block( $block ) ) )->get_data()['id'] );
-eq( 'An autosave keeps text that looks like a tag', array( parse_blocks( $auto->post_content )[0]['attrs'][ $hero_tag ], parse_blocks( $auto->post_excerpt )[0]['attrs']['_spFiles'][ $q ]['texts']['text_1'] ), array( 'Use <Hero> now', $tags ) );
+eq( 'An autosave keeps text that looks like a tag', array( parse_blocks( $auto->post_content )[0]['attrs'][ $hero_tag ], parse_blocks( $copied( $auto->post_excerpt ) )[0]['attrs']['_spFiles'][ $q ]['texts']['text_1'] ), array( 'Use <Hero> now', $tags ) );
 wp_restore_post_revision( $auto->ID );
 eq( 'And so does the page once it is restored', array( ...$kept(), $live( $q, 'text_1' ), EditableTsx::text( $route( '/faq/' ), $title, '' ) ), array( 'Use <Hero> now', 'Press <Enter> key', $tags, 'Autosaved title' ) );
 // A table without room for emoji: core encodes them before the text is put back.
@@ -997,22 +1144,49 @@ add_filter( 'pre_get_col_charset', $old );
 $put = ( new ReflectionMethod( EditableTsx::class, 'unfiltered' ) )->invoke( $self, get_post( $faq ), 'post_content', array( 'post_content' => wp_slash( wp_encode_emoji( str_replace( '\u003cone\u003e', '', $raw ) ) ) ), array( 'post_content' => wp_slash( $raw ) ) );
 remove_filter( 'pre_get_col_charset', $old );
 check( 'Text that is put back holds no emoji that its table cannot', str_contains( $raw, "\u{1f600}" ) && str_contains( $put, '\u003cone\u003e' ) && ! str_contains( $put, "\u{1f600}" ), $put );
-$guess = static function ( string $text ) use ( $q, $faq ): string {
+$guess = static function ( string $text ) use ( $q, $faq, $copied ): string {
 	$id = wp_create_post_autosave( wp_slash( array( 'post_ID' => $faq, 'post_type' => 'sp_tsx_page', 'post_title' => 'x', 'post_excerpt' => '', 'post_content' => get_comment_delimited_block_content( 'sp-tsx/text', array( '_spFiles' => array( $q => array( 'texts' => array( 'text_1' => $text ) ) ) ), '' ) ) ) );
-	return parse_blocks( get_post( $id )->post_content )[0]['attrs']['_spFiles'][ $q ]['texts']['text_1'];
+	return parse_blocks( $copied( get_post( $id )->post_content ) )[0]['attrs']['_spFiles'][ $q ]['texts']['text_1'];
 };
 eq( 'An autosave does not tell what a text says', $guess( $tags ) === $tags, false );
 remove_filter( 'map_meta_cap', $strict, 10 );
 kses_init();
 
 $planted = wp_create_post_autosave( wp_slash( array( 'post_ID' => $tale, 'post_type' => 'sp_tsx_page', 'post_title' => 'x', 'post_content' => get_post( $tale )->post_content . ' ', 'post_excerpt' => $plant( get_post( $tale )->post_excerpt, 'Zebra note' ) ) ) );
-check( 'Nor does one made outside REST hold it', is_int( $planted ) && $planted > 0 && ! str_contains( get_post( $planted )->post_excerpt, 'Planted' ), $planted );
+check( 'Nor does one made outside REST hold it', is_int( $planted ) && $planted > 0 && ! str_contains( $copied( get_post( $planted )->post_excerpt ), 'Planted' ), $planted );
 $new = _wp_put_post_revision( array( 'ID' => $tale, 'post_excerpt' => $plant( get_post( $tale )->post_excerpt, 'Zebra note' ) ) + get_post( $tale, ARRAY_A ), true );
-check( 'Or a new one', ! str_contains( get_post( $new )->post_excerpt, 'Planted' ) && str_contains( get_post( $new )->post_excerpt, 'Zebra note' ), get_post( $new )->post_excerpt );
-$new = _wp_put_post_revision( array( 'ID' => $ids[0], 'post_content' => str_replace( '"texts":{', '"texts":{"' . $margin_key . '":"Planted",', get_post( $ids[0] )->post_content ) ) + get_post( $ids[0], ARRAY_A ), true );
-check( 'Nor one of a shared record', ! str_contains( get_post( $new )->post_content, 'Planted' ), get_post( $new )->post_content );
+check( 'Or a new one', ! str_contains( $copied( get_post( $new )->post_excerpt ), 'Planted' ) && str_contains( $copied( get_post( $new )->post_excerpt ), 'Zebra note' ), get_post( $new )->post_excerpt );
+$new = _wp_put_post_revision( array( 'ID' => $ids[0], 'post_content' => str_replace( '"texts":[]', '"texts":{"' . $margin_key . '":"Planted"}', $copied( get_post( $ids[0] )->post_content ), $added ) ) + get_post( $ids[0], ARRAY_A ), true );
+check( 'Nor one of a shared record', 1 === $added && ! str_contains( $copied( get_post( $new )->post_content ), 'Planted' ), get_post( $new )->post_content );
 $site->actAs( 'admin' );
 wp_restore_post_revision( $new );
 eq( 'So an administrator who restores it changes nothing hidden', $live( $rating, $margin_key ) === 'Planted', false );
+
+// Nor does an autosave bring back an older hidden text by naming its copy.
+wp_set_current_user( $editor );
+eq( 'As an editor who is not shown it', array( current_user_can( 'manage_options' ), str_contains( (string) wp_json_encode( $read( $tale ) ), 'Zebra' ) ), array( false, false ) );
+$was    = $live( $story, 'text_1' );
+$forged = str_replace( $name_of( get_post( $tale )->post_excerpt ), $other_name, get_post( $tale )->post_excerpt );
+check( 'The older copy is still there to be named', str_contains( implode( get_post_meta( $tale, '_sp_tsx_texts' ) ), $other_name ) && ! str_contains( get_post( $tale )->post_excerpt, $other_name ) );
+$auto = wp_create_post_autosave( wp_slash( array( 'post_ID' => $tale, 'post_type' => 'sp_tsx_page', 'post_title' => 'x', 'post_content' => get_post( $tale )->post_content . '  ', 'post_excerpt' => $forged ) ) );
+check( 'Nor by an autosave', is_int( $auto ) && ! str_contains( $copied( get_post( $auto )->post_excerpt ), 'Zebra second' ), $auto );
+wp_restore_post_revision( $auto );
+eq( 'Which can be restored', $live( $story, 'text_1' ), $was );
+
+// The copies of a document are gone, as after someone cleaned its meta: no autosave empties the live text.
+$rows = get_post_meta( $tale, '_sp_tsx_texts' );
+$was  = $live( $story, 'text_1' );
+check( 'There is a hidden text and a copy of it', is_string( $was ) && '' !== $was && array() !== $rows, $was );
+delete_post_meta( $tale, '_sp_tsx_texts' );
+$copy = $read( $tale );
+$auto = $rest( 'POST', "sp-tsx-pages/$tale/autosaves", array( 'content' => $copy['content']['raw'] ) );
+eq( 'An editor autosaves', array( $auto->get_status(), $live( $story, 'text_1' ) ), array( 200, $was ) );
+wp_restore_post_revision( $auto->get_data()['id'] );
+eq( 'Restoring that changes no hidden text', $live( $story, 'text_1' ), $was );
+delete_post_meta( $tale, '_sp_tsx_texts' );
+$auto = wp_create_post_autosave( wp_slash( array( 'post_ID' => $tale, 'post_type' => 'sp_tsx_page', 'post_title' => 'x', 'post_content' => get_post( $tale )->post_content . ' ', 'post_excerpt' => get_post( $tale )->post_excerpt ) ) );
+wp_restore_post_revision( $auto );
+eq( 'Nor does one that names a copy that is gone', $live( $story, 'text_1' ), $was );
+eq( 'And the next save has a copy again', array( $page_save( $tale, $read( $tale ), array( $name( $story, 'heading_1' ) => 'Story after' ) )->get_status(), $live( $story, 'text_1' ), str_contains( implode( get_post_meta( $tale, '_sp_tsx_texts' ) ), 'Story after' ) ), array( 200, $was, true ) );
 
 finish( 'component_text' );

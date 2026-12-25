@@ -370,7 +370,7 @@ impl Extractor {
                 && self.uses.bindings.get(id.name.as_str()) == Some(&1)
                 && self.uses.reads.get(id.name.as_str()) == Some(&1)
                 && let Some(init) = &d.init
-                && let Some(arr) = extract_literal_array(id.name.as_str(), init)
+                && let Some(arr) = extract_literal_array(id.name.as_str(), init, is_editable_object_prop)
             {
                 self.arrays.insert(id.name.to_string(), arr);
             }
@@ -592,7 +592,10 @@ fn mapped_array(
     };
     let (candidate, span) = match &method.object {
         a::Expression::Identifier(id) => (arrays.remove(id.name.as_str()), id.span),
-        a::Expression::ArrayExpression(arr) => (extract_literal_array("items", &method.object), arr.span),
+        a::Expression::ArrayExpression(arr) => (
+            extract_literal_array("items", &method.object, is_editable_object_prop),
+            arr.span,
+        ),
         _ => return None,
     };
     let mut arr = candidate?;
@@ -759,7 +762,7 @@ impl<'a> Visit<'a> for Displayed<'_> {
     }
 }
 
-fn extract_literal_array(name: &str, expr: &a::Expression<'_>) -> Option<ArrayCandidate> {
+fn extract_literal_array(name: &str, expr: &a::Expression<'_>, editable: fn(&str) -> bool) -> Option<ArrayCandidate> {
     let a::Expression::ArrayExpression(arr) = expr.get_inner_expression() else {
         return None;
     };
@@ -789,7 +792,7 @@ fn extract_literal_array(name: &str, expr: &a::Expression<'_>) -> Option<ArrayCa
                     }
                     let name = p.key.static_name()?;
                     let key = name.as_str()?;
-                    if !is_editable_object_prop(key) || record.contains_key(key) {
+                    if !editable(key) || record.contains_key(key) {
                         return None;
                     }
                     values.push((key.to_owned(), v.span));

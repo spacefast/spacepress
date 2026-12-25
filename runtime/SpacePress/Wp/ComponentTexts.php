@@ -21,7 +21,8 @@ use SpacePress\Viewer;
  *
  * A file that several pages render is a private "Shared content" record with its own revisions, which
  * the editor saves apart from the page. Text of a file that only one page renders is saved with that
- * page: its document keeps it in the excerpt, which earlier runtimes neither read nor change.
+ * page: its document has it in the excerpt. An earlier runtime can print or search both, so they only
+ * name the text ({@see put_away()}).
  *
  * A component's text can sit in a branch that only some people see. An editor receives a field only
  * when its text is in the page just rendered for them ({@see visible()}).
@@ -34,8 +35,12 @@ trait ComponentTexts {
 	private const FILE_META  = '_sp_tsx_file';
 	/** Owners in compiled code: `file:components/hero.tsx`. A route id never holds a colon. */
 	private const FILE = 'file:';
-	/** The one attribute of a stored copy: the version and the edits of each file it has text of. */
+	/** The one attribute of a copy: the version and the edits of each file it has text of, or once stored their name. */
 	private const STORED = '_spFiles';
+	/** The document's meta with the copies that it and its revisions name. */
+	private const COPIES = '_sp_tsx_texts';
+	/** Marks a revision, as the editor gets it, whose copy is gone. */
+	private const GONE = '_spGone';
 	/** Names the page document a shared record is read for. */
 	private const PAGE_PARAM = 'sp_page';
 	/** Every record has this title. A file's own name can tell what it holds, so an answer adds it. */
@@ -147,7 +152,7 @@ trait ComponentTexts {
 		if ( $clean === $sent ) {
 			return $clean;
 		}
-		$attrs = static fn ( string $content ): array => ( new \WP_Block_Parser() )->parse( $content )[0]['attrs'] ?? array();
+		$attrs = static fn ( string $content ): array => self::opened( ( new \WP_Block_Parser() )->parse( $content )[0]['attrs'] ?? array(), $document->ID );
 		$block = ( new \WP_Block_Parser() )->parse( trim( $clean ) );
 		if ( 1 !== count( $block ) || null === $block[0]['blockName'] || $block[0]['innerBlocks'] ) {
 			return $clean;
@@ -172,7 +177,7 @@ trait ComponentTexts {
 			}
 		}
 
-		return self::storable( get_comment_delimited_block_content( $block[0]['blockName'], self::put_back( $block[0]['attrs'], $attrs( trim( $sent ) ), $known ), $block[0]['innerHTML'] ) );
+		return self::storable( get_comment_delimited_block_content( $block[0]['blockName'], self::put_back( self::opened( $block[0]['attrs'], $document->ID ), $attrs( trim( $sent ) ), $known ), $block[0]['innerHTML'] ) );
 	}
 
 	/** Core has already encoded emoji for a table that cannot hold them, so do that again. */
@@ -244,8 +249,7 @@ trait ComponentTexts {
 
 	/** One property of an object of texts. The object says which literal it holds. */
 	public static function copy( mixed $texts, string $property, mixed $value, bool $shown ): mixed {
-		[ $owner, $keys ] = $texts instanceof JsObject && null !== $texts->copy ? $texts->copy : array( '', array() );
-		$key              = $keys[ $property ] ?? null;
+		[ $owner, $key ] = $texts instanceof JsObject ? $texts->copy[ $property ] ?? array( '', null ) : array( '', null );
 		// Code can have assigned another value.
 		if ( null === $key || ( self::$instance?->files[ substr( $owner, strlen( self::FILE ) ) ]['fields'][ $key ]['default'] ?? null ) !== $value ) {
 			return $value;
@@ -604,8 +608,12 @@ trait ComponentTexts {
 	private function provisioned( string $file ): bool {
 		$entry = $this->entry( self::FILE . $file );
 
-		return ( $entry['sourceHash'] ?? null ) === $this->files[ $file ]['sourceHash'] && empty( $entry['published'] )
-			&& ( ! $this->files[ $file ]['shared'] || self::is_text( $entry['post'] ) );
+		return ( $entry['sourceHash'] ?? null ) === $this->files[ $file ]['sourceHash'] && empty( $entry['published'] ) && $this->keeps( $entry['post'], $file );
+	}
+
+	/** Whether this document is the one that keeps the file's text. Another page can start or stop using a file that stays as it is. */
+	private function keeps( int $id, string $file ): bool {
+		return $this->files[ $file ]['shared'] ? self::is_text( $id ) : $id > 0 && isset( $this->pages[ get_post_meta( $id, self::ROUTE_META, true ) ]['components'][ $file ] );
 	}
 
 	/** WordPress takes the ID 0 for its current post, which can be another record. */
@@ -641,19 +649,21 @@ trait ComponentTexts {
 						'post_type'    => self::TEXT_TYPE,
 						'post_status'  => 'private',
 						'post_title'   => self::TEXT_TITLE,
-						'post_content' => $this->text_document( array( $file => $overrides ) ),
+						'post_content' => '',
 					)
 				);
 				if ( is_wp_error( $record ) || ! $record ) {
 					return;
 				}
 				update_post_meta( $record, self::FILE_META, wp_slash( $file ) );
+				$this->write_text( $record, 'post_content', $this->text_document( array( $file => $overrides ) ) );
 			}
 			$post = $record;
 		}
 		$this->store( self::FILE . $file, $post, $overrides, null, array_filter( array( 'record' => $record ) ) );
-		// A publish that changed the code is a step in the record's history, as it is in a page's.
-		if ( $post === $record && null === $this->stored_texts( $file, get_post( $record )->post_content ) ) {
+		// A publish that changed the code is a step in the record's history, as it is in a page's. So is text
+		// that a page kept while it alone showed the file: any later write makes the record's copy live.
+		if ( $post === $record && $overrides !== $this->stored_texts( $file, get_post( $record )->post_content, $record ) ) {
 			wp_update_post(
 				wp_slash(
 					array(
@@ -678,9 +688,92 @@ trait ComponentTexts {
 		return array() === $stored ? '' : get_comment_delimited_block_content( self::TEXT_BLOCK, array( self::STORED => $stored ), '' );
 	}
 
-	/** The texts a stored copy has for a file, or null when it is not a copy of this version. */
-	private function stored_texts( string $file, string $content ): ?array {
-		$stored = ( new \WP_Block_Parser() )->parse( $content )[0]['attrs'][ self::STORED ][ $file ] ?? null;
+	/**
+	 * A document as it is stored. Before this runtime, nothing kept its text from a reader who is not
+	 * shown it, and such a runtime can serve the site again. It prints and searches the content and the
+	 * excerpt, but no protected meta. So the text goes there, and the document and its revisions name it.
+	 * The same text keeps its name, or every save would add a revision.
+	 *
+	 * @param int $id The document, also for one of its revisions.
+	 */
+	private function put_away( string $content, int $id ): string {
+		$files = ( new \WP_Block_Parser() )->parse( $content )[0]['attrs'][ self::STORED ] ?? null;
+		if ( ! is_array( $files ) ) {
+			return $content;
+		}
+		$name = array_search( $files, self::copies( $id ), true );
+		if ( false === $name ) {
+			// It says nothing about the text, unlike a hash that a guess can be checked against.
+			$name = bin2hex( random_bytes( 16 ) );
+			$this->plugin->connection()->touchPost( $id );
+			// JSON holds an emoji also where the table cannot.
+			if ( ! add_post_meta( $id, self::COPIES, wp_slash( (string) wp_json_encode( array( $name, $files ) ) ) ) ) {
+				throw new HttpError( 500, 'tsx_save_failed', __( 'The page could not be saved. Try again.' ) );
+			}
+		}
+
+		return get_comment_delimited_block_content( self::TEXT_BLOCK, array( self::STORED => $name ), '' );
+	}
+
+	/** The copies kept for a document and its revisions, by name. */
+	private static function copies( int $id ): array {
+		$copies = array();
+		foreach ( get_post_meta( $id, self::COPIES ) as $row ) {
+			$row = is_string( $row ) ? json_decode( $row, true ) : null;
+			if ( is_string( $row[0] ?? null ) && is_array( $row[1] ?? null ) ) {
+				$copies[ $row[0] ] = $row[1];
+			}
+		}
+
+		return $copies;
+	}
+
+	/** The attributes of a stored or an incoming copy of this document, with its files. One that is gone says nothing, and the live text stays. */
+	private static function opened( array $attrs, int $id ): array {
+		$name = $attrs[ self::STORED ] ?? null;
+		if ( ! is_string( $name ) ) {
+			return $attrs;
+		}
+		$files = self::copies( $id )[ $name ] ?? null;
+		if ( null === $files ) {
+			error_log( "[spacepress] The document $id names a copy of component text that is not in its meta " . self::COPIES . '. The live text stays.' );
+		}
+
+		return array( self::STORED => $files ?? array() ) + $attrs;
+	}
+
+	/** Whether this copy names texts that the document does not have. */
+	private static function gone( string $content, int $id ): bool {
+		$name = ( new \WP_Block_Parser() )->parse( $content )[0]['attrs'][ self::STORED ] ?? null;
+
+		return is_string( $name ) && ! isset( self::copies( $id )[ $name ] );
+	}
+
+	/** The copy that nothing names any more goes, after core deleted a revision or wrote over a post, as over an autosave. */
+	private function drop_copy( mixed $post ): void {
+		if ( ! $post instanceof \WP_Post ) {
+			return;
+		}
+		$parent = 'revision' === $post->post_type ? $post->post_parent : $post->ID;
+		if ( ! in_array( get_post_type( $parent ), array( self::POST_TYPE, self::TEXT_TYPE ), true ) ) {
+			return;
+		}
+		$part = self::POST_TYPE === get_post_type( $parent ) ? 'post_excerpt' : 'post_content';
+		$name = ( new \WP_Block_Parser() )->parse( $post->$part )[0]['attrs'][ self::STORED ] ?? null;
+		if ( ! is_string( $name ) || ! isset( self::copies( $parent )[ $name ] ) ) {
+			return;
+		}
+		$wpdb = $this->plugin->connection()->wpdb();
+		$used = $wpdb->get_var( $wpdb->prepare( "SELECT 1 FROM {$wpdb->posts} WHERE ( ID = %d OR post_parent = %d ) AND $part LIKE %s LIMIT 1", $parent, $parent, '%' . $wpdb->esc_like( $name ) . '%' ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- One of two column names.
+		if ( null === $used ) {
+			$this->plugin->connection()->touchPost( $parent );
+			delete_post_meta( $parent, self::COPIES, wp_slash( (string) wp_json_encode( array( $name, self::copies( $parent )[ $name ] ) ) ) );
+		}
+	}
+
+	/** The texts a copy of a document has for a file, or null when it is not a copy of this version. */
+	private function stored_texts( string $file, string $content, int $id ): ?array {
+		$stored = self::opened( ( new \WP_Block_Parser() )->parse( $content )[0]['attrs'] ?? array(), $id )[ self::STORED ][ $file ] ?? null;
 		$texts  = $stored['texts'] ?? null;
 		if ( ( $stored['source'] ?? null ) !== $this->files[ $file ]['sourceHash'] || ! is_array( $texts ) ) {
 			return null;
@@ -751,11 +844,11 @@ trait ComponentTexts {
 	}
 
 	/**
-	 * The page's own component text for this reader: as it is now, or as a revision's excerpt has it.
+	 * The page's own component text for this reader: as it is now, or as a revision has it.
 	 *
 	 * @param ?list<string> $names The fields to give, when that is known without a render.
 	 */
-	private function given_texts( string $route, ?string $excerpt = null, ?array $names = null ): array {
+	private function given_texts( string $route, ?\WP_Post $revision = null, ?array $names = null ): array {
 		$fields = $this->component_fields( $this->pages[ $route ], false );
 		$out    = array();
 		foreach ( $names ?? array_keys( $this->visible( $route )['values'] ) as $name ) {
@@ -763,7 +856,7 @@ trait ComponentTexts {
 			if ( null === $file || ! $this->provisioned( $file ) ) {
 				continue;
 			}
-			$texts        = null === $excerpt ? null : $this->stored_texts( $file, $excerpt );
+			$texts        = null === $revision ? null : $this->stored_texts( $file, $revision->post_excerpt, $revision->post_parent );
 			$out[ $name ] = ( $texts ?? $this->component_overrides( $file ) )[ $key ] ?? $field['default'];
 		}
 
@@ -777,7 +870,7 @@ trait ComponentTexts {
 	private function restored_texts( array $page, int $id, string $incoming ): string {
 		$files = array();
 		foreach ( $this->own_files( $page ) as $file ) {
-			$texts          = $this->stored_texts( $file, $incoming );
+			$texts          = $this->stored_texts( $file, $incoming, $id );
 			$files[ $file ] = null === $texts ? $this->component_overrides( $file ) : $this->component_edits( $file, $texts, $this->answering[ $id ] ?? array() );
 		}
 
@@ -786,7 +879,11 @@ trait ComponentTexts {
 
 	/** The first save keeps this copy as a revision, so it has to hold the text the page has now. */
 	private function record_texts( string $route, int $id ): void {
-		if ( $this->own_texts( $this->pages[ $route ] ) === get_post( $id )->post_excerpt ) {
+		$attrs = static fn ( string $content ): array => ( new \WP_Block_Parser() )->parse( $content )[0]['attrs'] ?? array();
+		$has   = get_post( $id )->post_excerpt;
+		$needs = $this->own_texts( $this->pages[ $route ] );
+		// Only the lock below may add a copy, or two people who open the page would each add one.
+		if ( $has === $needs || ( is_string( $attrs( $has )[ self::STORED ] ?? null ) && self::opened( $attrs( $has ), $id ) === $attrs( $needs ) ) ) {
 			return;
 		}
 		Migrator::locked(
@@ -794,12 +891,16 @@ trait ComponentTexts {
 			$this->option( $route ),
 			function () use ( $route, $id ): void {
 				wp_cache_delete( 'alloptions', 'options' );
-				$wpdb = $this->plugin->connection()->wpdb();
-				// Nobody changed the document, so this is no revision of it.
-				$wpdb->update( $wpdb->posts, array( 'post_excerpt' => $this->own_texts( $this->pages[ $route ] ) ), array( 'ID' => $id ) );
-				clean_post_cache( $id );
+				$this->write_text( $id, 'post_excerpt', $this->own_texts( $this->pages[ $route ] ) );
 			}
 		);
+	}
+
+	/** Nobody changed the document, so this is no revision of it. */
+	private function write_text( int $id, string $part, string $content ): void {
+		$wpdb = $this->plugin->connection()->wpdb();
+		$wpdb->update( $wpdb->posts, array( $part => $this->put_away( $content, $id ) ), array( 'ID' => $id ) );
+		clean_post_cache( $id );
 	}
 
 	/** Also cover PHP saves and revision restores of a shared record, which skip the REST controller. */
@@ -821,7 +922,7 @@ trait ComponentTexts {
 	/** What a write of a shared record leaves in it. */
 	private function restored_text( int $id, string $incoming ): string {
 		$file  = get_post_meta( $id, self::FILE_META, true );
-		$texts = $this->is_record( $file, $id ) ? $this->stored_texts( $file, $incoming ) : null;
+		$texts = $this->is_record( $file, $id ) ? $this->stored_texts( $file, $incoming, $id ) : null;
 
 		// Another version's text could land on another literal. Keep the copy that is live.
 		return null === $texts ? get_post( $id )->post_content : $this->text_document( array( $file => $this->component_edits( $file, $texts, $this->answering[ $id ] ?? array() ) ) );
@@ -854,7 +955,7 @@ trait ComponentTexts {
 	/** After a write of a shared record: its text is live on every page that renders the file. */
 	private function on_text_save( \WP_Post $post ): void {
 		$file  = get_post_meta( $post->ID, self::FILE_META, true );
-		$texts = $this->is_record( $file, $post->ID ) ? $this->stored_texts( $file, $post->post_content ) : null;
+		$texts = $this->is_record( $file, $post->ID ) ? $this->stored_texts( $file, $post->post_content, $post->ID ) : null;
 		if ( null === $texts ) {
 			return;
 		}
@@ -1097,9 +1198,12 @@ trait ComponentTexts {
 	private function prepare_text_revision( \WP_REST_Response $response, \WP_Post $revision, \WP_REST_Request $request ): \WP_REST_Response {
 		$file = get_post_meta( $revision->post_parent, self::FILE_META, true );
 		if ( 'edit' === $request['context'] && $this->is_record( $file, $revision->post_parent ) ) {
-			$texts          = $this->stored_texts( $file, $revision->post_content );
+			$texts          = $this->stored_texts( $file, $revision->post_content, $revision->post_parent );
 			$response->data = ( null === $texts ? array() : $this->named_texts( $file, $texts, $this->names_for( $file, $request ) ) )
-				+ array( 'versionId' => RevisionVersions::of( $revision->ID ) ) + $response->data;
+				+ array(
+					'versionId' => RevisionVersions::of( $revision->ID ),
+					'textGone'  => self::gone( $revision->post_content, $revision->post_parent ),
+				) + $response->data;
 		}
 
 		return $response;
@@ -1283,7 +1387,7 @@ trait ComponentTexts {
 			// The edits are live and exported even if someone deleted their document.
 			return null === $post || $hidden ? null : $record + array(
 				'postId'     => $post->ID,
-				'title'      => $this->files[ $file ]['shared'] ? $this->files[ $file ]['name'] : $post->post_title,
+				'title'      => self::TEXT_TYPE === $post->post_type ? $this->files[ $file ]['name'] : $post->post_title,
 				'modifiedAt' => str_replace( ' ', 'T', $post->post_modified_gmt ) . '.000Z',
 				'revisions'  => RevisionVersions::recent( $post ),
 			);

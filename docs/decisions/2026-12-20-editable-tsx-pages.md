@@ -24,4 +24,10 @@ That list is not what an editor may see. A branch can hold text for staff. For e
 
 A file that several views can show is a private "Shared content" record with its own revisions. Gutenberg saves it as a separate entity, so its save panel names the record and lets an editor leave it out. A record read by ID, in a list, through its revisions or by search returns no text. Only a request that names a page returns text, and only what that page shows the reader. The revision token names the fields the reader received and is bound to them, so a save cannot name another field.
 
-Text of a file that one page uses stays with that page. Its document keeps those values in the post excerpt. The previous runtime neither reads nor changes the excerpt, so its documents and keys stay valid after a rollback.
+Text of a file that one page uses stays with that page. Its document keeps those values in the post excerpt. The previous runtime does not change the excerpt, so its documents and keys stay valid after a rollback.
+
+The previous runtime can print and search an excerpt, a shared record and their revisions, and it does not know who may read their text. It shows protected post meta only in the WordPress export file, which administrators can make. So the document's protected meta holds the copies, and the excerpt, the shared record and their revisions only name one. A copy counts in its own document only. The live value is the file's option, as before.
+
+Core can also keep revisions of post meta itself. It writes, compares and restores that meta apart from the content, so the rules for who may change a text would be needed a second time. With a name in the content, one filter on every post write still covers them all.
+
+If a copy is gone, its revision says nothing about the text, the live text stays and the log says so. This runtime leaves the copies out of a WordPress export, as it does the live text and shared records. A copy of the database has everything.

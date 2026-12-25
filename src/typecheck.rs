@@ -342,7 +342,8 @@ fn run(
         ))
     });
     let own = Arc::new(Mutex::new(BTreeMap::new()));
-    let program = |config, outside: Option<jsx::Outside>, found: &Arc<Mutex<BTreeMap<String, String>>>| {
+    let mut programs = Vec::new();
+    let mut pass = |config, outside: Option<jsx::Outside>, found: &Arc<Mutex<BTreeMap<String, String>>>| {
         let compiler_host = tsrs_compiler::new_cached_fs_compiler_host(
             &project,
             Arc::clone(&fs),
@@ -364,6 +365,7 @@ fn run(
         }
         let ctx = tsrs_compiler::Context::default();
         let program = tsrs_compiler::new_program(&ctx, options).expect("the default context cannot be cancelled");
+        programs.push(program);
         tsrs_compiler::get_diagnostics_of_any_program(
             &ctx,
             program,
@@ -376,7 +378,7 @@ fn run(
     // The first pass names what the islands import from outside; the second checks those files.
     let (own_options, ambient) = outside.unzip();
     let app_files = parsed.file_names().to_vec();
-    errors.extend(program(parsed, own_options.clone(), &own));
+    errors.extend(pass(parsed, own_options.clone(), &own));
     let own = std::mem::take(&mut *own.lock().expect("the resolver never panics"));
     if let (Some(outside), Some(ambient)) = (own_options, ambient)
         && !own.is_empty()
@@ -400,11 +402,7 @@ fn run(
                 current_directory: project.clone(),
             },
         );
-        errors.extend(
-            program(config, Some(outside), &Arc::default())
-                .into_iter()
-                .filter(of_own),
-        );
+        errors.extend(pass(config, Some(outside), &Arc::default()).into_iter().filter(of_own));
     }
     let diagnostics = tsrs_compiler::sort_and_deduplicate_diagnostics(&errors);
     let mut report = Report {
@@ -447,8 +445,11 @@ fn run(
     }
     // One command can check the project many times, and a program stays in memory until it is freed.
     drop(errors);
-    // SAFETY: `new_program` made this program, it shared nothing with another one, and the report holds copies.
-    unsafe { tsrs_compiler::free_unshared_program(program) };
+    for program in programs {
+        // SAFETY: `new_program` made each program with a host of its own, so they share nothing, and the report
+        // holds copies.
+        unsafe { tsrs_compiler::free_unshared_program(program) };
+    }
     report
 }
 

@@ -105,12 +105,10 @@ final class Editing {
 			if ( null !== $saves ) {
 				$result['current']['saves'] = $saves;
 			}
-			$private = PageReviews::private_save( $post );
-			if ( null !== $private ) {
-				$result['current']['privateSave'] = $private;
-			}
 		}
-		return $result;
+		// Of the site and not of this page: the version can change other pages.
+		$version = PageReviews::saved_version();
+		return $result + ( null === $version ? array() : array( 'savedVersion' => $version ) );
 	}
 
 	/** @return array{current: ?array, destinations: list<array>, editableTsx?: bool} */

@@ -764,12 +764,39 @@ trait ComponentTexts {
 		return null !== $name && ! isset( self::copies( $id )[ $name ] );
 	}
 
+	/** The document that a post is, or is a revision of. */
+	private static function document_of( \WP_Post $post ): int {
+		return 'revision' === $post->post_type ? $post->post_parent : $post->ID;
+	}
+
+	/**
+	 * The text of a document as it is now, with the component text that it only names. A copy of its own
+	 * outlives the revisions that keep those names.
+	 *
+	 * @return array{post_title: string, post_content: string, post_excerpt: string}
+	 */
+	public static function readable( \WP_Post $post ): array {
+		$open = static function ( string $content ) use ( $post ): string {
+			$block = ( new \WP_Block_Parser() )->parse( $content )[0] ?? null;
+
+			return is_string( $block['attrs'][ self::STORED ] ?? null )
+				? get_comment_delimited_block_content( $block['blockName'], self::opened( $block['attrs'], self::document_of( $post ) ), $block['innerHTML'] )
+				: $content;
+		};
+
+		return array(
+			'post_title'   => $post->post_title,
+			'post_content' => $open( $post->post_content ),
+			'post_excerpt' => $open( $post->post_excerpt ),
+		);
+	}
+
 	/** The copy that nothing names any more goes, after core deleted a revision or wrote over a post, as over an autosave. */
 	private function drop_copy( mixed $post ): void {
 		if ( ! $post instanceof \WP_Post ) {
 			return;
 		}
-		$parent = 'revision' === $post->post_type ? $post->post_parent : $post->ID;
+		$parent = self::document_of( $post );
 		if ( ! in_array( get_post_type( $parent ), array( self::POST_TYPE, self::TEXT_TYPE ), true ) ) {
 			return;
 		}
@@ -873,7 +900,7 @@ trait ComponentTexts {
 			if ( null === $file || ! $this->provisioned( $file ) ) {
 				continue;
 			}
-			$texts        = null === $revision ? null : $this->stored_texts( $file, $revision->post_excerpt, $revision->post_parent );
+			$texts        = null === $revision ? null : $this->stored_texts( $file, $revision->post_excerpt, self::document_of( $revision ) );
 			$out[ $name ] = ( $texts ?? $this->component_overrides( $file ) )[ $key ] ?? $field['default'];
 		}
 
@@ -1204,7 +1231,7 @@ trait ComponentTexts {
 			$found[ $self->files[ $file ]['name'] ] = array(
 				$post,
 				static function ( \WP_Post $revision ) use ( $self, $file, $names ): array {
-					$stored = $self->stored_texts( $file, $revision->post_content );
+					$stored = $self->stored_texts( $file, $revision->post_content, self::document_of( $revision ) );
 
 					return null === $stored ? array() : self::flat( $self->named_texts( $file, $stored, $names ) );
 				},
@@ -1219,7 +1246,38 @@ trait ComponentTexts {
 		$route = get_post_meta( $page_id, self::ROUTE_META, true );
 
 		return null === self::$instance || ! is_string( $route ) || self::post_id( $route ) !== $page_id ? array()
-			: self::flat( self::$instance->given_texts( $route, $revision->post_excerpt ) );
+			: self::flat( self::$instance->given_texts( $route, $revision ) );
+	}
+
+	/**
+	 * Where else a change to shared content shows, as far as this viewer may know.
+	 *
+	 * @param array<string, string> $before @param array<string, string> $after Post fields.
+	 * @return array{pages: list<string>, more: bool}
+	 */
+	public static function shown_on( int $id, int $page_id, array $before, array $after ): array {
+		$self  = self::$instance;
+		$file  = get_post_meta( $id, self::FILE_META, true );
+		$route = get_post_meta( $page_id, self::ROUTE_META, true );
+		$where = array(
+			'pages' => array(),
+			'more'  => false,
+		);
+		if ( null === $self || ! $self->is_record( $file, $id ) || ! is_string( $route ) || self::post_id( $route ) !== $page_id ) {
+			return array( 'more' => true ) + $where;
+		}
+		$fields = $self->component_fields( $self->pages[ $route ], true );
+		$texts  = static fn ( array $copy ): array => $self->named_texts( $file, $self->stored_texts( $file, $copy['post_content'] ?? '', $id ) ?? array(), $self->shown_of( $file, $route ) );
+		$old    = $texts( $before );
+		foreach ( $texts( $after ) as $name => $value ) {
+			if ( ( $old[ $name ] ?? null ) !== $value ) {
+				$found          = $self->shared_with( $self->files[ $file ], $fields[ $name ][2], $name, $self->pages[ $route ]['path'] );
+				$where['pages'] = array_values( array_unique( array_merge( $where['pages'], $found['sharedWith'] ) ) );
+				$where['more']  = $where['more'] || ! empty( $found['sharedMore'] );
+			}
+		}
+
+		return $where;
 	}
 
 	/** What people call a piece of shared content: the name of its file. */

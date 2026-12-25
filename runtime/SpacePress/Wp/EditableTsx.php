@@ -653,7 +653,7 @@ final class EditableTsx {
 			return false;
 		}
 		if ( self::TEXT_TYPE === $type ) {
-			$texts = $self->is_record( $file, $id ) ? $self->stored_texts( $file, $held['post_content'] ?? '' ) : null;
+			$texts = $self->is_record( $file, $id ) ? $self->stored_texts( $file, $held['post_content'] ?? '', $id ) : null;
 			if ( null !== $texts ) {
 				$self->values[ $blog ][ self::FILE . $file ] = $texts;
 			}
@@ -670,7 +670,7 @@ final class EditableTsx {
 		}
 		$self->values[ $blog ][ $route ] = array_intersect_key( $attrs, $page['fields'] );
 		foreach ( $self->own_files( $page ) as $own ) {
-			$texts = $self->stored_texts( $own, $held['post_excerpt'] ?? '' );
+			$texts = $self->stored_texts( $own, $held['post_excerpt'] ?? '', $id );
 			if ( null !== $texts ) {
 				$self->values[ $blog ][ self::FILE . $own ] = $texts;
 			}

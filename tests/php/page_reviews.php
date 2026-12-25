@@ -77,6 +77,8 @@ check( 'Visitors still see the saved pages', str_contains( $visitor( '/ferry/' )
 $view = $rest( 'GET', "$mine/$june" )->get_data();
 eq( 'It tells what would change', array_column( $view['items'], 'changes' ), array( array( array( 'before' => 'Two boats', 'after' => 'Three boats' ) ), array( array( 'before' => 'Tides', 'after' => 'Tide times' ) ), array( array( 'before' => 'Closing words', 'after' => 'See you there' ) ) ) );
 eq( 'And names shared content', array( $view['items'][2]['title'], $view['items'][2]['shared'], $view['state'] ), array( 'Closing banner', true, 'ready' ) );
+eq( 'And tells where else it shows', $view['items'][2]['where'], array( 'pages' => array( '/built/', '/plain/', '/story/' ), 'more' => true ) );
+eq( 'A page of its own has no such place', $view['items'][0]['where'], null );
 eq( 'Nothing is added to a sealed review', $told( $rest( 'POST', "/wp/v2/pages/$ferry", array( 'content' => 'Later', 'sp_review' => $june ) ) ), array( 409, 'review_closed' ) );
 $open = $rest( 'POST', $mine )->get_data()['id'];
 eq( 'A setting of a page is not held, nor saved', array( $told( $rest( 'POST', "/wp/v2/pages/$ferry", array( 'slug' => 'boats', 'sp_review' => $open ) ) ), get_post( $ferry )->post_name ), array( array( 422, 'review_unsupported' ), 'ferry' ) );
@@ -176,9 +178,11 @@ $purged = $purges();
 eq( 'Nothing is purged before the commit', $during, array() );
 check( 'And both pages after it', in_array( '/ferry/', $purged, true ) && in_array( '/story/', $purged, true ), $purged );
 eq( 'The script stays out, whoever publishes', $body( $ferry ), '<p>Three boats</p>' );
-eq( 'The shared record has the revision', str_contains( array_values( wp_get_post_revisions( $banner['id'] ) )[0]->post_content, 'See you there' ), true );
+eq( 'The shared record has the revision', str_contains( EditableTsx::readable( array_values( wp_get_post_revisions( $banner['id'] ) )[0] )['post_content'], 'See you there' ), true );
 check( 'Visitors see every change', str_contains( $visitor( '/ferry/' ), 'Three boats' ) && str_contains( $visitor( '/' ), 'See you there' ) );
 eq( 'It is published once', $told( $rest( 'POST', "$mine/$again/publish" ) ), array( 409, 'review_closed' ) );
+$after = $rest( 'GET', "$mine/$again" )->get_data();
+eq( 'A published review still tells what it changed', array( $after['state'], array_column( $after['items'], 'changes' ), array_column( $after['items'], 'stale' ) ), array( 'published', array( array( array( 'before' => 'Two boats', 'after' => 'Three boats' ) ), array( array( 'before' => 'Closing words', 'after' => 'See you there' ) ) ), array( false, false ) ) );
 eq( 'Each page keeps its own revision', array_values( wp_get_post_revisions( $ferry ) )[0]->post_content, '<p>Three boats</p>' );
 
 // A React page, and text that its publisher is not shown.
@@ -251,5 +255,21 @@ $react_version = $version( array( array( "/wp/v2/sp-tsx-pages/$tale", $edit( $st
 $given_back    = $versions()['draft']['items'][0];
 check( 'A React page comes back with a name for the copy it changes', is_string( $given_back['params']['_rev'] ?? null ) && str_contains( $given_back['params']['content'], 'A version of the story' ), $given_back );
 eq( 'Numbers go on after a closed version', $versions()['draft']['number'], 4 );
+
+
+// A review that someone publishes has to show all of it, and the end of a long text too.
+$long = $make( 'Logbook', '<p>Start</p>' );
+$rows = implode( '', array_map( static fn ( int $day ): string => "<!-- wp:paragraph --><p>Day $day</p><!-- /wp:paragraph -->", range( 1, 130 ) ) );
+$told = $rest( 'GET', "$mine/" . $share( array( array( "/wp/v2/pages/$long", array( 'content' => $rows ) ) ) ) )->get_data()['items'][0];
+eq( 'A hundred changes are listed, and the rest counted', array( count( $told['changes'] ), $told['more'] ), array( 100, 30 ) );
+$tale_of = str_repeat( 'Wind from the wést. ', 30 );
+$GLOBALS['wpdb']->update( $GLOBALS['wpdb']->posts, array( 'post_content' => "<p>{$tale_of}Rain.</p>" ), array( 'ID' => $long ) );
+clean_post_cache( $long );
+$told = $rest( 'GET', "$mine/" . $share( array( array( "/wp/v2/pages/$long", array( 'content' => "<p>{$tale_of}Sun.</p>" ) ) ) ) )->get_data()['items'][0]['changes'][0];
+check( 'A long text is shortened to the part that changed', str_starts_with( $told['before'], '…' ) && str_ends_with( $told['before'], 'Rain.' ) && str_ends_with( $told['after'], 'Sun.' ), $told );
+$figure = static fn ( string $alt ): string => "<!-- wp:image --><figure class=\"wp-block-image\"><img src=\"/pier.svg\" alt=\"$alt\"/></figure><!-- /wp:image -->";
+$GLOBALS['wpdb']->update( $GLOBALS['wpdb']->posts, array( 'post_content' => $figure( 'A harbor' ) ), array( 'ID' => $long ) );
+clean_post_cache( $long );
+eq( 'So is a new description of a picture', $rest( 'GET', "$mine/" . $share( array( array( "/wp/v2/pages/$long", array( 'content' => $figure( 'A pier' ) ) ) ) ) )->get_data()['items'][0]['changes'], array( array( 'before' => 'A harbor', 'after' => 'A pier' ) ) );
 
 finish( 'page_reviews' );

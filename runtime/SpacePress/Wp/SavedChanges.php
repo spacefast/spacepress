@@ -30,10 +30,7 @@ final class SavedChanges {
 			// A collection has fields that this viewer may not read. Its own history masks them.
 			null !== $collection && null !== $plugin
 				? static fn ( \WP_Post $before, \WP_Post $after ): array => array_map(
-					static fn ( array $change ): array => array(
-						'before' => self::text( $change['from'] ),
-						'after'  => self::text( $change['to'] ),
-					),
+					static fn ( array $change ): array => self::pair( self::text( $change['from'] ), self::text( $change['to'] ) ),
 					$plugin->db()->diffRevisions( $collection, $post->ID, $before->ID, $after->ID, $viewer, byVersion: false )['changes']
 				)
 				: static fn ( \WP_Post $before, \WP_Post $after ): array => self::diff( self::words( $post, $before ), self::words( $post, $after ) )
@@ -51,22 +48,41 @@ final class SavedChanges {
 		return $saves;
 	}
 
-	/** What a copy that nobody saved would change. `$page` is a page that shows it. */
-	public static function between( \WP_Post $post, array $held, ?\WP_Post $page ): array {
-		$after = clone $post;
-		foreach ( $held as $part => $value ) {
-			$after->$part = $value;
+	/**
+	 * What one copy of a document changes in another, as post fields. `$page` is a page that shows it.
+	 *
+	 * @param array<string, string> $from @param array<string, string> $to
+	 * @return array{changes: list<array{before: ?string, after: ?string}>, more: int}
+	 */
+	public static function between( \WP_Post $post, array $from, array $to, ?\WP_Post $page, int $limit = self::CHANGES ): array {
+		$changes = self::compared( $post, self::copy( $post, $from ), self::copy( $post, $to ), $page );
+
+		return array(
+			'changes' => array_slice( $changes, 0, $limit ),
+			'more'    => max( 0, count( $changes ) - $limit ),
+		);
+	}
+
+	private static function copy( \WP_Post $post, array $fields ): \WP_Post {
+		$copy = clone $post;
+		foreach ( $fields as $part => $value ) {
+			$copy->$part = $value;
 		}
+
+		return $copy;
+	}
+
+	private static function compared( \WP_Post $post, \WP_Post $before, \WP_Post $after, ?\WP_Post $page ): array {
 		if ( EditableTsx::TEXT_TYPE === $post->post_type ) {
 			foreach ( null === $page ? array() : EditableTsx::shared_documents( $page->ID ) as [ $shared, $texts ] ) {
 				if ( $shared->ID === $post->ID ) {
-					return array_slice( self::diff( $texts( $post ), $texts( $after ) ), 0, self::CHANGES );
+					return self::diff( $texts( $before ), $texts( $after ) );
 				}
 			}
 			return array();
 		}
 
-		return array_slice( self::diff( self::words( $post, $post ), self::words( $post, $after ) ), 0, self::CHANGES );
+		return self::diff( self::words( $post, $before ), self::words( $post, $after ) );
 	}
 
 	private static function saves( \WP_Post $post, callable $compare ): array {
@@ -141,7 +157,7 @@ final class SavedChanges {
 					if ( null === $part ) {
 						array_push( $texts, ...self::texts( array( array_shift( $inner ) ) ) );
 					} else {
-						$texts[] = preg_match( '/<img[^>]+src="([^"]*)"/', $part, $image ) ? $image[1] : $part;
+						array_push( $texts, ...self::pictures( $part ), ...array( $part ) );
 					}
 				}
 			} else {
@@ -152,10 +168,44 @@ final class SavedChanges {
 		return array_values( array_filter( array_map( self::text( ... ), $texts ), static fn ( ?string $text ): bool => null !== $text ) );
 	}
 
+	/** Which pictures a piece of a page shows, and how it describes them to people who cannot see them. */
+	private static function pictures( string $html ): array {
+		$found = array();
+		$tags  = new \WP_HTML_Tag_Processor( $html );
+		while ( $tags->next_tag( 'img' ) ) {
+			array_push( $found, $tags->get_attribute( 'src' ), $tags->get_attribute( 'alt' ) );
+		}
+
+		return array_filter( $found, is_string( ... ) );
+	}
+
 	private static function text( mixed $value ): ?string {
 		$text = trim( (string) preg_replace( '/\s+/u', ' ', wp_strip_all_tags( is_string( $value ) ? $value : ( null === $value ? '' : (string) Js::jsonStringify( $value ) ) ) ) );
 
-		return '' === $text ? null : mb_substr( $text, 0, self::LENGTH );
+		return '' === $text ? null : $text;
+	}
+
+	/** One change, shortened around the first difference: a long text that changed near its end still shows how. */
+	private static function pair( ?string $before, ?string $after ): array {
+		$start = 0;
+		if ( null !== $before && null !== $after && max( mb_strlen( $before ), mb_strlen( $after ) ) > self::LENGTH ) {
+			// Equal bytes can end inside a character, which mb_strcut() steps back from.
+			$same  = strspn( $before ^ $after, "\0" );
+			$start = max( 0, mb_strlen( mb_strcut( $before, 0, $same ) ) - 40 );
+		}
+		$cut = static function ( ?string $text ) use ( $start ): ?string {
+			if ( null === $text || ( 0 === $start && mb_strlen( $text ) <= self::LENGTH ) ) {
+				return $text;
+			}
+			$shown = mb_substr( $text, $start, self::LENGTH );
+
+			return ( $start > 0 ? '…' : '' ) . $shown . ( mb_strlen( $text ) > $start + self::LENGTH ? '…' : '' );
+		};
+
+		return array(
+			'before' => $cut( $before ),
+			'after'  => $cut( $after ),
+		);
 	}
 
 	/** @param list<?string> $before @param list<?string> $after */
@@ -170,10 +220,7 @@ final class SavedChanges {
 			$to    = is_array( $part->final ) ? $part->final : array();
 			$count = max( count( $from ), count( $to ) );
 			for ( $i = 0; $i < $count; $i++ ) {
-				$changes[] = array(
-					'before' => self::text( $from[ $i ] ?? null ),
-					'after'  => self::text( $to[ $i ] ?? null ),
-				);
+				$changes[] = self::pair( self::text( $from[ $i ] ?? null ), self::text( $to[ $i ] ?? null ) );
 			}
 		}
 

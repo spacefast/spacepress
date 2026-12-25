@@ -173,41 +173,45 @@ $keep   = static function ( array $texts ) use ( $send ): int {
 	eq( 'The version is sealed', $send( 'POST', "/spacepress-admin/v1/reviews/$made/seal", array( 'count' => count( $texts ) ) )->get_status(), 200 );
 	return $made;
 };
-$private = static fn ( string $path ): ?array => $ask( $path )['current']['privateSave'] ?? null;
+$version = static fn ( string $path = '/pier/' ): ?array => $ask( $path )['savedVersion'] ?? null;
 $before  = $saves( '/pier/' );
-eq( 'Nothing private is told before there is something', isset( $ask( '/pier/' )['current']['privateSave'] ), false );
+eq( 'Nothing private is told before there is something', isset( $ask( '/pier/' )['savedVersion'] ), false );
 $kept = $keep( array( $pier => 'Six lamps', $quay => 'Ropes and nets' ) );
-$told = $private( '/pier/' );
-eq( 'Its author reads what the version changes on this page', array( $told['id'], $told['version'], $told['changes'] ), array( $kept, 1, array( array( 'before' => 'Two lamps', 'after' => 'Six lamps' ) ) ) );
+$told = $version();
+eq( 'Its author reads every page the version changes', array( $told['id'], $told['number'], $told['state'], $told['pages'] ), array( $kept, 1, 'private', array(
+	array( 'title' => 'Pier', 'path' => '/pier/', 'shared' => false, 'stale' => false, 'changes' => array( array( 'before' => 'Two lamps', 'after' => 'Six lamps' ) ), 'moreChanges' => 0 ),
+	array( 'title' => 'Quay', 'path' => '/quay/', 'shared' => false, 'stale' => false, 'changes' => array( array( 'before' => 'Ropes', 'after' => 'Ropes and nets' ) ), 'moreChanges' => 0 ),
+) ) );
 check( 'With the time it was saved', 1 === preg_match( '/^\d{4}-\d\d-\d\dT[\d:.]+Z$/', $told['savedAt'] ), $told );
 eq( 'It is no save of the page', $saves( '/pier/' ), $before );
-eq( 'A page outside the version has none', $private( '/ferry/' ), null );
+eq( 'It is the same from every page, and from one that has no editor', array( $version( '/ferry/' ), $version( '/missing/' ) ), array( $told, $told ) );
 $run->set_query_params( array( 'input' => '{"path":"/pier"}' ) );
 $answer = apply_filters( 'rest_post_dispatch', rest_do_request( $run ), rest_get_server(), $run );
-eq( 'The answer that has it is private too', array( $answer->get_headers()['Cache-Control'] ?? null, json_decode( wp_json_encode( $answer->get_data() ), true )['current']['privateSave']['id'] ?? null ), array( 'private, no-store', $kept ) );
+eq( 'The answer that has it is private too', array( $answer->get_headers()['Cache-Control'] ?? null, json_decode( wp_json_encode( $answer->get_data() ), true )['savedVersion']['id'] ?? null ), array( 'private, no-store', $kept ) );
 $owner = get_current_user_id();
 foreach ( array( 'admin', 'author', 'subscriber' ) as $other ) {
 	$site->actAs( $other );
 	$seen = (string) wp_json_encode( $ask( '/pier/' ) );
-	check( "$other learns nothing of it", ! str_contains( $seen, 'privateSave' ) && ! str_contains( $seen, 'Six lamps' ), $seen );
+	check( "$other learns nothing of it", ! str_contains( $seen, 'savedVersion' ) && ! str_contains( $seen, 'Six lamps' ), $seen );
 }
 $site->actAs( null );
 eq( 'Nor does a visitor', is_wp_error( $ask( '/pier/' ) ), true );
 $site->actAs( 'editor' );
-eq( 'The same person still does', array( get_current_user_id(), null !== $private( '/pier/' ) ), array( $owner, true ) );
+eq( 'The same person still does', array( get_current_user_id(), null !== $version() ), array( $owner, true ) );
 $locked = static fn ( array $caps, string $cap, int $user, array $args ): array => 'edit_post' === $cap && $quay === (int) ( $args[0] ?? 0 ) ? array( 'do_not_allow' ) : $caps;
 add_filter( 'map_meta_cap', $locked, 10, 4 );
-eq( 'Losing one of its pages takes it from every page', $private( '/pier/' ), null );
+eq( 'Losing one of its pages takes all of it', $version(), null );
 remove_filter( 'map_meta_cap', $locked, 10 );
-check( 'And it is back with the permission', null !== $private( '/pier/' ) );
+check( 'And it is back with the permission', null !== $version() );
 $GLOBALS['wpdb']->update( $GLOBALS['wpdb']->posts, array( 'post_content' => '<!-- wp:paragraph --><p>No lamps</p><!-- /wp:paragraph -->' ), array( 'ID' => $pier ) );
 clean_post_cache( $pier );
-eq( 'A page saved by someone since has no comparison to give', array( $private( '/pier/' )['id'], $private( '/pier/' )['changes'] ), array( $kept, null ) );
+eq( 'A page saved by someone since says so, and only what this person changed is told', array( array_column( $version()['pages'], 'stale' ), $version()['pages'][0]['changes'] ), array( array( true, false ), array( array( 'before' => 'Two lamps', 'after' => 'Six lamps' ) ) ) );
 $next = $keep( array( $pier => 'Ten lamps' ) );
-eq( 'Only the latest version counts', array( $private( '/pier/' )['version'], $private( '/quay/' ) ), array( 2, null ) );
+eq( 'Only the latest version counts', array( $version()['number'], array_column( $version()['pages'], 'title' ) ), array( 2, array( 'Pier' ) ) );
 eq( 'It is published', $send( 'POST', "/spacepress-admin/v1/reviews/$next/publish" )->get_status(), 200 );
 $public = $saves( '/pier/' );
-check( 'And is a save like any other from then on', null === $private( '/pier/' ) && count( $public ) === count( $before ) + 1, $public );
+eq( 'And says so, with what it changed', array( $version()['id'], $version()['state'], $version()['pages'][0]['stale'], $version()['pages'][0]['changes'] ), array( $next, 'published', false, array( array( 'before' => 'No lamps', 'after' => 'Ten lamps' ) ) ) );
+eq( 'It is a save like any other from then on', count( $public ), count( $before ) + 1 );
 check( 'With its text on the page', str_contains( get_post( $pier )->post_content, 'Ten lamps' ) );
 // How a component's section looks is no text, in a review and in the history alike.
 $boards = wp_insert_post( array( 'post_type' => 'page', 'post_title' => 'Boards', 'post_name' => 'boards', 'post_status' => 'publish', 'post_content' => 'x' ) );
@@ -216,7 +220,7 @@ $look   = array( 'style' => array( 'color' => array( 'background' => '#536377' )
 $step   = static function ( string $name, array $from, array $to ) use ( $store, $saves, $boards ): array {
 	$store( $name, $from );
 	$post    = get_post( $boards );
-	$preview = \SpacePress\Wp\SavedChanges::between( $post, array( 'post_content' => get_comment_delimited_block_content( $name, $to, '' ) ), $post );
+	$preview = \SpacePress\Wp\SavedChanges::between( $post, array(), array( 'post_content' => get_comment_delimited_block_content( $name, $to, '' ) ), $post )['changes'];
 	$store( $name, $to );
 	$stored = $saves( '/boards/' )[0]['changes'];
 	eq( "A review and the history of $name agree", $preview, $stored );

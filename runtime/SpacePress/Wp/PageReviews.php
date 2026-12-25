@@ -38,6 +38,7 @@ final class PageReviews {
 	private const NUMBER    = '_sp_page_version';
 	private const ITEMS     = 50;
 	private const VERSIONS  = 20;
+	private const CHANGES   = 100;
 	private const SAVES     = '#^/wp/v2/(pages|sp-tsx-pages|sp-tsx-text)/(\d+)/?$#';
 	private const TYPES     = array(
 		'pages'        => 'page',
@@ -144,7 +145,7 @@ final class PageReviews {
 		}
 	}
 
-	/** @return array{base: string, id: int, params: array, rest: string, shown: array<string, string>} */
+	/** @return array{base: string, before: array<string, string>, id: int, params: array, rest: string, shown: array<string, string>} */
 	private static function item( string $rest, \WP_Post $post, \WP_REST_Request $request ): array {
 		$sent   = array_diff_key(
 			empty( $request->get_json_params() ) ? $request->get_body_params() : $request->get_json_params(),
@@ -182,11 +183,15 @@ final class PageReviews {
 			throw new HttpError( (int) ( $prepared->get_error_data()['status'] ?? 409 ), (string) $prepared->get_error_code(), $prepared->get_error_message() );
 		}
 
+		$shown = array_map( strval( ... ), array_intersect_key( (array) $prepared, array_flip( self::PAGE_PART ) ) );
+
 		return array(
 			'rest'   => $rest,
 			'id'     => $post->ID,
 			'params' => array_diff_key( $params, array( 'sp_base' => 1 ) ),
-			'shown'  => array_map( strval( ... ), array_intersect_key( (array) $prepared, array_flip( self::PAGE_PART ) ) ),
+			'shown'  => $shown,
+			// What it changes can be told later too, when the page has moved on or this is published.
+			'before' => array_intersect_key( EditableTsx::readable( $post ), $shown ),
 			'base'   => Rev::page( $post ),
 		);
 	}
@@ -271,6 +276,8 @@ final class PageReviews {
 		}
 
 		return array(
+			// Which copy of the app these pages belong to.
+			'build'    => RevisionVersions::current(),
 			'draft'    => null === $draft ? null : self::draft( $draft ),
 			'live'     => $live,
 			'versions' => $rows,
@@ -278,13 +285,13 @@ final class PageReviews {
 	}
 
 	/**
-	 * What this person's latest version keeps of a page, while nobody has published it. For its author
-	 * alone, and only while they may still edit every document in it. Anyone else is told nothing, not even
-	 * that there is one.
+	 * This person's latest version, with every page it changes, while it is private and after it is
+	 * published. For its author alone, and only while they may still edit every document in it. Anyone
+	 * else is told nothing, not even that there is one.
 	 *
-	 * @return ?array{id: int, version: int, savedAt: string, changes: ?list<array{name?: string, before: ?string, after: ?string}>}
+	 * @return ?array{id: int, number: int, state: string, savedAt: string, pages: list<array>}
 	 */
-	public static function private_save( \WP_Post $page ): ?array {
+	public static function saved_version(): ?array {
 		if ( ! is_user_logged_in() || null !== AgentScope::current() || ! current_user_can( 'edit_pages' ) ) {
 			return null;
 		}
@@ -300,39 +307,51 @@ final class PageReviews {
 				'suppress_filters' => true, // phpcs:ignore WordPressVIPMinimum.Performance.WPQueryParams.SuppressFilters_suppress_filters -- A private record of this class.
 			)
 		)[0] ?? null;
-		if ( null === $found ) {
+		$info  = null === $found ? null : self::info( $found->ID );
+		if ( null === $info || ! in_array( $info['state'], array( 'ready', 'published' ), true ) || get_current_user_id() !== $info['author'] || ! self::may_open( $found->ID ) ) {
 			return null;
 		}
-		$info = self::info( $found->ID );
-		if ( 'ready' !== $info['state'] || get_current_user_id() !== $info['author'] || ! self::may_open( $found->ID ) ) {
-			return null;
-		}
-		$texts   = EditableTsx::POST_TYPE === $page->post_type ? EditableTsx::shared_documents( $page->ID ) : array();
-		$names   = array_map( static fn ( array $shared ): int => $shared[0]->ID, $texts );
-		$changes = null;
-		$on_page = false;
-		$unknown = false;
-		foreach ( self::items( $found->ID ) as $item ) {
-			$name = array_search( $item['id'], $names, true );
-			if ( $item['id'] !== $page->ID && false === $name ) {
-				continue;
-			}
-			$on_page = true;
-			$post    = get_post( $item['id'] );
-			if ( ! $post instanceof \WP_Post || Rev::page( $post ) !== $item['base'] ) {
-				$unknown = true; // Someone saved it since, so the difference is not only this person's.
-				continue;
-			}
-			foreach ( SavedChanges::between( $post, $item['shown'], $page ) as $change ) {
-				$changes[] = ( false === $name ? array() : array( 'name' => $name ) ) + $change;
-			}
-		}
-		return $on_page ? array(
+
+		return array(
 			'id'      => $found->ID,
-			'version' => (int) get_post_meta( $found->ID, self::NUMBER, true ),
+			'number'  => (int) get_post_meta( $found->ID, self::NUMBER, true ),
+			'state'   => 'ready' === $info['state'] ? 'private' : 'published',
 			'savedAt' => $info['createdAt'],
-			'changes' => $unknown ? null : $changes ?? array(),
-		) : null;
+			'pages'   => array_map(
+				static function ( array $item ) use ( $info ): array {
+					$told = self::told( $item, $info['state'] );
+					$path = null === $told['link'] ? null : wp_parse_url( $told['link'], PHP_URL_PATH );
+					$home = rtrim( (string) wp_parse_url( home_url(), PHP_URL_PATH ), '/' );
+
+					return array(
+						'title'       => '' === $told['title'] ? __( '(no title)' ) : $told['title'],
+						// Local to this app, as the page paths that it is asked about.
+						'path'        => is_string( $path ) && str_starts_with( $path, $home . '/' ) ? substr( $path, strlen( $home ) ) : null,
+						'shared'      => $told['shared'],
+						'stale'       => $told['stale'],
+						'changes'     => array_slice( $told['changes'], 0, 12 ),
+						'moreChanges' => $told['more'] + max( 0, count( $told['changes'] ) - 12 ),
+					);
+				},
+				self::items( $found->ID )
+			),
+		);
+	}
+
+	/** What one held save changes, for someone who may open its review. */
+	private static function told( array $item, string $state ): array {
+		$post   = get_post( $item['id'] );
+		$shared = EditableTsx::TEXT_TYPE === $post->post_type;
+		$page   = $shared ? get_post( (int) ( $item['params']['sp_page'] ?? 0 ) ) : $post;
+
+		return array(
+			'id'     => $post->ID,
+			'title'  => $shared ? ( EditableTsx::shared_name( $post->ID ) ?? __( 'Shared content' ) ) : ( $item['shown']['post_title'] ?? $post->post_title ),
+			'shared' => $shared,
+			'where'  => $shared && $page instanceof \WP_Post ? EditableTsx::shown_on( $post->ID, $page->ID, $item['before'], $item['shown'] ) : null,
+			'link'   => $page instanceof \WP_Post ? self::link( $page ) : null,
+			'stale'  => 'ready' === $state && Rev::page( $post ) !== $item['base'],
+		) + SavedChanges::between( $post, $item['before'], $item['shown'], $page, self::CHANGES );
 	}
 
 	/** @param array<int, string> $left What publishing left of each page. */
@@ -408,22 +427,7 @@ final class PageReviews {
 	}
 
 	public static function describe( int $id ): array {
-		$info  = self::opened( $id );
-		$items = array();
-		foreach ( self::items( $id ) as $item ) {
-			$post    = get_post( $item['id'] );
-			$shared  = EditableTsx::TEXT_TYPE === $post->post_type;
-			$page    = $shared ? get_post( (int) ( $item['params']['sp_page'] ?? 0 ) ) : $post;
-			$link    = $page instanceof \WP_Post ? self::link( $page ) : null;
-			$items[] = array(
-				'id'      => $post->ID,
-				'title'   => $shared ? ( EditableTsx::shared_name( $post->ID ) ?? __( 'Shared content' ) ) : ( $item['shown']['post_title'] ?? $post->post_title ),
-				'shared'  => $shared,
-				'link'    => $link,
-				'changes' => 'published' === $info['state'] ? null : SavedChanges::between( $post, $item['shown'], $page ),
-				'stale'   => 'ready' === $info['state'] && Rev::page( $post ) !== $item['base'],
-			);
-		}
+		$info = self::opened( $id );
 
 		return array(
 			'id'        => $id,
@@ -433,7 +437,7 @@ final class PageReviews {
 			'author'    => $info['name'],
 			'createdAt' => $info['createdAt'],
 			'outdated'  => 'ready' === $info['state'] && RevisionVersions::current() !== $info['version'],
-			'items'     => $items,
+			'items'     => array_map( static fn ( array $item ): array => self::told( $item, $info['state'] ), self::items( $id ) ),
 		);
 	}
 

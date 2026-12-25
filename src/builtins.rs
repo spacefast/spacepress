@@ -284,7 +284,7 @@ const fn overload(
 /// The built-in Error constructors SpacePress models: callable, constructible, extendable, and
 /// `instanceof` targets. The one list for the evaluator, the compiler and (through the generated
 /// `Builtins::ERROR_CONSTRUCTORS`) the PHP runtime.
-pub const ERROR_CONSTRUCTORS: &[&str] = &["Error", "TypeError", "RangeError", "SyntaxError"];
+pub const ERROR_CONSTRUCTORS: &[&str] = &["Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError"];
 
 // Columns: surface, names, overload, evaluator arity, emitter arity, runtime arity.
 #[rustfmt::skip]
@@ -350,7 +350,9 @@ pub const CONTRACTS: &[(&str, &[&str], Contract)] = &[
     ("Object", &["defineProperty"], overload("target: plain object | function, key: string | symbol (run time only), descriptor: data or accessor descriptor", arity(3, 3), None, arity(3, 3))),
     ("Object", &["getOwnPropertyDescriptor"], overload("build time only: target: object | function | primitive, key: string", arity(2, 2), None, None)),
     ("Object", &["getPrototypeOf"], overload("target: plain object | compiled class instance | prototype (checked JavaScript only)", None, None, arity(1, 1))),
-    ("Object", &["create"], overload("build time only: prototype: null | Object.prototype (no properties argument)", arity(1, 2), None, None)),
+    ("Object", &["create"], overload("prototype: null | Object.prototype | a class's prototype (checked JavaScript at run time; no properties argument at build time), properties?: descriptors", arity(1, 2), None, arity(1, 2))),
+    ("Object", &["getOwnPropertyDescriptors"], overload("target: plain object | compiled class instance (checked JavaScript only)", None, None, arity(1, 1))),
+    ("Object", &["is"], overload("left: unknown, right: unknown (checked JavaScript only)", None, None, arity(2, 2))),
     ("Object", &["freeze"], overload("checked JavaScript only: freeze a plain object or return a primitive", None, None, arity(0, VARIADIC))),
     ("Object", &["assign"], overload("build time only in typed code; checked JavaScript also at run time: target: object | function (build time) | object or array (run time), ...sources: object", arity(1, VARIADIC), None, arity(1, VARIADIC))),
     ("Reflect", &["ownKeys"], overload("target: object or array (checked JavaScript only)", None, None, arity(1, 1))),
@@ -374,6 +376,7 @@ pub const CONTRACTS: &[(&str, &[&str], Contract)] = &[
     ("string", &["replace", "replaceAll"], overload("pattern: string|RegExp, replacement: string|function (evaluator: string)", arity(2, 2), arity(2, 2), arity(2, 2))),
     ("string", &["concat"], overload("...values: string[]", None, arity(0, VARIADIC), arity(0, VARIADIC))),
     ("string", &["indexOf", "lastIndexOf"], overload("search: string, position?: number", None, arity(1, 2), arity(0, 2))),
+    ("string", &["substr"], overload("start?: number, length?: number (checked JavaScript only)", None, None, arity(0, 2))),
     ("string", &["substring"], overload("start?: number, end?: number", None, arity(0, 2), arity(0, 2))),
     ("string", &["padStart", "padEnd"], overload("target: number, fill?: string", None, arity(1, 2), arity(1, 2))),
     ("string", &["charAt"], overload("index?: number", None, arity(0, 1), arity(0, 1))),
@@ -384,8 +387,8 @@ pub const CONTRACTS: &[(&str, &[&str], Contract)] = &[
     ("string", &["localeCompare"], overload("that: string, locales?: string | string[], options?: object", None, arity(1, 3), arity(0, 3))),
     ("number", &["toFixed"], overload("digits?: number (0..100)", None, arity(0, 1), arity(0, 1))),
     ("number", &["toLocaleString"], overload("locales?: string | string[], options?: object", None, arity(0, 2), arity(0, 2))),
-    ("global", &["RegExp"], overload("pattern?: string|RegExp, flags?: string", None, arity(0, 2), arity(0, 2))),
-    ("constructor", &["RegExp"], overload("pattern?: string|RegExp, flags?: string", None, arity(0, 2), arity(0, 2))),
+    ("global", &["RegExp"], overload("pattern?: string|RegExp, flags?: string (evaluator: strings)", arity(1, 2), arity(0, 2), arity(0, 2))),
+    ("constructor", &["RegExp"], overload("pattern?: string|RegExp, flags?: string (evaluator: strings)", arity(1, 2), arity(0, 2), arity(0, 2))),
     ("constructor", &["Date"], overload("value?: unknown | (year, month, day?, hours?, minutes?, seconds?, ms?)", None, arity(0, 7), arity(0, VARIADIC))),
     ("constructor", ERROR_CONSTRUCTORS, overload("message?: string; options without cause", arity(0, 2), arity(0, 2), arity(0, 2))),
     ("constructor", &["Map", "Set"], overload("entries?: iterable (evaluator: array of static data; read-only)", arity(0, 1), arity(0, 1), arity(0, 1))),
@@ -469,16 +472,17 @@ pub const CONTRACTS: &[(&str, &[&str], Contract)] = &[
     ("regex", &["toString", "valueOf"], overload("no semantic arguments", None, None, arity(0, VARIADIC))),
     ("set", &["toString", "valueOf"], overload("no semantic arguments", None, None, arity(0, VARIADIC))),
     ("map", &["toString", "valueOf"], overload("no semantic arguments", None, None, arity(0, VARIADIC))),
-    ("object", &["constructor", "hasOwnProperty", "isPrototypeOf", "propertyIsEnumerable", "toLocaleString", "__defineGetter__", "__defineSetter__", "__lookupGetter__", "__lookupSetter__", "__proto__"], overload("inherited Object prototype properties are unsupported", None, None, None)),
+    ("object", &["hasOwnProperty", "propertyIsEnumerable"], overload("key: propertyKey (checked JavaScript only)", None, None, arity(0, 1))),
+    ("object", &["constructor", "isPrototypeOf", "toLocaleString", "__defineGetter__", "__defineSetter__", "__lookupGetter__", "__lookupSetter__", "__proto__"], overload("inherited Object prototype properties are unsupported", None, None, None)),
     ("object", &["toString", "valueOf"], overload("no semantic arguments", None, None, arity(0, VARIADIC))),
     ("boolean", &["toString", "valueOf"], overload("no semantic arguments", None, None, arity(0, VARIADIC))),
     ("function", &["call"], overload("thisArg?: unknown, ...arguments: unknown[]", None, None, arity(0, VARIADIC))),
     ("function", &["apply"], overload("thisArg?: unknown, arguments?: array-like", None, None, arity(0, 2))),
-    ("function", &["bind"], overload("Set.prototype.has only: thisArg?: unknown, ...arguments: unknown[]", None, None, arity(0, VARIADIC))),
+    ("function", &["bind"], overload("thisArg?: unknown, ...arguments: unknown[]", None, None, arity(0, VARIADIC))),
     ("function", &["valueOf"], overload("no semantic arguments", None, None, arity(0, VARIADIC))),
 
     ("array", &["copyWithin", "reduceRight", "toSpliced", "with"], overload("unimplemented native methods are refused", None, None, None)),
-    ("string", &["anchor", "big", "blink", "bold", "codePointAt", "fontcolor", "fontsize", "fixed", "isWellFormed", "italics", "link", "matchAll", "search", "small", "strike", "sub", "substr", "sup", "toWellFormed", "trimLeft", "trimRight", "toLocaleLowerCase", "toLocaleUpperCase"], overload("unimplemented native methods are refused", None, None, None)),
+    ("string", &["anchor", "big", "blink", "bold", "codePointAt", "fontcolor", "fontsize", "fixed", "isWellFormed", "italics", "link", "matchAll", "search", "small", "strike", "sub", "sup", "toWellFormed", "trimLeft", "trimRight", "toLocaleLowerCase", "toLocaleUpperCase"], overload("unimplemented native methods are refused", None, None, None)),
     ("number", &["toExponential", "toPrecision"], overload("unimplemented native methods are refused", None, None, None)),
     ("regex", &["compile"], overload("unimplemented native methods are refused", None, None, None)),
     ("date", &["toTemporalInstant"], overload("unimplemented native methods are refused", None, None, None)),
@@ -800,6 +804,53 @@ pub fn check(surface: &str, name: &str, count: usize, phase: Phase, span: Span) 
     Err(Diag::new(span, message).help(format!("accepted contract: {}", c.overload)))
 }
 
+/// Whether a group without captures tries to match nothing only after everything longer. JavaScript drops a
+/// repetition that took nothing and PCRE keeps it, which is the same then: both go on from the same place. An
+/// alternative or a lazy quantifier can try nothing first, and PCRE would stop there.
+fn empty_last(body: &str) -> bool {
+    let body = body.strip_prefix("?:").unwrap_or(body);
+    let mut in_class = false;
+    let mut before = ' ';
+    let mut chars = body.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+                before = ' ';
+                continue;
+            }
+            '[' => in_class = true,
+            ']' => in_class = false,
+            '|' if !in_class => return false,
+            '?' if !in_class && matches!(before, '*' | '+' | '?' | '}') => return false,
+            _ => {}
+        }
+        before = if in_class { ' ' } else { c };
+    }
+    true
+}
+
+/// How long a class range of surrogates only is at the start of `rest`, such as `\u{D800}-\u{DFFF}`.
+fn surrogate_range(rest: &str) -> Option<usize> {
+    fn half(text: &str) -> Option<(usize, u32)> {
+        let text = text.strip_prefix("\\u")?;
+        let (length, hex) = match text.strip_prefix('{') {
+            Some(braced) => {
+                let hex = braced.split_once('}')?.0;
+                (hex.len() + 4, hex)
+            }
+            None => (6, text.get(..4)?),
+        };
+        let code = u32::from_str_radix(hex, 16).ok()?;
+        (0xd800..=0xdfff).contains(&code).then_some((length, code))
+    }
+    let (first, low) = half(rest)?;
+    let (second, high) = half(rest[first..].strip_prefix('-')?)?;
+    (low <= high).then_some(first + 1 + second)
+}
+
+/// Whether every match of a group's text takes at least one character. `^` and `$` hold on empty text, so asking
+/// whether it matches that covers them. What else only looks around is left out, because it can't add a match.
 fn consuming_group_body(body: &str) -> bool {
     let body = if let Some(named) = body.strip_prefix("?<") {
         let Some((_, body)) = named.split_once('>') else {
@@ -809,25 +860,49 @@ fn consuming_group_body(body: &str) -> bool {
     } else {
         body.strip_prefix("?:").unwrap_or(body)
     };
+    let mut kept = String::new();
     let mut in_class = false;
-    let mut escaped = false;
-    for c in body.chars() {
-        if escaped {
-            if !in_class && matches!(c, 'b' | 'B' | 'k' | '1'..='9') {
-                return false;
+    // Open groups, and for each whether it only looks around.
+    let mut groups: Vec<bool> = Vec::new();
+    let mut looking = 0;
+    let mut chars = body.char_indices();
+    while let Some((at, c)) = chars.next() {
+        let mut part = String::from(c);
+        let mut closes = false;
+        match c {
+            '\\' => {
+                let Some((_, next)) = chars.next() else { return false };
+                if !in_class && matches!(next, 'k' | '1'..='9') {
+                    return false;
+                }
+                part.push(next);
+                if !in_class && matches!(next, 'b' | 'B') {
+                    part.clear();
+                }
             }
-            escaped = false;
-        } else if c == '\\' {
-            escaped = true;
-        } else if c == '[' {
-            in_class = true;
-        } else if c == ']' {
-            in_class = false;
-        } else if !in_class && matches!(c, '^' | '$') {
-            return false;
+            '[' => in_class = true,
+            ']' => in_class = false,
+            '(' if !in_class => {
+                let looks = ["?=", "?!", "?<=", "?<!"]
+                    .iter()
+                    .any(|kind| body[at + 1..].starts_with(kind));
+                groups.push(looks);
+                looking += usize::from(looks);
+            }
+            ')' if !in_class => closes = groups.pop().unwrap_or(false),
+            _ => {}
+        }
+        if looking == 0 {
+            kept.push_str(&part);
+        }
+        if closes {
+            looking -= 1;
+            if looking == 0 {
+                kept.push_str("(?:)");
+            }
         }
     }
-    regex::Regex::new(body).is_ok_and(|re| !re.is_match(""))
+    regex::Regex::new(&kept).is_ok_and(|re| !re.is_match(""))
 }
 
 /// ECMAScript EscapeRegExpPattern, used by source and string conversion.
@@ -937,6 +1012,12 @@ pub fn check_regex(pattern: &str, flags: &str, span: Span) -> Result<(), Diag> {
                             class_dash = false;
                             continue;
                         }
+                        // Text here is UTF-8, which holds no half of a pair, so a range of them matches nothing.
+                        if let Some(length) = surrogate_range(&pattern[i..]) {
+                            i += length;
+                            class_dash = false;
+                            continue;
+                        }
                         return Err(Diag::new(
                             span,
                             "lone surrogate escapes in regex character classes aren't supported",
@@ -987,6 +1068,7 @@ pub fn check_regex(pattern: &str, flags: &str, span: Span) -> Result<(), Diag> {
                     if captures == before {
                         if bytes.get(i + 1).is_some_and(|b| matches!(b, b'*' | b'+' | b'?' | b'{'))
                             && !consuming_group_body(&pattern[start + 1..i])
+                            && !(matches!(bytes.get(i + 1), Some(b'*' | b'?')) && empty_last(&pattern[start + 1..i]))
                         {
                             return Err(
                                 Diag::new(span, "quantified regex groups must have a provably nonempty body")
@@ -998,7 +1080,18 @@ pub fn check_regex(pattern: &str, flags: &str, span: Span) -> Result<(), Diag> {
                             return Err(Diag::new(span, "capturing lookbehind isn't supported")
                                 .help("use noncapturing lookbehind or match the prefix outside the assertion"));
                         }
-                        if bytes.get(i + 1).is_some_and(|b| matches!(b, b'*' | b'+' | b'{')) {
+                        // JavaScript clears the captures inside a group each time it repeats, and PCRE keeps
+                        // them. A group that is the only capture itself is set anew each time in both, unless
+                        // its own text refers back to it.
+                        let body = &pattern[start + 1..i];
+                        let itself = captures == before + 1 && (!body.starts_with('?') || body.starts_with("?<"));
+                        let refers = pattern
+                            .as_bytes()
+                            .windows(2)
+                            .any(|w| w[0] == b'\\' && matches!(w[1], b'1'..=b'9' | b'k'));
+                        if bytes.get(i + 1).is_some_and(|b| matches!(b, b'*' | b'+' | b'{'))
+                            && !(itself && !refers && consuming_group_body(body))
+                        {
                             return Err(
                                 Diag::new(span, "repeated regex groups containing captures aren't supported")
                                     .help("remove the capture or repeat the captured text outside the group"),

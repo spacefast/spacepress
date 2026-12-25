@@ -5420,11 +5420,11 @@ fn refuses_comments_without_the_kind_option() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// `redirect()` and `notFound()` stop a page's render. An action or an HTTP handler that calls one,
+/// `redirect()` and `notFound()` answer a page's render or an HTTP handler. An action that calls one,
 /// itself or through a helper, answers 500 and loses its writes, so the check says so. It is a hint: the
 /// call can sit in a branch only a page takes, and such an app keeps building.
 #[test]
-fn hints_at_page_only_calls_in_actions_and_handlers() {
+fn hints_at_page_only_calls_in_actions() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let page = "import { leave } from \"../lib/leave\";\nexport default function P() { leave(); return <p/>; }\n";
@@ -5465,12 +5465,6 @@ fn hints_at_page_only_calls_in_actions_and_handlers() {
         &action("notFound();"),
         "throw `new HttpError(404, \"not_found\"",
         "sp/server.ts",
-    );
-    with(
-        "sp/app/api/go/route.ts",
-        "import { redirect } from \"spacepress/app\";\nexport const access = \"anyone\";\nexport async function POST() { redirect(\"/thanks\"); return { status: 200, body: \"\" }; }\n",
-        "return { status: 303, headers: { location: \"/thanks\" } }",
-        "sp/app/api/go/route.ts",
     );
 }
 
@@ -9460,6 +9454,10 @@ fn a_proxy_runs_for_every_way_a_page_leaves() {
         ("/broken", "", "GET", 500, "Internal Server Error", ("x-rule", "1")),
         ("/nowhere", "", "GET", 404, "Page not found", ("x-both", "proxy")),
         ("/api/echo", "", "GET", 200, "{\"theme\":null}", ("x-both", "rule")),
+        // redirect() and notFound() answer in a handler, also through a helper.
+        ("/api/go?to=open", "", "GET", 307, "", ("location", "/open")),
+        ("/api/go?to=gone", "", "GET", 404, "", ("location", "")),
+        ("/api/go", "", "GET", 200, "{\"stayed\":true}", ("location", "")),
         ("/wp-login.php", "", "GET", 200, "", ("x-both", "")),
     ];
     let asked = closed

@@ -1267,6 +1267,32 @@ fn own_react_code_is_checked_by_the_projects_own_settings() {
     );
     assert_eq!(codes(&check()), Vec::<String>::new());
     write("parts/Hero.tsx", &hero);
+    // A package's declarations are checked, unless those settings say otherwise.
+    write(
+        "node_modules/odd/package.json",
+        r#"{"name":"odd","types":"index.d.ts","main":"index.js"}"#,
+    );
+    write("node_modules/odd/index.js", "exports.odd = 1;");
+    write(
+        "node_modules/odd/index.d.ts",
+        "import type { Missing } from \"nowhere\";\nexport declare const odd: number | Missing;\n",
+    );
+    write(
+        "parts/Hero.tsx",
+        &format!("import {{ odd }} from \"odd\";\nexport const many = odd;\n{hero}"),
+    );
+    write("tsconfig.json", &settings(false));
+    assert_eq!(codes(&check()), ["node_modules/odd/index.d.ts TS2307"]);
+    write(
+        "tsconfig.json",
+        &settings(false).replacen(
+            "\"compilerOptions\": {",
+            "\"compilerOptions\": { \"skipLibCheck\": true,",
+            1,
+        ),
+    );
+    assert_eq!(codes(&check()), Vec::<String>::new());
+    write("parts/Hero.tsx", &hero);
     write("tsconfig.json", &settings(false));
     // In an app from Vite, an image is its address there too.
     write("sp/app/page.tsx", &page(""));

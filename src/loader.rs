@@ -442,6 +442,8 @@ pub struct Program {
     pub modules: Vec<Rc<Module>>,
     /// (module id, specifier) → resolved module id.
     pub resolved: HashMap<(usize, String), usize>,
+    /// (module id, `require` specifier) → why that file can't compile.
+    pub refused: HashMap<(usize, String), Rc<Diag>>,
     pub entry: usize,
     /// The source of these modules; later passes that look beside them (sync directories) ask it.
     pub fs: Rc<dyn Fs>,
@@ -1203,6 +1205,7 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, assets: Frontend) -> std::resu
         discover_styles,
         modules: Vec::new(),
         resolved: HashMap::new(),
+        refused: HashMap::new(),
         entry: 0,
         fs: fs.clone(),
         wp_hooks: Vec::new(),
@@ -1834,6 +1837,7 @@ fn load_module(
         type_names,
         use_client,
         use_interactive,
+        use_javascript,
         react_island,
     } = parse(fs, &source, path, &program.root, &program.layout, file, id, diagnostics)?;
     let is_email = email_module(&program.root, path);
@@ -1896,7 +1900,7 @@ fn load_module(
         path: path.to_path_buf(),
         body,
         commonjs,
-        dynamic: crate::ir::dynamic_source(path),
+        dynamic: use_javascript || crate::ir::dynamic_source(path),
         type_names,
         jsx: path.extension().is_some_and(|e| e == "tsx"),
         use_client,
@@ -2082,6 +2086,24 @@ fn load_module(
             .and_then(|target| fence(&program.root, &program.layout, path, &spec, target, span));
             resolved.and_then(|target| match crate::assets::kind(&target) {
                 Some(kind) => load_asset(fs, &target, kind, program, by_path, span),
+                None if required && in_node_modules => {
+                    // Packages require files that a caller may never use. One that can't compile is
+                    // refused where something reads it.
+                    let before = diagnostics.len();
+                    let known = program.modules.len();
+                    let loaded = load_module(fs, &target, program, by_path, diagnostics);
+                    let mut found = diagnostics.split_off(before).into_iter();
+                    match (loaded, found.next()) {
+                        (Ok(id), None) => Ok(id),
+                        (Err(refused), _) | (Ok(_), Some(refused)) => {
+                            // Another import of these files has to find the same problem again.
+                            by_path.retain(|_, id| *id < known);
+                            let refused = refused.phase(diag::Code::Import);
+                            program.refused.insert((id, spec.clone()), Rc::new(refused.clone()));
+                            Err(refused)
+                        }
+                    }
+                }
                 None => load_module(fs, &target, program, by_path, diagnostics),
             })
         };
@@ -2089,6 +2111,7 @@ fn load_module(
             Ok(target_id) => {
                 program.resolved.insert((id, spec), target_id);
             }
+            Err(_) if program.refused.contains_key(&(id, spec)) => {}
             Err(d) => diagnostics.push(d.phase(diag::Code::Import)),
         }
     }
@@ -2952,6 +2975,21 @@ fn parse(
         .directives
         .iter()
         .any(|d| d.directive.as_str() == "use interactive");
+    let use_javascript = ret
+        .program
+        .directives
+        .iter()
+        .any(|d| d.directive.as_str() == "use javascript");
+    if use_javascript && (use_client || use_interactive) {
+        diagnostics.push(
+            Diag::new(
+                Span { file, start: 0, end: 0 },
+                "\"use javascript\" is for code that runs on the server",
+            )
+            .help("remove it: a browser component already runs as JavaScript")
+            .code(diag::Code::Import),
+        );
+    }
     if use_client && use_interactive {
         diagnostics.push(
             Diag::new(
@@ -2994,7 +3032,9 @@ fn parse(
         } else {
             commonjs_candidate(fs, path, ret.module_record.has_module_syntax)?
         },
-        erase_types: source_type.is_typescript() && crate::ir::dynamic_source(path),
+        erase_types: source_type.is_typescript() && (use_javascript || crate::ir::dynamic_source(path)),
+        javascript: use_javascript || crate::ir::dynamic_source(path),
+        keep_aliases: use_javascript,
         // Vite drops these itself from an island, whose imports can name files outside the app folder.
         only_types: if source_type.is_typescript() && !react_island {
             crate::lower::type_names_only(&ret.program)
@@ -3015,7 +3055,12 @@ fn parse(
     };
     let mut commonjs = None;
     if errors.is_empty() && !react_island {
-        commonjs = commonjs_module(fs, path, &body)?;
+        let strict = ret
+            .program
+            .directives
+            .iter()
+            .any(|d| d.directive.as_str() == "use strict");
+        commonjs = commonjs_module(fs, path, &body, strict)?;
     }
     diagnostics.extend(errors);
     Ok(Parsed {
@@ -3024,6 +3069,7 @@ fn parse(
         type_names: lowerer.erased_types.into_inner(),
         use_client,
         use_interactive,
+        use_javascript,
         react_island,
     })
 }
@@ -3071,6 +3117,8 @@ struct Parsed {
     use_client: bool,
     /// The directive prologue holds `"use interactive"`.
     use_interactive: bool,
+    /// The directive prologue holds `"use javascript"`: this TypeScript compiles as JavaScript does.
+    use_javascript: bool,
     /// Routed to the Tier 3 bundled React 19 island runtime.
     react_island: bool,
 }
@@ -3176,7 +3224,7 @@ fn esm_package_source(fs: &dyn Fs, path: &Path, span: Span) -> Result<bool> {
 /// Its body is kept as written: the evaluator supplies the module wrapper bindings and runs each
 /// static `require` at its call, as Node does. This checks that nothing needs the wrapper at
 /// request time and collects the `require` specifiers to load.
-fn commonjs_module(fs: &dyn Fs, path: &Path, body: &[Stmt]) -> Result<Option<CommonJs>> {
+fn commonjs_module(fs: &dyn Fs, path: &Path, body: &[Stmt], strict: bool) -> Result<Option<CommonJs>> {
     let has_esm = body.iter().any(|statement| {
         matches!(
             statement,
@@ -3220,6 +3268,7 @@ fn commonjs_module(fs: &dyn Fs, path: &Path, body: &[Stmt]) -> Result<Option<Com
     }
     let requires = std::cell::RefCell::new(Vec::new());
     CommonJsScope {
+        strict,
         arguments_bound: false,
         in_function: false,
         shadowed: WrapperNames::default(),
@@ -3289,11 +3338,13 @@ fn declares_lexical_arguments(statement: &Stmt) -> bool {
     }
 }
 
-/// Sloppy CommonJS `arguments` can alias parameters. Until strictness is represented in IR, only
+/// Sloppy CommonJS `arguments` can alias parameters. In a file that doesn't start with `"use strict"`, only
 /// explicit lexical/parameter bindings named `arguments`, and the `arguments` of a function with no
-/// parameters to alias, are accepted in static CommonJS sources.
+/// parameters to alias, are accepted.
 #[derive(Clone, Copy)]
 struct CommonJsScope<'a> {
+    /// The file starts with `"use strict"`, so `arguments` never follows the parameters.
+    strict: bool,
     arguments_bound: bool,
     /// Inside a function body, which runs in PHP at request time.
     in_function: bool,
@@ -3359,7 +3410,8 @@ impl CommonJsScope<'_> {
         let scope = Self {
             arguments_bound: (function.is_arrow && self.arguments_bound)
                 || function.params.iter().any(|parameter| binds_arguments(&parameter.pat))
-                || (!function.is_arrow && function.params.len() == usize::from(function.receives_this)),
+                || (!function.is_arrow
+                    && (self.strict || function.params.len() == usize::from(function.receives_this))),
             in_function: true,
             shadowed: self.shadowed.with_parameters(function),
             ..self

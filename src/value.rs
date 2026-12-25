@@ -167,6 +167,8 @@ pub enum Value {
     Weak(Rc<WeakVal>),
     /// `perRequest(() => value)` from `"spacepress/app"`: made in PHP when a request first reads it.
     PerRequest(Rc<Closure>),
+    /// What `require()` gives for a file that can't compile. Reading anything of it is that file's error.
+    Refused(Rc<crate::diag::Diag>),
     /// A byte object built at module scope (`new TextEncoder()`, `Uint32Array.of(...)`). It only
     /// exists in PHP: compiled code rebuilds it once per request from plain-data arguments.
     Native(Rc<NativeVal>),
@@ -257,7 +259,8 @@ pub struct ClassValue {
     /// `extends Error` (or another `ERROR_CONSTRUCTORS` entry): the built-in root when there is no class base.
     pub builtin_base: Option<&'static str>,
     pub env: Rc<Scope>,
-    pub statics: IndexMap<String, Value>,
+    /// Static fields, and in JavaScript what the module assigned to the class (`C.defaults = {}`).
+    pub statics: std::cell::RefCell<IndexMap<String, Value>>,
     /// The evaluated key of each `class.symbol_methods` entry, in the same order.
     pub symbol_keys: Vec<Rc<SymbolVal>>,
     /// Computed instance field keys, evaluated when the class is defined.
@@ -856,6 +859,7 @@ impl Value {
             Value::Weak(w) => if w.set { "a WeakSet" } else { "a WeakMap" }.into(),
             Value::Accessor(_) => "an accessor property".into(),
             Value::PerRequest(_) => "a perRequest() value".into(),
+            Value::Refused(_) => "a module that can't compile".into(),
             Value::Native(n) => format!("a {}", n.constructor),
         }
     }
@@ -928,6 +932,7 @@ impl Value {
             },
             (Value::Weak(a), Value::Weak(b)) => Rc::ptr_eq(a, b),
             (Value::PerRequest(a), Value::PerRequest(b)) => Rc::ptr_eq(a, b),
+            (Value::Refused(a), Value::Refused(b)) => Rc::ptr_eq(a, b),
             (Value::Native(a), Value::Native(b)) => Rc::ptr_eq(a, b),
             (Value::Collection(a), Value::Collection(b)) => Rc::ptr_eq(a, b),
             (Value::Coll(a), Value::Coll(b)) => Rc::ptr_eq(a, b),

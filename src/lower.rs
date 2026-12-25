@@ -32,6 +32,10 @@ pub struct Lowerer {
     /// Installed package TypeScript compiles like JavaScript: types are erased,
     /// not modelled. Syntax with runtime semantics is still lowered or refused.
     pub erase_types: bool,
+    /// The module compiles as JavaScript ([`crate::ir::Module::dynamic`]).
+    pub javascript: bool,
+    /// With `erase_types`, a type declaration that SpacePress can read stays, for typed files that import it.
+    pub keep_aliases: bool,
     /// Names of the type declarations erased so far.
     pub erased_types: std::cell::RefCell<std::collections::HashSet<String>>,
     /// Imported names this module uses only in types ([`type_names_only`]): `import { Props } from "./x"`
@@ -150,6 +154,39 @@ pub fn type_names_only(program: &a::Program<'_>) -> std::collections::HashSet<St
         .collect()
 }
 
+/// `let i = 0, end = list[i]` in a loop's header as one declaration, `let [i = 0, end = list[i]] = []`, so each
+/// round gets its own of every name. Defaults run in order and see the names before them, as declarations do.
+fn joined_declarations(decls: Vec<Stmt>, span: Span) -> Stmt {
+    let mut joined = DeclKind::Let;
+    let elems = decls
+        .into_iter()
+        .map(|decl| {
+            let Stmt::Decl { kind, pat, init, .. } = decl else {
+                unreachable!("a declaration")
+            };
+            joined = kind;
+            Some(match init {
+                Some(init) => Pat::Default(Box::new(pat), Rc::new(init)),
+                None => pat,
+            })
+        })
+        .collect();
+    Stmt::Decl {
+        kind: joined,
+        pat: Pat::Arr {
+            elems,
+            rest: None,
+            span,
+        },
+        ann: None,
+        init: Some(Expr {
+            kind: ExprKind::Array(Vec::new()),
+            span,
+        }),
+        span,
+    }
+}
+
 /// The binding the evaluator gives a CommonJS module's top-level `this`. Not a valid JS
 /// identifier, so source code can't name it.
 pub const COMMONJS_THIS: &str = "%commonjs-this";
@@ -169,6 +206,8 @@ impl Lowerer {
             commonjs_this: false,
             super_call: std::cell::Cell::new(false),
             erase_types: false,
+            javascript: false,
+            keep_aliases: false,
             erased_types: Default::default(),
             only_types: Default::default(),
             jsx_calls: Default::default(),
@@ -777,40 +816,21 @@ impl Lowerer {
                 });
                 Ok(())
             }
-            a::Declaration::TSTypeAliasDeclaration(t) if self.erase_types => {
-                self.erased_types.borrow_mut().insert(t.id.name.to_string());
-                Ok(())
-            }
-            a::Declaration::TSInterfaceDeclaration(i) if self.erase_types => {
-                self.erased_types.borrow_mut().insert(i.id.name.to_string());
-                Ok(())
-            }
-            a::Declaration::TSTypeAliasDeclaration(t) => {
-                out.push(Stmt::TypeAlias {
-                    name: t.id.name.to_string(),
-                    params: self.alias_params(t.type_parameters.as_deref())?,
-                    ty: self.ty(&t.type_annotation)?,
-                });
-                Ok(())
-            }
-            a::Declaration::TSInterfaceDeclaration(i) => {
-                let mut parts = Vec::new();
-                for base in &i.extends {
-                    let args = base
-                        .type_arguments
-                        .as_ref()
-                        .map(|args| args.params.iter().map(|t| self.ty(t)).collect::<Result<Vec<_>>>())
-                        .transpose()?
-                        .unwrap_or_default();
-                    parts.push(TyAnn::Ref(self.type_name(&base.type_name), args, self.sp(base.span)));
+            a::Declaration::TSTypeAliasDeclaration(_) | a::Declaration::TSInterfaceDeclaration(_)
+                if self.erase_types =>
+            {
+                let name = match d {
+                    a::Declaration::TSTypeAliasDeclaration(t) => &t.id.name,
+                    a::Declaration::TSInterfaceDeclaration(i) => &i.id.name,
+                    _ => unreachable!("matched above"),
+                };
+                if !self.keep_aliases || self.type_declaration(d, out).is_err() {
+                    self.erased_types.borrow_mut().insert(name.to_string());
                 }
-                parts.push(self.members(&i.body.body)?);
-                out.push(Stmt::TypeAlias {
-                    name: i.id.name.to_string(),
-                    params: self.alias_params(i.type_parameters.as_deref())?,
-                    ty: TyAnn::Intersection(parts, self.sp(i.span)),
-                });
                 Ok(())
+            }
+            a::Declaration::TSTypeAliasDeclaration(_) | a::Declaration::TSInterfaceDeclaration(_) => {
+                self.type_declaration(d, out)
             }
             a::Declaration::TSEnumDeclaration(e) => self.unsupported(
                 e.span,
@@ -871,6 +891,40 @@ impl Lowerer {
                 span: self.sp(d.span),
             });
         }
+        Ok(())
+    }
+
+    /// A `type` or `interface`, as the alias it declares.
+    fn type_declaration(&self, d: &a::Declaration<'_>, out: &mut Vec<Stmt>) -> Result<()> {
+        let (name, params, ty) = match d {
+            a::Declaration::TSTypeAliasDeclaration(t) => {
+                (&t.id.name, t.type_parameters.as_deref(), self.ty(&t.type_annotation)?)
+            }
+            a::Declaration::TSInterfaceDeclaration(i) => {
+                let mut parts = Vec::new();
+                for base in &i.extends {
+                    let args = base
+                        .type_arguments
+                        .as_ref()
+                        .map(|args| args.params.iter().map(|t| self.ty(t)).collect::<Result<Vec<_>>>())
+                        .transpose()?
+                        .unwrap_or_default();
+                    parts.push(TyAnn::Ref(self.type_name(&base.type_name), args, self.sp(base.span)));
+                }
+                parts.push(self.members(&i.body.body)?);
+                (
+                    &i.id.name,
+                    i.type_parameters.as_deref(),
+                    TyAnn::Intersection(parts, self.sp(i.span)),
+                )
+            }
+            _ => unreachable!("a type declaration"),
+        };
+        out.push(Stmt::TypeAlias {
+            name: name.to_string(),
+            params: self.alias_params(params)?,
+            ty,
+        });
         Ok(())
     }
 
@@ -965,6 +1019,9 @@ impl Lowerer {
                     Some(a::ForStatementInit::VariableDeclaration(v)) => {
                         let mut decls = Vec::new();
                         self.var_decl(v, &mut decls)?;
+                        if self.javascript && decls.len() > 1 && v.kind != a::VariableDeclarationKind::Var {
+                            decls = vec![joined_declarations(decls, self.sp(v.span))];
+                        }
                         if decls.len() > 1 && v.kind != a::VariableDeclarationKind::Var {
                             return self.unsupported(
                                 v.span,
@@ -1477,10 +1534,10 @@ impl Lowerer {
                                     "use distinct ordinary member names",
                                 );
                             }
-                            if matches!(
-                                name.as_str(),
-                                "__proto__" | "prototype" | "constructor" | "toString" | "valueOf"
-                            ) || !names.insert((m.r#static, name.to_string()))
+                            // JavaScript's own conversions call these. Typed code converts by type, and wouldn't.
+                            if matches!(name.as_str(), "__proto__" | "prototype" | "constructor")
+                                || !self.javascript && matches!(name.as_str(), "toString" | "valueOf")
+                                || !names.insert((m.r#static, name.to_string()))
                             {
                                 return self.unsupported(
                                     m.span,

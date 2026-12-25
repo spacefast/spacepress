@@ -377,6 +377,9 @@ fn run(
     };
     // The first pass names what the islands import from outside; the second checks those files.
     let (own_options, ambient) = outside.unzip();
+    let skip_declarations = own_options
+        .as_ref()
+        .is_some_and(|own| own.options.skip_lib_check.is_true());
     let app_files = parsed.file_names().to_vec();
     errors.extend(pass(parsed, own_options.clone(), &own));
     let own = std::mem::take(&mut *own.lock().expect("the resolver never panics"));
@@ -404,6 +407,18 @@ fn run(
         );
         errors.extend(pass(config, Some(outside), &Arc::default()).into_iter().filter(of_own));
     }
+    // An imported app that doesn't check its packages' declarations didn't start to by moving here.
+    if skip_declarations {
+        errors.retain(|d| !diagnostic_file(*d).is_some_and(|source| source.file_name().ends_with(".d.ts")));
+    }
+    // Values without a type are what `"use javascript"` is for.
+    let implicit = |d: &P<tsrs_ast::Diagnostic>| {
+        matches!(
+            d.code(),
+            7005 | 7006 | 7016 | 7018 | 7019 | 7022 | 7023 | 7024 | 7031 | 7034 | 7053
+        ) && diagnostic_file(*d).is_some_and(|source| uses_javascript(tsrs_ast::SourceFileLike::text(&source)))
+    };
+    errors.retain(|d| !implicit(d));
     let diagnostics = tsrs_compiler::sort_and_deduplicate_diagnostics(&errors);
     let mut report = Report {
         diagnostics: Vec::new(),
@@ -451,6 +466,28 @@ fn run(
         unsafe { tsrs_compiler::free_unshared_program(program) };
     }
     report
+}
+
+/// Whether a file starts with `"use javascript"`, after comments and other directives.
+fn uses_javascript(source: &str) -> bool {
+    let mut rest = source.trim_start();
+    loop {
+        if let Some(line) = rest.strip_prefix("//") {
+            rest = line.split_once('\n').map_or("", |(_, rest)| rest).trim_start();
+        } else if let Some(block) = rest.strip_prefix("/*") {
+            rest = block.split_once("*/").map_or("", |(_, rest)| rest).trim_start();
+        } else if let Some(quote) = rest.chars().next().filter(|c| matches!(c, '"' | '\'')) {
+            let Some((directive, after)) = rest[1..].split_once(quote) else {
+                return false;
+            };
+            if directive == "use javascript" {
+                return true;
+            }
+            rest = after.trim_start().trim_start_matches(';').trim_start();
+        } else {
+            return false;
+        }
+    }
 }
 
 /// How the project's own `tsconfig.json` checks its code, over the options every SpacePress file needs,

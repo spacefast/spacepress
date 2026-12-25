@@ -325,7 +325,12 @@ final class RegExp implements \Stringable {
 				if ( $captures > $before && in_array( substr( $source, $start + 1, 3 ), array( '?<=', '?<!' ), true ) ) {
 					throw new JsError( 'Capturing lookbehind is not supported', 'SyntaxError' );
 				}
-				if ( $captures > $before && in_array( $source[ $i + 1 ] ?? '', array( '*', '+', '{' ), true ) ) {
+				$body = substr( $source, $start + 1, $i - $start - 1 );
+				// JavaScript clears the captures inside a group each time it repeats, and PCRE keeps them. A group that is
+				// the only capture itself is set anew each time in both, unless the expression refers back to it.
+				$itself = $captures === $before + 1 && ( ! str_starts_with( $body, '?' ) || str_starts_with( $body, '?<' ) )
+					&& 1 !== preg_match( '/\\\\[1-9k]/', $source ) && $this->consuming_group_body( $body );
+				if ( $captures > $before && ! $itself && in_array( $source[ $i + 1 ] ?? '', array( '*', '+', '{' ), true ) ) {
 					throw new JsError( 'Repeated regex groups containing captures are not supported', 'SyntaxError' );
 				}
 				if ( $captures > $before && ( $source[ $i + 1 ] ?? '' ) === '?' ) {
@@ -336,7 +341,7 @@ final class RegExp implements \Stringable {
 				}
 				if ( $captures === $before && in_array( $source[ $i + 1 ] ?? '', array( '*', '+', '?', '{' ), true ) ) {
 					$body = substr( $source, $start + 1, $i - $start - 1 );
-					if ( ! $this->consuming_group_body( $body ) ) {
+					if ( ! $this->consuming_group_body( $body ) && ! ( in_array( $source[ $i + 1 ], array( '*', '?' ), true ) && self::empty_last( $body ) ) ) {
 						throw new JsError( 'Quantified regex groups must have a provably nonempty body', 'SyntaxError' );
 					}
 				}
@@ -345,38 +350,64 @@ final class RegExp implements \Stringable {
 		$this->groupCount = $captures; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 	}
 
+	/** Whether a group tries to match nothing only after everything longer (`empty_last` in src/builtins.rs). */
+	private static function empty_last( string $body ): bool {
+		$bare = (string) preg_replace( '/\\\\.|\[(?:\\\\.|[^\]])*\]/s', ' ', str_starts_with( $body, '?:' ) ? substr( $body, 2 ) : $body );
+		return ! str_contains( $bare, '|' ) && 1 !== preg_match( '/[*+?}]\?/', $bare );
+	}
+
+	/** Whether every match of a group's text takes a character (`consuming_group_body` in src/builtins.rs). */
 	private function consuming_group_body( string $body ): bool {
 		if ( str_starts_with( $body, '?<' ) ) {
-			$body = substr( $body, strpos( $body, '>' ) + 1 ); } elseif ( str_starts_with( $body, '?:' ) ) {
-			$body = substr( $body, 2 ); }
-			$in_class = false;
-			for ( $i = 0, $n = strlen( $body ); $i < $n; $i++ ) {
-				$c = $body[ $i ];
-				if ( '\\' === $c ) {
-					$next = $body[ ++$i ] ?? '';
-					if ( ! $in_class && ( '' !== $next && str_contains( 'bBk123456789', $next ) ) ) {
-						return false; }
-				} elseif ( '[' === $c ) {
-					$in_class = true; } elseif ( ']' === $c ) {
-								$in_class = false; } elseif ( ! $in_class && ( '^' === $c || '$' === $c ) ) {
-						return false; } elseif ( ! $in_class && '(' === $c && preg_match( '/^\(\?(?:[=!]|<[=!])/', substr( $body, $i ) ) ) {
-									return false; }
+			$body = substr( $body, strpos( $body, '>' ) + 1 );
+		} elseif ( str_starts_with( $body, '?:' ) ) {
+			$body = substr( $body, 2 );
+		}
+		$kept     = '';
+		$in_class = false;
+		$groups   = array();
+		$looking  = 0;
+		for ( $i = 0, $length = strlen( $body ); $i < $length; $i++ ) {
+			$part   = $body[ $i ];
+			$closes = false;
+			if ( '\\' === $part ) {
+				$next = $body[ ++$i ] ?? '';
+				if ( '' === $next || ! $in_class && ( 'k' === $next || $next >= '1' && $next <= '9' ) ) {
+					return false; }
+				$part = ! $in_class && ( 'b' === $next || 'B' === $next ) ? '' : $part . $next;
+			} elseif ( '[' === $part ) {
+				$in_class = true;
+			} elseif ( ']' === $part ) {
+				$in_class = false;
+			} elseif ( '(' === $part && ! $in_class ) {
+				$looks    = 1 === preg_match( '/\G\?(?:=|!|<=|<!)/', $body, $found, 0, $i + 1 );
+				$groups[] = $looks;
+				$looking += (int) $looks;
+			} elseif ( ')' === $part && ! $in_class ) {
+				$closes = array_pop( $groups ) ?? false;
 			}
-			$probe      = clone $this;
-			$probe->src = $body;
-			$probe->pos = 0;
-			$pattern    = '/' . $probe->translate() . '/u';
-			set_error_handler( static fn () => true );
-			try {
-				return preg_match( $pattern, '' ) === 0; } finally {
-						restore_error_handler(); }
+			if ( 0 === $looking ) {
+				$kept .= $part; }
+			if ( $closes && 0 === --$looking ) {
+				$kept .= '(?:)'; }
+		}
+		$probe      = clone $this;
+		$probe->src = $kept;
+		$probe->pos = 0;
+		set_error_handler( static fn () => true );
+		try {
+			return 0 === preg_match( '/' . $probe->translate() . '/u', '' );
+		} finally {
+			restore_error_handler();
+		}
 	}
+
 
 	private function translate(): string {
 		$out = '';
 		$len = strlen( $this->src );
 		while ( $this->pos < $len ) {
-			$c = $this->src[ $this->pos++ ];
+			$c    = $this->src[ $this->pos++ ];
 			$out .= match ( $c ) {
 				'\\' => $this->escape( false ),
 				'[' => $this->char_class(),
@@ -787,8 +818,8 @@ final class RegExp implements \Stringable {
 			return sprintf( '\x{%x}', self::HALF + $cp );
 		}
 		if ( $cp >= 0xD800 && $cp <= 0xDBFF && preg_match( '/\G\\\\u([dD][c-fC-F][0-9A-Fa-f]{2})/A', $this->src, $lo, 0, $this->pos ) ) {
-			$this->pos                    += 6;
-			$cp                            = 0x10000 + ( ( $cp - 0xD800 ) << 10 ) + ( hexdec( $lo[1] ) - 0xDC00 );
+			$this->pos += 6;
+			$cp         = 0x10000 + ( ( $cp - 0xD800 ) << 10 ) + ( hexdec( $lo[1] ) - 0xDC00 );
 		} elseif ( $cp >= 0xD800 && $cp <= 0xDFFF ) {
 			if ( $in_class ) {
 				throw new JsError( 'Lone surrogate escapes in regex character classes are not supported', 'SyntaxError' ); }
@@ -803,7 +834,7 @@ final class RegExp implements \Stringable {
 	 * class, so a class containing them becomes an alternation/lookahead.
 	 */
 	private function char_class(): string {
-		$negated                       = ( $this->src[ $this->pos ] ?? '' ) === '^';
+		$negated = ( $this->src[ $this->pos ] ?? '' ) === '^';
 		if ( $negated ) {
 			++$this->pos;
 		}
@@ -818,6 +849,14 @@ final class RegExp implements \Stringable {
 			$c      = $this->src[ $this->pos++ ];
 			$member = $c;
 			$set    = false;
+			// Text here is UTF-8, which holds no half of a surrogate pair, so a range of them matches nothing.
+			if ( '\\' === $c && $this->unicode && ! $pending
+				&& preg_match( '/\Gu(?:\{(d[89a-f][0-9a-f]{2})\}|(d[89a-f][0-9a-f]{2}))-\\\\u(?:\{(d[89a-f][0-9a-f]{2})\}|(d[89a-f][0-9a-f]{2}))/Ai', $this->src, $half, 0, $this->pos )
+				&& hexdec( $half[1] . $half[2] ) <= hexdec( ( $half[3] ?? '' ) . ( $half[4] ?? '' ) ) ) {
+				$this->pos += strlen( $half[0] );
+				$from       = null;
+				continue;
+			}
 			if ( '\\' === $c ) {
 				$next   = $this->src[ $this->pos ] ?? '';
 				$set    = in_array( $next, array( 'd', 'D', 'w', 'W', 's', 'S' ), true )

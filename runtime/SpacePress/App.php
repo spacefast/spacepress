@@ -170,7 +170,7 @@ final class App {
 							)
 						);
 						self::ensureFunction( (string) $route['handler'] );
-						$fn      = '\\SpacePressApp\\' . $route['handler'];
+						$fn = '\\SpacePressApp\\' . $route['handler'];
 						// `once()` in a handler is keyed to this exact request body, as in actions.
 						$visitor = ( $route['signature'] ?? null ) !== null ? null : $viewer;
 						return Jobs\Receipts::withFingerprint(
@@ -180,9 +180,19 @@ final class App {
 								fn (): array => Timers::run(
 									fn (): array => JsJobs::run(
 										function () use ( $name, $fn, $request ): array {
-											$result = $fn( $request, Seam::ctx( $this->db->hookCtx() ) );
-											if ( $result instanceof JsPromise ) {
-												$result = JsJobs::settle( $result );
+											try {
+												$result = $fn( $request, Seam::ctx( $this->db->hookCtx() ) );
+												if ( $result instanceof JsPromise ) {
+													$result = JsJobs::settle( $result );
+												}
+											} catch ( Render\Halt $halt ) {
+												// redirect() and notFound() answer here too. What the handler wrote before stays.
+												$result = new JsObject(
+													array(
+														'status'  => $halt->status,
+														'headers' => new JsObject( null === $halt->location ? array() : array( 'location' => $halt->location ) ),
+													)
+												);
 											}
 											return self::route_response( $name, $result );
 										},
@@ -213,7 +223,9 @@ final class App {
 	/** @return array{int, array<string, string>, string}|array{download: array} */
 	private static function route_response( string $name, mixed $result ): array {
 		$result = $result instanceof FetchResponse ? $result->to_route_array() : Seam::container( $result );
-		$result = is_array( $result ) ? $result : array();
+		if ( ! is_array( $result ) ) {
+			throw new \LogicException( "Route $name returned neither a Response nor an object" );
+		}
 		// An optional property set to `undefined` is absent, as in JavaScript.
 		$result = array_filter( $result, static fn ( mixed $value ): bool => JsUndefined::Value !== $value );
 		if ( array_key_exists( 'download', $result ) ) {

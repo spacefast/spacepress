@@ -484,6 +484,12 @@ encodeURI and encodeURIComponent accept one string in configuration and handlers
 
 [Test `uri_vectors_agree_in_node_pure_evaluation_and_generated_php`](https://github.com/spacefast/spacepress/blob/main/tests/compiler_contracts.rs)
 
+### use-javascript
+
+A .ts or .tsx file that starts with `"use javascript"` compiles as JavaScript: its types are erased, and property reads, calls, coercions and `JSON.parse`, `json()` or `any` values are checked when PHP runs, as in a .js file. It is for server code written with looser types, such as an app that `create-spacepress --import` converted. Values it passes to a typed function or component are checked against the declared parameters and props there, and a wrong one throws a TypeError. A typed file that gets a value from it still has to convert it first, with `String(value)` or a `typeof` test. `spacepress check` reports the type errors TypeScript finds in the file, except missing annotations. The line is refused together with "use client" and "use interactive". Files without it keep every rule for typed code.
+
+[Test `javascript_files_never_pass_unchecked_values_to_typed_code`](https://github.com/spacefast/spacepress/blob/main/tests/compiler_contracts.rs)
+
 ### web-crypto
 
 The crypto global and node:crypto webcrypto expose SubtleCrypto and getRandomValues. SubtleCrypto supports digest, key import and export, key generation, sign and verify, encrypt and decrypt, and PBKDF2 and HKDF derivation. AES uses 128- or 256-bit keys. The tested Node release reports InvalidAccessException when exporting a non-extractable key.

@@ -142,6 +142,13 @@
       "guidance": "TypeScript sources installed under node_modules compile like JavaScript: annotations, type declarations, type-only imports and re-exports, generics, overload and abstract signatures, `this` parameters, assertion signatures and type assertions are erased, not modelled. Runtime constructs keep the checked-JavaScript subset and its refusals; enums, namespaces, parameter properties and decorators are not erased. Values crossing into authored code are JavaScript values that need refinement, and authored code can't name a package type until declaration hydration lands."
     },
     {
+      "id": "use-javascript",
+      "status": "supported",
+      "evidence": "tests/compiler_contracts.rs",
+      "test": "javascript_files_never_pass_unchecked_values_to_typed_code",
+      "guidance": "A .ts or .tsx file that starts with `\"use javascript\"` compiles as JavaScript: its types are erased, and property reads, calls, coercions and `JSON.parse`, `json()` or `any` values are checked when PHP runs, as in a .js file. It is for server code written with looser types, such as an app that `create-spacepress --import` converted. Values it passes to a typed function or component are checked against the declared parameters and props there, and a wrong one throws a TypeError. A typed file that gets a value from it still has to convert it first, with `String(value)` or a `typeof` test. `spacepress check` reports the type errors TypeScript finds in the file, except missing annotations. The line is refused together with \"use client\" and \"use interactive\". Files without it keep every rule for typed code."
+    },
+    {
       "id": "bitwise-operators",
       "status": "supported",
       "evidence": "tests/compiler_contracts.rs",

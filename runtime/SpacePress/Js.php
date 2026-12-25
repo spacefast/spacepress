@@ -760,11 +760,47 @@ final class Js {
 
 	/** Check a typed assertion on an imported JavaScript value. */
 	public static function dynamicAs( mixed $value, string $type ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Called by compiled PHP.
-		$actual = self::typeOf( $value );
-		if ( $actual !== $type ) {
-			throw new JsError( "Expected a $type here, got $actual", 'TypeError' );
+		$actual = null === $value ? 'null' : self::typeOf( $value );
+		if ( ! in_array( $actual, explode( '|', $type ), true ) ) {
+			throw new JsError( 'Expected a ' . strtr( $type, array( '|' => ' or ' ) ) . " here, got $actual", 'TypeError' );
 		}
 		return $value;
+	}
+
+	/**
+	 * What JavaScript gives a component whose props are typed: each prop in $kinds is one of its types.
+	 *
+	 * @param array<string, string> $kinds
+	 */
+	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Called by compiled PHP.
+	public static function dynamicProps( mixed $props, array $kinds ): JsObject {
+		if ( ! $props instanceof JsObject ) {
+			throw new JsError( 'A component needs an object of props', 'TypeError' );
+		}
+		foreach ( $kinds as $name => $kind ) {
+			self::dynamicAs( self::dynamicGet( $props, $name ), $kind );
+		}
+		return $props;
+	}
+
+	/** A global function as a value, the same one each time. */
+	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Called by compiled PHP.
+	public static function globalFunction( string $name ): \Closure {
+		static $functions = array();
+
+		return $functions[ $name ] ??= match ( $name ) {
+			'String' => static fn ( mixed ...$args ): string => array() === $args ? '' : self::stringOf( $args[0] ),
+			'Number' => static fn ( mixed ...$args ): int|float => array() === $args ? 0 : self::number( $args[0] ),
+			'parseInt' => static fn ( mixed $text = JsUndefined::Value, mixed $radix = JsUndefined::Value ): int|float => self::dynamicStaticCall( 'Number', 'parseInt', new JsArray( array( $text, $radix ) ) ),
+			'parseFloat' => static fn ( mixed $text = JsUndefined::Value ): int|float => self::dynamicStaticCall( 'Number', 'parseFloat', new JsArray( array( $text ) ) ),
+			'isNaN' => static fn ( mixed $value = JsUndefined::Value ): bool => is_nan( (float) self::toNumber( $value ) ),
+			'isFinite' => static fn ( mixed $value = JsUndefined::Value ): bool => self::isFinite( self::toNumber( $value ) ),
+			'encodeURI' => static fn ( mixed $text = JsUndefined::Value ): string => self::encodeURI( self::str( $text ) ),
+			'encodeURIComponent' => static fn ( mixed $text = JsUndefined::Value ): string => self::encodeURIComponent( self::str( $text ) ),
+			'decodeURI' => static fn ( mixed $text = JsUndefined::Value ): string => self::decodeURI( self::str( $text ) ),
+			'decodeURIComponent' => static fn ( mixed $text = JsUndefined::Value ): string => self::decodeURIComponent( self::str( $text ) ),
+			default => throw new JsError( "$name can't be used as a value", 'TypeError' ),
+		};
 	}
 
 	/** Explicit `String(value)`: unlike implicit conversion, a symbol has a string form. */
@@ -1018,6 +1054,14 @@ final class Js {
 		}
 
 		return self::unitSlice( $u, $from, $to );
+	}
+
+	/** `text.substr( start, length )`: a negative start counts from the end. */
+	public static function substr( string $s, int|float $start, int|float|null $length = null ): string {
+		$size  = self::length( $s );
+		$from  = self::relIndex( $start, $size );
+		$count = null === $length ? $size - $from : self::clampIndex( $length, $size - $from );
+		return $count <= 0 ? '' : self::substring( $s, $from, $from + $count );
 	}
 
 	public static function substring( string $s, int|float $start, int|float|null $end = null ): string {
@@ -1576,6 +1620,9 @@ final class Js {
 		if ( $object instanceof JsPrototype ) {
 			return null === $object->class ? JsClass::absent() : $object->class->symbolGet( $key, false ); }
 		if ( $key->isWellKnown ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			if ( JsSymbol::wellKnown( 'iterator' ) === $key && ( $object instanceof JsArray || $object instanceof JsSet || $object instanceof JsMap ) ) {
+				return $object instanceof JsMap ? self::builtin_method_value( 'Map', 'entries' ) : self::builtin_method_value( $object instanceof JsSet ? 'Set' : 'Array', 'values' );
+			}
 			if ( JsSymbol::wellKnown( 'toStringTag' ) === $key ) {
 				if ( $object instanceof Node\CryptoKey ) {
 					return 'CryptoKey'; }
@@ -1594,6 +1641,8 @@ final class Js {
 			throw new JsError( "Cannot use 'in' operator to search for '$search' in $in", 'TypeError' );
 		}
 		if ( $key instanceof JsSymbol ) {
+			if ( JsSymbol::wellKnown( 'iterator' ) === $key && ( $object instanceof JsArray || $object instanceof JsMap || $object instanceof JsSet || $object instanceof JsArguments || $object instanceof JsIterator || $object instanceof JsTypedArray || $object instanceof JsUrlSearchParams ) ) {
+				return true; }
 			return self::symbolLookup( $object, $key ) !== JsClass::absent(); }
 		$key   = self::key( $key );
 		$index = static fn ( int $length ): bool => preg_match( '/^(?:0|[1-9][0-9]*)$/D', $key ) === 1 && (float) $key < 4294967295 && (int) $key < $length;

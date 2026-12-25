@@ -299,6 +299,28 @@ $out['aged seed'] = array(
 	'rendered' => $renders() - $was,
 );
 
+// Edited text has no counter. A page that also reads a kind with one still shows the edit on the next poll.
+$tsx     = \SpacePress\Wp\Runtime::plugin()->schema->app()['editableTsx'];
+$home    = (string) array_key_first( array_filter( $tsx, static fn ( array $p ): bool => '/' === $p['path'] ) );
+$key     = (string) array_key_first( array_filter( $tsx[ $home ]['fields'], static fn ( array $f ): bool => 'No reads here' === ( $f['default'] ?? null ) ) );
+$stored  = 'sp_liveregions_tsx_' . hash( 'sha256', $home );
+[$plain] = post( $url, array( $page( '/', 'empty' ) ) );
+$was     = $renders();
+[$same]  = post( $url, array( $page( '/', 'empty', $plain['token'] ) ) );
+$before  = $renders() - $was;
+$entry   = array(
+	'post'       => 0,
+	'save'       => 'x',
+	'sourceHash' => $tsx[ $home ]['sourceHash'],
+	'overrides'  => array( $key => 'Edited here' ),
+);
+update_option( $stored, $entry, true );
+[$edited]         = post( $url, array( $page( '/', 'empty', $same['token'] ) ) );
+$was              = $renders();
+[$kept]           = post( $url, array( $page( '/', 'empty', $edited['token'] ) ) );
+$out['text edit'] = array( $before, $shape( $edited ), str_contains( $edited['data']['html'] ?? '', 'Edited here' ), $shape( $kept ), $renders() - $was );
+delete_option( $stored );
+
 // A new build of the same page: the held token is a different question, so the region renders.
 $schemaFile = \SpacePress\Wp\Runtime::plugin()->dir . '/sp/app/schema.php';
 [$held]     = post( $url, array( $page( '/', 'notes' ) ) );

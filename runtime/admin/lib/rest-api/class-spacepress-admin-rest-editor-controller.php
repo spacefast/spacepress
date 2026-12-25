@@ -211,7 +211,17 @@ class SpacePress_Admin_REST_Editor_Controller extends WP_REST_Controller {
 		wp_enqueue_script( 'wp-format-library' );
 		wp_enqueue_script( 'wp-block-library' );
 		wp_enqueue_style( 'wp-editor' );
+		// WordPress ships the save panel's styles but doesn't register them.
+		if ( ! wp_style_is( 'wp-core-data', 'registered' ) ) {
+			$suffix = wp_scripts_get_suffix();
+			wp_register_style( 'wp-core-data', "/wp-includes/css/dist/core-data/style$suffix.css", array( 'wp-components' ), false );
+			wp_style_add_data( 'wp-core-data', 'rtl', 'replace' );
+			wp_style_add_data( 'wp-core-data', 'suffix', $suffix );
+		}
+		wp_enqueue_style( 'wp-core-data' );
 		wp_enqueue_style( 'wp-block-library' );
+		// The blocks' own editor styles, which core's edit-post and edit-site styles bring along in wp-admin.
+		wp_enqueue_style( 'wp-edit-blocks' );
 		wp_enqueue_style( 'wp-format-library' );
 
 		do_action( 'enqueue_block_editor_assets' ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound

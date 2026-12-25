@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { compiler, expect, root, serveApp, signIn } from './serve-app.mjs';
+import { compiler, expect, root, serveApp, signIn, toggleView } from './serve-app.mjs';
 
 test('edit the visible block, insert content, review revisions and return to the page', async (t) => {
   const app = await mkdtemp(join(tmpdir(), 'sp-inplace-'));
@@ -62,7 +62,10 @@ test('edit the visible block, insert content, review revisions and return to the
   `);
   await writeFile(join(app, 'sp/app/page.css'), '.paper .slide { min-height: 100vh; color: rgb(17, 119, 68) }');
   await writeFile(join(app, 'sp/components/slides.tsx'), `
-    export const blocks = ["Slide", "DeckSlide"];
+    export const blocks = ["Slide", "DeckSlide", "Action"];
+    export function Action({ label, href }: { label: string; href: string }) {
+      return <a className="action" href={href}>{label}</a>;
+    }
     export function DeckSlide({ title }: { title: string }) {
       return <section className="slide" data-slug="chapter"><h2>{title}</h2></section>;
     }
@@ -71,7 +74,25 @@ test('edit the visible block, insert content, review revisions and return to the
     }
   `);
   await writeFile(join(app, 'sp/app/about/page.md'),
-    '---\ntitle: About\n---\n\n<Slide text="Opening" />\n\n<Slide text="Mission" />\n\nFirst paragraph.\n');
+    '---\ntitle: About\n---\n\n<Slide text="Opening" />\n\n<Slide text="Mission" />\n\n<Action label="Read more" href="/deck/" />\n\nFirst paragraph.\n');
+  await mkdir(join(app, 'sp/app/layered'));
+  await writeFile(join(app, 'sp/app/layered/layered.css'), `
+    @layer base, utilities;
+    @layer base { body { margin: 0; background-color: rgb(17, 17, 17); color: rgb(238, 238, 238) } p, ul, h2 { margin: 0; padding: 0; font-size: inherit; line-height: inherit } ul { list-style: none } }
+    @layer utilities {
+      .hidden { display: none }
+      @media (min-width: 1px) { .wide\\:block { display: block } }
+      .lead { font-size: 21px; line-height: 31px }
+    }
+  `);
+  await writeFile(join(app, 'sp/app/layered/page.tsx'), `
+    import "./layered.css";
+    export const editable = true;
+    export default function Layered() {
+      return <main id="layered"><h2>Layered heading</h2><p className="lead">Layered text</p>
+        <ul><li>Layered item</li></ul><span className="hidden wide:block">Wordmark</span><button>Action</button></main>;
+    }
+  `);
   await mkdir(join(app, 'sp/app/deck'));
   await writeFile(join(app, 'sp/app/deck/page.md'),
     '---\ntitle: Deck\n---\n\n<DeckSlide title="Intro" />\n\n<DeckSlide title="Conclusion" />\n');
@@ -106,8 +127,9 @@ title: Grid example
 <!-- /wp:paragraph --></div>
 <!-- /wp:group -->
 `);
+  // On a hosted site, the editor's bar also has the version history.
   const { url, users, browser } = await serveApp(t, app,
-    "<?php add_filter('pre_http_request', static fn () => new WP_Error('offline'));");
+    "<?php $GLOBALS['SPACEFAST_SPACEPRESS_CONTEXT']['version_id'] = 'build-A'; add_filter('pre_http_request', static fn () => new WP_Error('offline'));");
 
   async function visit(name) {
     const page = await browser.newPage();
@@ -143,21 +165,22 @@ title: Grid example
   await page.goto(url + '/about/?section=slides');
   await page.getByText('Mission', { exact: true }).evaluate((node) => node.closest('.slide').scrollIntoView());
   const opening = page.locator('sp-dev-bar dialog').getByRole('status');
-  // A page that isn't the editor is shown as it is, also an error below the editor's empty element. A
-  // failed request can't be told from another site's page, so it offers another try beside the exit.
+  // A page that isn't the editor is shown as it is. An error below the editor's empty element is out of
+  // view, so the message stays. A failed request can't be told from another site's page, so it offers
+  // another try beside the exit.
   const problem = 'The site has a problem.';
-  for (const [body, message] of [[`<p>${problem}</p>`], [`<div id="spacepress-admin-app"></div><p>${problem}</p>`], [null, 'Try again']]) {
+  for (const [body, message] of [[`<p>${problem}</p>`], [`<div style="height: 100vh"></div>${problem}`, 'Opening the editor…'], [null, 'Try again']]) {
     await page.route(/[?&]embed=1/, async (route) => {
       await new Promise((resolve) => setTimeout(resolve, 1000));
       await (body ? route.fulfill({ status: 500, contentType: 'text/html', body }) : route.abort());
     }, { times: 1 });
     await page.getByRole('link', { name: 'Edit', exact: true }).click();
     await expect(opening).toHaveText('Opening the editor…');
-    if (message) await expect(opening).toHaveText(message);
-    else {
-      await expect(page.frameLocator('iframe[title="Edit page"]').getByText(problem)).toBeVisible();
-      await expect(opening).toHaveCount(0);
-    }
+    if (body) await page.frameLocator('iframe[title="Edit page"]').getByText(problem).waitFor();
+    if (message) {
+      await page.waitForTimeout(500); // Two checks of the page.
+      await expect(opening).toHaveText(message);
+    } else await expect(opening).toHaveCount(0);
     await page.getByRole('button', { name: 'Back to page', exact: true }).click();
     await page.waitForLoadState();
   }
@@ -181,6 +204,8 @@ title: Grid example
   const placement = host.getByRole('button', { name: 'Block placement', exact: true });
   const action = (name) => host.getByRole('button', { name, exact: true });
   const focus = action('Focus section');
+  await expect(host.getByRole('button', { name: 'Spacefast version history', exact: true })).toHaveCount(1);
+  await expect(focus).toHaveCount(1);
   await expect(focus).toHaveAttribute('aria-pressed', 'false');
   await focus.click();
   await expect(canvas.locator('.slide:visible')).toHaveText(['Mission']);
@@ -204,12 +229,20 @@ title: Grid example
   await expect(host.getByRole('menuitem', { name: 'Insert after' })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(selected).toHaveCSS('color', 'rgb(17, 119, 68)');
-  const styles = host.getByRole('button', { name: 'Use page styles' });
-  await styles.click();
+  await toggleView(host, 'Use page styles');
   await expect(canvas.locator('header')).toHaveCount(0);
   await expect(selected).not.toHaveCSS('color', 'rgb(17, 119, 68)');
-  await styles.click();
+  await toggleView(host, 'Use page styles');
   const heading = selected.locator('[data-sp-edit="text"]');
+  // Escape ends the typing and closes the link's box, though the focus is in the canvas.
+  const more = canvas.locator('a.action');
+  const address = host.locator('.sp-inline-link');
+  await more.click();
+  await expect(address).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(address).toHaveCount(0);
+  await expect(more).not.toHaveAttribute('contenteditable');
+  await canvas.getByText('Mission', { exact: true }).click();
   const middle = await heading.evaluate((el) => {
     const range = el.ownerDocument.createRange();
     range.setStart(el.firstChild, 3);
@@ -227,7 +260,7 @@ title: Grid example
   await focus.click();
   await action('Duplicate section').click();
   await expect(canvas.locator('.slide')).toHaveCount(3);
-  await expect(action('Toggle List View')).toHaveText('3 / 4');
+  await expect(action('Toggle List View')).toHaveText('3 / 5');
   await expect(canvas.locator('.slide:visible')).toHaveText(['Edited mission']);
   await action('Undo').first().click();
   await expect(canvas.locator('.slide')).toHaveCount(2);
@@ -427,6 +460,62 @@ title: Grid example
     await library.getByRole('button', { name: 'Select', exact: true }).click();
   }
 
+  await t.test('the canvas gives a page the styles its visitors get, without those of wp-admin', async () => {
+    const read = (main) => [main.ownerDocument.body, ...main.querySelectorAll('*')].filter((node) => node.textContent.trim()).map((node) => {
+      const style = getComputedStyle(node);
+      // Gutenberg makes its body a flow-root, which holds the blocks' margins in.
+      return [node.localName, node.localName === 'body' || style.display, ...['fontSize', 'fontWeight', 'lineHeight', 'fontFamily', 'color', 'backgroundColor', 'marginTop',
+        'marginBottom', 'paddingLeft', 'paddingTop', 'listStyleType', 'overflowWrap', 'borderTopWidth'].map((name) => style[name])];
+    });
+    const page = await visit('admin');
+    await page.goto(url + '/layered/');
+    const expected = await page.locator('#layered').evaluate(read);
+    await page.getByRole('button', { name: 'Edit', exact: true }).click();
+    const host = page.frameLocator('iframe[title="Edit page"]');
+    const canvas = host.frameLocator('iframe[name="editor-canvas"]');
+    await expect(canvas.locator('[data-sp-edit]').first()).toHaveText('Layered heading', { timeout: 30000 });
+    assert.deepEqual(await canvas.locator('#layered, .sp-inline-preview main').first().evaluate(read), expected);
+    // Without the page's styles, the canvas is WordPress's own again.
+    const admin = () => canvas.locator('body').evaluate(() => document.getElementById('common-css').sheet.disabled);
+    assert.equal(await admin(), true);
+    await toggleView(host, 'Use page styles');
+    await expect.poll(admin).toBe(false);
+    // The choice is saved for the next page, as Gutenberg saves its own view options.
+    await page.reload();
+    await page.getByRole('button', { name: 'Edit', exact: true }).click();
+    await expect(canvas.locator('.sp-inline-preview').first()).toBeVisible({ timeout: 30000 });
+    await expect.poll(admin).toBe(false);
+    await toggleView(host, 'Use page styles');
+    await expect.poll(admin).toBe(true);
+    await page.close();
+  });
+
+  await t.test('the editor loads the blocks\' styles together', async () => {
+    for (const route of ['/wp-json/wp/v2/editor/assets', '/?rest_route=/wp/v2/editor/assets']) {
+      const response = await fetch(url + route, { headers });
+      assert.equal(response.status, 200);
+      const { styles } = await response.json();
+      const files = Object.values(styles).map((style) => String(style.src));
+      for (const name of ['style', 'editor']) {
+        assert.ok(files.some((file) => file.includes('/css/dist/block-library/' + name)), route + ' ' + name);
+      }
+      assert.deepEqual(files.filter((file) => file.includes('/wp-includes/blocks/')), [], route);
+    }
+  });
+
+  await t.test('the image button in the sidebar is readable in dark mode', async () => {
+    const post = await createPost({ title: 'Dark image', status: 'draft', content: '<!-- wp:image -->\n<figure class="wp-block-image"><img alt=""/></figure>\n<!-- /wp:image -->' });
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.goto(url + '/wp-admin/new/collections/posts/' + post.id);
+    await page.frameLocator('iframe[name="editor-canvas"]').locator('.wp-block-image').click({ timeout: 30000 });
+    const button = page.locator('.block-library-utils__media-control button', { hasText: 'Add image' });
+    const settings = page.getByRole('button', { name: 'Settings', exact: true });
+    if (!(await button.isVisible()) && (await settings.getAttribute('aria-expanded')) !== 'true') await settings.click();
+    await expect(button).toHaveCSS('color', 'rgb(255, 255, 255)');
+    if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
+    await page.emulateMedia({ colorScheme: 'light' });
+  });
+
   await t.test('edit the post title and cover in the layout without changing the body', async () => {
     const meta = { byline: 'Editor', image: { src: '/wp-includes/images/blank.gif', alt: 'Original cover', width: 40, height: 20 } };
     const body = '<!-- wp:paragraph -->\n<p>Article body</p>\n<!-- /wp:paragraph -->';
@@ -456,9 +545,9 @@ title: Grid example
     await expect(replace.getByAltText('New cover')).toHaveCount(2);
     await action('Save').first().click();
     await host.getByText('updated.', { exact: false }).first().waitFor();
-    await styles.click();
+    await toggleView(host, 'Use page styles');
     await expect(replace).toHaveCount(0);
-    await styles.click();
+    await toggleView(host, 'Use page styles');
     await expect(replace.getByAltText('New cover').first()).toHaveAttribute('src', media.source_url);
     await nav.getByRole('button', { name: 'Back to page' }).click();
     await expect(page.locator('h1')).toHaveText('Updated notes');

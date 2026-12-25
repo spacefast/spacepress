@@ -56,6 +56,11 @@ body.spacepress-admin {
 
 	.block-editor-block-types-list__item-icon { color: inherit; }
 
+	// So does the button that picks an image or a video in the block sidebar.
+	.block-library-utils__media-control .block-library-utils__media-control__replace-flow button.components-button {
+		color: var( --sp-fg );
+	}
+
 	.block-editor-list-view-leaf.is-selected:not(.is-synced) {
 		td { background: var( --sp-fg ); }
 		.block-editor-list-view-block-contents,
@@ -125,6 +130,17 @@ body.spacepress-admin {
 	.components-panel__body > .components-panel__body-title:hover {
 		background: var( --sp-muted-hover );
 	}
+
+	// wp-admin sets these labels in small capitals.
+	:is(.sp-inline-link, .block-editor-link-control) .components-base-control__label {
+		color: var( --sp-fg );
+		font: 500 13px/1.4 var( --sp-font-sans );
+		text-transform: none;
+	}
+
+	.sp-inline-link input.components-text-control__input,
+	.block-editor-link-control input.components-input-control__input,
+	.block-editor-link-control .block-editor-url-input input { font: 400 13px/1.4 var( --sp-font-sans ); }
 
 	// Gutenberg still uses @wordpress/components for these actions. Use its
 	// own hover, busy animation and focus ring, including in forced colors.

@@ -6013,6 +6013,12 @@ fn live_forms_save_to_the_record_they_were_typed_for() {
             "a kept form after two quick clicks and Back": "A,B,C,for D",
             "a kept form that is emptied": "A,B,C,for D",
             "a kept form that is cleared": "A,B,C,for D",
+            "three messages in turn": ["", "", ""],
+            "a sent form that changes nothing": ["Report C", "Report D"],
+            "the cursor in a name, and the row above goes": "Bx,C",
+            "a switch another visitor turned on, turned off": ["Turn off, off", "off,B,C", "Turn on, on"],
+            "a field beside its form, and the row above goes": "mine,C",
+            "rows told apart by their id": ["Save B: for B", "Save C: for C"],
             "a form with a field named elements": true,
             "a component's own hidden field, after an update": "4 stars,B,C,D,E",
             "a component's own hidden field, sent twice": "4 stars,B,C",
@@ -6121,15 +6127,31 @@ export default async function Page() {
 "#,
     )
     .unwrap();
+    std::fs::write(
+        project.join("sp/components/Reply.tsx"),
+        r#""use client";
+import { useState } from "react";
+export const islandRuntime = "react";
+export function Reply({ to }: { to: string }) {
+  const [text, setText] = useState("");
+  return <div className="own"><textarea value={text} onChange={(event) => setText(event.target.value)} /><button type="button">{`Reply to ${to}`}</button></div>;
+}
+"#,
+    )
+    .unwrap();
     // Pages without a `<Link>`, where WordPress's router has less to draw.
     for (name, body) in [
+        (
+            "reply",
+            r#"<Live id="reply"><ul>{all.map((s) => <li key={s.id}>{s.name}</li>)}</ul><Reply to={all.at(-1)?.name ?? ""} /></Live>"#,
+        ),
         (
             "named",
             r#"<Live id="named"><ul>{all.map((s) => <li key={s.id}>{s.name}</li>)}</ul><form action={rename} className="named"><Target to={all.at(-1)?.id ?? 0} /><textarea name="name" /><button type="submit">Reply</button></form></Live>"#,
         ),
         (
             "still",
-            r#"<Live id="still"><ul>{all.map((s) => <li key={s.id}>{s.name}</li>)}</ul></Live><section className="still"><Target to={7} /></section><Dialog><form action={rename} className="dialog"><input type="hidden" name="id" value={1} /><textarea name="name" /></form></Dialog>"#,
+            r#"<Live id="still"><ul>{all.map((s) => <li key={s.id}>{s.name}</li>)}</ul>{all.slice(-3).map((s) => <p key={s.id} className="mark"><Rating /></p>)}</Live><section className="still"><Target to={7} /></section><Dialog><form action={rename} className="dialog"><input type="hidden" name="id" value={1} /><textarea name="name" /></form></Dialog>"#,
         ),
     ] {
         std::fs::create_dir_all(project.join("sp/app").join(name)).unwrap();
@@ -6145,10 +6167,10 @@ import {{ Target }} from "../../components/Target";
   return <main>{body}</main>;
 }}
 "#,
-                if name == "still" {
-                    "import { Dialog } from \"../../components/Dialog\";\n"
-                } else {
-                    ""
+                match name {
+                    "still" => "import { Dialog } from \"../../components/Dialog\";\nimport { Rating } from \"../../components/Rating\";\n",
+                    "reply" => "import { Reply } from \"../../components/Reply\";\n",
+                    _ => "",
                 }
             ),
         )
@@ -6177,7 +6199,9 @@ import {{ Target }} from "../../components/Target";
             "errors": [],
             "a server's form in a component": [true, "used 1", "C"],
             "a region in a component": ["mine, still", "A,B,mine, still,D"],
+            "a component with a text and a button of its own": ["", "for D"],
             "components outside the region": ["mine", 1],
+            "a component in a row that came": ["4 stars", "4 stars", "4 stars"],
             "a component that names the record": ["A,B,C,D,for E", "A,B,C,D,for E"],
         })
     );

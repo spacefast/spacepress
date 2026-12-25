@@ -1,6 +1,6 @@
 import { db } from "spacepress/server";
 import { Link, Live } from "spacepress/app";
-import { rename, shorten, tick } from "../../actions";
+import { post, rename, report, shorten, tick } from "../../actions";
 import { Rating } from "../../components/Rating";
 
 // Rows whose key is their place, rows without one that show their id, and forms about the newest record
@@ -77,6 +77,56 @@ export default async function Turns() {
           <Rating />
           <button type="submit">Rate</button>
         </form>
+      </Live>
+      <Live id="chat">
+        <p className="last">{all.at(-1)?.name}</p>
+        <form action={post} className="chat">
+          <input name="name" />
+          <button type="submit">Send</button>
+        </form>
+        <form action={report} className="report">
+          <input type="hidden" name="id" value={all.at(-1)?.id ?? 0} />
+          <textarea name="name" />
+          <button type="submit">Report {all.at(-1)?.name}</button>
+        </form>
+        <ul className="names">
+          {all.slice(0, 3).map((s) => (
+            <li>
+              <form action={rename}>
+                <input type="hidden" name="id" value={s.id} />
+                <input name="name" defaultValue={s.name} />
+                <button type="submit">Save</button>
+              </form>
+            </li>
+          ))}
+        </ul>
+        <form action={rename} className="flip">
+          <input type="hidden" name="id" value={all[0]?.id ?? 0} />
+          <input type="hidden" name="name" value={all[0]?.name === "on" ? "off" : "on"} />
+          <button type="submit">Turn {all[0]?.name === "on" ? "off" : "on"}</button>
+        </form>
+        <ul className="split">
+          {all.slice(0, 3).map((s) => (
+            <li>
+              <form id={`split-${s.id}`} action={rename}>
+                <input type="hidden" name="id" value={s.id} />
+              </form>
+              <input name="name" form={`split-${s.id}`} />
+              <button type="submit" form={`split-${s.id}`}>Save</button>
+            </li>
+          ))}
+        </ul>
+        <ul className="marked">
+          {all.slice(0, 3).map((s) => (
+            <li id={`row-${s.id}`}>
+              <form action={rename}>
+                <input type="hidden" name="id" value={s.id} />
+                <input name="name" />
+                <button type="submit">Save {s.name}</button>
+              </form>
+            </li>
+          ))}
+        </ul>
       </Live>
       <Live id="odd">
         <form action={rename} className="odd">

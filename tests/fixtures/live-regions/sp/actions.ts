@@ -12,6 +12,13 @@ export const shorten = mutation({ access: "anyone" }, async ({ db }, { id, name 
   await db.system.signatures.update(id, { name });
   return id;
 });
+// Adds a record, as a message form does.
+export const post = mutation({ access: "anyone" }, async ({ db }, { name }: { name: string }) => {
+  await db.system.signatures.create({ name });
+  return 1;
+});
+// Changes nothing the page shows.
+export const report = mutation({ access: "anyone" }, async (_, { id }: { id: number; name?: string }) => id);
 // Names the records the visitor ticked.
 export const tick = mutation({ access: "anyone" }, async ({ db }, { ids }: { ids?: string[] }) => {
   await db.system.signatures.create({ name: `ticked ${(ids ?? []).join("+")}` });

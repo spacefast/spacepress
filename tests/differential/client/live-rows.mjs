@@ -288,6 +288,58 @@ const turns = async () => {
       return saved(page, page.locator(form));
     });
   }
+  await scenario("three messages in turn", async (page) => {
+    const left = [];
+    for (const text of ["one", "two", "three"]) {
+      await page.fill(".chat [name=name]", text);
+      await saved(page, page.locator(".chat"));
+      await page.waitForFunction((text) => document.querySelector(".last").textContent === text, text);
+      await page.waitForTimeout(100);
+      left.push(await page.inputValue(".chat [name=name]"));
+    }
+    return left;
+  });
+  await scenario("a sent form that changes nothing", async (page) => {
+    await page.fill(".report textarea", "mine");
+    await write({ op: "add", name: "D" });
+    await count(page, 4);
+    const label = () => page.textContent(".report button");
+    const kept = await label();
+    await saved(page, page.locator(".report"));
+    await page.waitForFunction(() => document.querySelector(".report button").textContent === "Report D");
+    return [kept, await label()];
+  });
+  await scenario("the cursor in a name, and the row above goes", async (page, [a]) => {
+    await page.locator(".names [name=name]").nth(1).focus();
+    await remove(a);
+    await count(page, 2);
+    await page.keyboard.press("End");
+    await page.keyboard.type("x");
+    const at = await page.locator(".names form").evaluateAll((all) => all.findIndex((f) => f.elements.name.value.endsWith("x")));
+    return saved(page, page.locator(".names form").nth(at));
+  });
+  await scenario("a switch another visitor turned on, turned off", async (page, [a]) => {
+    const says = () => page.evaluate(() => { const f = document.querySelector(".flip"); return `${f.querySelector("button").textContent}, ${f.elements.name.value}`; });
+    await rename(a, "on");
+    await ask(page);
+    await page.waitForFunction(() => document.querySelector(".flip button").textContent === "Turn off");
+    await page.evaluate(() => globalThis[Symbol.for("sp/forms")].live);
+    return [await says(), await saved(page, page.locator(".flip")), await says()];
+  });
+  await scenario("a field beside its form, and the row above goes", async (page, [a]) => {
+    await page.locator(".split [name=name]").nth(1).fill("mine");
+    await remove(a);
+    await count(page, 2);
+    const at = await page.locator(".split [name=name]").evaluateAll((all) => all.findIndex((el) => el.value === "mine"));
+    return saved(page, page.locator(".split li").nth(at));
+  });
+  await scenario("rows told apart by their id", async (page, [a]) => {
+    await page.locator(".marked [name=name]").nth(1).fill("for B");
+    await page.locator(".marked [name=name]").nth(2).fill("for C");
+    await remove(a);
+    await count(page, 2);
+    return page.locator(".marked form").evaluateAll((all) => all.map((f) => `${f.querySelector("button").textContent}: ${f.elements.name.value}`));
+  });
   await scenario("a form with a field named elements", async (page) => {
     for (const [name, rows] of [["D", 4], ["E", 5]]) {
       await write({ op: "add", name });
@@ -349,6 +401,16 @@ const react = async () => {
     await page.keyboard.type(", still");
     return [await page.inputValue(".inside textarea"), await sent(page, ".inside")];
   });
+  await scenario("a component with a text and a button of its own", async (page) => {
+    await page.goto(`${url}/reply`, { waitUntil: "networkidle" });
+    await page.fill(".own textarea", "for C");
+    await write({ op: "add", name: "D" });
+    await settled(page, "A,B,C,D");
+    await page.waitForFunction(() => document.querySelector(".own button")?.textContent === "Reply to D");
+    const kept = await page.inputValue(".own textarea");
+    await page.fill(".own textarea", "for D");
+    return [kept, await page.inputValue(".own textarea")];
+  });
   await scenario("components outside the region", async (page) => {
     await page.goto(`${url}/still`, { waitUntil: "networkidle" });
     await page.waitForSelector("body > [role=dialog] textarea");
@@ -359,6 +421,14 @@ const react = async () => {
       await page.waitForTimeout(200);
     }
     return page.evaluate(() => [document.querySelector(".dialog textarea")?.value, document.querySelectorAll(".still [name=id]").length]);
+  });
+  await scenario("a component in a row that came", async (page) => {
+    await page.goto(`${url}/still`, { waitUntil: "networkidle" });
+    await write({ op: "add", name: "D" });
+    await settled(page, "A,B,C,D");
+    for (const button of await page.locator(".mark button").all()) await button.click();
+    await page.waitForTimeout(200);
+    return page.$$eval(".mark [name=name]", (all) => all.map((el) => el.value));
   });
   const named = {};
   for (const [form, at] of [[".target", path], [".named", "/named"]]) await scenario("a component that names the record", async (page) => {

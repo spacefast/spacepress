@@ -31,7 +31,8 @@ const SUBMITS = 'button:not([type]), button[type="submit"], input[type="submit"]
 // - `navigations`: how many `<Link>` navigations started, so a submit's answer that arrives after
 //   one is dropped (the router changes the URL only once the next page has loaded);
 // - `going`: a promise for the end of the `<Link>` navigation in progress, which a `<Live>` swap waits
-//   for, or null.
+//   for, or null;
+// - `drawn`: set by client/live-region.js, called with the page a submit came back to once it is drawn.
 const forms = (globalThis[Symbol.for("sp/forms")] ??= { pending: 0, idle: Promise.resolve(), ticket: 0, last: 0, renders: 0, living: false, live: Promise.resolve(), navigations: 0, going: null });
 forms.navigations ??= 0;
 let idleNow = () => {};
@@ -528,6 +529,7 @@ store("sp/router", {
           replace: pagePath(href) === from,
           screenReaderAnnouncement: false,
         });
+        forms.drawn?.(html);
         document.dispatchEvent(new CustomEvent("sp:navigated", { detail: { href } }));
         // A form whose action succeeded starts over, as it does when the browser loads the page
         // without this script (Forms::outcome marks the form).

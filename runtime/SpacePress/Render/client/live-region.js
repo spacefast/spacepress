@@ -55,15 +55,17 @@ function fieldState(el) {
   return { now: el.value, served: fresh.content.firstElementChild.value };
 }
 
-// Whether the visitor has put something in `form` that isn't sent yet. The server writes a text it
-// refused back into the form, so then `next`, the form in the answer, says what the field was.
+// Whether the visitor has put something in `form` that isn't sent yet, or is about to: the cursor is in a
+// field where `next`, the form in the answer, has another text. The server writes a text it refused back
+// into the form, so then `next` says what the field was.
 function isEdited(form, next) {
   const editable = (list) => list.filter((el) => /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && el.type !== "hidden");
   const refused = form.getAttribute("data-sp-form-state") === "error";
-  const theirs = refused ? editable([...next.querySelectorAll("input, textarea, select")]) : [];
+  const theirs = editable([...next.querySelectorAll("input, textarea, select")]);
   return editable(elementsOf(form)).some((el, i) => {
     const { now, served } = fieldState(el);
-    return now !== (refused && theirs[i] ? fieldState(theirs[i]).served : served);
+    const other = theirs[i] ? fieldState(theirs[i]).served : served;
+    return now !== (refused ? other : served) || (!refused && el === document.activeElement && other !== served);
   });
 }
 
@@ -83,43 +85,53 @@ function namesOther(form, next) {
     if (!props || !theirs[i] || props === theirs[i].getAttribute("data-sp-props")) return false;
     const values = new Set();
     JSON.parse(props, (_, value) => { if (value !== null && typeof value !== "object") values.add(String(value)); return value; });
-    return [...el.querySelectorAll('input[type="hidden"], input[readonly], select')].some((field) => values.has(field.value) && closest(field, `sp-slot, ${REACT}`) === el);
+    const fixed = 'button, select, input:is([type="hidden"], [type="checkbox"], [type="radio"], [readonly])';
+    return [...el.querySelectorAll(fixed)].some((field) => (field.name === "id" || values.has(field.value)) && closest(field, `sp-slot, ${REACT}`) === el);
   });
 }
 
-// The forms under `root` by their place: the row by the author's `key`, the elements around, the count there.
-function places(root) {
+// Each form in `target` with the one in its place in `answer`, if any. A place is the row by the author's
+// `key`, the elements around with their ids, and the count there. A form's own id decides first, but it can
+// name the newest record, so what is left is paired without it.
+function pairForms(target, answer) {
   // Between a React component and the server's content in it is what React drew.
   const above = (el) => (el.localName === "sp-slot" ? closest(el, REACT) : el.parentElement);
-  const found = new Map();
-  const counts = new Map();
-  for (const form of root.querySelectorAll("form")) {
+  const [mine, theirs] = [target, answer].map((root) => [...root.querySelectorAll("form")].map((form) => {
     const path = [rowKey(form), form.getAttribute("action")];
-    for (let el = form.parentElement; el && !el.hasAttribute("data-sp-live"); el = above(el)) path.push(el.tagName);
-    const place = path.join(" ");
-    counts.set(place, (counts.get(place) ?? 0) + 1);
-    found.set(`${place} ${counts.get(place)}`, form);
+    for (let el = form.parentElement; el && !el.hasAttribute("data-sp-live"); el = above(el)) path.push(`${el.tagName}#${el.getAttribute("id") ?? ""}`);
+    return { form, place: path.join(" "), id: form.getAttribute("id") ?? "" };
+  }));
+  const pairs = new Map(mine.map(({ form }) => [form, undefined]));
+  const taken = new Set();
+  for (const name of [({ place, id }) => `${place} ${id}`, ({ place }) => place]) {
+    const queues = new Map();
+    for (const one of theirs) if (!taken.has(one)) queues.set(name(one), [...(queues.get(name(one)) ?? []), one]);
+    for (const one of mine) {
+      const next = pairs.get(one.form) ? undefined : queues.get(name(one))?.shift();
+      if (!next) continue;
+      taken.add(next);
+      pairs.set(one.form, next.form);
+    }
   }
-  return found;
+  return pairs;
 }
-const startsAgain = (target, answer) => {
-  const theirs = places(answer);
-  return [...places(target)].some(([place, form]) => theirs.has(place) && hasComponent(form) && namesOther(form, theirs.get(place)));
-};
+const startsAgain = (target, answer) => [...pairForms(target, answer)].some(([form, next]) => next && hasComponent(form) && namesOther(form, next));
 
 /**
  * Leaves the forms the visitor has filled in as they are, so each is sent for the record it was filled
  * in for: the answer gets a copy of them in place of its own. Returns the kept forms with their copies.
  */
 function keepEdited(target, answer) {
-  const theirs = places(answer);
   const kept = [];
   keptKeys = new WeakMap();
-  for (const [place, form] of places(target)) {
-    const next = theirs.get(place);
+  for (const [form, next] of pairForms(target, answer)) {
     if (hasComponent(form)) continue;
     if (!next || hasComponent(next)) {
-      HTMLFormElement.prototype.reset.call(form); // its place is gone: its text must not end up in another form
+      // Its place is gone: its text, or what is typed next, must not end up in another form. One inside a
+      // component on WordPress's runtime isn't patched.
+      if (closest(form, '[data-wp-interactive]:not([data-wp-interactive="sp/router"])')) continue;
+      if (form.contains(document.activeElement)) document.activeElement.blur();
+      HTMLFormElement.prototype.reset.call(form);
       continue;
     }
     if (!isEdited(form, next)) continue;
@@ -133,8 +145,20 @@ function keepEdited(target, answer) {
     }
     // Its fields and buttons elsewhere name it by its id.
     const [mine, its] = [form, next].map((el) => el.getAttribute("id"));
-    if (mine && its) for (const el of answer.querySelectorAll(`[form="${CSS.escape(its)}"]`)) el.setAttribute("form", mine);
+    const apart = mine && its ? [...answer.querySelectorAll(`[form="${CSS.escape(its)}"]`)] : [];
+    for (const el of apart) el.setAttribute("form", mine);
     kept.push([form, copy]);
+    // They stay with the form when it moves to another row.
+    const held = elementsOf(form).filter((el) => !form.contains(el));
+    const same = (el, other) => el.tagName === other?.tagName && el.type === other.type && el.name === other.name
+      && (!/^(checkbox|radio)$/.test(el.type) || el.value === other.value);
+    if (held.length === apart.length && held.every((el, i) => same(el, apart[i]))) {
+      held.forEach((el, i) => {
+        const twin = el.cloneNode(true);
+        for (const one of [el, twin]) keptKeys.set(one, `kept:${kept.length}:${i}`);
+        apart[i].replaceWith(twin);
+      });
+    }
     for (const el of [form, copy]) keptKeys.set(el, `kept:${kept.length}`);
     next.replaceWith(copy);
   }
@@ -257,7 +281,7 @@ function islandIdentityKey(el, contextValue, rows = true) {
   const id = el.getAttribute("id");
   if (id) return `id:${id}`;
   const row = rows ? rowKey(el.parentElement) : "";
-  const wpKey = baseWpKey(el);
+  const wpKey = rows || el.hasAttribute("data-sp-react-island") ? baseWpKey(el) : null;
   if (wpKey) return `${row}wp:${wpKey}`;
   const ns = el.getAttribute("data-wp-interactive") ?? "";
   return `${row}island:${el.tagName}:${ns}:${contextValue ?? ""}`;
@@ -278,6 +302,23 @@ function needsIslandHydration(target, incomingRoot, rows) {
 
 // The rows under `root`, in order. A component's own key names the component.
 const rowKeys = (root) => [...root.querySelectorAll("[data-wp-key]:not([data-wp-interactive], [data-sp-react-island], [data-wp-router-region])")].map(baseWpKey).join();
+
+// Without the router, a component in a row that came would be there but never start. Then rows are matched
+// by their place, as they were before they had keys, and every component stays where it is.
+function dropRowKeys(target, answer) {
+  const components = (root) => [...root.querySelectorAll('[data-wp-interactive]:not([data-wp-interactive="sp/router"])')];
+  const existing = existingIslands(target);
+  if (components(answer).every((el) => keepsIsland(existing, el))) return;
+  for (const root of [target, answer]) {
+    for (const el of root.querySelectorAll("[data-wp-key]:not([data-sp-react-island])")) {
+      const key = el.getAttribute("data-wp-key");
+      const [author] = /^[0-9a-f]{16}(?=$|::)/.exec(key) ?? []; // Html::keyed
+      if (!author) continue;
+      if (key.length > author.length) el.setAttribute("data-wp-key", key.slice(author.length + 2));
+      else el.removeAttribute("data-wp-key");
+    }
+  }
+}
 
 // Whether WordPress's router draws this answer. It does when rows came or went: it compares the next page
 // with what it drew last. But it also writes in a form with a component, which nothing keeps, and can add
@@ -326,6 +367,12 @@ function syncAttributes(current, incoming) {
 // Whether a React component stays: it draws itself, with new props too, around the server's content in it.
 function patchReact(live, next) {
   if (live.dataset.spHydrated !== "1" || live.getAttribute("data-sp-react-island") !== next.getAttribute("data-sp-react-island")) return false;
+  // One that sends by itself, with a text in it: that must not go to the record the new props name.
+  const writes = () => [...live.querySelectorAll('input:not([type="hidden"]), textarea, select')].some((el) => closest(el, `sp-slot, ${REACT}`) === live);
+  if (live.getAttribute("data-sp-props") !== next.getAttribute("data-sp-props") && !closest(live, "form") && writes()) {
+    live.replaceWith(document.importNode(next, true));
+    return true;
+  }
   const [mine, theirs] = [live, next].map((root) => [...root.querySelectorAll("sp-slot")].find((slot) => slot.closest(REACT) === root));
   if (mine && theirs) morphChildren(mine, theirs);
   else if (theirs) { // shown elsewhere on the page, like a dialog's, or not at all: packages/frontend takes a new one
@@ -627,9 +674,11 @@ async function apply(id, region, again, last = undefined) {
   const run = (async () => {
     let typed;
     try {
+      if (!needsRouter(target, template.content)) dropRowKeys(target, template.content);
       const kept = keepEdited(target, template.content);
       if (kept.length > 0) waiting.set(id, { region, again });
       else waiting.delete(id);
+      patched.add(id);
       typed = holdTyped(target);
       const { scrollX, scrollY } = window;
       // The router remembers the page it is given, so that has the server's forms, not the kept ones.
@@ -652,10 +701,25 @@ async function apply(id, region, again, last = undefined) {
   await forms.live;
 }
 
+const patched = new Set(); // the regions patched here
+
+// router.js calls this with the page a submit came back to, once WordPress's router has drawn it. The router
+// compares it with the page it drew last, so it misses what was patched in or kept since then.
+forms.drawn = (page) => {
+  if (patched.size === 0) return;
+  const doc = new DOMParser().parseFromString(page, "text/html");
+  keptKeys = new WeakMap();
+  for (const id of patched) {
+    const [target, answer] = [document, doc].map((root) => root.querySelector(`[data-sp-live="${CSS.escape(id)}"]`));
+    if (target && answer) morphRegion(target, answer);
+  }
+};
+
 // Once nothing is waiting in a kept form any more, the form is the server's again.
 function letGo(event) {
   const form = event.target?.form ?? (event.target && closest(event.target, "form"));
   if (!form || event.isComposing || !serverForms.has(form)) return;
+  if (event.type === "focusout" && event.relatedTarget && closest(event.relatedTarget, "form") === form) return;
   setTimeout(() => { // once a reset has acted
     const id = closest(form, "[data-sp-live]")?.dataset.spLive;
     const last = waiting.get(id);
@@ -701,7 +765,7 @@ function watch(element) {
 }
 
 if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
-  for (const type of ["input", "change", "reset", "compositionend"]) document.addEventListener(type, letGo, true);
+  for (const type of ["input", "change", "reset", "compositionend", "focusout"]) document.addEventListener(type, letGo, true);
   document.addEventListener("sp:navigated", () => waiting.clear());
   document.querySelectorAll("[data-sp-live][data-sp-live-seed]").forEach(watch);
 }

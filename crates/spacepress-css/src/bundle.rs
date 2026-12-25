@@ -249,7 +249,7 @@ impl<H: Host> Bundler<'_, H> {
             if remote && first {
                 self.warnings.push(Warning {
                     at,
-                    message: format!("`@import \"{}\"` comes after other rules, and that file has a remote `@import`. Browsers skip one there, so it is left out: move this `@import` to the top of the file", rule.url),
+                    message: format!("`@import \"{}\"` comes after other rules, and that file has a remote `@import`, which is left out: move this `@import` to the top of the file, where every browser reads a remote one", rule.url),
                 });
             }
             late_rules.insert(mark, wrap(rule, inner));

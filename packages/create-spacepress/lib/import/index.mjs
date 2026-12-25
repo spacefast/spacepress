@@ -62,7 +62,8 @@ function planOnce(root, forced, version, unchecked, react, still, named) {
   contexts(state);
   finishDocument(state);
   references(state);
-  if (state.unrendered.size) state.note('sp/components/islands/', `${state.unrendered.size} browser component${state.unrendered.size === 1 ? '' : 's'} with data from the request (${[...state.unrendered].slice(0, 4).join(', ')}${state.unrendered.size > 4 ? ', …' : ''}) run as React with values known only at request time, so they appear once their JavaScript runs. A component that uses only useState, useEffect and useRef is compiled to PHP instead and is in the HTML. Props travel as JSON, so a Date arrives as text`);
+  sharedStyles(state);
+  if (state.unrendered.size) state.note('sp/components/islands/', `${state.unrendered.size} browser component${state.unrendered.size === 1 ? '' : 's'} with data from the request (${[...state.unrendered].slice(0, 4).join(', ')}${state.unrendered.size > 4 ? ', …' : ''}) run as React. The build draws the ones on pages whose addresses it knows, from generateStaticParams. With props known only at request time, they appear once their JavaScript runs. A component that uses only useState, useEffect and useRef is compiled to PHP instead and is in the HTML. Props travel as JSON, so a Date arrives as text`);
   if (state.native.size) state.note([...state.native.values()][0].file, `${state.native.size} browser component${state.native.size === 1 ? '' : 's'} (${[...state.native.values()].slice(0, 4).map((item) => item.id).join(', ')}${state.native.size > 4 ? ', …' : ''}) now compile${state.native.size === 1 ? 's' : ''} to PHP and WordPress's Interactivity API, so ${state.native.size === 1 ? 'its' : 'their'} HTML has the request's data and needs no React`);
   if (state.env.size) state.note('.env', `browser code reads renamed variables: ${[...state.env].join(', ')}. Rename them where you set them`);
   output(state);
@@ -95,7 +96,7 @@ function contexts(state) {
     if (!outer.length) continue;
     const names = outer.map((one, i) => `Around${i}`);
     const imports = outer.map((one, i) => `import ${one.island.name === 'default' ? names[i] : `{ ${one.island.name} as ${names[i]} }`} from ${JSON.stringify(one.island.local ? relativeImport(item.file, place(state, one.island.target)) : one.island.target)};\n`).join('');
-    const first = outer.reduceRight((inner, one, i) => `<${names[i]} {...JSON.parse(${one.json})}>${inner}</${names[i]}>`, item.body);
+    const first = outer.reduceRight((inner, one, i) => `<${names[i]} {...JSON.parse(${one.json})}>${inner}</${names[i]}>`, `<sp-own>${item.body}</sp-own>`);
     files.set(item.file, files.get(item.file)
       .replace('\nexport const islandRuntime', `${imports}\nexport const islandRuntime`)
       .replace(`  return ${item.body};`, `  // The build renders this alone, so it adds the layout's providers. In the browser they are already around it.\n  if (typeof window === "undefined") return ${first};\n  return ${item.body};`));
@@ -103,10 +104,38 @@ function contexts(state) {
   }
 }
 
+/** A stylesheet that server code uses too is one file for both, in sp/. So both get the same class names, and a page links it once. */
+function sharedStyles(state) {
+  if (!state.styles.size) return;
+  for (const [file, text] of state.browser) {
+    if (!text) continue;
+    const edits = new Edits(text);
+    const here = place(state, file);
+    for (const { source: from } of parseModule(text, here).body) {
+      if (!from?.value.match(/\.(css|s[ac]ss)$/)) continue;
+      const to = state.styles.get(state.project.locate(here, from.value) ?? '') ?? state.styles.get(state.project.locate(file, from.value) ?? '');
+      if (!to) continue;
+      const path = relative(dirname(here), to).split(sep).join('/');
+      edits.replace(from.start, from.end, JSON.stringify(path.startsWith('.') ? path : `./${path}`));
+    }
+    if (edits.list.length) state.browser.set(file, edits.render());
+  }
+}
+
+/** The routes with a part that changes, most exact first, and a fixed one only when it would match them too. */
+function changing(routes) {
+  const paths = [...new Set(routes.map(({ path }) => path))];
+  const weight = (path) => path.split('/').map((part) => /^\[\[/.test(part) ? 3 : /^\[\.\.\./.test(part) ? 2 : /^\[/.test(part) ? 1 : 0).join('');
+  const matches = (path) => new RegExp(`^${path.split('/').slice(1).map((part) => /^\[\[/.test(part) ? '(/.*)?' : /^\[\.\.\./.test(part) ? '/.+' : /^\[/.test(part) ? '/[^/]+' : `/${part.replace(/[^\w/]/g, '\\$&')}`).join('')}$`);
+  const moving = paths.filter((path) => path.includes('['));
+  const tests = moving.map(matches);
+  return [...paths.filter((path) => !path.includes('[') && tests.some((test) => test.test(path))), ...moving].sort((a, b) => weight(a).localeCompare(weight(b)));
+}
+
 function output(state) {
   const { project, files } = state;
   for (const [file, text] of state.browser) if (text !== null) files.set(place(state, file), text);
-  if (state.shim) files.set(SHIM, `${state.unchecked.has(SHIM) ? '// @ts-nocheck\n' : ''}${shimSource}`);
+  if (state.shim) files.set(SHIM, `${state.unchecked.has(SHIM) ? '// @ts-nocheck\n' : ''}${shimSource.replace('const ROUTES: string[] = [];', () => `const ROUTES: string[] = ${JSON.stringify(changing(state.routes))};`)}`);
   for (const file of state.stands) if (file !== SHIM) files.set(file, `${state.unchecked.has(file) ? '// @ts-nocheck\n' : ''}${standSource(file)}`);
   if (state.names.size) files.set(...project.withNames(state.names));
   if (state.googleShim) files.set(GOOGLE_SHIM, `${state.unchecked.has(GOOGLE_SHIM) ? '// @ts-nocheck\n' : ''}${googleShimSource}`);
@@ -479,7 +508,9 @@ async function check(root, bin, scratch, version) {
     for (const { file, message } of problems) for (const page of loadersIn(state, state.origins.get(file) ?? (/node_modules\//.test(file) ? file : undefined))) if (!still.has(page)) { still.set(page, message); retry = true; }
     if (retry) continue;
     // Back to React for a component the compiler refuses, here or where a page renders it.
-    for (const { file } of problems) for (const name of [...[...state.native.values()].filter((item) => item.file === file).map((item) => item.source), ...(state.renders.get(file) ?? [])]) if (!react.has(name)) { react.add(name); retry = true; }
+    const rendered = new Set([...state.renders.values()].flatMap((names) => [...names]));
+    const inPackage = (file) => { const name = /.*node_modules\/((?:@[^/]+\/)?[^/]+)/.exec(file ?? '')?.[1]; return [...rendered].filter((one) => name && (one === name || one.startsWith(`${name}/`))); };
+    for (const { file } of problems) for (const name of [...[...state.native.values()].filter((item) => item.file === file).map((item) => item.source), ...(state.renders.get(file) ?? []), ...inPackage(file)]) if (!react.has(name)) { react.add(name); retry = true; }
     if (retry) continue;
     // The import wrote these files. Where they don't suit the app's types, their check is turned off.
     const written = new Set([...state.stands, SHIM, PAGES_SHIM, GOOGLE_SHIM, ...[...state.islands.values()].map((item) => item.file)]);

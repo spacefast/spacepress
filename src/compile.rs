@@ -665,7 +665,9 @@ pub struct Compiler<'a, 'p> {
     /// Each registered content block component closure → `(block_name, component_key)`.
     block_components: &'a HashMap<usize, (String, String)>,
     /// The literal / list read in a page's JSX and its editable schema entry.
-    editable_fields: HashMap<Span, (&'a str, &'a crate::editable_tsx::EditableField)>,
+    editable_fields: HashMap<Span, EditableText<'a>>,
+    /// Reads of an object's property that can show its text, and whether it goes straight into the markup.
+    copy_reads: HashMap<Span, bool>,
     type_aliases: HashMap<(usize, String), TypeAlias>,
     duplicate_type_aliases: HashSet<(usize, String)>,
     annotation_depth: usize,
@@ -783,6 +785,17 @@ pub struct RouteEffects {
     pub literal_markup: HashSet<String>,
     /// Functions that render a paged `<CollectionLoop>`: their routes answer `?page=N`.
     pub paged: HashSet<String>,
+    /// Text of component files each function can show.
+    pub texts: HashMap<String, HashSet<crate::editable_tsx::components::FieldRef>>,
+}
+
+/// A literal an editor can change.
+#[derive(Clone, Copy)]
+struct EditableText<'a> {
+    /// The page's route, or the component file.
+    owner: &'a str,
+    field: &'a crate::editable_tsx::EditableField,
+    component: Option<crate::editable_tsx::components::FieldRef>,
 }
 
 fn literal_markup(f: &Func, layout: bool) -> bool {
@@ -880,6 +893,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             collect_aliases(&m.body, m.id, &mut type_aliases, &mut duplicate_type_aliases);
         }
         let mut editable_fields = HashMap::new();
+        let mut copy_reads = HashMap::new();
         if let Some(app) = &schema.app {
             for page in app.editable_tsx.values() {
                 for field in &page.fields {
@@ -889,8 +903,35 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         start,
                         end,
                     };
-                    editable_fields.insert(span, (page.route.as_str(), field));
+                    let owner = page.route.as_str();
+                    editable_fields.insert(
+                        span,
+                        EditableText {
+                            owner,
+                            field,
+                            component: None,
+                        },
+                    );
                 }
+            }
+            for (index, component) in app.editable_components.files.values().enumerate() {
+                let span = |(start, end)| Span {
+                    file: component.file_id,
+                    start,
+                    end,
+                };
+                for (at, field) in component.fields.iter().enumerate() {
+                    let text = EditableText {
+                        owner: &component.owner,
+                        field,
+                        component: Some((index, at)),
+                    };
+                    editable_fields.insert(span(field.expr_span), text);
+                }
+            }
+            for (&file, reads) in &app.editable_components.reads {
+                let span = |(start, end)| Span { file, start, end };
+                copy_reads.extend(reads.iter().map(|&(at, shown)| (span(at), shown)));
             }
         }
         Compiler {
@@ -903,6 +944,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             job_values: &ext.job_values,
             block_components: &ext.block_components,
             editable_fields,
+            copy_reads,
             type_aliases,
             duplicate_type_aliases,
             annotation_depth: 0,
@@ -4948,6 +4990,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 let mut fields: IndexMap<String, (Ty, bool)> = IndexMap::new();
                 let mut map_values = Vec::new();
                 let mut is_map = false;
+                // A spread of a value whose keys are known only when it runs.
+                let mut dynamic = false;
                 // TypeScript types `this` in an object literal's methods as the literal itself.
                 // Methods with an inferred `this` compile after every other property (creating a
                 // function evaluates nothing, so this keeps JavaScript's order), typed by the
@@ -5005,7 +5049,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                             let v = self.expr(x)?;
                             let shape = match v.ty.non_null() {
                                 Ty::Instance(_, fields) => *fields,
-                                ty => ty,
+                                ty => spread_union(&ty).map_or(ty, Ty::Obj),
                             };
                             match shape {
                                 Ty::Obj(f) | Ty::ObjLiteral(f) => {
@@ -5029,6 +5073,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
                                 Ty::Map(t) => {
                                     is_map = true;
                                     map_values.push(*t);
+                                }
+                                Ty::Dynamic => {
+                                    dynamic = true;
+                                    parts.push(format!("\\SpacePress\\Js::dynamicObject(['s', {}])->p", v.php));
+                                    continue;
                                 }
                                 other => {
                                     return err(x.span, format!("can't spread {} into an object", other.describe()));
@@ -5073,7 +5122,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     }
                 }
                 let has_spread = props.iter().any(|p| matches!(p, Prop::Spread(_)));
-                let ty = if is_map {
+                let ty = if dynamic {
+                    Ty::Dynamic
+                } else if is_map {
                     Ty::Map(Box::new(Ty::union(
                         fields.values().map(|(t, _)| t.clone()).chain(map_values),
                     )))
@@ -5312,8 +5363,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
             ExprKind::Jsx(jsx) => self.jsx(jsx, span)?,
             ExprKind::Yield { arg, delegate } => self.yield_expr(arg.as_deref(), *delegate, span)?,
             ExprKind::As(x, ann) => {
-                let v = self.expr(x)?;
                 let module = self.fx().module;
+                let v = self.expr(x)?;
                 let t = self.resolve_runtime_ann(ann, module)?;
                 if classes::wire_type(&t) != t && !assignable(&v.ty, &t) {
                     return err(
@@ -5357,12 +5408,24 @@ impl<'a, 'p> Compiler<'a, 'p> {
         };
         // A mapped list is instrumented at its sole JSX reference. Its declaration
         // remains a regular TypeScript value, including for module-level constants.
-        let out = if let Some(&(route, field)) = self.editable_fields.get(&span) {
-            let args = format!("{}, {}", php_str(route), php_str(&field.key));
+        // A browser component's script has the original text, so its server render does too.
+        let out = if let Some(&EditableText {
+            owner,
+            field,
+            component,
+        }) = self.editable_fields.get(&span).filter(|_| self.client.is_none())
+        {
+            if let Some(component) = component {
+                let current = self.current.clone();
+                self.route_effects.texts.entry(current).or_default().insert(component);
+            }
+            let args = format!("{}, {}", php_str(owner), php_str(&field.key));
             let default = &out.php;
             let php = match field.syntax {
                 crate::editable_tsx::EditableSyntax::ArrayLiteral => {
-                    format!("\\SpacePress\\Wp\\EditableTsx::list({args}, {default})")
+                    // A component can test what it takes.
+                    let shown = !field.prop;
+                    format!("\\SpacePress\\Wp\\EditableTsx::list({args}, {default}, {shown})")
                 }
                 // Shown as is, so emptied text keeps its mark in the editor.
                 crate::editable_tsx::EditableSyntax::JsxText | crate::editable_tsx::EditableSyntax::JsxString => {
@@ -5374,6 +5437,27 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 _ => format!("\\SpacePress\\Wp\\EditableTsx::attr({args}, {default})"),
             };
             Out::atom(php, out.ty)
+        } else if let ExprKind::Member { obj, prop, .. } = &e.kind
+            && out.ty.non_null().is_str()
+            && self.client.is_none()
+            && self
+                .schema
+                .app
+                .as_ref()
+                .is_some_and(|app| app.editable_components.names.contains(prop))
+            && let Some(&shown) = self.copy_reads.get(&span)
+            && let Ok(object) = self.attempt(|this| this.expr(obj))
+        {
+            // The object says which literal it holds: one read can show several languages.
+            Out::atom(
+                format!(
+                    "\\SpacePress\\Wp\\EditableTsx::copy({}, {}, {}, {shown})",
+                    object.php,
+                    php_str(prop),
+                    out.php
+                ),
+                out.ty,
+            )
         } else {
             out
         };
@@ -6204,6 +6288,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     None => inferred_binding_type(&ty_of_data(data), member),
                 };
                 let ty = self.effects.captured_data_type(data, &ty);
+                self.note_copy(data, &mut HashSet::new());
                 Ok(Out::atom(self.captured_data(data)?, ty))
             }
         }
@@ -6349,6 +6434,44 @@ impl<'a, 'p> Compiler<'a, 'p> {
         Ok(format!("\\SpacePressApp\\{name}()"))
     }
 
+    /// Editable texts an object holds itself, by property.
+    fn copy_fields(&self, value: &Value) -> Vec<(String, EditableText<'a>)> {
+        let Value::Object(object) = value else {
+            return Vec::new();
+        };
+        let keys = object.borrow();
+        let texts = keys.iter().filter(|(_, v)| matches!(v, Value::Str(_)));
+        texts
+            .filter_map(|(key, _)| {
+                let text = self.editable_fields.get(&self.ev.key_span(value, key)?)?;
+                text.component.map(|_| (key.clone(), *text))
+            })
+            .collect()
+    }
+
+    /// The function being compiled can show any text of this object.
+    fn note_copy(&mut self, value: &Value, seen: &mut HashSet<usize>) {
+        if self.copy_reads.is_empty() || !crate::eval::ptr_of(value).is_some_and(|ptr| seen.insert(ptr)) {
+            return;
+        }
+        for (_, text) in self.copy_fields(value) {
+            let current = self.current.clone();
+            self.route_effects
+                .texts
+                .entry(current)
+                .or_default()
+                .extend(text.component);
+        }
+        let inner: Vec<Value> = match value {
+            Value::Object(o) => o.borrow().values().cloned().collect(),
+            Value::Array(a) => a.borrow().iter().cloned().collect(),
+            _ => Vec::new(),
+        };
+        for value in &inner {
+            self.note_copy(value, seen);
+        }
+    }
+
     fn captured_data(&mut self, value: &Value) -> Result<String> {
         let owner = self.owner();
         let (key, array) = match value {
@@ -6393,6 +6516,21 @@ impl<'a, 'p> Compiler<'a, 'p> {
         for (key, value) in fields {
             let value = self.captured_data(&value)?;
             let _ = writeln!(body, "\t\t$value->{storage}[{key}] = {value};");
+        }
+        let copy = self.copy_fields(value);
+        if let Some((_, first)) = copy.first() {
+            // Spreading objects of two files into one keeps the first file's texts editable.
+            let keys: Vec<String> = copy
+                .iter()
+                .filter(|(_, text)| text.owner == first.owner)
+                .map(|(key, text)| format!("{} => {}", php_str(key), php_str(&text.field.key)))
+                .collect();
+            let _ = writeln!(
+                body,
+                "\t\t$value->copy = [{}, [{}]];",
+                php_str(first.owner),
+                keys.join(", ")
+            );
         }
         if self.ev.is_module_namespace(value) {
             body.push_str("\t\t$value->freeze();\n");
@@ -6721,6 +6859,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
             self.route_effects.private.extend(added.private);
             self.route_effects.paged.extend(added.paged);
             self.route_effects.literal_markup.extend(added.literal_markup);
+            for (name, texts) in added.texts {
+                self.route_effects.texts.entry(name).or_default().extend(texts);
+            }
         }
         if built.is_err() {
             self.classes.retain(|k, _| classes.contains(k));
@@ -8552,6 +8693,21 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 self.async_lowering.in_jsx_component_callee = prev_in_jsx;
                 let f = f?;
                 let f = self.finish_value(f, callee.span)?;
+                // A component from a JavaScript package: what it returns is checked when it renders.
+                if f.ty == Ty::Dynamic {
+                    let props = self.value(props_expr)?;
+                    let props = match jsx.attrs.as_slice() {
+                        [JsxAttr::Named { value, .. }] => {
+                            let key = self.expr(value)?;
+                            format!("[{}, {}][0]", props.php, self.finish_value(key, value.span)?.php)
+                        }
+                        _ => props.php,
+                    };
+                    return Ok(Out::atom(
+                        format!("\\SpacePress\\Html::dynamicComponent({}, {props})", f.php),
+                        Ty::Html,
+                    ));
+                }
                 let Ty::Fn(params, ret) = f.ty.clone() else {
                     return err_help(
                         callee.span,
@@ -8779,6 +8935,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
         // Browsers lowercase tag names, so every tag rule matches the lowercased name
         // (docs/decisions/2026-11-08-tsx-to-php.md, "Contexts text escaping can't make safe").
         let folded_tag = tag.to_ascii_lowercase();
+        if folded_tag == "script"
+            && let Some(text) = json_ld_text(jsx)
+        {
+            return self.json_ld_element(jsx, text);
+        }
         // React hoists or preloads these into the document head, which a fragment of a page can't
         // reproduce; workstream 6's root layout owns the head.
         if matches!(
@@ -9359,6 +9520,39 @@ impl<'a, 'p> Compiler<'a, 'p> {
         };
         self.folded_parts.insert(php.clone(), parts);
         php
+    }
+
+    /// `<script type="application/ld+json">`: data for search engines, which no browser runs. The
+    /// runtime escapes every `<` in it, so its text can't end the element.
+    fn json_ld_element(&mut self, jsx: &Jsx, text: &Expr) -> Result<Out> {
+        let mut entries = Vec::new();
+        for attr in &jsx.attrs {
+            let JsxAttr::Named { name, value, span } = attr else {
+                unreachable!("json_ld_text() refuses a spread")
+            };
+            if name == "dangerouslySetInnerHTML" {
+                continue;
+            }
+            let literal = match &value.kind {
+                ExprKind::Str(text) => Some(text.as_str()),
+                _ => None,
+            };
+            self.jsx_attribute_rule("script", name, literal, value, *span)?;
+            let v = self.value(value)?;
+            entries.push(format!("{} => {}", php_str(name), v.php));
+        }
+        let v = self.value(text)?;
+        if !(v.ty == Ty::Dynamic || assignable(&v.ty, &Ty::union([Ty::Str, Ty::Undefined, Ty::Null]))) {
+            return err_help(
+                text.span,
+                format!("JSON-LD is text, not {}", v.ty.describe()),
+                "write `JSON.stringify(value)`",
+            );
+        }
+        Ok(Out::atom(
+            format!("\\SpacePress\\Html::jsonLd([{}], {})", entries.join(", "), v.php),
+            Ty::Html,
+        ))
     }
 
     /// Whether `children` given as a prop (`<code {...props} />`) is the element's content. An element
@@ -15346,6 +15540,35 @@ fn logical_result_type(op: LogOp, left: &Ty, right: &Ty) -> Ty {
 /// it is called. The type checker says it is a function, but a type assertion or parsed JSON can
 /// make it a string or an array at run time, and PHP would call the PHP function a string names
 /// (`"system"`, `"SpacePress\\Db::..."`) with the arguments the program passes.
+/// The fields `...(on ? { a } : {})` or `...(on && { a })` may add: each one is optional unless every
+/// object has it. None when a part isn't an object, a boolean or empty text, which add nothing.
+fn spread_union(ty: &Ty) -> Option<IndexMap<String, (Ty, bool)>> {
+    let Ty::Union(parts) = ty else { return None };
+    let mut objects = Vec::new();
+    let mut nothing = false;
+    for part in parts {
+        match part {
+            Ty::Obj(fields) | Ty::ObjLiteral(fields) => objects.push(fields),
+            Ty::Bool | Ty::BoolLit(_) | Ty::FreshBoolLit(_) => nothing = true,
+            // What `...(query && { a })` is when the text is empty.
+            Ty::StrLit(text) | Ty::FreshStrLit(text) if text.is_empty() => nothing = true,
+            _ => return None,
+        }
+    }
+    let mut out: IndexMap<String, (Ty, bool)> = IndexMap::new();
+    for (name, _) in objects.iter().flat_map(|fields| fields.iter()) {
+        if !out.contains_key(name) {
+            let found: Vec<_> = objects.iter().filter_map(|fields| fields.get(name)).collect();
+            let optional = nothing || found.len() < objects.len() || found.iter().any(|(_, optional)| *optional);
+            out.insert(
+                name.clone(),
+                (Ty::union(found.iter().map(|(ty, _)| ty.clone())), optional),
+            );
+        }
+    }
+    (!objects.is_empty()).then_some(out)
+}
+
 fn checked_function(f: Out) -> Out {
     Out::atom(format!("\\SpacePress\\Js::callback({})", f.php), f.ty)
 }
@@ -16733,6 +16956,44 @@ fn safe_data_media_url(tag: &str, attr: &str, url: &str) -> bool {
         "video" => is_video,
         "source" => is_image || is_audio || is_video,
         _ => false,
+    }
+}
+
+/// The text of a JSON-LD block: a `<script>` whose `type` is written out as `application/ld+json`, whose
+/// text is one value, and that loads nothing. A spread could change any of that.
+fn json_ld_text(jsx: &Jsx) -> Option<&Expr> {
+    let mut typed = false;
+    let mut html = None;
+    for attr in &jsx.attrs {
+        let JsxAttr::Named { name, value, .. } = attr else {
+            return None;
+        };
+        match (name.to_ascii_lowercase().as_str(), &value.kind) {
+            ("type", ExprKind::Str(text)) if name == "type" && !typed => {
+                typed = text.trim().eq_ignore_ascii_case("application/ld+json");
+                if !typed {
+                    return None;
+                }
+            }
+            ("type" | "src" | "children", _) => return None,
+            ("dangerouslysetinnerhtml", ExprKind::Object(props))
+                if name == "dangerouslySetInnerHTML" && html.is_none() =>
+            {
+                let [Prop::KV(PropKey::Static(key), text)] = props.as_slice() else {
+                    return None;
+                };
+                if key != "__html" {
+                    return None;
+                }
+                html = Some(text);
+            }
+            ("dangerouslysetinnerhtml", _) => return None,
+            _ => {}
+        }
+    }
+    match (typed, html, jsx.children.as_slice()) {
+        (true, Some(text), []) | (true, None, [text]) => Some(text),
+        _ => None,
     }
 }
 

@@ -1369,6 +1369,8 @@ pub struct App {
     pub content: IndexMap<String, crate::content_page::Page>,
     /// Static `page.tsx` routes with extracted editable literals for Gutenberg + TSX sync writeback.
     pub editable_tsx: IndexMap<String, crate::editable_tsx::EditableTsxPage>,
+    /// Component files whose text those pages can show.
+    pub editable_components: crate::editable_tsx::components::Components,
 }
 
 impl App {
@@ -1422,8 +1424,47 @@ pub struct AppRoute {
     /// The kind whose `url` this page serves (spec §2.7), with each pattern placeholder's folder
     /// parameter: the page receives that kind's `item`, and a missing one is a 404.
     pub kind: Option<(String, Vec<(String, String)>)>,
-    /// Static `page.tsx` route with extracted editable literals (`App::editable_tsx`).
+    /// Static `page.tsx` route that opts in and has editable literals (`App::editable_tsx`).
     pub editable_tsx: bool,
+}
+
+/// A drawing of an island (`ReactIsland::ssr`) longer than this is a file of the app plugin.
+const INLINE_DRAWING: usize = 1024;
+
+/// How `schema.php` holds a drawing, and the file's name when it has one.
+pub fn drawing(html: &str) -> (String, Option<String>) {
+    if html.len() <= INLINE_DRAWING {
+        return (html.to_string(), None);
+    }
+    let name = crate::sha256_hex(html)[..16].to_string();
+    (format!("file:{name}"), Some(name))
+}
+
+/// Stands for the stylesheets of the islands in a file, which are known once the browser build has run.
+pub const ISLAND_STYLES: &str = "island:";
+
+impl Schema {
+    /// A route's stylesheets in link order, each once, with every island's own where its file is imported.
+    pub fn linked_styles(&self, styles: &[String]) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for style in styles {
+            let found = match style.strip_prefix(ISLAND_STYLES) {
+                None => vec![style],
+                Some(source) => self
+                    .react_islands
+                    .values()
+                    .filter(|island| island.source == source)
+                    .flat_map(|island| &island.styles)
+                    .collect(),
+            };
+            for style in found {
+                if !out.contains(style) {
+                    out.push(style.clone());
+                }
+            }
+        }
+        out
+    }
 }
 
 impl AppRoute {
@@ -1567,7 +1608,7 @@ pub struct AppFile {
     pub page_layout: bool,
     /// `export const canonical = "<kind>" | false`: explicitly claims or opts out of canonical route binding for a kind.
     pub canonical: Option<Option<String>>,
-    /// `export const editable = true | false` on a `page.tsx` (defaults to automatic for static `page.tsx`).
+    /// `export const editable = true` on a `page.tsx`: its text can be edited in WordPress. Off by default.
     pub editable: Option<bool>,
 }
 
@@ -1622,6 +1663,12 @@ pub struct ReactIslandLink {
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReactIsland {
+    /// The island's file, from the project's root.
+    #[serde(default)]
+    pub source: String,
+    /// Its stylesheets in import order: `/spacepress-islands/…`, or a file of `assets::DIR` that pages use too.
+    #[serde(default)]
+    pub styles: Vec<String>,
     /// Hashed ES module launcher URLs under `/spacepress-islands/...` for frontend hydration.
     #[serde(default)]
     pub scripts: Vec<String>,
@@ -1637,6 +1684,9 @@ pub struct ReactIsland {
     /// Build-time `renderToString` SSR HTML keyed by canonical props digest (`16 hex`).
     #[serde(default)]
     pub ssr: std::collections::BTreeMap<String, String>,
+    /// Keys of `ssr` whose HTML the browser draws again instead of adopting it.
+    #[serde(default)]
+    pub redraw: Vec<String>,
     /// Optional loading policy (`"eager"`, `"visible"`, `"idle"`, or `"media:<query>"`).
     #[serde(default)]
     pub loading: Option<String>,

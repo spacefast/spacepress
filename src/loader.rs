@@ -828,6 +828,37 @@ pub(crate) struct FrontendInputs {
     pub imports: Vec<(String, String)>,
     /// The authored plain stylesheets, sorted.
     pub styles: Vec<String>,
+    /// What the islands' build needs of the pages: `styles` (`assets::shared_styles`) and `pages` (`app_pages`).
+    pub shared: serde_json::Value,
+}
+
+/// The pages of an imported app (`reactApp`), which the browser build runs to draw their islands. A folder's
+/// `addresses.ts` lists the params the framework built ahead of time.
+#[cfg(feature = "cli")]
+fn app_pages(program: &Program, project: &Path) -> Vec<serde_json::Value> {
+    if program.react_app.is_none() {
+        return Vec::new();
+    }
+    let place = |file: &str| program.layout.rel(file);
+    let page = |route: &crate::app::Route, missing: bool| {
+        let addresses = place(&route.file.replace("page.tsx", "addresses.ts"));
+        serde_json::json!({
+            "file": place(&route.file),
+            "layouts": route.layouts.iter().map(|file| place(file)).collect::<Vec<_>>(),
+            "pattern": route.pattern(),
+            "missing": missing,
+            "addresses": project.join(&addresses).is_file().then_some(addresses),
+        })
+    };
+    let routes = program
+        .app
+        .routes
+        .iter()
+        .filter(|route| route.file.ends_with("page.tsx"));
+    routes
+        .map(|route| page(route, false))
+        .chain(program.app.not_found.iter().map(|route| page(route, true)))
+        .collect()
 }
 
 #[cfg(feature = "cli")]
@@ -841,6 +872,10 @@ pub(crate) fn frontend_inputs(project: &Path) -> std::result::Result<FrontendInp
     Ok(FrontendInputs {
         islands,
         imports,
+        shared: serde_json::json!({
+            "styles": crate::assets::shared_styles(&program),
+            "pages": app_pages(&program, project),
+        }),
         styles: authored_styles(program),
     })
 }
@@ -2966,6 +3001,11 @@ fn parse(
         } else {
             Default::default()
         },
+        jsx_calls: if installed_source(root, path) && !react_island {
+            crate::lower::jsx_runtime(&ret.program)
+        } else {
+            Default::default()
+        },
         ..Lowerer::new(file, module)
     };
     let (body, errors) = if react_island {
@@ -3632,7 +3672,7 @@ fn resolve_with(fs: &dyn Fs, from: &Path, spec: &str, span: Span, conditions: Co
     resolve_source(fs, &base, spec, span)
 }
 
-fn resolve_source(fs: &dyn Fs, base: &Path, spec: &str, span: Span) -> Result<PathBuf> {
+pub(crate) fn resolve_source(fs: &dyn Fs, base: &Path, spec: &str, span: Span) -> Result<PathBuf> {
     // An explicit asset never names same-stem TypeScript (shop.css beside shop.ts).
     if crate::assets::kind(base).is_some() {
         if !fs.is_file(base) {

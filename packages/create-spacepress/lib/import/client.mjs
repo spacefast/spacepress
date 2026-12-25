@@ -15,14 +15,14 @@ export const SHIM = 'src/spacepress/browser.tsx';
 const template = (name) => readFileSync(new URL(`./files/${name}`, import.meta.url), 'utf8');
 const NEXT = {
   'next/link': { default: 'default' },
-  'next/image': { default: 'default' },
+  'next/image': { default: 'default', getImageProps: 'getImageProps' },
   'next/navigation': { useRouter: 'useRouter', usePathname: 'usePathname', useSearchParams: 'useSearchParams', useParams: 'useParams', useServerInsertedHTML: 'useServerInsertedHTML', notFound: 'notFound', redirect: 'redirect' },
   'next/dynamic': { default: 'default' },
 };
 /** The file that stands in for each of them. tsconfig.json gives it the old name, so imports stay as they are. */
 const STANDS = { 'next/link': 'src/spacepress/link.tsx', 'next/image': 'src/spacepress/image.tsx', 'next/navigation': SHIM, 'next/dynamic': 'src/spacepress/dynamic.tsx' };
 /** The types each one declares. */
-const OWN_TYPES = { 'next/link': ['LinkProps'], 'next/image': ['ImageProps', 'StaticImageData', 'ImageLoaderProps'] };
+const OWN_TYPES = { 'next/link': ['LinkProps'], 'next/image': ['ImageProps', 'StaticImageData', 'ImageLoaderProps', 'ImageLoader'] };
 export const standSource = (file) => template(posix.basename(file));
 /** The stand-ins that show another page. */
 const MOVES = new Set(['useRouter', 'Router', 'usePagesRouter', 'withRouter', 'RouterLink', 'RouterUseRouter', 'RouterUseNavigate']);
@@ -69,7 +69,6 @@ function browserFonts(plan, file, module, edits, fonts, at) {
 
 /** The same for a stylesheet or image beside a moved page. */
 function placeAsset(plan, file) {
-  if (isStyle(file) && !/\.module\./.test(file)) (plan.browserStyles ??= new Set()).add(file);
   if (/\.(scss|sass)$/.test(file) && !/\.module\./.test(file) && /@(import|use|forward)\s+["']~/.test(plan.project.files.filter((name) => /\.s[ac]ss$/.test(name)).map((name) => plan.project.read(name)).join('\n'))) {
     const to = file.replace(/^pages\//, 'src/pages/').replace(/\.\w+$/, '.css');
     plan.files.set(to, convertStyle(plan, file, to));

@@ -20,6 +20,8 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
+pub mod components;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditableScalarKind {
     Text,
@@ -69,6 +71,16 @@ pub enum EditableKind {
     List(EditableListItem),
 }
 
+impl From<EditableScalarKind> for EditableKind {
+    fn from(kind: EditableScalarKind) -> Self {
+        match kind {
+            EditableScalarKind::Text => EditableKind::Text,
+            EditableScalarKind::Url => EditableKind::Url,
+            EditableScalarKind::Media => EditableKind::Media,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditableSyntax {
     JsxText,
@@ -98,6 +110,8 @@ pub struct EditableField {
     /// Recognized after documents without it were stored. It has a key no earlier field can have,
     /// and a document stores it only once an editor changes it.
     pub added: bool,
+    /// A component's prop: its code can test the value instead of showing it.
+    pub prop: bool,
     /// Where the field sits on the page. Editor metadata only: never stored, never part of a key.
     place: Place,
 }
@@ -111,6 +125,58 @@ struct Place {
     line: Option<u32>,
     /// Text of an `h1` or `h2`, which names a section or starts one.
     heading: bool,
+    /// What an editor calls text here: the nearest paragraph, heading, link and so on.
+    label: Option<String>,
+}
+
+impl Place {
+    /// Moves into an element.
+    fn enter(&mut self, tag: &str, start: u32) {
+        let component = tag.starts_with(|c: char| c.is_ascii_uppercase());
+        if matches!(tag, "section" | "article" | "header" | "footer" | "aside" | "nav")
+            // Inside a sentence, a component only formats a part of it.
+            || component && self.line.is_none() && !matches!(tag, "Fragment" | "Link" | "Image")
+        {
+            self.sections.push(start);
+        }
+        if matches!(
+            tag,
+            "p" | "h1"
+                | "h2"
+                | "h3"
+                | "h4"
+                | "h5"
+                | "h6"
+                | "li"
+                | "blockquote"
+                | "figcaption"
+                | "button"
+                | "td"
+                | "th"
+                | "dt"
+                | "dd"
+        ) {
+            self.line = Some(start);
+            self.heading = matches!(tag, "h1" | "h2");
+        } else if self.line.is_none() && matches!(tag, "a" | "Link" | "img" | "Image") {
+            // A link's text and address, or an image and its alt text.
+            self.line = Some(start);
+        }
+        if let Some(label) = text_label(tag) {
+            self.label = Some(label.to_owned());
+        }
+    }
+
+    /// Moves into a value that a component takes under this name.
+    fn enter_value(&mut self, name: &str, text: bool, start: u32) {
+        self.line = text.then_some(start);
+        self.heading = false;
+        self.label = text.then(|| value_label(name));
+    }
+
+    fn label(&self) -> String {
+        self.label.clone().unwrap_or_else(|| "Text".into())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -121,6 +187,10 @@ pub struct EditableTsxPage {
     pub path: String,
     pub source_hash: String,
     pub fields: Vec<EditableField>,
+    /// Component files whose text this page can show, with the fields. Set by [`components::settle`].
+    pub components: indexmap::IndexMap<String, Vec<String>>,
+    /// The page says `export const editable = true`. Without it, only edits saved earlier still show.
+    pub open: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -161,19 +231,12 @@ pub fn extract_source(source: &str) -> ExtractedSource {
         for stmt in &program.body {
             match stmt {
                 a::Statement::ExportDeclaration(export) => {
-                    if let a::Declaration::VariableDeclaration(decl) = &export.declaration {
-                        for d in &decl.declarations {
-                            if let Some(id) = d.id.get_binding_identifier()
-                                && id.name == "editable"
-                                && matches!(&d.init, Some(a::Expression::BooleanLiteral(b)) if !b.value)
-                            {
-                                return ExtractedSource {
-                                    source_hash: source_hash(source),
-                                    fields: vec![],
-                                    comments: vec![],
-                                };
-                            }
-                        }
+                    if editable_export(export) == Some(false) {
+                        return ExtractedSource {
+                            source_hash: source_hash(source),
+                            fields: vec![],
+                            comments: vec![],
+                        };
                     }
                 }
                 a::Statement::ExportDefaultDeclaration(export) => match &export.declaration {
@@ -216,6 +279,30 @@ pub fn extract_source(source: &str) -> ExtractedSource {
     }
 }
 
+/// The value of `export const editable = true | false`.
+fn editable_export(export: &a::ExportDeclaration<'_>) -> Option<bool> {
+    let a::Declaration::VariableDeclaration(decl) = &export.declaration else {
+        return None;
+    };
+    decl.declarations.iter().find_map(|d| {
+        match (d.id.get_binding_identifier(), d.init.as_ref()?.get_inner_expression()) {
+            (Some(id), a::Expression::BooleanLiteral(b)) if id.name == "editable" => Some(b.value),
+            _ => None,
+        }
+    })
+}
+
+/// Whether this page file says `export const editable = true`.
+pub fn opts_in(source: &str) -> bool {
+    let alloc = Allocator::default();
+    let parsed = Parser::new(&alloc, source, SourceType::tsx()).parse();
+    parsed
+        .program
+        .body
+        .iter()
+        .any(|stmt| matches!(stmt, a::Statement::ExportDeclaration(export) if editable_export(export) == Some(true)))
+}
+
 /// Require a unique binding and a single reference. In particular a list used
 /// both for rendering and to check permissions cannot become editable.
 #[derive(Default)]
@@ -240,6 +327,12 @@ struct Extractor {
     arrays: HashMap<String, ArrayCandidate>,
     uses: Uses,
     place: Place,
+    /// Texts that a page's own fields already have. They take no key here, so an edit of one never
+    /// renumbers the rest.
+    owned: HashSet<(u32, u32)>,
+    /// Rendering decides who may see each field, as for a component file. A page's own fields go to
+    /// everyone who can edit the page.
+    checked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -295,44 +388,10 @@ impl Extractor {
     }
 
     fn mapped_list(&mut self, call: &a::CallExpression<'_>) {
-        let a::Expression::StaticMemberExpression(method) = &call.callee else {
+        let Some((arr, span)) = mapped_array(&mut self.arrays, call) else {
             return;
         };
-        if method.property.name != "map" {
-            return;
-        }
-        let [a::Argument::ArrowFunctionExpression(callback)] = call.arguments.as_slice() else {
-            return;
-        };
-        let Some(a::BindingPattern::BindingIdentifier(param)) = callback.params.items.first().map(|p| &p.pattern)
-        else {
-            return;
-        };
-        let (candidate, span) = match &method.object {
-            a::Expression::Identifier(id) => (self.arrays.remove(id.name.as_str()), id.span),
-            a::Expression::ArrayExpression(arr) => (extract_literal_array("items", &method.object), arr.span),
-            _ => return,
-        };
-        let Some(mut arr) = candidate else { return };
-        if callback.params.items.len() > 2 || callback.params.rest.is_some() {
-            return;
-        }
-        let Some(rendered) = callback.get_expression().or_else(|| {
-            let [a::Statement::ReturnStatement(ret)] = callback.get_function_body()?.statements.as_slice() else {
-                return None;
-            };
-            ret.argument.as_ref()
-        }) else {
-            return;
-        };
-        let mut usage = Displayed::new(param.name.as_str());
-        usage.visit_expression(rendered);
-        if !usage.assign_kinds(&mut arr.item_kind)
-            || !arr
-                .default_value
-                .as_array()
-                .is_some_and(|items| items.iter().all(|item| arr.item_kind.accepts(item)))
-        {
+        if self.owned.contains(&(span.start, span.end)) {
             return;
         }
         let mut key = sanitize_key(&arr.name);
@@ -351,8 +410,15 @@ impl Extractor {
             literals: arr.literals,
             default_value: arr.default_value,
             added: false,
+            prop: false,
             place: self.place.clone(),
         });
+    }
+
+    fn attr_kind(&self, tag: &str, name: &str) -> Option<EditableScalarKind> {
+        let component = tag.starts_with(|c: char| c.is_ascii_uppercase());
+        classify_jsx_attr(tag, &tag.to_ascii_lowercase(), component, name)
+            .or_else(|| (self.checked && component && checked_jsx_attr(name)).then_some(EditableScalarKind::Text))
     }
 
     fn attribute(&mut self, tag: &str, attr: &a::JSXAttribute<'_>) {
@@ -362,7 +428,7 @@ impl Extractor {
         let name = id.name.as_str();
         let lower = tag.to_ascii_lowercase();
         let component = tag.starts_with(|c: char| c.is_ascii_uppercase());
-        let Some(scalar) = classify_jsx_attr(tag, &lower, component, name) else {
+        let Some(scalar) = self.attr_kind(tag, name) else {
             return;
         };
         let (span, value, syntax) = match attr.value.as_ref() {
@@ -383,7 +449,7 @@ impl Extractor {
             }
             _ => return,
         };
-        if !scalar.accepts(&value) {
+        if !scalar.accepts(&value) || self.owned.contains(&(span.start, span.end)) {
             return;
         }
         let (prefix, label) = attr_key_and_label(tag, &lower, component, name, &scalar);
@@ -391,11 +457,7 @@ impl Extractor {
         self.fields.push(EditableField {
             key,
             label,
-            kind: match scalar {
-                EditableScalarKind::Text => EditableKind::Text,
-                EditableScalarKind::Url => EditableKind::Url,
-                EditableScalarKind::Media => EditableKind::Media,
-            },
+            kind: scalar.into(),
             syntax,
             expr_span: (span.start, span.end),
             replace_span: (span.start, span.end),
@@ -404,6 +466,7 @@ impl Extractor {
             literals: Vec::new(),
             default_value: Value::String(value),
             added: component && added_jsx_attr(name),
+            prop: component && !matches!(tag, "Link" | "Image"),
             place: self.place.clone(),
         });
     }
@@ -458,11 +521,13 @@ impl Extractor {
                 return;
             }
         };
-        let (prefix, label) = text_key_and_label(parent);
-        let key = self.alloc_key(&prefix);
+        if self.owned.contains(&(span.start, span.end)) {
+            return;
+        }
+        let key = self.alloc_key(text_key(parent));
         self.fields.push(EditableField {
             key,
-            label,
+            label: self.place.label(),
             kind: EditableKind::Text,
             syntax,
             expr_span: (span.start, span.end),
@@ -471,10 +536,86 @@ impl Extractor {
             trailing_ws,
             default_value: Value::String(value),
             added: false,
+            prop: false,
             literals: Vec::new(),
             place: self.place.clone(),
         });
     }
+}
+
+/// What a value of an object passed to a component is, by its name. The component can do anything
+/// with it, so only names that are for text people read count, and those of links and images.
+fn data_kind(name: &str) -> Option<EditableScalarKind> {
+    Some(match name {
+        "title" | "headline" | "heading" | "subtitle" | "subhead" | "subheading" | "label" | "description" | "body"
+        | "text" | "caption" | "summary" | "question" | "answer" | "quote" | "eyebrow" | "tagline" | "lede"
+        | "intro" | "alt" => EditableScalarKind::Text,
+        "href" | "url" => EditableScalarKind::Url,
+        "src" | "image" => EditableScalarKind::Media,
+        _ => return None,
+    })
+}
+
+impl ArrayCandidate {
+    /// Whether every value of these items is for a reader. Sets what each one is.
+    fn assign_data_kinds(&mut self) -> bool {
+        let EditableListItem::Obj(props) = &mut self.item_kind else {
+            return false;
+        };
+        for (name, kind) in props.iter_mut() {
+            match data_kind(name) {
+                Some(found) => *kind = found,
+                None => return false,
+            }
+        }
+        let items = self.default_value.as_array().map_or(&[][..], Vec::as_slice);
+        items.iter().all(|item| self.item_kind.accepts(item))
+    }
+}
+
+/// The literal array a `.map()` shows, when every value goes straight into the markup.
+fn mapped_array(
+    arrays: &mut HashMap<String, ArrayCandidate>,
+    call: &a::CallExpression<'_>,
+) -> Option<(ArrayCandidate, oxc_span::Span)> {
+    let a::Expression::StaticMemberExpression(method) = &call.callee else {
+        return None;
+    };
+    if method.property.name != "map" {
+        return None;
+    }
+    let [a::Argument::ArrowFunctionExpression(callback)] = call.arguments.as_slice() else {
+        return None;
+    };
+    let Some(a::BindingPattern::BindingIdentifier(param)) = callback.params.items.first().map(|p| &p.pattern) else {
+        return None;
+    };
+    let (candidate, span) = match &method.object {
+        a::Expression::Identifier(id) => (arrays.remove(id.name.as_str()), id.span),
+        a::Expression::ArrayExpression(arr) => (extract_literal_array("items", &method.object), arr.span),
+        _ => return None,
+    };
+    let mut arr = candidate?;
+    if callback.params.items.len() > 2 || callback.params.rest.is_some() {
+        return None;
+    }
+    let rendered = callback.get_expression().or_else(|| {
+        let [a::Statement::ReturnStatement(ret)] = callback.get_function_body()?.statements.as_slice() else {
+            return None;
+        };
+        ret.argument.as_ref()
+    })?;
+    let mut usage = Displayed::new(param.name.as_str());
+    usage.visit_expression(rendered);
+    if !usage.assign_kinds(&mut arr.item_kind)
+        || !arr
+            .default_value
+            .as_array()
+            .is_some_and(|items| items.iter().all(|item| arr.item_kind.accepts(item)))
+    {
+        return None;
+    }
+    Some((arr, span))
 }
 
 fn editable_tag<'a>(el: &'a a::JSXElement<'_>) -> Option<&'a str> {
@@ -508,35 +649,7 @@ impl<'a> Visit<'a> for Extractor {
     fn visit_jsx_element(&mut self, el: &a::JSXElement<'a>) {
         let Some(tag) = editable_tag(el) else { return };
         let outer = self.place.clone();
-        let component = tag.starts_with(|c: char| c.is_ascii_uppercase());
-        if matches!(tag, "section" | "article" | "header" | "footer" | "aside" | "nav")
-            || component && !matches!(tag, "Fragment" | "Link" | "Image")
-        {
-            self.place.sections.push(el.span.start);
-        }
-        if matches!(
-            tag,
-            "p" | "h1"
-                | "h2"
-                | "h3"
-                | "h4"
-                | "h5"
-                | "h6"
-                | "li"
-                | "blockquote"
-                | "figcaption"
-                | "button"
-                | "td"
-                | "th"
-                | "dt"
-                | "dd"
-        ) {
-            self.place.line = Some(el.span.start);
-            self.place.heading = matches!(tag, "h1" | "h2");
-        } else if self.place.line.is_none() && matches!(tag, "a" | "Link" | "img" | "Image") {
-            // A link's text and address, or an image and its alt text.
-            self.place.line = Some(el.span.start);
-        }
+        self.place.enter(tag, el.span.start);
         if !matches!(
             tag,
             "Fragment" | "Content" | "Live" | "Form" | "Pagination" | "Search" | "Comments" | "LoginForm"
@@ -771,6 +884,11 @@ fn classify_jsx_attr(tag: &str, lower_tag: &str, is_component: bool, attr: &str)
     }
 }
 
+/// More props for text. A page's own fields leave them out, because the component can hide them.
+fn checked_jsx_attr(attr: &str) -> bool {
+    matches!(attr, "lede" | "intro" | "subheading" | "tagline")
+}
+
 /// `ctaHref`, `secondaryLabel`, `imageAlt`: component props recognized by how they end.
 fn added_jsx_attr(attr: &str) -> bool {
     !matches!(attr, "ctaLabel" | "buttonText")
@@ -779,16 +897,59 @@ fn added_jsx_attr(attr: &str) -> bool {
             .any(|end| attr.ends_with(end))
 }
 
-fn text_key_and_label(parent_tag: Option<&str>) -> (String, String) {
+fn text_key(parent_tag: Option<&str>) -> &'static str {
     match parent_tag.map(str::to_ascii_lowercase).as_deref() {
-        Some("h1" | "h2" | "h3" | "h4" | "h5" | "h6") => ("heading".into(), "Heading".into()),
-        Some("a" | "link") => ("link_text".into(), "Link text".into()),
-        Some("button") => ("button".into(), "Button".into()),
-        Some("li") => ("item".into(), "List item".into()),
-        Some("figcaption") => ("caption".into(), "Caption".into()),
-        Some("blockquote") => ("quote".into(), "Quote".into()),
-        _ => ("text".into(), "Text".into()),
+        Some("h1" | "h2" | "h3" | "h4" | "h5" | "h6") => "heading",
+        Some("a" | "link") => "link_text",
+        Some("button") => "button",
+        Some("li") => "item",
+        Some("figcaption") => "caption",
+        Some("blockquote") => "quote",
+        _ => "text",
     }
+}
+
+/// What an editor calls the text of an element. Elements that only format text have no name.
+fn text_label(tag: &str) -> Option<&'static str> {
+    Some(match tag {
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => "Heading",
+        "a" | "Link" => "Link text",
+        "button" => "Button text",
+        "li" => "List item",
+        "figcaption" => "Caption",
+        "blockquote" => "Quote",
+        "p" => "Paragraph",
+        "td" | "th" => "Table cell",
+        "dt" => "Term",
+        "dd" => "Description",
+        "label" => "Field label",
+        "summary" => "Summary",
+        _ => return None,
+    })
+}
+
+/// What an editor calls a prop or a list item's value, from the name the code gives it.
+fn value_label(name: &str) -> String {
+    let lower = name.to_ascii_lowercase();
+    let ends = |end: &str| lower.ends_with(end);
+    match lower.as_str() {
+        "subtitle" | "subhead" | "subheading" => "Subheading",
+        "body" | "text" | "summary" => "Text",
+        "lede" | "intro" => "Introduction",
+        "cta" | "ctalabel" | "ctatext" | "buttontext" | "buttonlabel" => "Button text",
+        "eyebrow" => "Tagline",
+        "url" | "to" => "Link address",
+        "src" | "image" | "avatar" | "poster" | "cover" => "Image",
+        "author" | "name" => "Name",
+        _ if ends("href") || ends("url") => "Link address",
+        _ if ends("alt") => "Image alt",
+        _ if ends("title") || ends("heading") || ends("headline") => "Heading",
+        _ if ends("description") => "Description",
+        _ if ends("label") => "Label",
+        _ if ends("text") => "Text",
+        _ => return humanize_label(name),
+    }
+    .to_owned()
 }
 
 fn attr_key_and_label(
@@ -799,7 +960,7 @@ fn attr_key_and_label(
     scalar: &EditableScalarKind,
 ) -> (String, String) {
     if lower_tag == "a" || tag == "Link" {
-        return ("link_url".into(), "Link URL".into());
+        return ("link_url".into(), "Link address".into());
     }
     if lower_tag == "img" || tag == "Image" {
         return match scalar {
@@ -810,10 +971,13 @@ fn attr_key_and_label(
     if is_component {
         // `sanitize_key` never doubles a separator, so `Card imageAlt` cannot take the key that
         // `CardImage alt` already has in stored documents.
-        let separator = if added_jsx_attr(attr) { "__" } else { "_" };
+        let separator = if added_jsx_attr(attr) || checked_jsx_attr(attr) {
+            "__"
+        } else {
+            "_"
+        };
         let prefix = format!("{}{separator}{}", sanitize_key(tag), sanitize_key(attr));
-        let label = format!("{} {}", humanize_label(tag), humanize_label(attr));
-        return (prefix, label);
+        return (prefix, value_label(attr));
     }
     (sanitize_key(attr), humanize_label(attr))
 }
@@ -840,6 +1004,13 @@ fn sanitize_key(raw: &str) -> String {
 
 fn humanize_label(raw: &str) -> String {
     let mut words = String::new();
+    // `OPENING_HOURS` has no words to split at its capitals.
+    let constant = raw.to_ascii_lowercase();
+    let raw = if raw.chars().any(|c| c.is_ascii_lowercase()) {
+        raw
+    } else {
+        constant.as_str()
+    };
     for (i, ch) in raw.chars().enumerate() {
         if ch == '_' || ch == '-' {
             words.push(' ');
@@ -858,7 +1029,15 @@ fn humanize_label(raw: &str) -> String {
 /// Apply edits in descending byte order. The caller verifies the deployed
 /// source hash or last-pull receipt before writing a changed file.
 pub fn apply_overrides(source: &str, overrides: &Map<String, Value>) -> Result<WritebackResult, String> {
-    let extracted = extract_source(source);
+    patch(source, overrides, &extract_source)
+}
+
+fn patch(
+    source: &str,
+    overrides: &Map<String, Value>,
+    extract: &dyn Fn(&str) -> ExtractedSource,
+) -> Result<WritebackResult, String> {
+    let extracted = extract(source);
     let mut edits = Vec::new();
     for (key, value) in overrides {
         let Some(field) = extracted.fields.iter().find(|f| f.key == *key) else {
@@ -908,7 +1087,7 @@ pub fn apply_overrides(source: &str, overrides: &Map<String, Value>) -> Result<W
         limit = start;
     }
     // Parsing alone cannot detect a lost field or a subtly different entity/escape.
-    let patched = extract_source(&out);
+    let patched = extract(&out);
     if patched.fields.len() != extracted.fields.len()
         || patched.fields.iter().zip(&extracted.fields).any(|(new, old)| {
             new.key != old.key || new.default_value != *overrides.get(&old.key).unwrap_or(&old.default_value)
@@ -1075,12 +1254,7 @@ pub fn field_spec_json(field: &EditableField) -> Value {
                     k.clone(),
                     serde_json::json!({
                         "kind": scalar.as_str(),
-                        "label": match k.as_str() {
-                            "href" | "url" => "Link".to_owned(),
-                            "src" => "Image".to_owned(),
-                            "alt" => "Image alt".to_owned(),
-                            _ => humanize_label(k),
-                        },
+                        "label": value_label(k),
                     }),
                 );
                 required.push(Value::String(k.clone()));
@@ -1104,40 +1278,39 @@ pub fn field_spec_json(field: &EditableField) -> Value {
 ///
 /// A section is the outermost sectioning element or component that doesn't hold the whole page.
 /// Markup without one is split at its `h1` and `h2` headings.
-fn sections(fields: &[EditableField]) -> Vec<Vec<Vec<&str>>> {
-    let shared = fields.first().map_or(0, |first| {
-        (0..first.place.sections.len())
-            .take_while(|&i| {
-                fields
-                    .iter()
-                    .all(|f| f.place.sections.get(i) == first.place.sections.get(i))
-            })
+fn sections(fields: &[EditableField]) -> Vec<Vec<Vec<String>>> {
+    group(&fields.iter().map(|f| (f.key.as_str(), &f.place)).collect::<Vec<_>>())
+}
+
+/// [`sections`] of fields that sit in one file.
+fn group(fields: &[(&str, &Place)]) -> Vec<Vec<Vec<String>>> {
+    let shared = fields.first().map_or(0, |(_, first)| {
+        (0..first.sections.len())
+            .take_while(|&i| fields.iter().all(|(_, p)| p.sections.get(i) == first.sections.get(i)))
             .count()
     });
-    let mut out: Vec<Vec<Vec<&str>>> = Vec::new();
-    let mut last: Option<&EditableField> = None;
-    for field in fields {
-        let owner = |f: &EditableField| f.place.sections.get(shared).copied();
-        let same_line = last.is_some_and(|l| {
-            field.place.line.is_some() && l.place.line == field.place.line && owner(l) == owner(field)
-        });
-        let opens = last
-            .is_none_or(|l| owner(l) != owner(field) || owner(field).is_none() && field.place.heading && !same_line);
+    let mut out: Vec<Vec<Vec<String>>> = Vec::new();
+    let mut last: Option<&Place> = None;
+    for (key, place) in fields {
+        let owner = |p: &Place| p.sections.get(shared).copied();
+        let same_line = last.is_some_and(|l| place.line.is_some() && l.line == place.line && owner(l) == owner(place));
+        let opens =
+            last.is_none_or(|l| owner(l) != owner(place) || owner(place).is_none() && place.heading && !same_line);
         if opens {
             out.push(Vec::new());
         }
         let section = out.last_mut().expect("a section was just opened");
         match section.last_mut() {
-            Some(line) if same_line => line.push(&field.key),
-            _ => section.push(vec![&field.key]),
+            Some(line) if same_line => line.push((*key).to_owned()),
+            _ => section.push(vec![(*key).to_owned()]),
         }
-        last = Some(field);
+        last = Some(place);
     }
     out
 }
 
-/// PHP `schema.php` entry for `$schema['app']['editableTsx']`.
-pub fn schema_php(pages: &indexmap::IndexMap<String, EditableTsxPage>) -> String {
+/// PHP `schema.php` entries for `$schema['app']['editableTsx']` and the component files they show.
+pub fn schema_php(pages: &indexmap::IndexMap<String, EditableTsxPage>, components: &components::Components) -> String {
     use std::fmt::Write as _;
     let mut out = String::from("        'editableTsx' => [\n");
     for (route, page) in pages {
@@ -1156,7 +1329,9 @@ pub fn schema_php(pages: &indexmap::IndexMap<String, EditableTsxPage>) -> String
             "block": block_name(&page.route),
             "sourceHash": page.source_hash,
             "fields": fields,
+            "components": page.components.iter().map(|(file, keys)| (file.clone(), Value::from(keys.clone()))).collect::<Map<_, _>>(),
             "sections": sections(&page.fields),
+            "open": page.open,
         });
         let _ = writeln!(
             out,
@@ -1166,6 +1341,14 @@ pub fn schema_php(pages: &indexmap::IndexMap<String, EditableTsxPage>) -> String
         );
     }
     out.push_str("        ],\n");
+    let files = components.php();
+    if !files.is_empty() {
+        let _ = writeln!(
+            out,
+            "        'editableTsxFiles' => {},",
+            crate::compile::php_json_map(&files)
+        );
+    }
     out
 }
 

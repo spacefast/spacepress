@@ -38,9 +38,6 @@ final class Live {
 	 * and uses the recorded kinds to react to later change notices.
 	 */
 	public static function region( string $id, \Closure $render ): Html {
-		if ( self::captured_found() ) {
-			return Html::raw( '' );
-		}
 		if ( null === self::$capture ) {
 			self::$rendered[] = $id;
 		}
@@ -52,7 +49,8 @@ final class Live {
 		}
 		$attrs = array( 'data-sp-live' => $id );
 		if ( null !== self::$capture ) {
-			if ( self::$capture['id'] === $id ) {
+			// The regions after it render too: an edit that breaks one of them changes the whole page.
+			if ( self::$capture['id'] === $id && ! self::$capture['found'] ) {
 				self::$capture['html']  = $html;
 				self::$capture['found'] = true;
 				$html                  .= self::$capture['mark'];
@@ -133,9 +131,12 @@ final class Live {
 		return array() !== self::$rendered;
 	}
 
-	/** Whether an active {@see capture()} has already located and rendered its target region. */
-	public static function captured_found(): bool {
-		return null !== self::$capture && true === ( self::$capture['found'] ?? false );
+	/** The page is about to render again: the region it rendered before is not part of that. */
+	public static function forget_captured(): void {
+		if ( null !== self::$capture ) {
+			self::$capture['html']  = null;
+			self::$capture['found'] = false;
+		}
 	}
 
 	/**

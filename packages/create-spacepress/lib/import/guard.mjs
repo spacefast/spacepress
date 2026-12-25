@@ -4,7 +4,9 @@
 import { isFunction, keyOf, references, tagName, unwrap, walk } from './ast.mjs';
 import { isScript } from './project.mjs';
 
-const QUIET = /^(react|clsx|classnames|tailwind-merge|class-variance-authority|next\/font\/\w+|geist\/font.*|(node:)?(path|url|util))$/;
+// Reading a request does nothing by itself: a layout that could act on it, by a redirect, an error or by leaving its
+// children out, is refused for that.
+const QUIET = /^(react|next\/headers|clsx|classnames|tailwind-merge|class-variance-authority|next\/font\/\w+|geist\/font.*|(node:)?(path|url|util))$/;
 const QUIET_NAMES = /^(use[A-Z]\w*|create(FileRoute|RootRoute|RootRouteWithContext|ServerFn)|Link|Outlet|HeadContent|Scripts|ScrollRestoration)$/;
 const nameOf = (statement) => (statement.declaration ?? statement).id?.name;
 const declares = (statement, name) => nameOf(statement) === name || (statement.declaration ?? statement).declarations?.some((part) => references(part.id).has(name));
@@ -55,7 +57,7 @@ function* reached(project, file, nodes) {
 export function layoutGuard(plan, file, runs, views) {
   const { project } = plan;
   const refuse = (what) => plan.block(file, `${what}, so it may protect the pages below it. SpacePress protects pages with access rules: use \`export const access\` in the layout, or put the check in each page`);
-  for (const { file: from, node: root } of reached(project, file, [...runs, ...views])) {
+  for (const { file: from, node: root } of [...reached(project, file, [...runs, ...views.filter((view) => !view.from)]), ...views.flatMap((view) => view.from ? [...reached(project, view.from.file, exported(project, view.from.file, view.from.name).map((item) => item.node))] : [])]) {
     if (!root) { refuse('this layout uses code from a package that the importer can\'t read'); continue; }
     const outside = new Map(project.module(from).imports.flatMap((item) => item.target || item.typeOnly || item.node?.type !== 'ImportDeclaration' ? [] : item.node.specifiers.filter((part) => part.importKind !== 'type' && !QUIET.test(item.source) && !QUIET_NAMES.test(part.imported?.name ?? '')).map((part) => [part.local.name, item.source])));
     walk(root, (node, [parent]) => {
@@ -68,7 +70,7 @@ export function layoutGuard(plan, file, runs, views) {
     });
   }
   for (const view of views) {
-    const fn = component(project, file, view);
+    const fn = view.from ? component(project, view.from.file, exported(project, view.from.file, view.from.name)[0]?.node?.declaration ?? view) : component(project, file, view);
     if (!fn || !shows(plan, fn.file, fn.node)) refuse('the importer can\'t see that this layout always shows its children');
   }
 }

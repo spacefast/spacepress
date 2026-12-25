@@ -28,7 +28,7 @@ pub(super) fn build_site(
 fn build_site_with(
     project: &Path,
     frozen: bool,
-    bundle: impl FnOnce(&Path, &str, &[loader::ReactIslandInput]) -> Result<(), Diag>,
+    bundle: impl FnOnce(&Path, &str, &[loader::ReactIslandInput], &serde_json::Value) -> Result<(), Diag>,
 ) -> Result<(Built, Option<crate::frontend::Prepared>), Vec<Diag>> {
     let frontend = crate::frontend::prepare_build(project)?;
     let islands = frontend.as_ref().map_or(&[][..], |assets| assets.islands.as_slice());
@@ -54,7 +54,10 @@ fn build_site_with(
                 format!("couldn't write the browser modules: {e}"),
             )]
         })?;
-        bundle(project, built.layout.root(), islands).map_err(|d| vec![d])?;
+        let shared = frontend
+            .as_ref()
+            .map_or(serde_json::Value::Null, |assets| assets.shared.clone());
+        bundle(project, built.layout.root(), islands, &shared).map_err(|d| vec![d])?;
         let mut manifest =
             loader::read_react_islands(&program.project.scoped(&loader::Disk), &program.root, &built.layout)
                 .map_err(|d| vec![d])?;
@@ -773,7 +776,7 @@ fn remove_empty_dirs(dir: &Path) -> std::io::Result<bool> {
     Ok(empty)
 }
 
-fn check_source(project: &Path, frozen: bool) -> Result<Built, Vec<Diag>> {
+pub(crate) fn check_source(project: &Path, frozen: bool) -> Result<Built, Vec<Diag>> {
     let entry = project.join(layout::CONFIG);
     if !entry.is_file() {
         return build(project, frozen); // Generated Markdown site.
@@ -1072,7 +1075,7 @@ mod tests {
             )
             .unwrap();
             let script = format!("/{action}.js");
-            let (built, _lock) = super::build_site_with(project, false, |root, dir, islands| {
+            let (built, _lock) = super::build_site_with(project, false, |root, dir, islands, _shared| {
                 assert_eq!(islands[0].namespace, "books/Books");
                 assert!(islands[0].is_block);
                 let generated = root.join(dir).join("_generated");

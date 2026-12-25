@@ -361,6 +361,15 @@ final class Cache {
 		return self::$asked || ( defined( 'DONOTCACHEPAGE' ) && DONOTCACHEPAGE ) || self::noted( self::sent( 'Cache-Control' ) );
 	}
 
+	/** This answer depends on more of the request than its address, so no shared cache may keep it. */
+	public static function ask(): void {
+		// A prebuilt file is only looked up once the request's rules have run, so the file itself is the same for everyone.
+		if ( ! Prebuilt::prerendering() ) {
+			self::$asked = true;
+			self::withhold( null );
+		}
+	}
+
 	/** Keeps this answer out of shared caches, as if its code had asked. */
 	public static function withdraw(): void {
 		self::$asked = true;

@@ -114,7 +114,8 @@ final class ContentPages {
 	 * may read, so the page stays as it was: `$was_private`.
 	 */
 	private function holds( array $page, bool $was_private ): bool {
-		return AppRouter::instance()?->withheld( $page['path'], null ) ?? $was_private;
+		// The proxy decides for each visitor, and WordPress shows a public Page to all of them.
+		return RequestRules::proxied( $this->plugin->schema, $page['path'] ) || ( AppRouter::instance()?->withheld( $page['path'], null ) ?? $was_private );
 	}
 
 	/**

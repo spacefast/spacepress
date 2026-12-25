@@ -109,3 +109,25 @@ test('converted API handlers answer as the originals did', { concurrency: 6 }, a
     }
   })));
 });
+
+// What Next.js 16.4.5's own next/server gives for each proxy, for the request below.
+const asked = { method: 'GET', url: 'https://site.test/a%20b/c?q=x%20y&q=z', headers: { accept: 'text/html', cookie: 'k=v%20w; k2=a=b; bad=%zz; flag', 'x-one': '1', host: 'site.test' }, body: '' };
+const proxies = {
+  nothing: [() => undefined, null],
+  next: [(_q, { NextResponse }) => NextResponse.next(), { headers: [] }],
+  cookies: [(_q, { NextResponse }) => { const r = NextResponse.next({ headers: { 'x-a': '1' } }); r.cookies.set('a', 'b c;é', { httpOnly: true, sameSite: 'lax', path: '/x', secure: true, domain: 'a.test' }); r.cookies.delete('gone'); r.headers.append('X-A', '2'); return r; },
+    { headers: [['x-a', '1, 2'], ['set-cookie', 'a=b%20c%3B%C3%A9; Path=/x; Domain=a.test; Secure; HttpOnly; SameSite=lax'], ['set-cookie', 'gone=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT']] }],
+  passed: [(q, { NextResponse }) => { q.cookies.set('new', 'v v'); const h = new Headers(q.headers); h.set('x-theme', 'dark'); h.delete('accept'); return NextResponse.next({ request: { headers: h } }); },
+    { headers: [], requestHeaders: { cookie: 'k=v%20w; k2=a%3Db; flag=true; new=v%20v', host: 'site.test', 'x-one': '1', 'x-theme': 'dark' } }],
+  redirect: [(q, { NextResponse }) => NextResponse.redirect(new URL(`/login?from=${encodeURIComponent(q.nextUrl.pathname)}`, q.url)), { status: 307, headers: [['location', 'https://site.test/login?from=%2Fa%2520b%2Fc']], body: '' }],
+  clone: [(q, { NextResponse }) => { const u = q.nextUrl.clone(); u.pathname = '/other'; u.searchParams.set('a', 'b c'); return NextResponse.rewrite(u); }, { headers: [], rewrite: 'https://site.test/other?q=x+y&q=z&a=b+c' }],
+  json: [(_q, { NextResponse }) => NextResponse.json({ e: 1 }, { status: 401 }), { status: 401, headers: [['content-type', 'application/json']], body: '{"e":1}' }],
+  plain: [() => new Response('no', { status: 451, headers: [['set-cookie', 'q=1; Path=/']] }), { status: 451, headers: [['content-type', 'text/plain;charset=UTF-8'], ['set-cookie', 'q=1; Path=/']], body: 'no' }],
+  reads: [(q, { NextResponse }) => NextResponse.json([q.nextUrl.pathname, q.nextUrl.search, q.headers.get('X-One'), q.headers.get('no'), q.cookies.get('k')?.value, q.cookies.size, `${q.nextUrl}`]), { status: 200, headers: [['content-type', 'application/json']], body: '["/a%20b/c","?q=x%20y&q=z","1",null,"v w",3,"https://site.test/a%20b/c?q=x%20y&q=z"]' }],
+};
+test('a proxy gets from next/server\'s stand-in what Next.js gives it', async (t) => {
+  const { answer, ...server } = await import('../lib/import/files/next-proxy.js');
+  for (const [name, [run, expected]] of Object.entries(proxies)) await t.test(name, async () => assert.deepEqual(JSON.parse(await answer((request) => run(request, server), asked)), expected));
+  // A check that asks for something missing must end the request, never let it go on.
+  for (const run of [(q) => q.ip, (q) => q.geo, (_q, { NextResponse }) => NextResponse.redirect('/login'), () => 'text', () => { throw new Error('no'); }]) await assert.rejects(async () => answer((request) => run(request, server), asked));
+});

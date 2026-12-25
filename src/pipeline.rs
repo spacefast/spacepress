@@ -498,6 +498,7 @@ pub(crate) fn build_with_options(
             | Slot::AppAccess { .. }
             | Slot::AppStaticParams { .. }
             | Slot::AppKept { .. }
+            | Slot::AppProxy
             | Slot::AppHandler { .. } => {
                 app::fill(&mut schema, &slot, &name);
             }

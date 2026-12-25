@@ -458,11 +458,11 @@ final class PublicFiles {
 				if ( self::is_generated_asset_path( $rel ) ) {
 					continue;
 				}
-				if ( self::relative_path( '/' . $rel, $reserved ) !== $rel ) {
+				if ( self::relative_path( '/' . $rel, $reserved ) !== $rel || self::sent_by_php( $rel ) ) {
 					continue;
 				}
 				$page_path = '/' . ( str_ends_with( $lower, '/index.html' ) ? substr( $rel, 0, -strlen( '/index.html' ) ) : $rel );
-				if ( self::route_owns_path( $schema, $page_path ) || self::parent_shadows_route( $schema, $rel ) ) {
+				if ( self::route_owns_path( $schema, $page_path ) || self::parent_shadows_route( $schema, $rel ) || RequestRules::touches( $schema, '/' . $rel ) ) {
 					continue;
 				}
 				$real = self::file_inside( $source_top, $source_top . '/' . $rel );
@@ -784,7 +784,7 @@ final class PublicFiles {
 		$etag      = '"' . dechex( $size ) . '-' . dechex( (int) filemtime( $file ) ) . '"';
 		$headers   = array(
 			'Content-Type'                => self::TYPES[ $extension ] ?? 'application/octet-stream',
-			'Cache-Control'               => $target['immutable'] ? 'public, max-age=31536000, immutable' : 'public, max-age=300',
+			'Cache-Control'               => \SpacePress\Render\Cache::asked() ? \SpacePress\Render\Cache::PRIVATE : ( $target['immutable'] ? 'public, max-age=31536000, immutable' : 'public, max-age=300' ),
 			'ETag'                        => $etag,
 			'X-Content-Type-Options'      => 'nosniff',
 			'Access-Control-Allow-Origin' => '*',
@@ -817,7 +817,7 @@ final class PublicFiles {
 		// that names the file (`/index.html`) reaches it.
 		$root_index = in_array( strtolower( $rel ), array( 'index.html', 'index.htm' ), true ) && ! str_ends_with( $path, '/' );
 		$generated  = self::is_generated_asset_path( $rel );
-		if ( self::can_link() && ! $root_index && ! $generated && ! self::parent_shadows_route( $plugin->schema, $rel ) && ! is_link( self::document_root() . '/' . $rel ) ) {
+		if ( self::can_link() && ! self::sent_by_php( $rel ) && ! $root_index && ! $generated && ! self::parent_shadows_route( $plugin->schema, $rel ) && ! RequestRules::touches( $plugin->schema, '/' . $rel ) && ! is_link( self::document_root() . '/' . $rel ) ) {
 			return null;
 		}
 		$public_dir = self::publicDir( $plugin ) ?? ( $plugin->dir . '/public' );
@@ -834,6 +834,11 @@ final class PublicFiles {
 			'file'      => $real,
 			'immutable' => $generated && isset( self::immutable_map( $plugin )[ $rel ] ),
 		);
+	}
+
+	/** Web servers send a manifest as JSON or as a download, and browsers want its own type. */
+	private static function sent_by_php( string $rel ): bool {
+		return str_ends_with( strtolower( $rel ), '.webmanifest' );
 	}
 
 	/** Whether any parent directory prefix of `$rel` (e.g. `docs` for `docs/guide.pdf`) matches an app route. */

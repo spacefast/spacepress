@@ -8,6 +8,7 @@ import { claim } from './claim.mjs';
 import { FRAMEWORK } from './client.mjs';
 import { isImage, isScript, isStyle, manifestAt } from './project.mjs';
 import { bound, declared, isType, reachable, units, uses } from './scope.mjs';
+import { PROXY, PROXY_NAMES } from './proxy.mjs';
 import { stripTypes } from './types.mjs';
 
 const nameOf = (part) => part.type === 'ImportDefaultSpecifier' ? 'default' : part.type === 'ImportNamespaceSpecifier' ? '*' : part.imported.name ?? part.imported.value;
@@ -298,6 +299,8 @@ export function environment(node, source, edits, block, production) {
   else if (HOSTS.test(name ?? '')) block(node, hosted(name));
 }
 function packageImport(plan, entry, item, block, spec = item.source) {
+  // A proxy's own next/server is a file beside it.
+  if (item.source === 'next/server' && plan.proxy !== undefined && item.live.every((part) => part.type === 'ImportSpecifier' && PROXY_NAMES.has(text(part.imported)))) return `import { ${item.live.map((part) => text(part.imported) === part.local.name ? part.local.name : `${text(part.imported)} as ${part.local.name}`).join(', ')} } from ${JSON.stringify(toward(entry.out, PROXY))};`;
   if (FRAMEWORK.test(item.source)) { block(item.node, `${item.live.map((part) => part.local.name).join(', ') || 'this import'} from ${item.source} has no equivalent in a data loader`); return ''; }
   const main = item.live.find((part) => part.type === 'ImportDefaultSpecifier');
   const all = item.live.find((part) => part.type === 'ImportNamespaceSpecifier');

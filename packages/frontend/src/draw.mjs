@@ -97,7 +97,9 @@ async function islandsOfPages({ server, root, pages, components, say }) {
       }
       if (!page.missing) for (const params of known.slice(0, MANY)) {
         const at = addressOf(segments, params);
-        if (at) await run(page, { params, search, user: null }, { path: at, page: page.file });
+        // As the site gives them: text, and a list for the rest of an address, even without a part in it.
+        const given = Object.fromEntries(names.map(({ name, rest }) => { const values = [params[name] ?? []].flat().map(String); return [name, rest ? values : values[0]]; }));
+        if (at) await run(page, { params: given, search, user: null }, { path: at, page: page.file });
       }
       if (names.length || page.missing) for (const [i, sample] of SAMPLES.entries()) {
         const params = Object.fromEntries(names.map(({ name, rest }) => [name, rest ? [sample(name), ...(i ? [`${sample(name)}2`] : [])] : sample(name)]));

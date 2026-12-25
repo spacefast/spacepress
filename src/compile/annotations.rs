@@ -229,6 +229,7 @@ impl Compiler<'_, '_> {
                             | "ValidateCtx"
                             | "RouteRequest"
                             | "RouteResponse"
+                            | "ProxyResult"
                             | "MoneyFormat"
                             | "MailAttachment"
                     )
@@ -253,6 +254,7 @@ impl Compiler<'_, '_> {
                         }
                         "RouteRequest" if data.is_none() => Some(types::route_request()),
                         "RouteResponse" if data.is_none() => Some(types::route_response()),
+                        "ProxyResult" if data.is_none() => Some(types::proxy_result()),
                         _ => None,
                     };
                     if let Some(ty) = ty {

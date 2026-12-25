@@ -14,7 +14,7 @@ namespace SpacePress\Wp;
  * - its permalink and canonical URL are the route's URL, and `/` is the front page (`page_on_front`);
  * - it keeps one ID per route across builds (the route ID is its `_sp_route` meta and the key of
  *   the option below), so a menu item that points at it keeps working;
- * - a route with a page or layout guard stores its Page private, so search, feeds, the REST API and the
+ * - a route with a page or layout guard, or one the config's request rules lead away from or app/proxy.ts runs for, stores its Page private, so search, feeds, the REST API and the
  *   sitemap never list it. WordPress answers 404 for a private front page, so with a guard on `/` the
  *   site has no front page and the router alone answers there;
  * - it is absent from the wp-admin Pages list, its counts and REST `context=edit` lists, and
@@ -61,7 +61,7 @@ final class RoutePages {
 			$routes[ (string) $route['id'] ] = array(
 				'pattern' => $pattern,
 				'title'   => self::title( $app['files'][ $page ] ?? array(), $pattern ),
-				'status'  => array() !== $route['guards'] ? 'private' : 'publish',
+				'status'  => array() !== $route['guards'] || RequestRules::proxied( $plugin->schema, $pattern ) || RequestRules::hides( $plugin, AppRouter::instance(), $pattern ) ? 'private' : 'publish',
 			);
 		}
 		if ( array() === $routes ) {

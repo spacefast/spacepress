@@ -66,7 +66,9 @@ pub(crate) fn render_edge_rules_json(schema: &Schema) -> String {
         for route in &app.routes {
             let is_literal = route.is_literal();
             let class = route.plan.as_ref().map(|p| p.class);
+            // The web server would answer these pages without the rules in the config.
             if route.page.is_some()
+                && schema.requests.is_none()
                 && is_literal
                 && route.prerender
                 && !matches!(class, Some(CacheClass::RequestPrivate))
@@ -304,6 +306,9 @@ if ($query_string != "") { set $sp_bypass 1; }
         );
     }
     out.push_str("if ($http_accept ~* \"text/markdown\") { set $sp_bypass 1; }\n");
+    if schema.requests.is_some() {
+        out.push_str("# The app's own request rules run in PHP, so every page goes there.\nset $sp_bypass 1;\n");
+    }
     let _ = writeln!(
         out,
         r#"location / {{

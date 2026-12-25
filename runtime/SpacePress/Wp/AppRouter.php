@@ -72,6 +72,13 @@ final class AppRouter {
 			return;
 		}
 		self::$instance = new self( $plugin, $app );
+		// WordPress puts a backslash before a quote in the address once plugins have loaded.
+		if ( is_string( $_SERVER['REQUEST_URI'] ?? null ) ) {
+			$parts                  = explode( '?', $_SERVER['REQUEST_URI'], 2 ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- Only escaped further.
+			$_SERVER['REQUEST_URI'] = implode( '?', array( str_replace( "'", '%27', $parts[0] ), ...array_slice( $parts, 1 ) ) );
+		}
+		// First, as nothing may read the request before its rules have changed or answered it.
+		RequestRules::run( $plugin, self::$instance );
 		self::$instance->refuse_navigation();
 		if ( isset( $app['imageRevision'] ) ) {
 			Images::register();
@@ -183,7 +190,8 @@ final class AppRouter {
 
 	/**
 	 * Where this request is, as the browser's `location.pathname` has it: the path below the home URL without a last
-	 * slash, the pattern of its route (`*` when there is none), and what the address has for each of its names.
+	 * slash, the pattern of its route (`*` when there is none), and what `useParams()` gives for each of its names:
+	 * every part encoded, as `x%3Ay` for `x:y`.
 	 *
 	 * @return array{0: ?string, 1: string, 2: array<string, string>}
 	 */
@@ -209,7 +217,8 @@ final class AppRouter {
 		$parts   = array();
 		foreach ( explode( '/', trim( $pattern, '/' ) ) as $i => $segment ) {
 			if ( 1 === preg_match( '/^(\*{1,2}|:)(.+)$/', $segment, $name ) ) {
-				$parts[ $name[2] ] = ':' === $name[1] ? $given[ $i ] ?? '' : implode( '/', array_slice( $given, $i ) );
+				$own               = array_slice( $given, $i, ':' === $name[1] ? 1 : null );
+				$parts[ $name[2] ] = implode( '/', array_map( static fn ( string $part ): string => \SpacePress\Js::encodeURIComponent( rawurldecode( $part ) ), $own ) );
 			}
 		}
 		return array( $path, $pattern, $parts );
@@ -235,12 +244,14 @@ final class AppRouter {
 				return null;
 			}
 			$decoded = rawurldecode( $raw );
-			if ( '.' === $decoded || '..' === $decoded || str_contains( $decoded, '/' ) || ! mb_check_encoding( $decoded, 'UTF-8' ) ) {
+			if ( '.' === $decoded || '..' === $decoded || ! mb_check_encoding( $decoded, 'UTF-8' ) ) {
 				return null;
 			}
 			$segments[] = $decoded;
 		}
-		$literal = $index['literal'][ '/' . implode( '/', $segments ) ] ?? null;
+		// `/a%2Fb` is one segment, which holds a slash: a value for a parameter, and never the page at /a/b.
+		$slash   = str_contains( implode( '', $segments ), '/' );
+		$literal = $slash ? null : ( $index['literal'][ '/' . implode( '/', $segments ) ] ?? null );
 		if ( null !== $literal ) {
 			return array(
 				'route'  => $routes[ $literal ],
@@ -262,6 +273,9 @@ final class AppRouter {
 		$seg_count = count( $segments );
 		foreach ( $candidates as $candidate ) {
 			$route = $routes[ $candidate ];
+			if ( $slash && isset( $route['kind'] ) ) {
+				continue; // An item has one address.
+			}
 			if ( is_array( $specs ) && isset( $specs[ $candidate ] ) ) {
 				$spec     = $specs[ $candidate ];
 				$catchAll = (bool) $spec['catchAll']; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase
@@ -309,7 +323,7 @@ final class AppRouter {
 	/** WordPress's and SpacePress's own entry points (the compiler's list): never a page, never the app's 404 (spec §5). */
 	private function reserved( string $path ): bool {
 		$first = strtolower( rawurldecode( explode( '/', ltrim( $path, '/' ), 2 )[0] ) );
-		return in_array( $first, $this->app['reserved'] ?? array(), true ) || str_starts_with( $first, 'wp-sitemap' );
+		return in_array( $first, $this->app['reserved'] ?? array(), true ) || ( str_starts_with( $first, 'wp-sitemap' ) && $this->plugin->schema->wordpress_urls() );
 	}
 
 	/**
@@ -395,6 +409,18 @@ final class AppRouter {
 		// A dynamic item page such as /news/feed/:slug must not take its own collection feed.
 		return '/feed' === $pattern || str_starts_with( $pattern, '/feed/' )
 			|| ( ! preg_match( '#/[:*]#', $pattern ) && array() !== Feeds::route_bases( $pattern ) );
+	}
+
+	/**
+	 * Whether a page, a handler, a public file or WordPress itself answers a path. Without `$dynamic`,
+	 * only what the app wrote for exactly that address.
+	 */
+	public function has( string $path, bool $dynamic = true ): bool {
+		if ( $this->reserved( $path ) ) {
+			return $dynamic;
+		}
+		$found = $this->match_path( $path );
+		return ( null !== $found && ( $dynamic || array() === $found['params'] ) ) || PublicFiles::serves( $this->plugin, $path );
 	}
 
 	/** Whether this request's path is a page the app wrote at a feed address (claim()). */
@@ -612,6 +638,9 @@ final class AppRouter {
 			return false;
 		}
 		parse_str( $query, $vars );
+		if ( null !== self::$instance && ! self::$instance->plugin->schema->wordpress_urls() ) {
+			return array_key_exists( 'rest_route', $vars );
+		}
 		return array_diff( array_intersect( array_keys( $vars ), $wp->public_query_vars ?? get_class_vars( \WP::class )['public_query_vars'] ), self::$instance?->home_names() ?? array() ) !== array();
 	}
 
@@ -738,7 +767,7 @@ final class AppRouter {
 				$path,
 				$query,
 				(string) file_get_contents( 'php://input' ),
-				$headers,
+				isset( $headers['if-range'] ) ? array( 'if-range' => $headers['if-range'] ) + RequestRules::seen() : RequestRules::seen(),
 				$user,
 				$url,
 			)
@@ -805,7 +834,8 @@ final class AppRouter {
 		if ( is_singular() && ! is_404() && ! $this->owns( $match ) ) {
 			$post = get_queried_object();
 			if ( $post instanceof \WP_Post ) {
-				if ( 'publish' === $post->post_status && Editing::untouched_starter_page( $post ) ) {
+				if ( 'publish' === $post->post_status && ( Editing::untouched_starter_page( $post )
+					|| ( ! $this->plugin->schema->wordpress_urls() && ( 'attachment' === $post->post_type || Editing::untouched_starter_post( $post ) ) ) ) ) {
 					$this->notFound();
 				}
 				if ( null !== $this->plugin->unavailable() ) {
@@ -909,11 +939,11 @@ final class AppRouter {
 	 * @param array<string, string|list<string>> $params
 	 */
 	private function renders( array $route, array $params, string $path, Viewer $viewer ): bool {
-		if ( ! $this->page_allowed( $route['guards'], $viewer ) ) {
+		if ( ! $this->page_allowed( $route['guards'], $viewer ) || RequestRules::hides( $this->plugin, $this, $path, false ) ) {
 			return false;
 		}
 		try {
-			return Reads::during( fn (): bool => null !== $this->page_head( $route, $params, $path, $viewer ) );
+			return RequestRules::within( $this->plugin, $this, $path, false, fn (): bool => Reads::during( fn (): bool => null !== $this->page_head( $route, $params, $path, $viewer ) ) );
 		} catch ( Halt $halt ) {
 			return null !== $halt->location;
 		} catch ( \Throwable ) {
@@ -1023,7 +1053,7 @@ final class AppRouter {
 				return true;
 			},
 			function () use ( $route, $page, $params, $source, $viewer, $fonts ): ?array {
-				$head = $this->page_head( $route, $params, $source, $viewer );
+				$head = RequestRules::within( $this->plugin, $this, $source, true, fn (): ?array => $this->page_head( $route, $params, $source, $viewer ) );
 				if ( null === $head ) {
 					return null;
 				}
@@ -1066,8 +1096,12 @@ final class AppRouter {
 			return '' === $path ? '/' : $path;
 		}
 		$path = rtrim( $path, '/' );
+		// The rule that adds a slash takes it off an address that looks like a file's (`/v1.0`).
+		if ( RequestRules::keeps_dots() && str_contains( basename( $path ), '.' ) ) {
+			return $path;
+		}
 		if ( ! isset( $GLOBALS['wp_rewrite'] ) ) {
-			return str_ends_with( Hardening::PERMALINKS, '/' ) ? $path . '/' : $path;
+			return str_ends_with( Hardening::structure(), '/' ) ? $path . '/' : $path;
 		}
 		return user_trailingslashit( $path );
 	}
@@ -1609,7 +1643,7 @@ final class AppRouter {
 				continue;
 			}
 			// Only pages that render: the twin's heading is the page's title.
-			$twin = $this->twin( home_url( $route['pattern'] ) );
+			$twin = RequestRules::within( $this->plugin, $this, (string) $route['pattern'], true, fn (): ?array => $this->twin( home_url( $route['pattern'] ) ) );
 			if ( null === $twin || 200 !== $twin[0] ) {
 				continue;
 			}
@@ -1635,7 +1669,7 @@ final class AppRouter {
 		$level = ob_get_level();
 		ob_start();
 		try {
-			return Reads::during( fn (): ?array => $this->page_head( $route, $match['params'], $path, new Viewer( null ) ) );
+			return RequestRules::within( $this->plugin, $this, $path, true, fn (): ?array => Reads::during( fn (): ?array => $this->page_head( $route, $match['params'], $path, new Viewer( null ) ) ) );
 		} catch ( \Throwable ) {
 			return null;
 		} finally {
@@ -1713,7 +1747,7 @@ final class AppRouter {
 		}
 		$route  = $match['route'];
 		$viewer = new Viewer( null );
-		if ( ! $this->page_allowed( $route['guards'], $viewer ) ) {
+		if ( ! $this->page_allowed( $route['guards'], $viewer ) || ( null !== $path && RequestRules::hides( $this->plugin, $this, $path ) ) ) {
 			return true;
 		}
 		$layouts = implode( '|', $route['layouts'] );
@@ -1724,7 +1758,7 @@ final class AppRouter {
 			try {
 				$this->plugin->app();
 				$props = self::page_props( $match['params'], $viewer );
-				$html  = self::signed_out( fn (): string => \SpacePress\Islands::apart( fn (): string => Seam::asViewer( $viewer, fn (): array => $this->render( array( 'slot' => Html::raw( $mark ) ), $this->layouts( $route ), $props ) )[1] ) );
+				$html  = RequestRules::within( $this->plugin, $this, $path ?? '/', true, fn (): string => self::signed_out( fn (): string => \SpacePress\Islands::apart( fn (): string => Seam::asViewer( $viewer, fn (): array => $this->render( array( 'slot' => Html::raw( $mark ) ), $this->layouts( $route ), $props ) )[1] ) ) );
 
 				$this->withheld[ $key ] = ! str_contains( $html, $mark );
 			} catch ( Halt ) {
@@ -1767,7 +1801,7 @@ final class AppRouter {
 		if ( null === $match || ( $match['route']['page'] ?? null ) === null ) {
 			return null;
 		}
-		if ( array() !== $match['route']['guards'] ) {
+		if ( array() !== $match['route']['guards'] || RequestRules::hides( $this->plugin, $this, $path ) ) {
 			return null;
 		}
 		return $match;
@@ -1872,6 +1906,9 @@ final class AppRouter {
 			throw new \SpacePress\HttpError( 404, 'not_found', 'No page at ' . $path );
 		}
 		$route = $match['route'];
+		if ( RequestRules::hides( $this->plugin, $this, $path, false ) ) {
+			throw new \SpacePress\HttpError( 404, 'not_found', 'No page at ' . $path );
+		}
 		if ( ! $this->page_allowed( $route['guards'], $viewer ) ) {
 			throw null === $viewer->user
 				? new \SpacePress\HttpError( 401, 'unauthenticated', 'Sign in to see this page' )
@@ -1896,11 +1933,15 @@ final class AppRouter {
 						$props->p['search'] = $this->search( $page['search'] );
 					}
 					self::with_kept( $page, $props, $path );
-					return Seam::asViewer(
-						$viewer,
-						function () use ( $page, $layouts, $props, $match ): string {
-							return \SpacePress\Render\CollectionLoop::within( $match['route']['kind'] ?? null, $match['params'], fn (): array => $this->render( $page, $layouts, $props ), $props->p['search'] ?? null, $page['search'] ?? array() )[1];
-						}
+					return RequestRules::within(
+						$this->plugin,
+						$this,
+						$path,
+						false,
+						fn (): string => Seam::asViewer(
+							$viewer,
+							fn (): string => \SpacePress\Render\CollectionLoop::within( $match['route']['kind'] ?? null, $match['params'], fn (): array => $this->render( $page, $layouts, $props ), $props->p['search'] ?? null, $page['search'] ?? array() )[1]
+						)
 					);
 				}
 			);

@@ -99,6 +99,8 @@ pub enum Slot {
         file: String,
         part: KeptPart,
     },
+    /// The default export of `app/proxy.ts`, which runs before anything else reads the request.
+    AppProxy,
     /// `export async function POST(req, ctx)` in a `sp/app/` page or `route.ts`.
     AppHandler {
         file: String,
@@ -183,6 +185,11 @@ const CONFIG_KEYS: &[&str] = &[
     "publicAuthors",
     "xmlrpc",
     "pings",
+    "headers",
+    "redirects",
+    "rewrites",
+    "trailingSlash",
+    "wordpressUrls",
     "sealed",
     "use",
     "frontend",
@@ -570,6 +577,31 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
     )?;
     out.schema.xmlrpc = bool_option(&cfg_map, "xmlrpc", false, span_of(ev, config, "xmlrpc", config_span))?;
     out.schema.pings = bool_option(&cfg_map, "pings", true, span_of(ev, config, "pings", config_span))?;
+    out.schema.wordpress_urls = bool_option(
+        &cfg_map,
+        "wordpressUrls",
+        true,
+        span_of(ev, config, "wordpressUrls", config_span),
+    )?;
+    out.schema.trailing_slash = match cfg_map.get("trailingSlash") {
+        None | Some(Value::Undef) => None,
+        Some(_) => {
+            let span = span_of(ev, config, "trailingSlash", config_span);
+            Some(bool_option(&cfg_map, "trailingSlash", true, span)?)
+        }
+    };
+    let rules = ["headers", "redirects", "rewrites"].map(|key| match cfg_map.get(key) {
+        None | Some(Value::Undef) => Ok(None),
+        Some(value) => plain_json(value, span_of(ev, config, key, config_span), key).map(Some),
+    });
+    let [headers, redirects, rewrites] = rules;
+    out.schema.requests = crate::request_rules::compile(
+        headers?.as_ref(),
+        redirects?.as_ref(),
+        rewrites?.as_ref(),
+        out.schema.trailing_slash,
+    )
+    .map_err(|(key, message)| Diag::new(span_of(ev, config, key, config_span), message))?;
     out.schema.retention = extract_retention(
         cfg_map.get("retention"),
         ev,
@@ -4475,7 +4507,7 @@ fn bool_option(o: &IndexMap<String, Value>, key: &str, default: bool, span: Span
     }
 }
 
-fn plain_json(v: &Value, span: Span, what: &str) -> Result<Json> {
+pub(crate) fn plain_json(v: &Value, span: Span, what: &str) -> Result<Json> {
     fn validate(v: &Value, span: Span, what: &str) -> Result<()> {
         match v {
             Value::Null | Value::Undef | Value::Bool(_) | Value::Num(_) | Value::Str(_) => Ok(()),

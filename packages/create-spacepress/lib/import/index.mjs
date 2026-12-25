@@ -142,7 +142,7 @@ function output(state) {
   if (state.pagesShim) files.set(PAGES_SHIM, `${state.unchecked.has(PAGES_SHIM) ? '// @ts-nocheck\n' : ''}${pagesShimSource}`);
   const name = (project.manifest.name ?? basename(project.root)).replace(/^@[^/]+\//, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'site';
   const options = { name, ...(state.tailwind ? { browser: true } : {}), ...(state.fonts.size ? { style: { fonts: { bundle: [...state.fonts.values()] } } } : {}), ...(state.islands.size ? { reactApp: state.framework === 'Next.js' ? 'next' : 'vite' } : {}) };
-  files.set('spacepress.config.ts', `import { defineConfig } from "spacepress";\n\nexport default defineConfig(${source(options)});\n`);
+  files.set('spacepress.config.ts', `import { defineConfig } from "spacepress";\n\nexport default defineConfig(${configSource(options, state)});\n`);
   if (state.tailwind) files.set('browser/index.ts', '// Turns on the browser build, which compiles Tailwind. Import browser code from pages instead.\nexport {};\n');
   const react = state.islands.size > 0;
   if (state.moves) for (const { file } of state.islands.values()) files.set(file, files.get(file).replace('export const islandRuntime = "react";\n', 'export const islandRuntime = "react";\n/** Its links show the next page without loading a new document. */\nexport const islandRouter = true;\n'));
@@ -151,7 +151,6 @@ function output(state) {
   const sources = new Set([...state.moved, ...state.browser.keys(), 'package.json', project.settings?.file]);
   if (react) for (const dep of ['@types/react', '@types/react-dom']) if (!project.dependency(dep)) state.typesFor = true;
   for (const file of [...files.keys(), ...state.copies.keys()]) if (existsSync(join(project.root, file)) && !sources.has(file)) state.block(file, 'the import needs to write this file, and it already exists. Rename yours first');
-  wordPressQueries(state);
   follow(state);
   state.remove = removable(state);
   for (const file of new Set([...files.keys(), ...state.copies.keys(), ...state.copies.values(), ...state.remove])) if (leaves(project.root, file)) state.block(file, 'this path is outside the project, or behind a symbolic link. Put the file itself in the project');
@@ -178,15 +177,13 @@ function output(state) {
   state.ignore = `${ignore}# SpacePress\n.sp/\nsp/dist/\nsp/_generated/*\n!sp/_generated/migrations/\n!sp/_generated/wp-plugins.lock.json\n!sp/_generated/plugins.lock.json\npublic/spacepress-assets/\npublic/spacepress-styles/\npublic/spacepress-islands/\n`;
 }
 
-/** WordPress's own query names. On the home page it answers them itself, and `feed` everywhere. */
-const RESERVED = /^(m|p|posts|w|cat|withcomments|withoutcomments|s|search|exact|sentence|calendar|page|paged|more|tb|pb|author|order|orderby|year|monthnum|day|hour|minute|second|name|category_name|tag|feed|author_name|pagename|page_id|error|attachment|attachment_id|subpost|subpost_id|preview|robots|favicon|taxonomy|term|cpage|post_type|embed|post_format|rest_route|sitemap(-subtype|-stylesheet)?)$/;
-function wordPressQueries(state) {
-  for (const [file, text] of state.files) {
-    if (!/^sp\/app\/(.*\/)?page\.tsx$/.test(file)) continue;
-    const home = !file.split('/').slice(2, -1).some((part) => !/^\(.*\)$/.test(part));
-    const names = [...(/^export const search = \{(.*)\};$/m.exec(text)?.[1] ?? '').matchAll(/"([^"]+)": f\./g)].map(([, name]) => name).filter((name) => home ? RESERVED.test(name) : name === 'feed');
-    if (names.length) state.block(state.origins.get(file) ?? file, `this page reads ${names.map((name) => `?${name}=`).join(', ')}, which WordPress answers itself ${home ? 'on the home page' : 'on every page'}. Rename ${names.length === 1 ? 'it' : 'them'}, and the links that use ${names.length === 1 ? 'it' : 'them'}`);
-  }
+/** The config as code, with each request rule on a line of its own. */
+function configSource(options, { requests = {}, trailingSlash }) {
+  const list = (rules, indent) => `[\n${rules.map((rule) => `${indent}  ${source(rule)},\n`).join('')}${indent}]`;
+  // The app never had WordPress's feeds, archives and query names, and may use those addresses itself.
+  const rows = Object.entries({ ...options, ...(trailingSlash === undefined ? {} : { trailingSlash }), wordpressUrls: false }).map(([key, value]) => `${key}: ${source(value)}`);
+  for (const [key, rules] of Object.entries(requests)) rows.push(`${key}: ${Array.isArray(rules) ? list(rules, '  ') : `{\n${Object.entries(rules).map(([name, group]) => `    ${name}: ${list(group, '    ')},\n`).join('')}  }`}`);
+  return `{\n${rows.map((row) => `  ${row},\n`).join('')}}`;
 }
 
 /** Tests and other scripts that import a moved browser file follow it to its new place. */

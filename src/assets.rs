@@ -259,7 +259,7 @@ pub(crate) fn shippable_public_path(rel: &str) -> bool {
 
 /// Whether a path below `public/` belongs in `public-files.json` (symlinked into the document root
 /// from `wp-content/`): safe, not under `.well-known/`, and not under a reserved WordPress/SpacePress segment.
-pub(crate) fn root_public_path(rel: &str) -> bool {
+pub(crate) fn root_public_path(rel: &str, wordpress_urls: bool) -> bool {
     if !shippable_public_path(rel) {
         return false;
     }
@@ -267,7 +267,7 @@ pub(crate) fn root_public_path(rel: &str) -> bool {
     if first == ".well-known" || first.starts_with("wp-") {
         return false;
     }
-    !crate::kind_url::RESERVED_SP_SEGMENTS.contains(&first.as_str())
+    !crate::kind_url::reserved_segments(wordpress_urls).contains(&first.as_str())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -33,6 +33,13 @@ const FILL = 'position: "absolute", inset: 0, width: "100%", height: "100%"';
 /** `getImageProps()` for server code. */
 const IMAGE_HELPER = 'sp/components/image-props.ts';
 const imagePropsSource = readFileSync(new URL('./files/image-props.ts', import.meta.url), 'utf8');
+/** What robots.ts, sitemap.ts and manifest.ts return, and how it is sent. */
+const METADATA_FILES = 'sp/components/metadata-files.ts';
+const metadataSource = readFileSync(new URL('./files/metadata-files.ts', import.meta.url), 'utf8');
+export function metadataFiles(plan, from) {
+  plan.files.set(METADATA_FILES, metadataSource);
+  return relativeImport(from, METADATA_FILES);
+}
 const pascal = (text) => text.replace(/(^|[^A-Za-z0-9]+)([A-Za-z0-9])/g, (_, _sep, char) => char.toUpperCase());
 
 const nameOf = (part) => part.type === 'ImportDefaultSpecifier' ? 'default' : part.imported.name ?? part.imported.value;
@@ -501,7 +508,7 @@ export function serverModule(plan, file, out = serverPath(file), prepare, part) 
   function frameworkImport(node, spec, specifiers, typeOnly) {
     edits.remove(node);
     // Next.js's own types for the head have the same fields here.
-    if (spec === 'next') for (const { imported, local } of specifiers) if (/^(Metadata|Viewport)$/.test(imported?.name)) types.add(imported.name === local.name ? local.name : `${imported.name} as ${local.name}`);
+    if (spec === 'next') for (const { imported, local } of specifiers) if (/^(Metadata|Viewport)$/.test(imported?.name)) types.add(imported.name === local.name ? local.name : `${imported.name} as ${local.name}`); else if (imported?.name === 'MetadataRoute') names.MetadataRoute = local.name;
     if (typeOnly || spec === 'next' || spec === 'server-only') return;
     for (const specifier of specifiers) {
       // A type, so it never counts as used by code that runs.
@@ -518,12 +525,14 @@ export function serverModule(plan, file, out = serverPath(file), prepare, part) 
       const known = { 'next/link:default': 'NextLink', 'next/image:default': 'NextImage', '@tanstack/react-router:Link': 'RouterLink', '@tanstack/react-router:Outlet': 'Outlet', 'next/server:NextResponse': 'NextResponse', 'next/server:NextRequest': 'NextRequest', 'next/dynamic:default': 'dynamic' }[`${spec}:${name}`];
       if (specifier.importKind === 'type') continue;
       if (known) names[known] = local;
+      // The same two functions. What sets a cookie or reads one as a whole is refused by the compiler.
+      else if (spec === 'next/headers' && ['headers', 'cookies'].includes(name)) { (names.request ??= new Set()).add(local); head.push(`import { ${name === local ? name : `${name} as ${local}`} } from "spacepress/server";`); }
       else if (['next/navigation:notFound', 'next/navigation:redirect', 'next/navigation:permanentRedirect', '@tanstack/react-router:notFound', '@tanstack/react-router:redirect'].includes(`${spec}:${name}`)) names[name] = local;
       else if (/^next\/font\/(google|local)$/.test(spec) || /^geist\/font/.test(spec)) (names.fonts ??= new Map()).set(local, spec.startsWith('geist') ? { geist: local } : { family: name === 'default' ? null : name.replaceAll('_', ' ') });
       else if (['HeadContent', 'Scripts', 'ScrollRestoration', 'TanStackRouterDevtools', 'TanStackRouterDevtoolsPanel'].includes(name)) (names.empty ??= new Set()).add(local);
       else if (api.once?.names.has(local) && onceMoved()) continue;
       else if (['createFileRoute', 'createRootRoute', 'createRootRouteWithContext', 'createServerFn'].includes(name)) names[name] = local;
-      else block(node, `${name ?? spec} from ${spec} has no automatic SpacePress equivalent${spec === 'next/headers' ? '. A page reads the visitor from its `user` prop, and a route handler reads request.headers' : ''}`);
+      else block(node, `${name ?? spec} from ${spec} has no automatic SpacePress equivalent${spec === 'next/headers' ? '. Visitors see published content only, and drafts are previewed in WordPress' : ''}`);
     }
   }
 
@@ -716,6 +725,8 @@ export function serverModule(plan, file, out = serverPath(file), prepare, part) 
     // An enum is an object with a type of the same name. PHP code gets both, written out.
     if (node.type === 'TSEnumDeclaration') { enumeration(node, /^Export/.test(parent?.type ?? '')); return false; }
     environment(node, text, edits, block, PRODUCTION);
+    // They answer right away here, and Next.js gives a promise.
+    if (node.type === 'AwaitExpression' && unwrap(node.argument).type === 'CallExpression' && names.request?.has(unwrap(node.argument).callee.name)) edits.replace(node.start, node.argument.start, '');
     // `new Array(8).fill(item)`: the compiler builds lists with Array.from.
     if (node.type === 'CallExpression' && node.callee.property?.name === 'fill' && node.arguments.length === 1 && /^(New|Call)Expression$/.test(node.callee.object?.type ?? '') && node.callee.object.callee.name === 'Array' && node.callee.object.arguments.length === 1) {
       const [length] = node.callee.object.arguments;
@@ -768,6 +779,11 @@ export function serverModule(plan, file, out = serverPath(file), prepare, part) 
     // React's types also come as a global, without an import.
     } else if (node.type === 'TSQualifiedName' && node.left.name === (names.React ?? (declared(module.program).has('React') ? undefined : 'React'))) {
       if (TYPES.has(node.right.name)) { if (node.right.name === 'PropsWithChildren') withChildren(); else types.add(node.right.name); edits.replace(node.start, node.end, node.right.name); }
+    } else if (node.type === 'TSQualifiedName' && names.MetadataRoute && node.left.name === names.MetadataRoute) {
+      const type = `${node.right.name}File`;
+      edits.replace(node.start, node.end, type);
+      const line = `import type { ${type} } from ${JSON.stringify(metadataFiles(plan, out))};`;
+      if (!head.includes(line)) head.push(line);
     } else if (node.type === 'MemberExpression' && !node.computed && /^(process\.env\.NEXT_PUBLIC_|import\.meta\.env\.VITE_)\w+$/.test(text.slice(node.start, node.end))) {
       const name = node.property.name;
       const to = name.replace(/^(NEXT_PUBLIC|VITE)_/, 'PUBLIC_');
@@ -801,8 +817,8 @@ export function serverModule(plan, file, out = serverPath(file), prepare, part) 
       if (target?.type === 'ObjectExpression') {
         const to = property(target, 'to') ?? property(target, 'href');
         if (!to || property(target, 'params') || property(target, 'search')) block(node, 'write this redirect\'s URL as one string');
-        else edits.replace(node.start, node.end, () => `redirect(${edits.render(to.value.start, to.value.end)})`);
-      } else edits.replace(node.start, node.end, () => `redirect(${edits.render(target.start, target.end)}${callee.name === names.permanentRedirect ? ', 308' : ''})`);
+        else edits.replace(node.start, node.end, () => `redirect(${edits.render(to.value.start, to.value.end)}, 307)`);
+      } else edits.replace(node.start, node.end, () => `redirect(${edits.render(target.start, target.end)}${callee.name === names.permanentRedirect ? ', 308' : ', 307'})`);
     } else if (callee.name === 'fetch') {
       const [url, options] = node.arguments;
       const path = known(url);

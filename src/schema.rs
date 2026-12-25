@@ -890,6 +890,12 @@ pub struct Schema {
     /// `defineConfig({ pings: false })`: pingbacks and trackbacks closed in and out. `true` (the
     /// default) leaves them to WordPress and the site's Discussion settings.
     pub pings: bool,
+    /// `defineConfig({ wordpressUrls: false })`: only the app's own pages and files answer, and pages written in WordPress.
+    pub wordpress_urls: bool,
+    /// `defineConfig({ headers, redirects, rewrites, trailingSlash })`, compiled (`crate::request_rules`).
+    pub requests: Option<Json>,
+    /// `defineConfig({ trailingSlash })`: how the one address of a page ends. `None` is WordPress's way, with a slash.
+    pub trailing_slash: Option<bool>,
     /// `defineConfig({ sealed: true })`: the slugs of the config's `plugins`, which run as plugins with
     /// SpacePress's own and the platform's (spec §6; docs/sealed.md). `None` when the site isn't sealed.
     pub sealed: Option<Vec<String>>,
@@ -991,6 +997,9 @@ impl Default for Schema {
             public_authors: false,
             xmlrpc: false,
             pings: true,
+            wordpress_urls: true,
+            requests: None,
+            trailing_slash: None,
             sealed: None,
             runtime_schema: None,
             retention: None,

@@ -974,6 +974,9 @@ pub(super) fn register(
     blocks: &[super::BlockRoot],
     diagnostics: &mut Vec<Diag>,
 ) {
+    if ext.schema.wordpress_urls {
+        diagnostics.extend(program.app.shadows.iter().cloned());
+    }
     // Markdown-only routes have no TypeScript module. A layout alone can wrap native Pages.
     if program.app.routes.is_empty() && program.app.files.is_empty() {
         return;
@@ -1025,6 +1028,12 @@ pub(super) fn register(
             }
         }
         let stem = stem(path);
+        if path == "app/proxy.ts" {
+            if let Err(d) = register_proxy(program, *module, &exports, ext) {
+                diagnostics.push(d.phase(crate::diag::Code::Schema));
+            }
+            continue;
+        }
         let mut file = AppFile::default();
         if let Some(entries) = program.browser_imports.routes.get(module)
             && let Some(frontend) = program.browser_imports.metadata
@@ -2266,8 +2275,48 @@ fn search_fields(v: &Value, span: Span, ev: &mut eval::Evaluator) -> Result<AppS
     Ok(AppSearch { fields: out })
 }
 
+/// `app/proxy.ts`: its function, and the addresses it runs for. It joins the config's request rules, which run around it.
+fn register_proxy(
+    program: &loader::Program,
+    module: usize,
+    exports: &indexmap::IndexMap<String, Value>,
+    ext: &mut extract::Extracted,
+) -> Result<(), Diag> {
+    let Some(Value::Closure(run)) = exports.get("default") else {
+        return Err(Diag::new(
+            at(program, module),
+            "app/proxy.ts needs a function as its default export",
+        )
+        .help("write `export default function proxy(request: RouteRequest) { … }`"));
+    };
+    let span = export_at(program, module, "matcher");
+    if ext.schema.output == Output::Static {
+        return Err(
+            Diag::new(at(program, module), "a static site has no server to run app/proxy.ts")
+                .help("set `output: \"server\"`, or remove the file"),
+        );
+    }
+    let matcher = match exports.get("matcher") {
+        None | Some(Value::Undef) => serde_json::Value::Null,
+        Some(value) => crate::request_rules::proxy_matcher(&extract::plain_json(value, span, "matcher")?)
+            .map_err(|e| Diag::new(span, format!("`matcher` {e}")))?,
+    };
+    ext.schema.requests.get_or_insert_with(|| serde_json::json!({}))["proxy"] =
+        serde_json::json!({ "run": "", "matcher": matcher });
+    ext.roots.push(Root {
+        closure: run.clone(),
+        slot: Slot::AppProxy,
+        name: "app__proxy".into(),
+        plugin: None,
+    });
+    Ok(())
+}
+
 /// Fills the compiled function names into the route table once the roots are compiled.
 pub fn fill(schema: &mut Schema, slot: &Slot, name: &str) {
+    if let (Slot::AppProxy, Some(requests)) = (slot, &mut schema.requests) {
+        requests["proxy"]["run"] = name.into();
+    }
     let Some(app) = schema.app.as_mut() else { return };
     match slot {
         Slot::AppPage { file } => {

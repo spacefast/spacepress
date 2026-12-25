@@ -367,6 +367,8 @@ pub const SERVER_EXPORTS: &[&str] = &[
     "parseCsv",
     "parseMinorUnits",
     "formatMinorUnits",
+    "headers",
+    "cookies",
 ];
 /// Type-only exports of `"spacepress/server"`: importable, erased.
 const SERVER_TYPES: &[&str] = &[
@@ -3775,6 +3777,11 @@ impl<'p> Evaluator<'p> {
                 self.built.push(value.clone());
                 Ok(value)
             }
+            Builtin::RequestHeaders | Builtin::RequestCookies => err_help(
+                span,
+                "headers() and cookies() read the request, and there is none while a file loads",
+                "call them in a page, a layout, `metadata` or a route",
+            ),
             Builtin::ParseCsv | Builtin::ParseMinorUnits | Builtin::FormatMinorUnits => err_help(
                 span,
                 "CSV and money helpers run in PHP at request time",
@@ -5536,6 +5543,8 @@ fn server_export(name: &str, span: Span) -> R<Value> {
         "parseCsv" => Builtin::ParseCsv,
         "parseMinorUnits" => Builtin::ParseMinorUnits,
         "formatMinorUnits" => Builtin::FormatMinorUnits,
+        "headers" => Builtin::RequestHeaders,
+        "cookies" => Builtin::RequestCookies,
         "bytes" => Builtin::NodeModule(crate::builtins::BuiltinModule::ServerBytes, None),
         n if SERVER_TYPES.contains(&n) => return Ok(Value::Undef),
         n if SP_EXPORTS.contains(&n) => {

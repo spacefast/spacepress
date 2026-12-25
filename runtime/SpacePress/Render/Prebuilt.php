@@ -779,9 +779,11 @@ final class Prebuilt {
 			header( 'Link: <' . home_url( AppRouter::address( $html ) ) . '>; rel="canonical"' );
 		} else {
 			header( 'Content-Type: text/html; charset=' . get_option( 'blog_charset' ) );
-			header( 'Link: <' . MarkdownTwins::twin( home_url( $html ) ) . '>; rel="alternate"; type="text/markdown"' );
+			if ( null === self::$plugin || self::$plugin->schema->wordpress_urls() ) {
+				header( 'Link: <' . MarkdownTwins::twin( home_url( $html ) ) . '>; rel="alternate"; type="text/markdown"' );
+			}
 		}
-		$signal = MarkdownTwins::contentSignal();
+		$signal = null === self::$plugin || self::$plugin->schema->wordpress_urls() ? MarkdownTwins::contentSignal() : '';
 		if ( '' !== $signal ) {
 			header( 'Content-Signal: ' . $signal );
 		}

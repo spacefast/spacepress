@@ -4,11 +4,20 @@ import { Code, evaluate, isFunction, source, tagName, attribute, unwrap, walk } 
 import { isStyle, relativeImport } from './project.mjs';
 import { styleFile } from './server.mjs';
 
+const partsOf = (dir) => [...dir.matchAll(/(\[?)\[(\.\.\.)?([^\]]+)\]/g)].map(([, optional, rest, name]) => ({ optional: Boolean(optional), rest: Boolean(rest), name }));
+const typed = (parts, type) => parts.length ? `{ ${parts.map((part) => `${part.name}: ${type(part)}`).join('; ')} }` : '{}';
 /** `{ slug: string; rest: string[] }` for the `[slug]` and `[...rest]` folders of a route. */
-export const paramsType = (dir) => {
-  const found = [...dir.matchAll(/\[+(\.\.\.)?([^\]]+)\]+/g)].map(([, rest, name]) => `${name}: string${rest ? '[]' : ''}`);
-  return found.length ? `{ ${found.join('; ')} }` : '{}';
-};
+export const paramsType = (dir) => typed(partsOf(dir), ({ rest }) => rest ? 'string[]' : 'string');
+/** The same as Next.js has it: an optional part that isn't in the address is undefined. */
+export const nextParamsType = (dir) => typed(partsOf(dir), ({ rest, optional }) => rest ? `string[]${optional ? ' | undefined' : ''}` : 'string');
+/**
+ * The `params` Next.js gives a page or layout, from SpacePress's. It leaves each part encoded, as `x%3Ay` for `x:y`.
+ * Functions for the <head> get the text itself (`encoded` false).
+ */
+export const nextParams = (dir, encoded = true) => !dir.includes(encoded ? '[' : '[[') ? 'params' : `{ ${partsOf(dir).map(({ optional, rest, name }) => {
+  const list = `params.${name}${encoded ? '.map((part) => encodeURIComponent(part))' : ''}`;
+  return `${name}: ${!rest ? encoded ? `encodeURIComponent(params.${name})` : `params.${name}` : optional ? `params.${name}.length ? ${list} : undefined` : list}`;
+}).join(', ')} }`;
 
 /** The attributes of a tag for the <head>, or undefined when one isn't fixed. */
 export function headTag(plan, file, element) {

@@ -704,7 +704,7 @@ test('the browser draws again whatever read the clock or used chance', async (t)
     Now: 'Date.now()', Plain: 'new Date().getHours()', Text: 'Date()', Built: 'Reflect.construct(Date, []).getHours()', Child: 'new (class extends Date {})().getHours()', Same: 'new (new Date(0).constructor)().getHours()',
     Performance: 'performance.now()', Origin: 'performance.timeOrigin', Hooks: 'hooks.now()', Hrtime: 'process.hrtime()[0]', Bigint: 'process.hrtime.bigint()', Stamp: 'new Event("x").timeStamp',
     Random: 'Math.random()', Uuid: 'crypto.randomUUID()', Values: 'crypto.getRandomValues(new Uint8Array(1))[0]', NodeUuid: 'randomUUID()', NodeBytes: 'randomBytes(1)[0]',
-    Format: 'new Intl.DateTimeFormat("en").format()', Parts: 'new Intl.DateTimeFormat("en").formatToParts().length', Realm: 'vm.runInNewContext("Date.now()")',
+    Format: 'new Intl.DateTimeFormat("en").format()', Parts: 'new Intl.DateTimeFormat("en").formatToParts().length', Realm: 'vm.runInNewContext("Date.now()")', Script: 'new vm.Script("Date.now()").runInNewContext()',
   };
   const fixed = { Fixed: 'new Date(0).getTime()', Given: 'new Intl.DateTimeFormat("en", { timeZone: "UTC" }).format(new Date(0))', Kind: 'new Date(0) instanceof Date', Utc: 'Date.UTC(2020, 1)' };
   const files = {};

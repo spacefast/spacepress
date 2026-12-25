@@ -63,11 +63,12 @@ let chance = false;
   noting(globalThis.File?.prototype, 'lastModified');
   noting(URL, 'createObjectURL');
   noting(process.hrtime, 'bigint');
-  noting(process, 'hrtime', 'uptime', 'cpuUsage', 'memoryUsage', 'resourceUsage');
-  noting(os, 'uptime', 'loadavg', 'freemem');
+  noting(process, 'hrtime', 'uptime', 'cpuUsage', 'memoryUsage', 'resourceUsage', 'threadCpuUsage', 'availableMemory');
+  noting(os, 'uptime', 'loadavg', 'freemem', 'cpus');
   noting(process.report, 'getReport');
   // Code in a realm of its own has a clock of its own.
   noting(vm, 'createContext', 'runInNewContext');
+  noting(vm.Script.prototype, 'runInNewContext');
   noting(crypto, ...Object.keys(crypto).filter((name) => /random|generate|rng/i.test(name)));
   noting(Object.getPrototypeOf(crypto.webcrypto), 'getRandomValues', 'randomUUID');
   noting(Object.getPrototypeOf(crypto.webcrypto.subtle), 'generateKey');

@@ -701,8 +701,9 @@ pub(crate) struct RenamedKeyframes {
 /// both define `.title`). The later one, in source-path order, takes a numbered name
 /// (`note_title2`). `@keyframes` keep the name they are written with, so an inline `style` can use
 /// it, unless another stylesheet has a different animation of that name. A module's keeps its name
-/// then too when a custom property here mentions it, when a stylesheet uses the name without defining
-/// it, or when one defines it only inside a condition. Returns the names that changed.
+/// then too when a custom property or a rule like `@property` here mentions it, when a stylesheet
+/// uses the name without defining it, or when one defines it only inside a condition. Returns the
+/// names that changed.
 pub(crate) fn finish(
     assets: &mut HashMap<usize, Asset>,
     budget: &mut spacepress_css::Budget,

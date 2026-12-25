@@ -64,7 +64,9 @@ test('an imported Next.js app serves its pages, islands, metadata and API routes
   assert.deepEqual(await page.$$eval('main li a', (links) => links.map((link) => new URL(link.href).pathname.replace(/\/$/, ''))), ['/blog/first', '/blog/second']);
   assert.equal(await page.$eval('meta[name="theme-color"]', (tag) => tag.content), '#112233');
   assert.match(await page.$eval('meta[property="og:image"]', (tag) => tag.content), /\/og\.png$/);
-  assert.match(await page.getAttribute('body', 'class'), /font-inter-variable antialiased bg-white/);
+  // Each element keeps its own classes, as in Next.js.
+  assert.equal(await page.getAttribute('html', 'class'), 'font-inter-variable');
+  assert.match(await page.getAttribute('body', 'class'), /antialiased bg-white/);
   assert.match(await page.$eval('body', (body) => getComputedStyle(body).getPropertyValue('--font-inter')), /Inter/);
   assert.equal(await page.$eval('h1', (node) => getComputedStyle(node).fontSize), '30px', 'Tailwind classes apply');
   assert.equal(await page.textContent('nav a.font-bold'), 'Home');

@@ -8,10 +8,34 @@ const expect = playwrightExpect.configure({ timeout: 20000 });
 
 test('work on pages in the visual editor', { concurrency: true }, async (t) => {
   // A test names another build with a header, as a deploy would.
-  const { pageWith, finger } = await openStudio(t,
+  const { pageWith, finger, url, browser, storageState } = await openStudio(t,
     "$GLOBALS['SPACEFAST_SPACEPRESS_CONTEXT']['version_id'] = $_SERVER['HTTP_X_TEST_BUILD'] ?? 'build-A';");
 
   await Promise.all([
+    t.test('a React editor link goes back to the public page on first open and reopen', async () => {
+      const context = await browser.newContext({ storageState });
+      try {
+        const page = await context.newPage();
+        const canvas = page.frameLocator('iframe[name="editor-canvas"]');
+        const launch = url + '/wp-admin/new/edit-page/guides/?return=%2Fguides%2F';
+        const back = page.getByRole('button', { name: 'Back to page', exact: true });
+        for (const visit of ['first', 'repeat']) {
+          await page.goto(launch);
+          await expect(canvas.locator('h1[data-sp-edit]')).toHaveText('People who know the marsh');
+          await expect(back, visit).toBeVisible();
+          await back.click();
+          await page.waitForURL(url + '/guides/');
+          await expect(page.locator('h1')).toHaveText('People who know the marsh');
+        }
+        // Opening from within the admin has no public-page return destination.
+        await page.goto(url + '/wp-admin/new/edit-page/guides/');
+        await expect(canvas.locator('h1[data-sp-edit]')).toHaveText('People who know the marsh');
+        await expect(back).toHaveCount(0);
+      } finally {
+        await context.close();
+      }
+    }),
+
     t.test('a click does not move the page, and a page alone stands in the middle', async () => {
       const { page, canvas, settings, close } = await pageWith(section('First', 'One.') + section('Second', 'Two.'), { viewport: { width: 1120, height: 630 } });
       const sheet = page.locator('.studio-board__sheet');

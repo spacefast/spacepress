@@ -790,6 +790,7 @@ the bundle when the component enters the viewport.
 The build uses React's JSX for this file without a JSX comment. If the island renders a
 component from a file without `"use client"`, `spacepress check` can still refuse it as a
 JSX component. Put `/** @jsxImportSource react */` on the first line of that component's file.
+If the component takes `children` and a page renders it too, `check` still refuses it.
 
 SpacePress manages the React root for each island. An island inside another island's `children` renders through the outer one, so it can read the contexts the outer one provides. When the WordPress router
 keeps the island's DOM element, React receives the new props and keeps local

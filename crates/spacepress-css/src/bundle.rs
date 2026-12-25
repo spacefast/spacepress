@@ -165,8 +165,8 @@ struct Bundler<'h, H> {
     font_faces: Vec<Vec<String>>,
     notices: Vec<CowArcStr<'static>>,
     held: Held,
-    /// Every name in a custom property or an at-rule kept as tokens, and every animation a file that isn't inlined
-    /// uses.
+    /// Every name in a custom property or an at-rule that can use an animation, and every animation a file that
+    /// isn't inlined uses.
     mentioned: HashSet<String>,
     /// The animations such a file defines.
     emitted: HashSet<String>,

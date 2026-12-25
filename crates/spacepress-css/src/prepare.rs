@@ -180,13 +180,14 @@ pub(crate) struct LateImport {
     pub depth: usize,
 }
 
-/// The at-rules whose own words are never the name of an animation. In another one, such as `@property` or
-/// `@function`, a word can be, and nothing renames it there.
-const WITHOUT_ANIMATIONS: [&str; 20] = [
+/// The at-rules whose own words never use an animation. In another one, such as `@property` or `@function`, a
+/// word can, and nothing renames it there.
+const WITHOUT_ANIMATIONS: [&str; 22] = [
     "charset",
     "container",
     "counter-style",
     "custom-media",
+    "custom-selector",
     "document",
     "font-face",
     "font-feature-values",
@@ -196,6 +197,7 @@ const WITHOUT_ANIMATIONS: [&str; 20] = [
     "layer",
     "media",
     "namespace",
+    "nest",
     "page",
     "position-try",
     "scope",

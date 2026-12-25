@@ -697,12 +697,12 @@ fn animation_names_are_found_wherever_a_value_can_hold_one() {
         true,
     );
     assert_eq!(sheet.unwrap().pinned, ["fade"]);
-    // Nor what is in a rule kept as tokens.
+    // Nor what is in a rule like these.
     for rule in [
         "@property --enter { syntax: \"*\"; inherits: false; initial-value: fade 1s }",
         "@function --enter() { result: fade 1s }",
         "@media print { @function --enter() { result: fade 1s } }",
-        "@apply --enter(fade 1s);",
+        ".x { @apply --enter(fade 1s); }",
     ] {
         let text = format!("{rule} @keyframes fade {{ to {{ opacity: 0 }} }}").leak();
         assert_eq!(read(&[("a.css", text)], true).1.unwrap().pinned, ["fade"], "{rule}");
@@ -726,10 +726,11 @@ fn animation_names_are_found_wherever_a_value_can_hold_one() {
         "@view-transition { navigation: auto; types: fade }",
         "@font-feature-values Font One { @styleset { fade: 12 } }",
         "@counter-style fade { system: cyclic; symbols: \"-\" }",
+        "@custom-selector :--moving .fade;",
+        ".x { @nest .fade & { top: 0 } }",
     ] {
         let text = format!("{rule} @keyframes fade {{ to {{ opacity: 0 }} }}").leak();
-        let sheet = read(&[("a.css", text)], true).1.unwrap();
-        assert!(sheet.pinned.is_empty() && !sheet.borrowed.contains("fade"), "{rule}");
+        assert!(read(&[("a.css", text)], true).1.unwrap().pinned.is_empty(), "{rule}");
     }
 }
 

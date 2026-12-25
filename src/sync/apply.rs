@@ -1225,6 +1225,9 @@ impl Types {
         if same && self.since.is_some_and(|since| since.elapsed() < self.kept) {
             // An edit that the earlier pass didn't get to has the whole time.
             (self.started, self.checks) = (None, 0);
+            // Judging it must not accept one that this pass has reported as refused.
+            let Self { planned, refused, .. } = self;
+            planned.retain(|(file, text)| !refused.iter().any(|(path, source, _)| path == file && source == text));
             return;
         }
         *self = Types {
@@ -1333,12 +1336,14 @@ impl Types {
     }
 
     /// The edit of another file can have caused the error in one of these. One that there is no time to
-    /// check again is refused with that error.
+    /// check again is refused with that error, and told so.
     fn judge_each(&mut self, project: &Path, suspects: Vec<(PathBuf, String, String)>) {
         for (path, text, error) in suspects {
             let edits = vec![(path.clone(), text.clone())];
             let error = match self.added(project, &edits) {
-                Err(Late) => error,
+                Err(Late) => {
+                    format!("{error}\nThere was no time to check this edit alone, so another edit can be the cause.")
+                }
                 Ok(errors) => {
                     let own = errors.iter().find(|(file, _)| file.as_ref() == Some(&path));
                     let Some((_, error)) = own.or(errors.first()) else {
@@ -2926,6 +2931,7 @@ mod tests {
         for (path, text) in [&edits[3], &edits[2]] {
             let error = types.error(project, path, text).unwrap();
             assert!(error.contains(path.file_name().unwrap().to_str().unwrap()), "{error}");
+            assert!(error.contains("no time to check this edit alone"), "{error}");
         }
         // Once the time is up, nothing more is accepted. What was checked before stays.
         let mut types = Types::default();
@@ -3018,9 +3024,25 @@ mod tests {
         assert!(first.0);
         // Sync writes to `.sp` on every pass.
         write(".sp/conflicts/page-1.json", "{}");
-        types.started = Instant::now().checked_sub(CHECK_LIMIT * 2);
+        (types.started, types.checks) = (Instant::now().checked_sub(CHECK_LIMIT * 2), CHECKS);
         assert_eq!(pass(types, &[&bad]), first, "nothing changed");
-        assert!(types.started.is_none(), "another edit has the whole time");
+        assert_eq!(
+            (types.started, types.checks),
+            (None, 0),
+            "another edit has the whole time"
+        );
+        // Only an edit that the earlier pass didn't get to is judged again.
+        let mut unfinished = Types::default();
+        for _ in 0..2 {
+            unfinished.planned.clear();
+            unfinished.plan(&file, &bad);
+            unfinished.plan(&file, &good);
+            unfinished.begin(project, &project.join("sp"));
+            if unfinished.refused.is_empty() {
+                assert!(unfinished.error(project, &file, &bad).is_some());
+            }
+        }
+        assert_eq!(unfinished.planned, [(file.clone(), good.clone())]);
 
         // A second record of the same file is another edit, with a time limit of its own.
         types.started = Instant::now().checked_sub(CHECK_LIMIT * 2);

@@ -701,8 +701,8 @@ pub(crate) struct RenamedKeyframes {
 /// both define `.title`). The later one, in source-path order, takes a numbered name
 /// (`note_title2`). `@keyframes` keep the name they are written with, so an inline `style` can use
 /// it, unless another stylesheet has a different animation of that name. A module's keeps its name
-/// then too when a custom property here mentions it, or when a stylesheet uses the name and doesn't
-/// define it outside every condition. Returns the names that changed.
+/// then too when a custom property here mentions it, when a stylesheet uses the name without defining
+/// it, or when one defines it only inside a condition. Returns the names that changed.
 pub(crate) fn finish(
     assets: &mut HashMap<usize, Asset>,
     budget: &mut spacepress_css::Budget,
@@ -1239,7 +1239,7 @@ mod tests {
         ]);
         let names = [&a, &b, &c, &d].map(|asset| asset.classes["spin"].as_str());
         assert_eq!(names, ["spin", "spin", "spin2", "spin2"]);
-        // One that a condition turns on isn't the same as one that always applies.
+        // One that a condition turns on adds to the one that always applies.
         let [_, b] = finished([
             ("sp/app/a.css", spin),
             (
@@ -1247,7 +1247,7 @@ mod tests {
                 "@media print { @keyframes spin { to { rotate: 1turn } } }",
             ),
         ]);
-        assert_eq!(b.classes["spin"], "spin2");
+        assert_eq!(b.classes["spin"], "spin");
     }
 
     /// Where the condition is false, the other stylesheet's animation runs.
@@ -1262,6 +1262,7 @@ mod tests {
         };
         let other = "@keyframes pulse { to { opacity: 1 } }";
         assert_eq!(named(&format!("@media print {{ {other} }}")), "pulse");
+        assert_eq!(named("@-moz-keyframes pulse { to { opacity: 1 } }"), "pulse");
         assert_eq!(named(&format!("{other} @media print {{ {other} }}")), "pulse2");
         assert_eq!(named(&format!("@layer base {{ {other} }}")), "pulse2");
     }

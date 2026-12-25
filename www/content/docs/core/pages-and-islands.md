@@ -262,7 +262,7 @@ else puts on the page:
 for one class. The rules of the file it names load first, so `.card` can override
 them. `@keyframes` keep their names, unless another stylesheet has a different
 animation with the same name. Then one gets a number, like `spin2`, unless a
-stylesheet uses the name without defining it, or defines it only inside a
+stylesheet uses the name without defining it, one defines it only inside a
 condition such as `@media`, or a custom property of the module mentions it. Read
 the name from the module when you need it in a `style` prop: `styles.spin`. The
 build warns when a `style` prop that it can read has the old name.

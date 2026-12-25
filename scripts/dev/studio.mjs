@@ -8,7 +8,8 @@ import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'no
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const STUDIO_VERSION = '2.1.1';
-const WORDPRESS_VERSION = '7.1.4';
+// Studio offers only the newest patch of each release and resolves 7.1 to it.
+const WORDPRESS_VERSION = '7.1';
 const here = dirname(fileURLToPath(import.meta.url));
 const exists = async (path) => access(path).then(() => true, () => false);
 const json = async (path) => JSON.parse(await readFile(path, 'utf8'));

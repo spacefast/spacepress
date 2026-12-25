@@ -223,7 +223,7 @@ final class Prebuilt {
 		);
 	}
 
-	private const COMPILED_FILES = array( 'schema.php', 'functions.php', 'content.php', 'theme-styles.php' );
+	private const COMPILED_FILES = array( 'schema.php', 'functions.php', 'content.php', 'theme-styles.php', 'private-files.php' );
 
 	/**
 	 * What a prebuilt file was rendered from: the app's compiled schema, page functions and content

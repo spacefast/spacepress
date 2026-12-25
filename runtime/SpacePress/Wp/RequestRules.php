@@ -107,6 +107,7 @@ final class RequestRules {
 		if ( null === $found ) {
 			self::reply( self::$answer, $base );
 		}
+		self::$passed = $found[0];
 		if ( array( $path, $query ) !== $found ) {
 			self::$original = $uri;
 			self::become( $base . $router->canonical( $found[0] ), $found[1] );
@@ -126,6 +127,8 @@ final class RequestRules {
 
 	/** What the proxy last answered, when it ran. @var ?array{status: ?int, headers: list<array{string, string}>, body: string, rewrite: ?string, request: ?array<string, string>} */
 	private static ?array $answer = null;
+	/** The path below the home URL that the rules let this request through to. */
+	private static ?string $passed = null;
 	/** The address as it was sent, when a rule leads somewhere else. */
 	private static ?string $original = null;
 
@@ -185,6 +188,11 @@ final class RequestRules {
 	public static function proxied( Schema $schema, string $path ): bool {
 		$proxy = $schema->requests()['proxy'] ?? null;
 		return null !== $proxy && self::fits( $proxy, self::plain( self::ascii( $path ) ), null );
+	}
+
+	/** The path the rules let this request through to, or null when they didn't run for it, as for REST. */
+	public static function passed(): ?string {
+		return self::$passed;
 	}
 
 	/** The address this request now has, for a caller that still holds the one it came with. */
@@ -503,6 +511,11 @@ final class RequestRules {
 			return $out;
 		}
 		$given = $value instanceof FetchResponse ? $value->to_route_array() : Seam::container( $value );
+		if ( $value instanceof FetchResponse ) {
+			$cookies = $value->headers->get_set_cookie()->a;
+			unset( $given['headers']['set-cookie'] );
+			$given['headers'] = array( ...array_map( null, array_map( strval( ... ), array_keys( $given['headers'] ) ), array_values( $given['headers'] ) ), ...array_map( static fn ( string $cookie ): array => array( 'set-cookie', $cookie ), $cookies ) );
+		}
 		$given = array_filter( is_array( $given ) ? $given : throw new \UnexpectedValueException( 'it returned neither a Response nor an object' ), static fn ( mixed $part ): bool => null !== $part && JsUndefined::Value !== $part );
 		if ( isset( $given['status'] ) ) {
 			$status = $given['status'];

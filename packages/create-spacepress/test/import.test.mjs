@@ -682,22 +682,17 @@ test('a proxy that can\'t run before everything it guards is refused', async (t)
     [{ 'middleware.ts': run(check, 'export const config = { matcher: null };').replace('proxy', 'middleware') }, /this matcher names no address/],
     [{ 'proxy.ts': run(check, 'export const config = { matcher: [] };') }, /this matcher names no address/],
     [{ 'proxy.ts': run('const out = NextResponse.redirect(new URL("/", request.url)); if (out instanceof Response) return out; return NextResponse.next();') }, /ask for `instanceof NextResponse`/i],
-    // WordPress also serves these at an address of their own, and a proxy can refuse a visitor in many ways.
-    ...['import { NextResponse as Res } from "next/server"; export const proxy = (q: any) => q.cookies.has("a") ? Res.next() : new Res("no", { status: 401 });',
-      'import { NextResponse } from "next/server"; const { redirect } = NextResponse; export function proxy(q: any) { if (!q.cookies.has("a")) return redirect(new URL("/", q.url)); return NextResponse.next(); }',
-      'import { NextResponse } from "next/server"; export function proxy(q: any) { if (!q.cookies.has("a")) return NextResponse["redirect"](new URL("/", q.url)); return NextResponse.next(); }',
-      'import { NextResponse } from "next/server"; export function proxy(q: any) { if (!q.cookies.has("a")) throw new Error("no"); return NextResponse.next(); }',
-      'import { NextResponse } from "next/server"; import { deny } from "./lib/deny"; export function proxy(q: any) { return deny(q) ?? NextResponse.next(); }',
-      'import { NextResponse } from "next/server"; export function proxy(q: any) { const out = NextResponse.next(); if (!q.cookies.has("a")) out.headers.set("location", "/login"); return out; }',
-      'import { NextResponse } from "next/server"; export function proxy(q: any) { const out = NextResponse.next(); out.headers.set(q.cookies.has("a") ? "x-a" : "location", "/login"); return out; }',
-    ].map((text) => [{ 'proxy.ts': text, 'lib/deny.ts': 'export const deny = (q: any) => q.cookies.has("a") ? undefined : new Response("no", { status: 401 });', 'public/prices.pdf': 'x' }, /public\/prices\.pdf proxy\.ts runs before this file/]),
-    [{ 'proxy.ts': run(check), 'public/prices.pdf': 'x' }, /public\/prices\.pdf proxy\.ts runs before this file/],
   ]) await refuses(t, { 'app/page.tsx': page, ...files }, expected);
-  const open = { 'app/page.tsx': page, 'public/prices.pdf': 'x', 'public/logo.svg': '<svg/>' };
-  assert.deepEqual(plan(await app(t, { ...open, 'proxy.ts': run(check, 'export const config = { matcher: ["/((?!.*\\\\.pdf$).*)"] };') })).blocks, []);
-  // One that only adds to the request hides nothing.
-  assert.deepEqual(plan(await app(t, { ...open, 'proxy.ts': run('return NextResponse.next();') })).blocks, []);
-  assert.deepEqual(plan(await app(t, { ...open, 'proxy.ts': run('const sent = new Headers(request.headers); sent.set("x-theme", "dark"); if (request.headers.get("accept")) return NextResponse.next(); const response = NextResponse.next({ request: { headers: sent } }); response.cookies.set("seen", "1"); response.headers.set("x-seen", "1"); return response;') })).blocks, []);
+});
+
+test('files in public/ that pages don\'t load wait for the proxy, whatever its code and matcher say', async (t) => {
+  const files = { 'app/page.tsx': page, 'public/prices.pdf': 'x', 'public/robots.txt': 'x', 'public/logo.svg': '<svg/>', 'public/a/font.woff2': 'x' };
+  // The compiler keeps the others for PHP (tests/app_router.rs), so nothing here has to tell what a proxy does.
+  for (const matcher of ['', 'export const config = { matcher: ["/members/:path*"] };']) {
+    const state = plan(await app(t, { ...files, 'proxy.ts': `import { NextResponse } from "next/server"; export function proxy(q: any) { const answer = q.cookies.has("a") ? NextResponse.next() : new Response("no", { status: 401 }); return answer; } ${matcher}` }));
+    assert.deepEqual(state.blocks, []);
+    assert.ok(state.notes.some(({ at, reason }) => at === 'proxy.ts' && reason.startsWith('2 pictures, scripts or other files for pages in public/ also have an address under /wp-content/')), JSON.stringify(state.notes));
+  }
 });
 
 test('headers() and cookies() from next/headers read the request in pages and shared files', async (t) => {

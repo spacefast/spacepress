@@ -365,6 +365,23 @@ fn checked(regex: &str) -> Result<(), String> {
         .map_err(|d| format!("has a pattern PHP can't run the same way: {}", d.message))
 }
 
+/// Whether the rules can keep a visitor from an address: a proxy, or a redirect or rewrite that depends on what
+/// the visitor sends. What they decide is only known per request, so no code or pattern is judged here.
+pub fn guards(requests: &Json) -> bool {
+    requests.get("proxy").is_some()
+        || ["redirects", "beforeFiles"]
+            .iter()
+            .filter_map(|group| requests.get(group)?.as_array())
+            .flatten()
+            .flat_map(|rule| {
+                ["has", "missing"]
+                    .into_iter()
+                    .filter_map(|kind| rule.get(kind)?.as_array())
+            })
+            .flatten()
+            .any(|condition| condition[0] != "host")
+}
+
 /// The expression of a proxy's `matcher`, which Next.js compiles with its own defaults: a last `/` is
 /// optional, and capitals count.
 pub fn proxy_matcher(value: &Json) -> Result<Json, String> {

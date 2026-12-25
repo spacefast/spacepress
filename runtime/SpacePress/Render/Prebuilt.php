@@ -38,6 +38,8 @@ final class Prebuilt {
 
 	public const HEADER  = 'X-SpacePress-Prerender';
 	public const REFUSED = 'X-SpacePress-Prerender-Refused';
+	/** The SHA-256 of the Markdown a prerender printed. */
+	public const DIGEST = 'X-SpacePress-Prerender-Digest';
 	/** REFUSED's value for a prerender the page cache's read index couldn't record ({@see unrecorded()}). */
 	public const UNRECORDED = 'unrecorded';
 	/** REFUSED's value for a prerender whose code asked for no caching (Cache::asked()). */
@@ -141,6 +143,21 @@ final class Prebuilt {
 		delete_option( self::option() );
 		\SpacePress\Wp\NginxStatic::revoke();
 		\SpacePress\Wp\NginxStatic::purgeBuild( self::build_id() );
+	}
+
+	/**
+	 * Every build's files go, also on a build that has none. Once a build has a saved text in its code,
+	 * the text stops being an edit, and a rollback would serve the files an earlier build made with it.
+	 */
+	public static function forget_builds(): void {
+		global $wpdb;
+		update_option( self::FORGOTTEN, microtime( true ), false );
+		self::withdraw( static fn () => self::sweep( null ) );
+		foreach ( preg_grep( '/^sp_prebuilt_[0-9a-f]{16}$/', $wpdb->get_col( $wpdb->prepare( "SELECT option_name FROM {$wpdb->options} WHERE option_name LIKE %s", $wpdb->esc_like( 'sp_prebuilt_' ) . '%' ) ) ) as $option ) {
+			delete_option( $option );
+		}
+		\SpacePress\Wp\NginxStatic::revoke();
+		\SpacePress\Wp\NginxStatic::purgeBuild();
 	}
 
 	/** Prebuilt files are served here and kept current: the build is `output: "server"` with a prebuilt page. */
@@ -634,10 +651,14 @@ final class Prebuilt {
 
 	// ------------------------------------------------------------------ files (output: "server")
 
-	/** This build's directory of prebuilt files; `sp_prebuilt_dir` moves it. */
+	/** The directory that holds one directory for each build; `sp_prebuilt_dir` moves it. */
+	private static function root(): string {
+		return (string) apply_filters( 'sp_prebuilt_dir', WP_CONTENT_DIR . '/cache/spacepress-prebuilt' ) . ( is_multisite() ? '/sites/' . get_current_blog_id() : '' );
+	}
+
+	/** This build's directory of prebuilt files. */
 	public static function dir(): string {
-		$root = (string) apply_filters( 'sp_prebuilt_dir', WP_CONTENT_DIR . '/cache/spacepress-prebuilt' );
-		return $root . ( is_multisite() ? '/sites/' . get_current_blog_id() : '' ) . '/' . substr( self::build_id(), 0, 16 );
+		return self::root() . '/' . substr( self::build_id(), 0, 16 );
 	}
 
 	/**
@@ -808,7 +829,7 @@ final class Prebuilt {
 		}
 		$listed = array_column( self::list_urls( $plugin )['urls'], 'path' );
 		if ( array() === $paths ) {
-			self::sweep();
+			self::sweep( self::dir() );
 			self::prune( $listed );
 			$paths = $listed;
 		} else {
@@ -919,10 +940,15 @@ final class Prebuilt {
 		}
 		$twin     = MarkdownTwins::twin( home_url( $path ) );
 		$markdown = $fetch( $twin, (string) ( wp_parse_url( $twin, PHP_URL_PATH ) ?? '' ) );
-		// The twin is written only from an answer rendered for this prerender, as the page is.
+		$body_md  = is_wp_error( $markdown ) ? '' : (string) wp_remote_retrieve_body( $markdown );
+		// The twin is written only from an answer rendered for this prerender, as the page is, and only as
+		// it was printed: an outer buffer can still ask for no caching or change the body after the
+		// runtime's last look at them.
 		$twin_ok = ! is_wp_error( $markdown ) && 200 === (int) wp_remote_retrieve_response_code( $markdown )
 			&& wp_remote_retrieve_header( $markdown, 'x-spacepress-prerendered' ) === '1'
 			&& wp_remote_retrieve_header( $markdown, strtolower( self::REFUSED ) ) === ''
+			&& wp_remote_retrieve_header( $markdown, 'cache-control' ) === Cache::MARKED
+			&& wp_remote_retrieve_header( $markdown, strtolower( self::DIGEST ) ) === hash( 'sha256', $body_md )
 			&& wp_remote_retrieve_header( $markdown, 'set-cookie' ) === '';
 		$body_html = (string) wp_remote_retrieve_body( $page );
 		if ( ! self::write( $html, $body_html, $path, $started ) ) {
@@ -931,7 +957,7 @@ final class Prebuilt {
 		if ( null !== self::$plugin ) {
 			\SpacePress\Wp\NginxStatic::writePage( self::$plugin, self::build_id(), $path, $body_html, $html, $fence, $started );
 		}
-		if ( ! $twin_ok || ! self::write( $md, (string) wp_remote_retrieve_body( $markdown ), $path, $started ) ) {
+		if ( ! $twin_ok || ! self::write( $md, $body_md, $path, $started ) ) {
 			@unlink( $md );
 		}
 		return true;
@@ -951,7 +977,7 @@ final class Prebuilt {
 		// Hold only the final check and rename under the same lock as withdrawal.
 		// The lock lives above the build so forget() cannot remove it.
 		$written = file_put_contents( $tmp, $bytes ) === strlen( $bytes ) && \SpacePress\Wp\NginxStatic::withLock(
-			dirname( self::dir() ),
+			self::root(),
 			static fn (): bool => self::current( $path, $started ) && rename( $tmp, $file )
 		);
 		if ( ! $written ) {
@@ -967,7 +993,7 @@ final class Prebuilt {
 
 	/** Even when the cache is read-only, try to withdraw existing copies. */
 	private static function withdraw( callable $remove ): void {
-		$root = dirname( self::dir() );
+		$root = self::root();
 		if ( ( ! is_dir( $root ) && ! wp_mkdir_p( $root ) ) || false === \SpacePress\Wp\NginxStatic::withLock( $root, $remove ) ) {
 			$remove();
 		}
@@ -1016,12 +1042,13 @@ final class Prebuilt {
 		return $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $name ) );
 	}
 
-	/** Removes other builds' directories: files from another build are never served, and are a cache. */
-	private static function sweep(): void {
-		$root = dirname( self::dir() );
+	/** Removes the directories of builds other than `$keep`: files from another build are never served, and are a cache. */
+	private static function sweep( ?string $keep ): void {
+		$root = self::root();
 		foreach ( is_dir( $root ) ? (array) scandir( $root ) : array() as $entry ) {
-			if ( '.' !== $entry && '..' !== $entry && preg_match( '/^[0-9a-f]{16}$/', (string) $entry ) === 1 && $root . '/' . $entry !== self::dir() ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
-				\SpacePress\Wp\NginxStatic::removeTree( $root . '/' . $entry );
+			$dir = $root . '/' . $entry;
+			if ( 1 === preg_match( '/^[0-9a-f]{16}$/', (string) $entry ) && $dir !== $keep && ! is_link( $dir ) && is_dir( $dir ) ) {
+				\SpacePress\Wp\NginxStatic::removeTree( $dir );
 			}
 		}
 	}

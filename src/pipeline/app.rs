@@ -16,7 +16,7 @@
 
 use crate::app::{self, RouteKind};
 use crate::diag::{Diag, Span};
-use crate::extract::{self, Root, Slot};
+use crate::extract::{self, KeptPart, Root, Slot};
 use crate::schema::{Access, AppFile, AppRoute, AppSearch, Output, Schema};
 use crate::value::Value;
 use crate::{eval, loader};
@@ -1006,7 +1006,7 @@ pub(super) fn register(
                 } else if name == "template" {
                     "move the template’s header and footer into layout.tsx, then remove `export const template`"
                         .to_string()
-                } else if name.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                } else if name.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && !path.ends_with("route.ts") {
                     "move components into sp/components/ (or a `_private` folder) and import them".to_string()
                 } else {
                     format!(
@@ -1100,6 +1100,7 @@ pub(super) fn register(
             _ => {}
         }
         if let Some(meta) = exports.get("metadata") {
+            let span = export_at(program, *module, "metadata");
             match meta {
                 Value::Closure(c) => {
                     file.metadata = Some(serde_json::Value::Null);
@@ -1140,6 +1141,22 @@ pub(super) fn register(
                 );
             }
         }
+        match exports.get("revalidate") {
+            None | Some(Value::Undef | Value::Bool(false)) => {}
+            Some(Value::Num(n)) if n.fract() == 0.0 && *n >= 0.0 => {
+                file.revalidate = Some(*n as u32);
+            }
+            Some(other) => {
+                diagnostics.push(
+                    Diag::new(
+                        export_at(program, *module, "revalidate"),
+                        format!("`revalidate` is {}, not a whole number of seconds", other.describe()),
+                    )
+                    .help("write `export const revalidate = 60` so shared caches keep the page for a minute at most")
+                    .phase(crate::diag::Code::Schema),
+                );
+            }
+        }
         if path.ends_with("page.tsx") {
             match exports.get("editable") {
                 None | Some(Value::Undef) => {}
@@ -1150,7 +1167,7 @@ pub(super) fn register(
                             export_at(program, *module, "editable"),
                             format!("`editable` is {}, not true or false", other.describe()),
                         )
-                        .help("write `export const editable = false` to keep a static page code-only, or omit it")
+                        .help("write `export const editable = true` to let people edit the page's text in WordPress, or omit it")
                         .phase(crate::diag::Code::Schema),
                     );
                 }
@@ -1185,6 +1202,51 @@ pub(super) fn register(
                 }
             }
         }
+        match exports.get("kept") {
+            None | Some(Value::Undef) => {}
+            Some(kept) => {
+                let part = |name: &str| match kept {
+                    Value::Object(o) => match o.borrow().get(name) {
+                        Some(Value::Closure(c)) => Some(c.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let built = match kept {
+                    Value::Object(o) => match o.borrow().get("built") {
+                        Some(Value::Num(n)) => Some(*n as u64),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let (Some(built), Some(until), Some(load)) = (built, part("until"), part("load")) {
+                    file.kept = Some(crate::schema::Kept {
+                        built,
+                        ..Default::default()
+                    });
+                    for (closure, part) in [(until, KeptPart::Until), (load, KeptPart::Load)] {
+                        ext.roots.push(Root {
+                            closure,
+                            slot: Slot::AppKept {
+                                file: path.clone(),
+                                part,
+                            },
+                            name: format!("{stem}__kept_{}", part.name()),
+                            plugin: None,
+                        });
+                    }
+                } else {
+                    diagnostics.push(
+                        Diag::new(
+                            export_at(program, *module, "kept"),
+                            "`kept` needs `built`, a number, and two functions, `until` and `load`",
+                        )
+                        .help("data/build.mjs writes it for an imported getStaticProps; run the build again")
+                        .phase(crate::diag::Code::Schema),
+                    );
+                }
+            }
+        }
         match exports.get("staticParams") {
             None | Some(Value::Undef) => {}
             Some(Value::Closure(c)) => {
@@ -1204,7 +1266,7 @@ pub(super) fn register(
                 );
             }
         }
-        for method in app::METHODS {
+        for method in app::METHODS.iter().filter(|method| allowed.contains(method)) {
             match exports.get(*method) {
                 Some(Value::Closure(c)) => {
                     file.methods.insert(method.to_string(), String::new());
@@ -1233,7 +1295,7 @@ pub(super) fn register(
         if handler && file.methods.is_empty() {
             diagnostics.push(
                 Diag::new(span, format!("{path} exports no HTTP handler"))
-                    .help("export `GET`, `POST`, `PUT`, `PATCH` or `DELETE`")
+                    .help("export `GET`, `POST`, `PUT`, `PATCH`, `DELETE` or `OPTIONS`")
                     .phase(crate::diag::Code::Schema),
             );
         }
@@ -1442,7 +1504,9 @@ pub(super) fn register(
             continue;
         };
         // A guarded page must never expose an editor or a source export.
-        if files.get(page_file).and_then(|f| f.editable) == Some(false)
+        if files
+            .get(page_file)
+            .is_some_and(|f| f.editable == Some(false) || f.kept.is_some())
             || r.layouts
                 .iter()
                 .chain([page_file])
@@ -1460,10 +1524,11 @@ pub(super) fn register(
             continue;
         };
         let extracted = crate::editable_tsx::extract_source(&source);
-        if extracted.fields.is_empty() {
-            continue;
-        }
-        r.editable_tsx = true;
+        // A page that doesn't opt in has no editor. Edits saved when pages were editable by default
+        // still show, until a sync brings them into its code.
+        let open = files.get(page_file).is_some_and(|f| f.editable == Some(true));
+        // Whether the page has any text to edit is known once its components have compiled.
+        r.editable_tsx = open;
         editable_tsx.insert(
             r.id.clone(),
             crate::editable_tsx::EditableTsxPage {
@@ -1473,11 +1538,25 @@ pub(super) fn register(
                 path: r.pattern.clone(),
                 source_hash: extracted.source_hash,
                 fields: extracted.fields,
+                components: Default::default(),
+                open,
             },
         );
     }
+    for r in &routes {
+        if !r.editable_tsx
+            && let Some(file) = &r.page
+            && files.get(file).is_some_and(|f| f.editable == Some(true))
+        {
+            ext.hints.push(format!(
+                "{file} sets `editable = true`, but the editor can't open it: it needs a fixed path, no access rule, and a server-rendered page that isn't prebuilt"
+            ));
+        }
+    }
+    let editable_components = component_text(program, &editable_tsx);
     let app = crate::schema::App {
         image_revision: None,
+        kept_revision: None,
         routes,
         not_found: program.app.not_found.as_ref().map(route),
         login: program.app.login.as_ref().map(route),
@@ -1485,6 +1564,7 @@ pub(super) fn register(
         files,
         content: indexmap::IndexMap::new(),
         editable_tsx,
+        editable_components,
     };
     // A native WordPress page can be the only consumer of a layout or error boundary.
     let used = app.layout_files();
@@ -1498,6 +1578,56 @@ pub(super) fn register(
         }
     }
     ext.schema.app = Some(app);
+}
+
+/// The text of every server component file the editable pages import, and where the app reads it.
+fn component_text(
+    program: &loader::Program,
+    pages: &indexmap::IndexMap<String, crate::editable_tsx::EditableTsxPage>,
+) -> crate::editable_tsx::components::Components {
+    use crate::editable_tsx::components::Components;
+    let root = program.layout.root_path(&program.root);
+    let mut imports: std::collections::HashMap<usize, Vec<usize>> = std::collections::HashMap::new();
+    for ((from, _), to) in &program.resolved {
+        imports.entry(*from).or_default().push(*to);
+    }
+    let mut pending: Vec<usize> = pages
+        .values()
+        .filter(|page| page.open)
+        .filter_map(|page| app_module(program, &page.file))
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    while let Some(id) = pending.pop() {
+        let module = &program.modules[id];
+        if !seen.insert(id) || module.is_browser_component() {
+            continue;
+        }
+        pending.extend(imports.get(&id).into_iter().flatten().copied());
+    }
+    let mut components = Components::default();
+    if seen.is_empty() {
+        return components;
+    }
+    for module in &program.modules {
+        let imports = imports.remove(&module.id).unwrap_or_default();
+        let source = crate::diag::file_source(module.file).filter(|_| !module.dynamic);
+        let Some(source) = source else {
+            components.add_script(module.id, imports);
+            continue;
+        };
+        let file = module.path.strip_prefix(&root).ok();
+        let file = file.map(|file| file.to_string_lossy().replace('\\', "/"));
+        components.add(
+            (module.id, module.file),
+            &module.path.to_string_lossy(),
+            file.as_deref().filter(|_| !module.is_browser_component()),
+            &source,
+            imports,
+            seen.contains(&module.id),
+        );
+    }
+    components.finish(program.app_files.iter().cloned());
+    components
 }
 
 /// WordPress functions whose answer depends on who is asking: a prebuilt page is one file for every
@@ -1600,6 +1730,18 @@ fn prebuilt(
             return Err(Diag::new(at, format!("{path} is prebuilt ({why}), and nothing lists its URLs"))
                 .help(format!("export `async function staticParams() {{ return [{{ {}: \"…\" }}]; }}` with one entry per page to build, or {fix}", app::params_of(path).first().map(|(n, _)| n.as_str()).unwrap_or("slug"))));
         }
+        if let Some(name) = [(file.revalidate.is_some(), "revalidate"), (file.kept.is_some(), "kept")]
+            .iter()
+            .find_map(|(has, name)| has.then_some(*name))
+        {
+            return Err(Diag::new(
+                at,
+                format!("{path} is prebuilt ({why}), and it exports `{name}`"),
+            )
+            .help(format!(
+                "a prebuilt page is a file that changes when the site writes it again: remove `export const {name}`, or {fix}"
+            )));
+        }
         if file.search.is_some() {
             return Err(
                 Diag::new(at, format!("{path} is prebuilt ({why}), and it reads `search`")).help(format!(
@@ -1650,10 +1792,11 @@ const OPEN_GRAPH: &[&str] = &[
     "imageType",
     "video",
     "videoType",
+    "url",
 ];
 /// Open Graph's pixel sizes: whole numbers.
 const OPEN_GRAPH_NUMBERS: &[&str] = &["imageWidth", "imageHeight", "videoWidth", "videoHeight"];
-const OPEN_GRAPH_SHAPE: &str = "{ title?, description?, image?, type?, siteName?, locale?, imageAlt?, imageType?, video?, videoType? } (strings) and { imageWidth?, imageHeight?, videoWidth?, videoHeight? } (whole numbers)";
+const OPEN_GRAPH_SHAPE: &str = "{ title?, description?, image?, type?, siteName?, locale?, imageAlt?, imageType?, video?, videoType?, url? } (strings) and { imageWidth?, imageHeight?, videoWidth?, videoHeight? } (whole numbers)";
 const TWITTER: &[&str] = &["card", "site", "title", "description", "image", "imageAlt"];
 const TWITTER_SHAPE: &str = "{ card?, site?, title?, description?, image?, imageAlt? }, each a string";
 const ROBOTS_SHAPE: &str =
@@ -1668,6 +1811,30 @@ const STRATEGIES: &[&str] = &["blocking", "defer", "async"];
 /** A script a page loads: a path on this site, or an https:// URL. */
 fn script_src(src: &str) -> bool {
     (src.starts_with('/') && !src.starts_with("//")) || src.starts_with("https://")
+}
+
+/// A page's address: a path on this site, or an http(s) URL with a valid host. `AppRouter::page_url()`
+/// is the same rule for computed metadata; tests/fixtures/page-urls.json holds both to it.
+fn page_url(url: &str) -> bool {
+    // WordPress's `esc_url` drops or rewrites these, and the printed URL would name another page.
+    let lower = url.to_ascii_lowercase();
+    if url.contains(|c: char| c.is_ascii_control() || "\"<>\\^`{}".contains(c))
+        || ["%0a", "%0d", ";//"].iter().any(|part| lower.contains(part))
+    {
+        return false;
+    }
+    if let Some(path) = url.strip_prefix('/') {
+        return !path.starts_with('/');
+    }
+    // No user name or password: the page's visitors would read them.
+    lower
+        .strip_prefix("https://")
+        .or(lower.strip_prefix("http://"))
+        .is_some_and(|rest| {
+            !rest.starts_with('/')
+                && !rest.split(['/', '?', '#']).next().unwrap_or_default().contains('@')
+                && url::Url::parse(url).is_ok()
+        })
 }
 
 fn asset_ref(file: &str) -> serde_json::Value {
@@ -1818,6 +1985,14 @@ fn metadata_literal(v: &Value, span: Span) -> Result<serde_json::Value, Diag> {
                 }
                 serde_json::Value::Object(robots)
             }
+            ("openGraph", Value::Object(g)) if matches!(g.borrow().get("url"), Some(Value::Str(url)) if !page_url(url)) =>
+            {
+                return Err(Diag::new(
+                    span,
+                    "`metadata.openGraph.url` must be a path on this site (`/about/`) or an http(s) URL",
+                )
+                .help(HELP));
+            }
             ("openGraph", Value::Object(g)) => strings(
                 g,
                 OPEN_GRAPH,
@@ -1941,6 +2116,14 @@ pub fn fill(schema: &mut Schema, slot: &Slot, name: &str) {
         Slot::AppStaticParams { file } => {
             app.files.get_mut(file).expect("app file").static_params = Some(name.to_string());
         }
+        Slot::AppKept { file, part } => {
+            let kept = &mut app.files.get_mut(file).expect("app file").kept;
+            let kept = kept.as_mut().expect("kept page");
+            *match part {
+                KeptPart::Until => &mut kept.until,
+                KeptPart::Load => &mut kept.load,
+            } = name.to_string();
+        }
         Slot::AppHandler { file, method } => {
             app.files
                 .get_mut(file)
@@ -1949,5 +2132,19 @@ pub fn fill(schema: &mut Schema, slot: &Slot, name: &str) {
                 .insert(method.clone(), name.to_string());
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_page_url_is_a_path_or_an_http_url_with_a_host() {
+        let urls: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/page-urls.json")).unwrap();
+        for (list, expected) in [("accepted", true), ("refused", false)] {
+            for url in urls[list].as_array().unwrap() {
+                assert_eq!(super::page_url(url.as_str().unwrap()), expected, "{url}");
+            }
+        }
     }
 }

@@ -4,14 +4,18 @@
 use crate::sync::base::Bases;
 use crate::sync::client::{Client, Problem};
 use crate::sync::conflict;
-use crate::sync::files::{self as layout, Shape, json_record, md_record, md_record_plain, tree_path, tree_place};
+use crate::sync::files::{
+    self as layout, Shape, check_draft_folder, json_record, md_record, md_record_plain, tree_path, tree_place,
+};
 use crate::sync::plan::{self, Action, Item, Remote};
 use crate::sync::uid::{for_file, valid as valid_uid};
 use crate::sync::{Deferred, Report, write_atomic, yaml_out};
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 pub struct Options {
     pub only: Option<Vec<String>>,
@@ -241,22 +245,46 @@ fn projected_digest(item: &Item, hidden_body: bool) -> String {
     }
 }
 
+/// A collection's files as one run read them.
+#[derive(Default)]
+struct Files {
+    by_uid: IndexMap<String, File>,
+    /// Every file could be read, so a record without one was deleted.
+    clean: bool,
+    /// Records of a folder tree whose file is there but refused, or has no place: not deleted, so
+    /// this run leaves them and their base alone.
+    held: HashSet<String>,
+}
+
 /// Every record file of a collection by uid; files without a uid get one written in first.
-fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<String, File>, bool) {
-    match &c.shape {
-        Shape::File(name) => return read_single(c, name, report),
-        Shape::Bundle(entry) => return read_bundles(c, entry, report),
-        Shape::Flat | Shape::Tree => {}
+fn read_files(c: &Collection, report: &mut Report, check: bool) -> Files {
+    let whole = match &c.shape {
+        Shape::File(name) => Some(read_single(c, name, report)),
+        Shape::Bundle(entry) => Some(read_bundles(c, entry, report)),
+        Shape::Flat | Shape::Tree => None,
+    };
+    if let Some((by_uid, clean)) = whole {
+        return Files {
+            by_uid,
+            clean,
+            ..Files::default()
+        };
     }
+    let mut held = HashSet::new();
     let mut clean = true;
     let entries = match std::fs::read_dir(&c.dir) {
         Ok(entries) => entries,
         // No directory yet: genuinely no files (spacepress pull creates it).
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (IndexMap::new(), true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Files {
+                clean: true,
+                ..Files::default()
+            };
+        }
         // Anything else would look like every file was deleted: report it and infer no deletions.
         Err(e) => {
             report.fail(format!("{}: {e}", report.rel(&c.dir)));
-            return (IndexMap::new(), false);
+            return Files::default();
         }
     };
     let mut paths: Vec<PathBuf> = Vec::new();
@@ -319,6 +347,7 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<Str
             .to_string_lossy()
             .replace('\\', "/");
         let place = if c.nested() {
+            let uid = front.get("uid").and_then(Value::as_str).filter(|uid| valid_uid(uid));
             match tree_place(&below, &c.format) {
                 Ok((slug, parent)) => {
                     let slug_col = c.slug_col();
@@ -326,6 +355,7 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<Str
                         report.fail(format!(
                             "{rel}: `{key}` comes from where the file is; remove it from the front matter"
                         ));
+                        held.extend(uid.map(String::from));
                         clean = false;
                         continue;
                     }
@@ -334,6 +364,7 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<Str
                 }
                 Err(message) => {
                     report.fail(format!("{rel}: {message}"));
+                    held.extend(uid.map(String::from));
                     clean = false;
                     continue;
                 }
@@ -394,17 +425,60 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<Str
         let record = json!({"uid": uid, "fields": front, "body": body});
         read.insert(uid, (path, record, bytes));
     }
+    // A draft that got its slug leaves the folder named by its uid, and the pages below it follow as they
+    // land. Until all have, a page and its folder's index can be in either folder: compare where they end up.
+    let places: HashMap<&str, &str> = by_path
+        .iter()
+        .map(|(path, uid)| (uid.as_str(), path.as_str()))
+        .collect();
+    let settled = |path: &str| {
+        let mut parts: Vec<&str> = path.split('/').collect();
+        let mut below: Vec<&str> = Vec::new();
+        let mut seen = HashSet::new();
+        // The last folder named by a uid says which draft the rest of the path is below, whatever is above
+        // it: go on from where that draft's own folder is. Folders moved into each other end at `seen`. Only
+        // the path itself ends in a file, which is skipped.
+        while let Some((at, place)) = parts
+            .iter()
+            .enumerate()
+            .rev()
+            .skip(usize::from(below.is_empty()))
+            .find_map(|(at, part)| Some((at, *places.get(part)?)))
+            && seen.insert(parts[at])
+        {
+            below.extend(parts[at + 1..].iter().rev());
+            let folder = place.strip_suffix(&format!(".{}", c.format)).unwrap_or(place);
+            parts = folder.strip_suffix("/index").unwrap_or(folder).split('/').collect();
+            below.extend(parts.pop());
+        }
+        parts.extend(below.iter().rev());
+        parts.join("/")
+    };
+    // Two pages that end up at one path are neither the parent of a page there.
+    let mut ends_up: HashMap<String, Option<&String>> = HashMap::new();
+    for (path, uid) in &by_path {
+        ends_up
+            .entry(settled(path))
+            .and_modify(|found| *found = None)
+            .or_insert(Some(uid));
+    }
     // Each file's parent is its folder's index file, by uid, as the site stores it.
     for (uid, parent) in parents {
         let value = match parent {
             None => Value::Null,
-            Some(p) => match by_path.get(&p) {
-                Some(parent_uid) => Value::String(parent_uid.clone()),
+            Some(p) => match by_path
+                .get(&p)
+                .or_else(|| ends_up.get(&settled(&p)).copied().flatten())
+                .map(String::as_str)
+                .or_else(|| layout::folder_uid(&p).filter(|draft| read.contains_key(*draft) || held.contains(*draft)))
+            {
+                Some(parent_uid) => Value::String(parent_uid.to_string()),
                 None => {
                     let rel = read.get(&uid).map(|(path, ..)| report.rel(path)).unwrap_or_default();
                     report.fail(format!("{rel}: its folder has no {p}, the page the folder stands for"));
                     clean = false;
                     read.shift_remove(&uid);
+                    held.insert(uid);
                     continue;
                 }
             },
@@ -413,7 +487,9 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<Str
             record["fields"]["parent"] = value;
         }
     }
-    let out = read
+    // A refused copy of a file that was read as well holds nothing back.
+    held.retain(|uid| !read.contains_key(uid));
+    let by_uid = read
         .into_iter()
         .map(|(uid, (path, record, bytes))| {
             let file = File {
@@ -425,7 +501,64 @@ fn read_files(c: &Collection, report: &mut Report, check: bool) -> (IndexMap<Str
             (uid, file)
         })
         .collect();
-    (out, clean)
+    Files { by_uid, clean, held }
+}
+
+/// Whether every folder named by a uid, with pages in it, still stands for that draft: its index file is
+/// the draft, or it has none because the draft's file is elsewhere (it got a slug, or its first page).
+/// Checked before anything is read or written: the pages below a refused folder have no parent to be
+/// compared with.
+fn draft_folders_hold(c: &Collection, report: &mut Report) -> bool {
+    let mut folders = std::collections::BTreeSet::new();
+    let mut files = Vec::new();
+    let mut pending = vec![c.dir.clone()];
+    while let Some(dir) = pending.pop() {
+        // A directory that can't be read is reported by `read_files`.
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                pending.push(path);
+            } else if path.extension().and_then(|e| e.to_str()) == Some(c.format.as_str()) {
+                let above = path.ancestors().skip(1).take_while(|folder| *folder != c.dir);
+                folders.extend(above.map(Path::to_path_buf));
+                files.push(path);
+            }
+        }
+    }
+    // A file that can't be read is reported by `read_files`, unless its folder is a draft's.
+    let front = |file: &Path| {
+        let text = std::fs::read_to_string(file).ok()?;
+        c.parse(&text).ok().map(|(front, _)| front)
+    };
+    // Every file by its uid, read once and only when a folder has no index.
+    let uids = std::cell::LazyCell::new(|| {
+        let uid = |file: &PathBuf| Some((front(file)?.get("uid")?.as_str()?.to_string(), file.clone()));
+        files.iter().filter_map(uid).collect::<Vec<_>>()
+    });
+    let mut hold = true;
+    for folder in folders {
+        let index = folder.join(format!("index.{}", c.format));
+        let uid = folder
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| valid_uid(name));
+        if let Some(uid) = uid.filter(|_| !index.exists()) {
+            if !uids.iter().any(|(of, file)| of == uid && !file.starts_with(&folder)) {
+                report.fail(format!(
+                    "{}: the folder is named by a draft whose file is missing or can't be read: repair it, restore it here with `uid: {uid}` and `status: draft`, or move the pages out if the draft was deleted",
+                    report.rel(&index)
+                ));
+                hold = false;
+            }
+            continue;
+        }
+        let front = front(&index).unwrap_or_default();
+        if let Err(message) = check_draft_folder(&index, &front, c.slug_col()) {
+            report.fail(format!("{}: {message}", report.rel(&index)));
+            hold = false;
+        }
+    }
+    hold
 }
 
 /// The file for a record, its fields in the collection's order.
@@ -782,6 +915,31 @@ fn note_tree(c: &Collection, record: &Value) {
     }
 }
 
+/// Learn a folder tree: the site's records place each other's files. A file's own place counts for a
+/// record only the files hold, and for one the file changed since the last sync: that change is what
+/// this run pushes, so a moved folder's children follow it instead of moving back.
+fn note_places(
+    c: &Collection,
+    files: &IndexMap<String, File>,
+    remote: &IndexMap<String, Remote>,
+    bases: &Map<String, Value>,
+) {
+    for r in remote.values() {
+        if let Remote::Live(item) = r {
+            note_tree(c, &item.record);
+        }
+    }
+    for f in files.values() {
+        let uid = f.item.record["uid"].as_str().unwrap_or_default();
+        let changed_here = bases
+            .get(uid)
+            .is_some_and(|b| b["digest"].as_str() != Some(f.item.digest.as_str()));
+        if changed_here || !c.tree.borrow().contains_key(uid) {
+            note_tree(c, &f.item.record);
+        }
+    }
+}
+
 /// A folder-tree record's file below the sync folder: its ancestors' slugs are its folders, and a
 /// record with children is its own folder's `index` file.
 fn tree_file(c: &Collection, record: &Value, current: Option<&Path>) -> String {
@@ -934,22 +1092,249 @@ fn read_page_file(project: &Path, path: &Path) -> Result<Option<String>, String>
     }
 }
 
+/// Edits as data: never source code or byte spans from the server.
+fn edits_json(record: &Value) -> Result<String, String> {
+    let edits = json!({ "file": record["file"], "base": record["base"], "overrides": record["overrides"] });
+    serde_json::to_string_pretty(&edits).map_err(|e| e.to_string())
+}
+
+fn kept_edits(project: &Path, extension: &str, content: &str) -> PathBuf {
+    project
+        .join(super::CONFLICTS)
+        .join(format!("page-{}.{extension}", bytes_digest(content.as_bytes())))
+}
+
+/// Writes a copy for review. None when it is there already.
+fn keep_edits(project: &Path, extension: &str, content: &str) -> Result<Option<PathBuf>, String> {
+    let copy = kept_edits(project, extension, content);
+    check_sync_path(project, &copy).map_err(|e| e.to_string())?;
+    if copy.exists() {
+        return Ok(None);
+    }
+    write_atomic(&copy, content.as_bytes())?;
+    Ok(Some(copy))
+}
+
+/// Files with their new text.
+type Edits = Vec<(PathBuf, String)>;
+
+/// How long the type check of all edits may take. A check of a thousand pages takes seconds. Only a search
+/// for edits that cause errors in other files can take this long.
+const CHECK_LIMIT: Duration = Duration::from_secs(120);
+/// How many checks that search may take. Each one keeps some memory.
+const CHECKS: usize = 30;
+
+/// The type check reached one of its limits.
+struct Late;
+
+/// Tells whether the edits still fit the project's types. All of them are checked at once. Only if that
+/// adds an error, smaller parts are, to find the edits at fault.
+#[derive(Default)]
+struct Types {
+    /// What a read-only pass over the same records would write.
+    planned: Edits,
+    accepted: Edits,
+    /// The edits that are not written, and why.
+    refused: Vec<(PathBuf, String, String)>,
+    /// When the first check began.
+    started: Option<Instant>,
+    checks: usize,
+    /// The project as it was before the first edit, or why it doesn't compile.
+    built: Option<Result<crate::pipeline::Built, String>>,
+    /// The errors it had then.
+    known: Option<Vec<String>>,
+    told: bool,
+}
+
+impl Types {
+    fn plan(&mut self, path: &Path, source: &str) {
+        // A page can have a second record for the same file, which is patched after the first one.
+        if !self.planned.iter().any(|(planned, _)| planned == path) {
+            self.planned.push((path.to_owned(), source.to_owned()));
+        }
+    }
+
+    /// Why `source` can't be written as the text of `path`: the type error it adds, or no time to check it.
+    fn error(&mut self, project: &Path, path: &Path, source: &str) -> Option<String> {
+        let refused = |types: &Self| {
+            let mut refused = types.refused.iter();
+            refused
+                .find(|(file, text, _)| file == path && text == source)
+                .map(|(.., error)| error.clone())
+        };
+        let known = |types: &Self| types.accepted.iter().any(|(file, text)| file == path && text == source);
+        if refused(self).is_none() && !known(self) {
+            let mut edits = std::mem::take(&mut self.planned);
+            edits.retain(|(file, _)| file != path);
+            edits.push((path.to_owned(), source.to_owned()));
+            self.judge(project, edits);
+        }
+        refused(self)
+    }
+
+    /// Said once: why the edits could not be checked, or not completely.
+    fn unchecked(&mut self) -> Option<String> {
+        // A type that is missing, for whatever reason, takes anything. The project has an error then.
+        let before = || self.known.as_ref()?.first()?.lines().next();
+        let reason = match &self.built {
+            Some(Err(reason)) => format!("weren't type-checked, because the project doesn't compile: {reason}"),
+            _ => format!(
+                "weren't completely type-checked, because the project had type errors before: {}",
+                before()?
+            ),
+        };
+        (!std::mem::replace(&mut self.told, true)).then_some(reason)
+    }
+
+    fn judge(&mut self, project: &Path, mut edits: Edits) {
+        let mut suspects = Vec::new();
+        let elsewhere = loop {
+            let Ok(errors) = self.added(project, &edits) else {
+                // An edit that was not checked is not written.
+                let reason = format!(
+                    "the edits could not be type-checked within {} seconds and {CHECKS} checks",
+                    CHECK_LIMIT.as_secs()
+                );
+                self.refused
+                    .extend(edits.into_iter().map(|(path, text)| (path, text, reason.clone())));
+                self.refused.extend(suspects);
+                return;
+            };
+            let Some((_, first)) = errors.first() else { break None };
+            // An error is mostly in the file whose edit adds it.
+            let (at_fault, rest): (Edits, Edits) = edits
+                .into_iter()
+                .partition(|(path, _)| errors.iter().any(|(file, _)| file.as_ref() == Some(path)));
+            edits = rest;
+            if at_fault.is_empty() {
+                break Some(first.clone());
+            }
+            suspects.extend(at_fault.into_iter().map(|(path, text)| {
+                let error = errors.iter().find(|(file, _)| file.as_ref() == Some(&path));
+                let error = misfit(error.map_or("", |(_, error)| error));
+                (path, text, error)
+            }));
+        };
+        let Some(error) = elsewhere else {
+            self.accepted
+                .retain(|(file, _)| !edits.iter().any(|(edited, _)| edited == file));
+            self.accepted.extend(edits);
+            self.refused.extend(suspects);
+            return;
+        };
+        if edits.len() == 1 {
+            self.refused
+                .extend(edits.into_iter().map(|(file, text)| (file, text, misfit(&error))));
+        } else {
+            let rest = edits.split_off(edits.len() / 2);
+            self.judge(project, edits);
+            self.judge(project, rest);
+        }
+        // The edit of another file can have caused these.
+        for (path, text, _) in suspects {
+            self.judge(project, vec![(path, text)]);
+        }
+    }
+
+    /// The errors that these edits add to those accepted before, and their files.
+    fn added(&mut self, project: &Path, edits: &Edits) -> Result<Vec<(Option<PathBuf>, String)>, Late> {
+        if edits.is_empty() {
+            return Ok(Vec::new());
+        }
+        let built = self.built.get_or_insert_with(|| {
+            // Nothing is written, so a plugin grant that the lock doesn't have yet is no obstacle.
+            crate::commands::build::check_source(project, false)
+                .map_err(|errors| errors.first().map(|error| error.message.clone()).unwrap_or_default())
+        });
+        let Ok(built) = built.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let started = *self.started.get_or_insert_with(|| {
+            eprintln!(
+                "Type-checking the edits. This can take up to {} seconds.",
+                CHECK_LIMIT.as_secs()
+            );
+            Instant::now()
+        });
+        let checks = Cell::new(self.checks);
+        // An edit can move a line, so an error is the same one wherever it is in its file.
+        let errors = |changed: &[(&Path, &str)]| -> Result<Vec<(String, Option<PathBuf>, String)>, Late> {
+            let left = CHECK_LIMIT.checked_sub(started.elapsed()).ok_or(Late)?;
+            checks.set(checks.get() + 1);
+            if checks.get() > CHECKS {
+                return Err(Late);
+            }
+            let report = crate::typecheck::check_with(project, built, changed, Some(left)).ok_or(Late)?;
+            let errors = report.diagnostics.into_iter().filter(|d| d.severity == "error");
+            Ok(errors
+                .map(|d| {
+                    let id = format!("{}: {} {}", d.file.as_deref().unwrap_or_default(), d.code, d.message);
+                    (id, d.file.as_ref().map(|file| project.join(file)), d.to_string())
+                })
+                .collect())
+        };
+        // The later text of a file replaces the earlier one.
+        let changed: Vec<(&Path, &str)> = self
+            .accepted
+            .iter()
+            .chain(edits)
+            .map(|(file, text)| (&**file, &**text))
+            .collect();
+        let found = errors(&changed);
+        if self.known.is_none() && found.as_ref().is_ok_and(|found| !found.is_empty()) {
+            self.known = errors(&[])
+                .ok()
+                .map(|before| before.into_iter().map(|(id, ..)| id).collect());
+        }
+        self.checks = checks.get();
+        let found = found?;
+        if found.is_empty() {
+            return Ok(Vec::new());
+        }
+        if self.known.is_none() {
+            return Err(Late);
+        }
+        let mut known = self.known.clone().unwrap_or_default();
+        Ok(found
+            .into_iter()
+            .filter_map(|(id, file, error)| match known.iter().position(|known| *known == id) {
+                Some(at) => {
+                    known.swap_remove(at);
+                    None
+                }
+                None => Some((file, error)),
+            })
+            .collect())
+    }
+}
+
+fn misfit(error: &str) -> String {
+    format!("the edits don't fit the project's types. {error}")
+}
+
 /// Page files belong to the app router. Publish sends file changes to the site, and sync only
-/// brings edits back. Never let a site name anything outside the configured app's existing pages.
+/// brings edits back. Never let a site name anything outside the configured app's existing pages and
+/// the component files they import.
 fn sync_page(
     project: &Path,
     root: &Path,
     site_id: &str,
     record: &Value,
     check: bool,
+    types: &mut Types,
     report: &mut Report,
 ) -> Result<(), String> {
     use crate::app::{Segment, parse_segment};
-    use crate::editable_tsx::{WritebackResult, apply_overrides, source_hash};
+    use crate::editable_tsx::{WritebackResult, apply_overrides, components, source_hash};
 
-    let tsx = record["kind"] == "tsx";
+    let component = record["kind"] == "tsx-file";
+    let tsx = component || record["kind"] == "tsx";
     let file = record["file"].as_str().ok_or("invalid content page export")?;
-    if !file.starts_with("app/")
+    if component {
+        if !components::is_component_path(file) {
+            return Err("invalid component path in content page export".into());
+        }
+    } else if !file.starts_with("app/")
         || !file.ends_with(if tsx { "/page.tsx" } else { "/page.md" })
         || file.split('/').any(|p| {
             p.is_empty()
@@ -964,6 +1349,17 @@ fn sync_page(
     }
     let path = root.join(file);
     let name = report.rel(&path);
+    if component && record["gone"] == true {
+        // The running build has no such text, so there is no literal to change and nothing to publish.
+        // Keep what the editors wrote, once.
+        if !check && let Some(copy) = keep_edits(project, "json", &edits_json(record)?)? {
+            report.note(format!(
+                "{name} no longer has text an editor saved. Their edits are kept at {}.",
+                report.rel(&copy)
+            ));
+        }
+        return Ok(());
+    }
     let local = read_page_file(project, &path)?;
     // The site knows the last published file. Between publishes a second editor save must
     // also recognize the last pull, shared with sf sync --pages for this site and route.
@@ -983,8 +1379,7 @@ fn sync_page(
     let mut conflict = |reason: &str| -> Result<(), String> {
         if !check {
             let (extension, content) = if tsx {
-                let edits = json!({ "file": file, "base": base, "overrides": record["overrides"] });
-                ("json", serde_json::to_string_pretty(&edits).map_err(|e| e.to_string())?)
+                ("json", edits_json(record)?)
             } else {
                 (
                     "md",
@@ -994,13 +1389,8 @@ fn sync_page(
                         .to_owned(),
                 )
             };
-            let copy = project
-                .join(super::CONFLICTS)
-                .join(format!("page-{}.{extension}", bytes_digest(content.as_bytes())));
-            check_sync_path(project, &copy).map_err(|e| e.to_string())?;
-            if !copy.exists() {
-                write_atomic(&copy, content.as_bytes())?;
-            }
+            keep_edits(project, extension, &content)?;
+            let copy = kept_edits(project, extension, &content);
             report.note(format!(
                 "Review the site's edits at {} before publishing.",
                 report.rel(&copy)
@@ -1019,7 +1409,15 @@ fn sync_page(
         let Some(source) = local.as_deref() else {
             return conflict("local TSX file is missing");
         };
-        updated = match apply_overrides(source, overrides)? {
+        if component && !components::imported_by_page(root, file) {
+            return conflict("no page of this checkout imports the file");
+        }
+        let patched = if component {
+            components::apply_overrides(file, source, overrides)
+        } else {
+            apply_overrides(source, overrides)
+        };
+        updated = match patched? {
             // A fresh checkout may already contain the edits. Do not mark unrelated
             // local code as a trusted base for a subsequent pull.
             WritebackResult::Unchanged => return Ok(()),
@@ -1047,6 +1445,21 @@ fn sync_page(
     if !can_write {
         return conflict("local file missing or changed since the site was built");
     }
+    if tsx && check {
+        types.plan(&path, source);
+    } else if tsx {
+        if let Some(reason) = types.error(project, &path, source) {
+            return conflict(&reason);
+        }
+        if let Some(reason) = types.unchecked() {
+            report.note(format!("The edits {reason}. Fix it, then run spacepress check."));
+        }
+    }
+    if tsx && !component && !crate::editable_tsx::opts_in(source) {
+        report.note(format!(
+            "{name} doesn't say `export const editable = true`, so its text can't be edited on the site. Add the line after this sync if people should edit it."
+        ));
+    }
     if check {
         report.pending(format!("{name}: pull editor changes"));
     } else {
@@ -1070,18 +1483,26 @@ fn sync_pages(project: &Path, client: &Client, schema: &Value, check: bool, repo
     let root = crate::layout::Layout::from_project(project)
         .map_err(|e| e.message)?
         .root_path(project);
-    let tsx = if schema["pageSyncTsx"] == true { "&tsx=1" } else { "" };
+    let tsx = match (schema["pageSyncTsx"] == true, schema["pageSyncComponents"] == true) {
+        (true, true) => "&tsx=1&components=1",
+        (true, false) => "&tsx=1",
+        _ => "",
+    };
     let mut after = 0;
+    let mut records = Vec::new();
     loop {
         let page = client
             .get(&format!("/sync/pages/export?after={after}{tsx}"))
             .map_err(|p| report.problem("reading editor changes", &p))?;
-        let records = page["records"].as_array().ok_or("invalid content page export")?;
-        for record in records {
-            sync_page(project, &root, site_id, record, check, report)?;
-        }
+        records.extend(
+            page["records"]
+                .as_array()
+                .ok_or("invalid content page export")?
+                .iter()
+                .cloned(),
+        );
         match page.get("next") {
-            Some(Value::Null) => return Ok(()),
+            Some(Value::Null) => break,
             next => {
                 after = next
                     .and_then(Value::as_u64)
@@ -1090,6 +1511,18 @@ fn sync_pages(project: &Path, client: &Client, schema: &Value, check: bool, repo
             }
         }
     }
+    let mut types = Types::default();
+    if !check {
+        // Learn every edit before the first one is written, to check their types together.
+        let mut plan = Report::new(project);
+        for record in &records {
+            sync_page(project, &root, site_id, record, true, &mut types, &mut plan)?;
+        }
+    }
+    for record in &records {
+        sync_page(project, &root, site_id, record, check, &mut types, report)?;
+    }
+    Ok(())
 }
 
 /// Check the site before sending a build. Old runtimes don't advertise page sync. A site with
@@ -1239,7 +1672,14 @@ fn collection(
     // A later pass: exactly these uids, each with the record planned earlier and the digest it expects.
     only: Option<&IndexMap<String, Deferred>>,
 ) -> Result<(), String> {
-    let (files, clean) = read_files(c, report, options.check || options.adopt);
+    if c.nested() && !draft_folders_hold(c, report) {
+        return Ok(());
+    }
+    let Files {
+        by_uid: files,
+        clean,
+        held,
+    } = read_files(c, report, options.check || options.adopt);
     let mut remote = pull(client, c).map_err(|p| report.problem(&c.name, &p))?;
     if let Shape::File(name) = &c.shape {
         let live = remote
@@ -1257,33 +1697,28 @@ fn collection(
         }
     }
     let base_entries = bases.collection(site, &c.name);
-    // A folder tree: the site's records place each other's files. A file's own place counts for a
-    // record only the files hold, and for one the file changed since the last sync: that change is
-    // what this run pushes, so a moved folder's children follow it instead of moving back.
-    for r in remote.values() {
-        if let Remote::Live(item) = r {
-            note_tree(c, &item.record);
-        }
-    }
-    for f in files.values() {
-        let uid = f.item.record["uid"].as_str().unwrap_or_default();
-        let changed_here = base_entries
-            .get(uid)
-            .is_some_and(|b| b["digest"].as_str() != Some(f.item.digest.as_str()));
-        if changed_here || !c.tree.borrow().contains_key(uid) {
-            note_tree(c, &f.item.record);
-        }
-    }
+    note_places(c, &files, &remote, &base_entries);
     let mut uids: Vec<String> = files
         .keys()
         .chain(remote.keys())
         .chain(base_entries.keys())
+        .filter(|uid| !held.contains(*uid))
         .cloned()
         .collect::<indexmap::IndexSet<String>>()
         .into_iter()
         .collect();
     if let Some(only) = only {
         uids.retain(|u| only.contains_key(u));
+        for uid in only
+            .iter()
+            .filter(|(uid, d)| d.identity && held.contains(*uid))
+            .map(|(uid, _)| uid)
+        {
+            report.note(format!(
+                "{}/{uid}: its file can't be read; the record waits for it",
+                c.name
+            ));
+        }
     }
     // A folder tree: parents before their children, so a child's parent exists on the site when the
     // child is pushed, and its file lands below its parent's folder.
@@ -1556,13 +1991,14 @@ fn perform(
                     let mut expect_next = expect.clone();
                     // Still provisional from an earlier pass, or created now.
                     let mut identity = only_identity;
-                    if expect == "absent" {
-                        // When its own required references aren't there yet either, it is retried after others land.
-                        if let Ok(digest) = identity_push(client, name, &record, &p) {
-                            expect_next = digest;
-                            identity = true;
-                            report.identities += 1;
-                        }
+                    // When its own required references aren't there yet either, or its parent in a folder
+                    // tree, it is retried after others land.
+                    if expect == "absent"
+                        && let Ok(digest) = identity_push(client, c, &record, &p)
+                    {
+                        expect_next = digest;
+                        identity = true;
+                        report.identities += 1;
                     }
                     report.defer(Deferred {
                         collection: name.clone(),
@@ -1712,11 +2148,11 @@ fn perform(
 fn reappeared(c: &Collection, uid: &str) -> Result<Option<PathBuf>, String> {
     if matches!(c.shape, Shape::File(_) | Shape::Bundle(_)) {
         let mut scratch = Report::new(&c.dir);
-        let (files, clean) = read_files(c, &mut scratch, true);
-        if !clean {
+        let files = read_files(c, &mut scratch, true);
+        if !files.clean {
             return Err(scratch.failures.join("; "));
         }
-        return Ok(files.get(uid).map(|f| f.path.clone()));
+        return Ok(files.by_uid.get(uid).map(|f| f.path.clone()));
     }
     let mut pending = vec![c.dir.clone()];
     while let Some(dir) = pending.pop() {
@@ -1756,8 +2192,9 @@ fn remote_digest(r: &Remote) -> Option<&str> {
 
 /// Create a record's identity with refused references set to null, one at a time as the site's generic
 /// `reference_violation` pointer names them (`/<column>`). Missing and unreadable targets receive the
-/// same treatment; no retry bypasses access checks. Returns the digest for the full push to expect.
-fn identity_push(client: &Client, name: &str, record: &Value, first: &Problem) -> Result<String, Problem> {
+/// same treatment; no retry bypasses access checks. A page of a folder tree keeps its parent: without it,
+/// it would be published at the root. Returns the digest for the full push to expect.
+fn identity_push(client: &Client, c: &Collection, record: &Value, first: &Problem) -> Result<String, Problem> {
     let mut identity = record.clone();
     let mut problem = Problem {
         status: first.status,
@@ -1767,16 +2204,19 @@ fn identity_push(client: &Client, name: &str, record: &Value, first: &Problem) -
         let column = problem.body["pointer"]
             .as_str()
             .and_then(|p| p.strip_prefix('/'))
-            .filter(|c| !c.contains('/'))
+            .filter(|column| !column.contains('/'))
             .map(crate::unescape_pointer);
         match column {
-            Some(c) if identity["fields"].get(&c).is_some_and(|v| !v.is_null()) => {
-                identity["fields"][c.as_str()] = Value::Null;
+            Some(column)
+                if !(c.nested() && column == "parent")
+                    && identity["fields"].get(&column).is_some_and(|v| !v.is_null()) =>
+            {
+                identity["fields"][column.as_str()] = Value::Null;
             }
             _ => return Err(problem),
         }
         match client.post(
-            &format!("/sync/{name}"),
+            &format!("/sync/{}", c.name),
             &json!({"record": identity, "expect": "absent"}),
         ) {
             Ok(answer) => return answer["digest"].as_str().map(String::from).ok_or(problem),
@@ -1845,6 +2285,7 @@ fn write_record(c: &Collection, current: Option<&File>, record: &Value, report: 
             return false;
         }
         report.written(old);
+        remove_empty_parents(old, &c.dir);
     }
     true
 }
@@ -2067,8 +2508,12 @@ pub fn resolve(
         .to_string();
     let mut bases = Bases::load(project)?;
     for c in collections(&schema, project, only)? {
-        let (files, _) = read_files(&c, report, true);
+        if c.nested() && !draft_folders_hold(&c, report) {
+            continue;
+        }
+        let files = read_files(&c, report, true).by_uid;
         let remote = pull(client, &c).map_err(|p| report.problem("site", &p))?;
+        note_places(&c, &files, &remote, &bases.collection(&site, &c.name));
         let in_files = files.get(uid);
         let on_site = remote.get(uid);
         if in_files.is_none() && on_site.is_none() && bases.get(&site, &c.name, uid).is_none() {
@@ -2207,6 +2652,212 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_site_can_name_only_component_files_that_pages_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path();
+        let root = project.join("sp");
+        let write = |file: &str, source: &str| {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, source).unwrap();
+        };
+        let text = "export const editable = true;\nexport function A() { return <p>Text</p>; }\n";
+        write(
+            "app/page.tsx",
+            "import { A } from \"../components/a\"; export default () => <A />;",
+        );
+        write("components/a.tsx", text);
+        write("components/unused.tsx", text);
+        std::fs::write(project.join("outside.tsx"), text).unwrap();
+        let pull = |kind: &str, file: &str| {
+            let record = json!({ "kind": kind, "file": file, "base": crate::editable_tsx::source_hash(text),
+                "overrides": { "text_1": "Changed" } });
+            let mut report = Report::new(project);
+            let result = sync_page(
+                project,
+                &root,
+                "site",
+                &record,
+                false,
+                &mut Types::default(),
+                &mut report,
+            );
+            (result.is_ok(), report.conflicts.len())
+        };
+        for file in [
+            "../outside.tsx",
+            "/etc/a.tsx",
+            "app/layout.tsx",
+            "node_modules/a.tsx",
+            "_generated/a.ts",
+            "components/a.css",
+        ] {
+            assert_eq!(pull("tsx-file", file), (false, 0), "{file}");
+        }
+        assert_eq!(pull("tsx", "components/a.tsx"), (false, 0));
+        assert_eq!(pull("other", "components/a.tsx"), (false, 0));
+        assert_eq!(pull("tsx-file", "components/unused.tsx"), (true, 1));
+        // A page file has texts of its components too, but this is not the version the site was built from.
+        assert_eq!(pull("tsx-file", "app/page.tsx"), (true, 1));
+        assert_eq!(pull("tsx-file", "components/a.tsx"), (true, 0));
+        let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap();
+        assert_eq!(read("components/a.tsx"), text.replace("Text", "Changed"));
+        assert_eq!(read("components/unused.tsx"), text);
+        assert_eq!(std::fs::read_to_string(project.join("outside.tsx")).unwrap(), text);
+    }
+
+    #[test]
+    fn edits_are_checked_together_and_only_those_at_fault_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = &dir.path().canonicalize().unwrap();
+        let write = |file: &str, text: &str| {
+            let path = project.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        write(
+            "spacepress.config.ts",
+            "import { defineConfig } from \"spacepress\"; export default defineConfig({ name: \"types\" });",
+        );
+        write(
+            "sp/app/page.tsx",
+            "export default function Page() { return <main>Home</main>; }",
+        );
+        // An error from before is no edit's fault.
+        let old = write("sp/lib/old.ts", "export const old: number = \"old\";\n");
+        let word = write("sp/lib/word.ts", "export const WORD = \"New\" as const;\n");
+        let same = write(
+            "sp/lib/same.ts",
+            "import { WORD } from \"./word\";\nexport const SAME: typeof WORD = \"New\";\n",
+        );
+        let kind = write("sp/lib/kind.ts", "export const KIND: \"a\" | \"b\" = \"a\";\n");
+        let free = write("sp/lib/free.ts", "export const FREE = \"free\";\n");
+        let edit = |path: &PathBuf, from: &str, to: &str| {
+            let text = std::fs::read_to_string(path).unwrap();
+            (path.clone(), text.replace(from, to))
+        };
+        let edits = [
+            edit(&free, "free\"", "other\""),
+            edit(&word, "New", "Sale"),
+            edit(&same, "New", "Sale"),
+            edit(&kind, "\"a\";", "\"c\";"),
+            edit(&old, "\"old\"", "\"older\""),
+        ];
+        let mut types = Types::default();
+        for (path, text) in &edits {
+            types.plan(path, text);
+        }
+        let refused: Vec<bool> = edits
+            .iter()
+            .map(|(path, text)| types.error(project, path, text).is_some())
+            .collect();
+        // Two edits that need each other fit.
+        assert_eq!(refused, [false, false, false, true, false], "{:?}", types.refused);
+        assert!(types.unchecked().is_some_and(|reason| reason.contains("old.ts")));
+        // An edit is not refused for an error that the edit of another file causes in it.
+        let both = [edit(&word, "New", "Sale"), edit(&same, "SAME:", "/* more */ SAME:")];
+        let mut types = Types::default();
+        for (path, text) in &both {
+            types.plan(path, text);
+        }
+        let refused = both
+            .each_ref()
+            .map(|(path, text)| types.error(project, path, text).is_some());
+        assert_eq!(refused, [true, false], "{:?}", types.refused);
+        let alone = Types::default().error(project, &edits[1].0, &edits[1].1);
+        assert!(alone.is_some_and(|error| error.contains("same.ts")));
+
+        std::fs::remove_file(&old).unwrap();
+        let mut types = Types::default();
+        assert!(types.error(project, &kind, &edits[3].1).is_some());
+        assert_eq!(types.unchecked(), None);
+        // A package without the type, as well as one that is missing.
+        // Once the time is up, nothing more is accepted. What was checked before stays.
+        let mut types = Types::default();
+        assert_eq!(types.error(project, &free, &edits[0].1), None);
+        types.started = Instant::now().checked_sub(CHECK_LIMIT * 2);
+        let late = types.error(project, &word, &edits[1].1);
+        assert!(
+            late.is_some_and(|reason| reason.contains("could not be type-checked within 120 seconds and 30 checks"))
+        );
+        assert_eq!(types.error(project, &free, &edits[0].1), None);
+        let mut types = Types {
+            checks: CHECKS,
+            ..Types::default()
+        };
+        let late = types.error(project, &free, &edits[0].1);
+        assert!(late.is_some_and(|reason| reason.contains("could not be type-checked")));
+        let built = types.built.as_ref().unwrap().as_ref().unwrap();
+        let limit = Some(Duration::from_nanos(1));
+        assert!(crate::typecheck::check_with(project, built, &[], limit).is_none());
+
+        write("node_modules/near/index.d.ts", "export type Other = \"x\";\n");
+        write(
+            "node_modules/near/package.json",
+            "{ \"name\": \"near\", \"types\": \"index.d.ts\" }",
+        );
+        let near = write(
+            "sp/lib/near.ts",
+            "import type { Near } from \"near\";\nexport const NEAR: Near = \"near\";\n",
+        );
+        let mut types = Types::default();
+        assert_eq!(types.error(project, &free, &edits[0].1), None);
+        assert!(types.unchecked().is_some_and(|reason| reason.contains("near.ts")));
+        std::fs::remove_file(near).unwrap();
+
+        write(
+            "sp/lib/far.ts",
+            "import type { Far } from \"not-installed\";\nexport const FAR: Far = \"far\";\n",
+        );
+        let mut types = Types::default();
+        assert_eq!(types.error(project, &free, &edits[0].1), None);
+        assert!(types.unchecked().is_some_and(|reason| reason.contains("not-installed")));
+
+        write("sp/app/broken/page.tsx", "export default function Page( {");
+        let mut types = Types::default();
+        assert_eq!(types.error(project, &kind, &edits[3].1), None);
+        assert!(types.unchecked().is_some() && types.unchecked().is_none());
+    }
+
+    #[test]
+    fn edits_of_text_the_build_no_longer_has_are_kept_and_stop_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path();
+        let record = json!({ "kind": "tsx-file", "file": "components/moved.tsx", "base": "c".repeat(64),
+            "overrides": { "text_1": "Left behind" }, "gone": true });
+        let pull = |check: bool| {
+            let mut report = Report::new(project);
+            sync_page(
+                project,
+                &project.join("sp"),
+                "site",
+                &record,
+                check,
+                &mut Types::default(),
+                &mut report,
+            )
+            .unwrap();
+            assert!(report.conflicts.is_empty() && report.pending.is_empty());
+            report.notes.len()
+        };
+        let conflicts = project.join(crate::sync::CONFLICTS);
+        // The check before a push writes nothing.
+        assert_eq!(pull(true), 0);
+        assert!(!conflicts.exists());
+        assert_eq!(pull(false), 1);
+        let copies: Vec<_> = std::fs::read_dir(&conflicts)
+            .unwrap()
+            .map(|f| f.unwrap().path())
+            .collect();
+        assert_eq!(copies.len(), 1);
+        let kept: Value = serde_json::from_str(&std::fs::read_to_string(&copies[0]).unwrap()).unwrap();
+        assert_eq!(kept["overrides"]["text_1"], "Left behind");
+        // It is said once, not on every sync.
+        assert_eq!(pull(false), 0);
+    }
+
+    #[test]
     fn tsx_exports_cannot_write_other_files_or_supply_executable_source() {
         let project = tempfile::tempdir().unwrap();
         let root = project.path().join("cms");
@@ -2228,10 +2879,28 @@ mod tests {
             "app/page.md",
         ] {
             record["file"] = json!(file);
-            sync_page(project.path(), &root, "site", &record, false, &mut report).unwrap_err();
+            sync_page(
+                project.path(),
+                &root,
+                "site",
+                &record,
+                false,
+                &mut Types::default(),
+                &mut report,
+            )
+            .unwrap_err();
         }
         record["file"] = json!("app/page.tsx");
-        sync_page(project.path(), &root, "site", &record, false, &mut report).unwrap();
+        sync_page(
+            project.path(),
+            &root,
+            "site",
+            &record,
+            false,
+            &mut Types::default(),
+            &mut report,
+        )
+        .unwrap();
         assert_eq!(
             std::fs::read_to_string(&page).unwrap(),
             original.replace(">Home<", ">Welcome<")

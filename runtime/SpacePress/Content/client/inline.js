@@ -81,11 +81,10 @@
 
 	/**
 	 * Marks the elements of a rendered preview that show a prop, and removes the marks:
-	 * - text: `data-sp-edit="title"` on the element whose text it is, or a `<span>` around it when
+	 * - text: `data-sp-edit="title"` on the element whose text it is, or an `<sp-text>` around it when
 	 *   it shares its text node;
 	 * - a picture: `data-sp-edit-media="image"` on the element whose `src` (or background) it is;
-	 * - a link: `data-sp-edit-url="ctaHref"` on the element whose `href` it is, and, with its label,
-	 *   `data-sp-edit-link="ctaLabel|ctaHref"`;
+	 * - a link: `data-sp-edit-url="ctaHref"` on the element whose `href` it is;
 	 * - a list item: `data-sp-edit-item="tiers.0"` on the largest element that shows only that item,
 	 *   and `data-sp-edit-list="tiers"` on the element that holds the items.
 	 * `fields` are the block's fields (Rust `content_blocks::Block::fields`), for which paths are lists.
@@ -137,11 +136,12 @@
 			let at = 0;
 			for (const m of texts) {
 				fragment.appendChild(doc.createTextNode(clean.slice(at, m.start)));
-				const span = doc.createElement('span');
-				span.setAttribute('data-sp-edit', m.path);
-				span.textContent = m.text;
-				fragment.appendChild(span);
-				marked.push([span, m.path]);
+				// Not a span: a site's own `h1 span` would style it.
+				const piece = doc.createElement('sp-text');
+				piece.setAttribute('data-sp-edit', m.path);
+				piece.textContent = m.text;
+				fragment.appendChild(piece);
+				marked.push([piece, m.path]);
 				at = m.end;
 			}
 			fragment.appendChild(doc.createTextNode(clean.slice(at)));
@@ -162,14 +162,6 @@
 						marked.push([element, m.path]);
 					}
 				}
-			}
-		}
-
-		// A link and its label: the label marks the link itself or the one element inside it.
-		for (const link of container.querySelectorAll('[data-sp-edit-url]')) {
-			const label = link.hasAttribute('data-sp-edit') ? link : link.querySelectorAll('[data-sp-edit]').length === 1 ? link.querySelector('[data-sp-edit]') : null;
-			if (label) {
-				link.setAttribute('data-sp-edit-link', label.getAttribute('data-sp-edit') + '|' + link.getAttribute('data-sp-edit-url'));
 			}
 		}
 

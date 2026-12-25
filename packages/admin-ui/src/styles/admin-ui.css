@@ -1735,7 +1735,8 @@ body:has(.sp-ui-chip-select [aria-expanded="true"]) [role="presentation"]:has(> 
 
 .sp-ui-content-outline button {
   display: grid;
-  gap: 1px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 1px 8px;
   width: 100%;
   min-height: 34px;
   align-content: center;
@@ -1765,6 +1766,7 @@ body:has(.sp-ui-chip-select [aria-expanded="true"]) [role="presentation"]:has(> 
 }
 
 .sp-ui-content-outline small {
+  grid-column: 1;
   color: var(--sp-muted-fg);
   font-size: 12px;
 }
@@ -1812,6 +1814,58 @@ body:has(.sp-ui-chip-select [aria-expanded="true"]) [role="presentation"]:has(> 
 
 .sp-ui-content-list > button {
   align-self: start;
+}
+
+.sp-ui-content-shared {
+  --shared: light-dark(var(--wp-block-synced-color, #7a00df), #c79bff);
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+  padding: 12px;
+  border-radius: var(--sp-radius);
+  background: color-mix(in srgb, var(--shared) 6%, transparent);
+}
+
+.sp-ui-content-shared-head {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  column-gap: 6px;
+}
+
+/* wp-admin gives headings in this panel its own color and capitals. */
+.sp-ui-content .sp-ui-content-shared .sp-ui-content-shared-head h3 {
+  margin: 0;
+  text-transform: none;
+  font: 500 13px/20px var(--sp-font-sans);
+  color: var(--shared);
+}
+
+.sp-ui-content-shared-head > :is(p, details) {
+  grid-column: 2 / -1;
+  color: var(--sp-muted-fg);
+  font-size: 12px;
+}
+
+.sp-ui-content-shared-head summary {
+  cursor: pointer;
+}
+
+.sp-ui-content-shared-head ul {
+  max-height: 160px;
+  padding: 4px 0 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.sp-ui-content .sp-ui-content-shared-head > svg,
+.sp-ui-content .sp-ui-content-outline svg {
+  color: light-dark(var(--wp-block-synced-color, #7a00df), #c79bff);
+}
+
+.sp-ui-content-outline i {
+  display: grid;
+  grid-area: 1 / 2;
 }
 
 .sp-ui-content-label,
@@ -1867,6 +1921,11 @@ body:has(.sp-ui-chip-select [aria-expanded="true"]) [role="presentation"]:has(> 
   field-sizing: content;
   resize: none;
   min-height: 0;
+}
+
+/* The shared input box is one line high. A sentence can wrap. */
+.sp-ui-content-sentence > :has(> .sp-ui-content-parts) {
+  height: auto;
 }
 
 .sp-ui-content-parts {

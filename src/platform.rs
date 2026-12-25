@@ -8,13 +8,17 @@ pub const SQLITE: &str = "3.2.1";
 pub const SERIES: &str = "1.1";
 pub const COMPATIBLE_SERIES: &[&str] = &[SERIES, "1.0", "0.3"];
 
-/// Exact platform floors; user pins may override them only without lowering a floor.
+/// Platform plugins the runtime still mounts with below their pinned version. Push and doctor ask for the
+/// pin; a host that updates its own plugins later keeps serving.
+const RUNTIME_MINIMUMS: &[(&str, &str)] = &[("secure-custom-fields", "6.9.7"), ("polylang", "3.9")];
+
+/// The platform plugins a build installs. An app's own pin may be newer, never older.
 pub fn plugins(localized: bool) -> Vec<crate::wp_plugins::Plugin> {
     let mut pins = vec![
         (
             "secure-custom-fields",
-            "6.9.7",
-            "5b10edab948f64b84d44d81a29fd5794a2573205e0d5e7ea9538024fc93ff52c",
+            "6.9.14",
+            "00d177b0cfd64dbc40601e4030a1e505b005ba6c7979a13924c883a7264ff111",
         ),
         (
             "action-scheduler",
@@ -35,8 +39,8 @@ pub fn plugins(localized: bool) -> Vec<crate::wp_plugins::Plugin> {
     if localized {
         pins.push((
             "polylang",
-            "3.9",
-            "6a8b939d5209090e33600114f6f6dae03513688856514734118613c5147c68c2",
+            "3.9.3",
+            "7174182164b6a1cbedf19f961af733c11342b252c5d9de82b19245c92e8554f6",
         ));
     }
     pins.into_iter()
@@ -72,7 +76,13 @@ pub fn app_plugins(localized: bool, commerce: bool) -> Vec<crate::wp_plugins::Pl
 pub fn requirements() -> serde_json::Value {
     let plugins: serde_json::Map<String, serde_json::Value> = plugins(true)
         .into_iter()
-        .map(|p| (p.slug, serde_json::json!({"version":p.version,"sha256":p.sha256})))
+        .map(|p| {
+            let mut pin = serde_json::json!({"version":p.version,"sha256":p.sha256});
+            if let Some((_, minimum)) = RUNTIME_MINIMUMS.iter().find(|(slug, _)| *slug == p.slug) {
+                pin["minimum"] = (*minimum).into();
+            }
+            (p.slug, pin)
+        })
         .collect();
     serde_json::json!({"wordpress":WORDPRESS,"php":PHP,"mysql":MYSQL,"mariadb":MARIADB,"sqlite":SQLITE,"plugins":plugins})
 }

@@ -1,5 +1,5 @@
 use crate::diag::{Diag, Span};
-use crate::emit::{app_files, emit_runtime, require_runtime_file, runtime_tree, write};
+use crate::emit::{app_files, emit_runtime, read_migrations, require_runtime_file, runtime_tree, write};
 use crate::pipeline::{self, Built};
 use crate::{diag, layout, loader, platform, wp_plugins};
 use std::path::{Path, PathBuf};
@@ -12,8 +12,7 @@ pub(super) fn compile(project: &Path) -> Result<crate::schema::Schema, Diag> {
 
 /// Runs the whole pipeline in memory.
 pub(super) fn build(project: &Path, frozen: bool) -> Result<Built, Vec<Diag>> {
-    let (program, generated) = load(project)?;
-    build_program(project, &program, &generated, frozen)
+    build_program(project, &load(project)?, frozen)
 }
 
 /// Browser entries and stylesheets feed the compiler. React islands can instead
@@ -33,14 +32,14 @@ fn build_site_with(
 ) -> Result<(Built, Option<crate::frontend::Prepared>), Vec<Diag>> {
     let frontend = crate::frontend::prepare_build(project)?;
     let islands = frontend.as_ref().map_or(&[][..], |assets| assets.islands.as_slice());
-    let (program, generated) = if islands.is_empty() {
+    let program = if islands.is_empty() {
         load(project)?
     } else {
-        (loader::load_for_islands(project)?, Default::default())
+        loader::load_for_islands(project)?
     };
     crate::assets::require_frontend_styles(&program, |file| project.join("public").join(file).is_file())
         .map_err(|d| vec![d])?;
-    let mut built = build_program(project, &program, &generated, frozen)?;
+    let mut built = build_program(project, &program, frozen)?;
     crate::assets::require_browser_imports(
         &program,
         &built.schema,
@@ -67,6 +66,7 @@ fn build_site_with(
                 )]);
             };
             bundled.loading = bundled.loading.or_else(|| entry.loading.take());
+            bundled.router = entry.router;
             *entry = bundled;
         }
     }
@@ -74,8 +74,8 @@ fn build_site_with(
 }
 
 /// The project's program: its `spacepress.config.ts`, or the site SpacePress writes for a folder of
-/// Markdown files with none (`crate::markdown_site`), with the paths it wrote.
-fn load(project: &Path) -> Result<(loader::Program, std::collections::BTreeSet<PathBuf>), Vec<Diag>> {
+/// Markdown files with none (`crate::markdown_site`).
+fn load(project: &Path) -> Result<loader::Program, Vec<Diag>> {
     crate::markdown_site::load(std::rc::Rc::new(loader::Disk), project)
 }
 
@@ -84,20 +84,12 @@ fn first(diagnostics: Vec<Diag>) -> Diag {
 }
 
 /// The in-memory pipeline over this project's last snapshot, migration numbering and plugin lock.
-/// `generated` files are SpacePress's own, never on disk: no lint warning (or `--fix`) names them.
-fn build_program(
-    project: &Path,
-    program: &loader::Program,
-    generated: &std::collections::BTreeSet<PathBuf>,
-    frozen: bool,
-) -> Result<Built, Vec<Diag>> {
-    let mut built = pipeline::build(project, program, || {
+fn build_program(project: &Path, program: &loader::Program, frozen: bool) -> Result<Built, Vec<Diag>> {
+    pipeline::build(project, program, || {
         let mut previous = read_previous(project, &program.layout)?;
         previous.frozen = frozen;
         Ok(previous)
-    })?;
-    built.lint_warnings.retain(|w| !generated.contains(&w.path));
-    Ok(built)
+    })
 }
 
 /// A build that ships its synced files as the seed checks them, so a file the seed would refuse
@@ -406,6 +398,73 @@ fn zip_plugin(directory: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Set for the programs a build runs: a build one of them starts would wait for its own parent.
+pub(crate) const INSIDE_BUILD: &str = "SP_INSIDE_BUILD";
+
+/// The project's real path and the file in the user's cache that its builds lock. The file is never
+/// deleted: two builds could then hold different files. A cache inside the project gets none: the
+/// file would be published with the app.
+fn build_lock(project: &Path) -> Option<(PathBuf, std::fs::File)> {
+    use sha2::{Digest, Sha256};
+    let project = project.canonicalize().ok().filter(|project| project.is_dir())?;
+    let cache = crate::frontend::user_cache().filter(|cache| cache.is_absolute())?;
+    let locks = cache.join("sp/build-locks");
+    // Where the folder is or will be. A missing `..` can't be resolved, so it gets no lock either.
+    let existing = locks.ancestors().find(|dir| dir.exists() || dir.ends_with(".."))?;
+    if existing.canonicalize().ok()?.starts_with(&project) {
+        return None;
+    }
+    crate::frontend::private_dir(&locks).ok()?;
+    let name = crate::hex(Sha256::digest(project.as_os_str().as_encoded_bytes()));
+    let lock = crate::frontend::lock_file(&locks.join(name)).ok()?;
+    Some((project, lock))
+}
+
+/// One build of a project at a time, by an operating-system lock that ends with the process. Take it
+/// before reading any source, so a build that waited publishes the sources of now. Without it,
+/// [`emit_wp_content`]'s own locks still refuse a second build. `dev` accepts only the migrations it
+/// knows: none may change while it waits.
+pub(super) fn wait_for_builds(project: &Path, dev: bool) -> Result<Option<std::fs::File>, String> {
+    let Some((locked, lock)) = build_lock(project) else {
+        return Ok(None);
+    };
+    let migrations = || {
+        let layout = layout::Layout::from_project(project).ok()?;
+        read_migrations(project, &migrations_dir(project, &layout)).ok()
+    };
+    let inside_build = std::env::var_os(INSIDE_BUILD).is_some_and(|v| v == "1");
+    let seconds = if inside_build { 0 } else { 30 };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+    let mut waited = false;
+    let mut before = None;
+    while let Err(std::fs::TryLockError::WouldBlock) = lock.try_lock() {
+        if std::time::Instant::now() >= deadline {
+            return Err(format!(
+                "another spacepress build of {} is still running",
+                project.display()
+            ));
+        }
+        if !waited {
+            waited = true;
+            if dev {
+                before = migrations();
+            }
+            eprintln!("waiting up to 30 seconds for another spacepress build");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    if waited && project.canonicalize().ok() != Some(locked) {
+        return Err(format!(
+            "{} was moved or replaced while this build waited. Run it again",
+            project.display()
+        ));
+    }
+    if waited && dev && before != migrations() {
+        return Err("the migrations changed while this build waited. Inspect them, then restart once with --allow-destructive to apply deliberately".into());
+    }
+    Ok(Some(lock))
+}
+
 /// Stage the complete artifact, publish it, then persist the sole dependency lock.
 pub(super) fn emit_wp_content(project: &Path, root: &Path, built: &Built) -> std::io::Result<PathBuf> {
     let empty = wp_plugins::Config { plugins: Vec::new() };
@@ -582,6 +641,7 @@ fn php_lint(files: &[PathBuf]) -> Result<(), String> {
         let child = std::process::Command::new("php")
             .arg("-l")
             .arg(path)
+            .env(INSIDE_BUILD, "1")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -713,13 +773,13 @@ fn remove_empty_dirs(dir: &Path) -> std::io::Result<bool> {
     Ok(empty)
 }
 
-fn check_source(project: &Path, frozen: bool) -> Result<Built, Vec<Diag>> {
+pub(crate) fn check_source(project: &Path, frozen: bool) -> Result<Built, Vec<Diag>> {
     let entry = project.join(layout::CONFIG);
     if !entry.is_file() {
         return build(project, frozen); // Generated Markdown site.
     }
     let program = loader::load_for_check(std::rc::Rc::new(loader::Disk), &entry)?;
-    build_program(project, &program, &Default::default(), frozen)
+    build_program(project, &program, frozen)
 }
 
 /// What `spacepress check --json` answers: the `spacepress-diagnostics` envelope, and the build when it has
@@ -747,9 +807,6 @@ pub(crate) fn check(project: &Path, frozen: bool, types: bool) -> (serde_json::V
                 envelope["ok"] = false.into();
             }
         }
-        if !built.lint_warnings.is_empty() {
-            envelope["warnings"] = serde_json::to_value(&built.lint_warnings).expect("lint warnings serialize");
-        }
         if let Some(app) = &built.schema.app {
             envelope["routePlan"] = serde_json::Value::Array(
                 app.routes
@@ -775,39 +832,6 @@ fn seeded(project: &Path, built: Built) -> Result<Built, Vec<Diag>> {
     check_seed(project, &built).map(|()| built).map_err(|d| vec![d])
 }
 
-fn emit_lint_warnings(warnings: &[crate::lint::Warning]) {
-    for w in warnings {
-        eprintln!("warning[{}]: {}:{}:{}: {}", w.rule, w.file, w.line, w.column, w.message);
-    }
-    if !warnings.is_empty() {
-        eprintln!("  = help: run `spacepress check --fix` to auto-fix");
-    }
-}
-
-/// Applies `spacepress check --fix`'s fixes. Returns whether a file changed, so the project needs
-/// another check, or the failure as a diagnostic that names the files already changed.
-fn fix_lint(warnings: &[crate::lint::Warning]) -> Result<bool, Diag> {
-    let (fixes, files) = crate::lint::apply_fixes(warnings).map_err(|e| {
-        let failed = Diag::new(
-            diag::Span::NONE,
-            format!("couldn't apply lint fixes: {}: {}", e.file, e.error),
-        );
-        if e.changed.is_empty() {
-            failed
-        } else {
-            failed.help(format!("already changed: {}", e.changed.join(", ")))
-        }
-    })?;
-    if fixes > 0 {
-        eprintln!(
-            "fixed {fixes} lint warning{} in {files} file{}",
-            if fixes == 1 { "" } else { "s" },
-            if files == 1 { "" } else { "s" }
-        );
-    }
-    Ok(fixes > 0)
-}
-
 /// CI never approves a plugin grant: the committed lock is the only one.
 pub(crate) fn frozen(flag: bool) -> bool {
     flag || std::env::var_os("CI").is_some_and(|v| !v.is_empty() && v != "false")
@@ -821,19 +845,7 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
     }
     let frozen = frozen(args.frozen);
     if args.command == "check" && args.json {
-        let (mut envelope, mut built) = check(&project, frozen, true);
-        if args.fix
-            && let Some(compiled) = &built
-        {
-            match fix_lint(&compiled.lint_warnings) {
-                Ok(true) => (envelope, built) = diag::isolated(|| check(&project, frozen, true)),
-                Ok(false) => {}
-                Err(failed) => {
-                    envelope = serde_json::to_value(diag::envelope(&[failed], &project))
-                        .expect("diagnostic envelope serializes");
-                }
-            }
-        }
+        let (envelope, built) = check(&project, frozen, true);
         println!("{envelope}");
         return if built.is_some() && envelope["ok"] == true {
             ExitCode::SUCCESS
@@ -854,6 +866,21 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
             }
         }
     };
+    // Before the compile writes anything: a build ends by writing the runtime beside the app.
+    if args.command == "build"
+        && let Err(error) = crate::runtime_assets::resolve_runtime_dir()
+    {
+        eprintln!("error: {error}");
+        return ExitCode::from(1);
+    }
+    let wait = || wait_for_builds(&project, args.preserve_data.is_some());
+    let _lock = match (args.command == "build").then(wait).transpose() {
+        Ok(lock) => lock,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(1);
+        }
+    };
     let compiled = if args.command == "build" {
         build_site(&project, frozen)
     } else if args.command == "check" {
@@ -869,7 +896,7 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
         }
         ExitCode::from(1)
     };
-    let (mut built, _frontend) =
+    let (built, _frontend) =
         match compiled.and_then(|(built, frontend)| seeded(&project, built).map(|built| (built, frontend))) {
             Ok(b) => b,
             Err(diagnostics) => {
@@ -882,19 +909,6 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
                 return fail(&diagnostics, render);
             }
         };
-    if args.command == "check" && args.fix {
-        match fix_lint(&built.lint_warnings) {
-            Ok(true) => {
-                built =
-                    match diag::isolated(|| check_source(&project, frozen).and_then(|built| seeded(&project, built))) {
-                        Ok(b) => b,
-                        Err(diagnostics) => return fail(&diagnostics, diag::render),
-                    };
-            }
-            Ok(false) => {}
-            Err(failed) => return fail(&[failed], diag::render),
-        }
-    }
     report(&[]);
     for line in &built.plugin_changes {
         eprintln!("{line}");
@@ -902,7 +916,6 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
     for w in &built.unsupported_plugins {
         eprintln!("warning: {w}");
     }
-    emit_lint_warnings(&built.lint_warnings);
     if built.schema.seed && built.schema.collections.values().all(|c| c.sync.is_none()) {
         eprintln!(
             "warning: `seed: true` imports the files of synced or seeded kinds, and no kind has `seed` or `sync`: nothing is seeded. Add `seed: \"content/<kind>/*.md\"` or `sync: \"content/<kind>/*.md\"` to a kind, or remove `seed`."

@@ -43,7 +43,9 @@ fn project_from(project: &Path, source: &Path, siblings: &[&Path]) {
 }
 
 fn first() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_spacepress"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_spacepress"));
+    command.env("XDG_CACHE_HOME", env!("CARGO_TARGET_TMPDIR"));
+    command
 }
 
 fn checked(project: &Path) -> (Output, Value) {
@@ -1747,7 +1749,13 @@ fn binary_globals_refuse_shared_memory_and_typed_code_with_fixes() {
             "helper.mjs",
             "export function make(){ return new BigUint64Array(1); }",
             "`BigUint64Array` isn't supported",
-            "DataView",
+            "a DataView with getBigUint64/setBigUint64",
+        ),
+        (
+            "helper.ts",
+            "export function make(): string { return String(new BigInt64Array(1)); }",
+            "`BigInt64Array` isn't supported",
+            "a Buffer with readBigInt64BE/writeBigInt64BE",
         ),
         (
             "helper.mjs",
@@ -2613,6 +2621,136 @@ fn node_modules_typed_use_matches_node() {
     );
     let actual = run_all_actions(&content, "node-typed", ANONYMOUS);
     assert_eq!(actual, expected, "generated PHP differs from Node");
+}
+
+/// A literal algorithm or option that fails on every request is a hint naming its place in typed code,
+/// and the project still builds: the call may sit behind a flag or in a `try`.
+#[test]
+fn crypto_literals_that_always_fail_are_build_hints() {
+    let project = |calls: &[&str]| {
+        let lines: String = calls
+            .iter()
+            .map(|call| format!("    try {{ {call}; }} catch (e) {{ failed.push((e as Error).message); }}\n"))
+            .collect();
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("spacepress.config.ts"),
+            format!(
+                "import {{ defineConfig, mutation }} from 'spacepress';\nimport * as c from 'node:crypto';\nexport default defineConfig({{ name: 'crypto-literals' }});\nexport const probe = mutation({{}}, async () => {{ const k = Buffer.alloc(32); const failed: string[] = [];\n{lines}    return failed;\n}});\n"
+            ),
+        )
+        .unwrap();
+        tmp
+    };
+    let cases = [
+        (
+            "c.createCipheriv('aes-256-gmc', k, k)",
+            "no cipher `aes-256-gmc`; did you mean `aes-256-gcm`?",
+        ),
+        (
+            "c.createDecipheriv('aes-256-gcm', k, k, { authTagLength: 7 })",
+            "7 is not a valid AES-GCM tag length",
+        ),
+        ("c.createHash('sha265')", "no digest `sha265`; did you mean `sha256`?"),
+        (
+            "c.createHash('sha265').update('a').digest('hex')",
+            "no digest `sha265`; did you mean `sha256`?",
+        ),
+        ("c.createHmac('sha-265', k)", "no digest `sha-265`"),
+        ("c.sign('sha265', k, 'key')", "no digest `sha265`"),
+        (
+            "c.publicEncrypt({ key: 'key', oaepHash: 'sha265' }, k)",
+            "no digest `sha265`",
+        ),
+        (
+            "c.publicEncrypt({ key: 'key', padding: 4, oaepHash: 'sha265' }, k)",
+            "no digest `sha265`",
+        ),
+        (
+            "c.generateKeyPairSync('ec', { namedCurve: 'secp256k1' })",
+            "no EC curve `secp256k1`",
+        ),
+        (
+            "c.generateKeyPairSync('rsa', { modulusLength: 2048, publicExponent: 3 })",
+            "public exponent 65537",
+        ),
+        (
+            "c.generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem', cipher: 'aes-256-gcm', passphrase: 's' } })",
+            "no cipher for exported keys `aes-256-gcm`; did you mean `aes-256-cbc`?",
+        ),
+        (
+            "c.generateKeyPairSync('ec', { namedCurve: 'P-256', privateKeyEncoding: { type: 'sec1', format: 'pem', cipher: 'aes-256-cbc', passphrase: 's' } })",
+            "can't encrypt an exported `sec1` key; use the type `pkcs8`",
+        ),
+        (
+            "await crypto.subtle.digest('SHA265', k)",
+            "no Web Crypto digest `SHA265`",
+        ),
+        (
+            "await crypto.subtle.importKey('raw', k, { name: 'HMAC', hash: 'SHA265' }, false, ['sign'])",
+            "no Web Crypto digest `SHA265`",
+        ),
+        (
+            "await crypto.subtle.encrypt({ name: 'AES-GCM', iv: k, tagLength: 16 }, await crypto.subtle.importKey('raw', k, 'AES-GCM', false, ['encrypt']), k)",
+            "16 is not a valid AES-GCM tag length",
+        ),
+        (
+            "await crypto.subtle.importKey('raw', k, 'AES-GCM', false, ['sign'])",
+            "`sign` is not a key usage of AES-GCM; use encrypt, decrypt",
+        ),
+        (
+            "await crypto.subtle.importKey('raw', k, 'ed25519', false, ['encrypt'])",
+            "`encrypt` is not a key usage of Ed25519; use sign, verify",
+        ),
+    ];
+    let hints = |project: &Path| -> Vec<String> {
+        let out = first().arg("build").arg(project).output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{stderr}");
+        let hints = stderr
+            .lines()
+            .filter_map(|line| line.strip_prefix("hint: spacepress.config.ts:"));
+        hints.map(String::from).collect()
+    };
+    let failing = project(&cases.map(|(call, _)| call));
+    let found = hints(failing.path());
+    assert_eq!(found.len(), cases.len(), "{found:#?}");
+    let source = std::fs::read_to_string(failing.path().join("spacepress.config.ts")).unwrap();
+    for (i, ((call, message), hint)) in cases.iter().zip(&found).enumerate() {
+        assert!(hint.contains(message), "{call}: {hint}");
+        let mut place = hint.splitn(3, ':').map(|part| part.parse::<usize>());
+        let (line, column) = (place.next().unwrap().unwrap(), place.next().unwrap().unwrap());
+        assert_eq!(line, i + 5, "{call}: {hint}");
+        // The hint points at the literal it is about.
+        let literal = source.lines().nth(line - 1).unwrap()[column - 1..].trim_start_matches('\'');
+        let named = message.split('`').nth(1).unwrap_or(message.split(' ').next().unwrap());
+        let named = match named {
+            "public" => "3",
+            name => name,
+        };
+        assert!(literal.starts_with(named), "{call}: {hint}");
+    }
+    // The runtime still refuses every one of them.
+    let content = failing.path().join("sp/dist/wp-content");
+    let refused = run_probe(&content, "crypto-literals", ANONYMOUS);
+    assert_eq!(refused.as_array().unwrap().len(), cases.len(), "{refused}");
+    let tag = cases
+        .iter()
+        .position(|(call, _)| call.contains("tagLength: 16"))
+        .unwrap();
+    assert_eq!(refused[tag], "Invalid AES-GCM tag length", "{refused}");
+
+    let accepted = project(&[
+        "c.createHash('RSA-SHA256'); c.createHash('sha2-512'); c.createSign('sha256WithRSAEncryption'); c.createSign('ripemd160')",
+        "c.createCipheriv('AES-256-GCM', k, k, { authTagLength: 12 }); c.createHash(String('x' + k.length))",
+        // Options the operation ignores.
+        "c.createCipheriv('aes-256-cbc', k, k, { authTagLength: 7 }); c.publicEncrypt({ key: 'key', padding: 1, oaepHash: 'sha265' }, k)",
+        "await crypto.subtle.sign({ name: 'HMAC', hash: 'SHA265' }, k, k)",
+        "c.generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem', cipher: 'AES-256-CBC', passphrase: 's' } })",
+        "await crypto.subtle.encrypt({ name: 'AES-GCM', iv: k, tagLength: 128.5 }, k, k)",
+        "await crypto.subtle.digest({ name: 'sha-256' }, k); await crypto.subtle.generateKey({ name: 'hmac', hash: { name: 'SHA-1' } }, true, ['sign'])",
+    ]);
+    assert_eq!(hints(accepted.path()), Vec::<String>::new());
 }
 
 /// `spacepress check --json` reports each plugin's package, integrity, locked and inferred grant, and
@@ -3725,6 +3863,34 @@ fn schema_builders_refuse_discarded_arguments_at_the_call_site() {
 }
 
 #[test]
+fn configuration_refuses_collection_methods_it_cannot_run() {
+    for (expression, message) in [
+        ("new Set([1]).union(new Set([2]))", "`set.union` isn't supported"),
+        (
+            "new Set([1]).add(2)",
+            "`set.add` isn't supported while the config is evaluated",
+        ),
+        (
+            "new Map([[1, 2]]).set(1, 3)",
+            "`map.set` isn't supported while the config is evaluated",
+        ),
+        (
+            "new Map([[1, 2]]).get()",
+            "unsupported overload of `map.get` (0 arguments)",
+        ),
+        ("new Set([env('TOKEN')]).has('x')", "env() is only allowed"),
+        ("new Map([['x', 1]]).get(env('TOKEN'))", "env() is only allowed"),
+    ] {
+        let report = refused(format!(
+            "import {{defineConfig, env, mutation}} from 'spacepress';\nconst folded = {expression};\nconst __probe = mutation({{}}, ()=>1); export {{ __probe as probe }}; export default defineConfig({{}});"
+        ));
+        let diagnostic = &report["diagnostics"][0];
+        assert!(diagnostic["message"].as_str().unwrap().contains(message), "{report}");
+        assert_eq!(diagnostic["location"]["line"], 2, "{report}");
+    }
+}
+
+#[test]
 fn configuration_refuses_calls_that_lose_an_extracted_method_receiver() {
     for source in [
         "const trim=' x '.trim; const result=trim();",
@@ -3797,6 +3963,8 @@ fn unknown_configuration_builtin_properties_are_located_refusals() {
         "typeof /x/.global",
         "typeof [1, 2]['01']",
         "typeof [1, 2]['+1']",
+        "typeof new Set([1]).notReal",
+        "typeof new Map([[1, 2]]).notReal",
     ] {
         let report = refused(format!(
             "import {{defineConfig, mutation}} from 'spacepress';\nconst folded={expression};\nconst __probe = mutation({{}}, ()=>folded); export {{ __probe as probe }}; export default defineConfig({{}});"
@@ -4121,7 +4289,7 @@ fn missing_reads_cannot_satisfy_nullable_required_arguments() {
 #[test]
 fn unsupported_native_properties_are_not_fabricated_as_undefined() {
     let tmp = tempfile::tempdir().unwrap();
-    write_app(tmp.path().join("sp/helper.js"), "function read(value,key){try{return ['accepted',typeof value[key]];}catch(e){return [e.name,e.message];}}function get(value,key){return value[key];}export function probe(){const a=[];a.custom=2;return [read(new Set(),'union'),read([],'copyWithin'),typeof get({},'missing'),get(a,'custom'),typeof get('ab','flags')];}").unwrap();
+    write_app(tmp.path().join("sp/helper.js"), "function read(value,key){try{return ['accepted',typeof value[key]];}catch(e){return [e.name,e.message];}}function call(run){try{return run();}catch(e){return [e.name,e.message];}}function get(value,key){return value[key];}export function probe(){const a=[];a.custom=2;return [read(new Set(),'union'),read([],'copyWithin'),call(()=>get({s:new Set()},'s').union(new Set())),call(()=>get({t:'x'},'t').bold()),typeof get({},'missing'),get(a,'custom'),typeof get('ab','flags')];}").unwrap();
     std::fs::write(tmp.path().join("spacepress.config.ts"), "import {defineConfig, mutation} from 'spacepress';import {probe} from './sp/helper.js';const __probe = mutation({}, ()=>probe()); export { __probe as probe }; export default defineConfig({ name:'nativeproperties' });").unwrap();
     let content = build_wp(tmp.path());
     let result = run_probe(&content, "nativeproperties", ANONYMOUS);
@@ -4130,6 +4298,8 @@ fn unsupported_native_properties_are_not_fabricated_as_undefined() {
         json!([
             ["TypeError", "Unsupported built-in set.union"],
             ["TypeError", "Unsupported built-in array.copyWithin"],
+            ["TypeError", "Unsupported built-in set.union"],
+            ["TypeError", "Unsupported built-in string.bold"],
             "undefined",
             2,
             "undefined"
@@ -4766,6 +4936,14 @@ fn wordpress_own_abilities_match_the_registered_ones() {
             && registered["own/members-create"][0].to_string().contains("password")
     );
     assert_eq!(compiled, registered);
+    // openapi_schemas_are_the_registered_ability_schemas holds the ability's schema equal to the document's.
+    let written = &built.openapi["components"]["schemas"]["GuideInsert"]["properties"]["content"];
+    assert!(
+        written["description"]
+            .as_str()
+            .unwrap()
+            .starts_with("WordPress block markup")
+    );
 }
 
 /// Language constructs live Zero 0.8 apps use (first#138). Each `tests/differential/language/*.ts`
@@ -4989,6 +5167,65 @@ fn commonjs_whole_receiver_refusal_uses_the_source_name() {
         "{diagnostic}"
     );
     assert!(!report.to_string().contains("%commonjs-this"), "{report}");
+}
+
+/// Compiles the expression each refusal of an ES2025 Set method suggests, and compares it with the
+/// method itself in Node, order included.
+#[test]
+fn suggested_set_expressions_match_the_native_methods() {
+    let operands = [
+        "new Set([3, 1])",
+        "new Set([7, 3, 1])",
+        "new Set([7, 3, 2, 1])",
+        "new Set([8, 9])",
+        "new Map([[3, 30], [1, 10]])",
+        "new Map([[7, 70], [3, 30], [2, 20], [1, 10]])",
+    ];
+    let mut app = String::from("import { defineConfig, mutation } from 'spacepress';\n");
+    let mut native = Vec::new();
+    for method in [
+        "union",
+        "intersection",
+        "difference",
+        "symmetricDifference",
+        "isSubsetOf",
+        "isSupersetOf",
+        "isDisjointFrom",
+    ] {
+        let report = refused(format!(
+            "import {{ defineConfig, mutation }} from 'spacepress'; export const probe = mutation({{}}, () => {{ const a = new Set([1]); const b = new Set([2]); a.{method}(b); return 1; }}); export default defineConfig({{ name: 'refused' }});"
+        ))
+        .to_string();
+        let (_, hint) = report.split_once("`b` must be a Set or Map: write `").expect(&report);
+        let suggested = hint.split('`').next().unwrap();
+        let result = if method.starts_with("is") {
+            suggested.to_string()
+        } else {
+            format!("[...{suggested}]")
+        };
+        for (i, b) in operands.iter().enumerate() {
+            app += &format!(
+                "export const {method}{i} = mutation({{}}, () => {{ const a = new Set([1, 2, 3]); const b = {b}; return {result}; }});\n"
+            );
+            native.push(format!(
+                "{method}{i}: {{ data: plain(new Set([1, 2, 3]).{method}({b})) }}"
+            ));
+        }
+    }
+    app += "export default defineConfig({ name: 'set-hints' });\n";
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("spacepress.config.ts"), app).unwrap();
+    let node = Command::new("node")
+        .arg("-e")
+        .arg(format!(
+            "const plain = value => value instanceof Set ? [...value] : value; console.log(JSON.stringify({{ {} }}))",
+            native.join(", ")
+        ))
+        .output()
+        .unwrap();
+    assert!(node.status.success(), "{}", String::from_utf8_lossy(&node.stderr));
+    let expected: Value = serde_json::from_slice(&node.stdout).unwrap();
+    assert_eq!(run_all_actions(&build_wp(tmp.path()), "set-hints", ANONYMOUS), expected);
 }
 
 #[test]
@@ -9813,5 +10050,110 @@ export default defineConfig({ name: "async-edge-cases" });
             "orderOut": ["fail", "micro", "caught"],
             "classErr": "class-unhandled",
         })
+    );
+}
+
+/// The rounding options don't apply to a bigint ICU can't hold exactly: it prints what it did before they existed.
+#[test]
+fn intl_rounding_options_leave_wide_bigints_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("spacepress.config.ts"),
+        "import {defineConfig, mutation} from 'spacepress';export const probe = mutation({}, () => [{ maximumFractionDigits: 0, roundingIncrement: 500 }, { notation: 'compact', roundingMode: 'ceil' }, { notation: 'engineering', roundingMode: 'ceil' }, { maximumSignificantDigits: 3, roundingMode: 'floor' }].map((options) => { return 1000000000000000001n.toLocaleString('en-US', options as object); }));export default defineConfig({ name: 'literals' });",
+    )
+    .unwrap();
+    assert_eq!(
+        run_probe(&build_wp(tmp.path()), "literals", "$fn()"),
+        json!([
+            "1,000,000,000,000,000,001",
+            "1,000,000T",
+            "1E18",
+            "1,000,000,000,000,000,000"
+        ])
+    );
+}
+
+/// The options may sit in an unannotated variable, whose types are plain `string` and `number`.
+#[test]
+fn intl_rounding_options_check_inline_and_in_a_variable() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("spacepress.config.ts"),
+        r#"import {defineConfig, mutation} from 'spacepress';
+export const probe = mutation({}, () => {
+  const mode = { maximumFractionDigits: 0, roundingMode: 'halfEven' };
+  const step = { maximumFractionDigits: 0, roundingIncrement: 5 };
+  const zeros = { minimumFractionDigits: 2, trailingZeroDisplay: 'stripIfInteger' };
+  const text = { maximumFractionDigits: 0, roundingIncrement: '5' };
+  return [
+    (12).toLocaleString('en-US', text),
+    new Intl.NumberFormat('en-US', mode).format(2.5),
+    (12).toLocaleString('en-US', step),
+    (10).toLocaleString('en-US', zeros),
+    new Intl.NumberFormat('en-US', { maximumFractionDigits: 0, roundingMode: 'halfEven' }).format(2.5),
+    (12).toLocaleString('en-US', { maximumFractionDigits: 0, roundingIncrement: 5 }),
+    (10).toLocaleString('en-US', { minimumFractionDigits: 2, trailingZeroDisplay: 'stripIfInteger' }),
+  ];
+});
+export default defineConfig({ name: 'literals' });"#,
+    )
+    .unwrap();
+    let (out, report) = checked(tmp.path());
+    assert!(out.status.success(), "{report}");
+    assert_eq!(
+        run_probe(&build_wp(tmp.path()), "literals", "$fn()"),
+        json!(["10", "2", "10", "10", "2", "10", "10"])
+    );
+}
+
+/// A misspelled literal `Intl` option is a hint naming its place. The app still builds, because it may catch the error.
+#[test]
+fn misspelled_intl_options_are_build_hints() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join("spacepress.config.ts"),
+        r#"import {defineConfig, mutation} from 'spacepress';
+const attempt = (f: () => unknown) => { try { return f(); } catch (e) { return (e as Error).name; } };
+const dollars = { style: 'currency', currency: 'USD' } as const;
+export const probe = mutation({}, () => [
+  attempt(() => new Date(0).toLocaleDateString('en-US', { timeZone: 'UTC', month: 'lnog' })),
+  attempt(() => new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', formatMatcher: 'bad' }).format(new Date(0))),
+  attempt(() => 'a'.localeCompare('b', 'en', { sensitivity: 'bas' })),
+  attempt(() => new Intl.NumberFormat('en-US', { maximumFractionDigits: 0, roundingIncrement: 3 }).format(13)),
+  new Intl.NumberFormat('en-US', { maximumFractionDigits: 0, roundingIncrement: '05' }).format(13),
+  attempt(() => new Intl.NumberFormat('en-US', { maximumFractionDigits: 0, roundingIncrement: 5000.5 }).format(13)),
+  new Intl.NumberFormat('en-US', { style: 'money', ...dollars }).format(13),
+  new Date(0).toLocaleDateString('en-US', { timeZone: 'UTC', style: 'short' } as object),
+]);
+export default defineConfig({ name: 'literals' });"#,
+    )
+    .unwrap();
+    let out = first().arg("build").arg(tmp.path()).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    let hints: Vec<&str> = stderr.lines().filter(|line| line.contains("Intl option")).collect();
+    assert_eq!(
+        hints,
+        [
+            "hint: spacepress.config.ts:5:83: `lnog` isn't a value of the Intl option `month`; did you mean `long`?",
+            "hint: spacepress.config.ts:6:84: `bad` isn't a value of the Intl option `formatMatcher`; use one of: basic, best fit",
+            "hint: spacepress.config.ts:7:61: `bas` isn't a value of the Intl option `sensitivity`; did you mean `base`?",
+            "hint: spacepress.config.ts:8:95: `3` isn't a value of the Intl option `roundingIncrement`; use one of: 1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000",
+            "hint: spacepress.config.ts:10:95: `5000.5` isn't a value of the Intl option `roundingIncrement`; use one of: 1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000",
+        ]
+    );
+    let content = tmp.path().join("sp/dist/wp-content");
+    assert_eq!(
+        run_probe(&content, "literals", "$fn()"),
+        json!([
+            "RangeError",
+            "1/1/1970",
+            "RangeError",
+            "RangeError",
+            "15",
+            "RangeError",
+            "$13.00",
+            "1/1/1970"
+        ])
     );
 }

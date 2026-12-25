@@ -121,3 +121,294 @@ test("compiled arithmetic on stored and input integers past 2^53 matches JS; loo
   assert.equal(res.status, 200, JSON.stringify(json));
   assert.deepEqual(json.data, [n - 1, n + 1, n - 1, n * 1, -n, n + 1, m + 1, m - n, n + m, String(n + 0), Number(row.id)]);
 });
+
+// MariaDB refuses a write to a row that changed after the transaction read it (innodb_snapshot_isolation).
+for (const swallow of [false, true]) {
+  test(`concurrent calls that read and then write one row: one is saved, the others get a 409${swallow ? ", also when the action catches the error" : ""}`, async () => {
+    const { id } = await ok("POST", "/big_counts", { as: "editor", body: { n: 1 } });
+    const { id: other } = await ok("POST", "/big_counts", { as: "editor", body: { n: 1 } });
+    const calls = await Promise.all(Array.from({ length: 5 }, () => http("POST", `${api}/actions/slowCount`, { as: "editor", body: { id, other, swallow } })));
+    assert.deepEqual(calls.map((r) => `${r.status} ${r.json.code ?? ""}`.trim()).sort(), ["200", ...Array(4).fill("409 conflict")]);
+    const n = async (row: number) => (await ok("GET", `/big_counts/${row}`, { as: "editor" })).n;
+    assert.deepEqual([await n(id), await n(other)], [2, 1]);
+  });
+}
+
+test("concurrent writes to different rows never conflict", async () => {
+  const rows = await Promise.all(Array.from({ length: 12 }, (_, i) => http("POST", `${api}/guest_notes`, { as: "editor", body: { body: `Parallel ${run} ${i}` } })));
+  assert.deepEqual(rows.map((r) => r.status), Array(12).fill(201));
+  const edits = await Promise.all(rows.map((r) => http("PATCH", `${api}/guest_notes/${r.json.data.id}`, { as: "editor", body: { body: `Edited ${run}` } })));
+  assert.deepEqual(edits.map((r) => r.status), Array(12).fill(200));
+});
+
+test("a conflict inside a nested transaction asks nothing more of the transaction the server ended", () => {
+  const result = wpJson(`
+    $db = \\SpacePress\\Wp\\Plugin::instance()->app()->db;
+    $table = $GLOBALS['wpdb']->prefix . 'sp_guest_notes';
+    $other = new mysqli(DB_HOST, DB_USER, DB_PASSWORD, DB_NAME);
+    $id = $db->insert('guest_notes', ['body' => 'Nested ${run}'], true)[0]['id'];
+    $before = count((array) ($GLOBALS['EZSQL_ERROR'] ?? []));
+    try {
+      $db->transaction(function () use ($db, $other, $table, $id) {
+        $db->findFirst('guest_notes', ['where' => ['id' => $id]]);
+        $db->transaction(function () use ($db, $other, $table, $id) {
+          $other->query("UPDATE $table SET body = 'theirs' WHERE id = $id");
+          $db->update('guest_notes', ['body' => 'mine'], ['id' => $id]);
+        });
+      });
+      $code = 'saved';
+    } catch (\\SpacePress\\HttpError $e) {
+      $code = $e->errorCode;
+    }
+    echo wp_json_encode([$code, array_slice((array) ($GLOBALS['EZSQL_ERROR'] ?? []), $before), $db->findFirst('guest_notes', ['where' => ['id' => $id]])['body']]);
+  `);
+  assert.deepEqual(result, ["conflict", [], "theirs"]);
+});
+
+/** PHP for wpJson(): `$c` is SpacePress's connection, `$other` a second session, `$t` a scratch table with rows 1 to 3 at v = 0. */
+const twoSessions = (body: string) => wpJson(`
+  $c = \\SpacePress\\Wp\\Plugin::instance()->connection();
+  $w = $GLOBALS['wpdb'];
+  $t = $w->prefix . 'sp_two_sessions';
+  $w->query("CREATE TABLE $t (id INT PRIMARY KEY, v INT, name VARCHAR(9)) ENGINE=InnoDB");
+  $w->query("INSERT INTO $t VALUES (1, 0, 'a'), (2, 0, 'b'), (3, 0, 'c')");
+  $other = new mysqli(DB_HOST, DB_USER, DB_PASSWORD, DB_NAME);
+  $v = fn(int $id) => (int) $other->query("SELECT v FROM $t WHERE id = $id")->fetch_row()[0];
+  // Until the next write to row 2: then the server ends this session's transaction as a deadlock.
+  $block = function () use ($c, $other, $t) {
+    $c->run("UPDATE $t SET v = 1 WHERE id = 1");
+    $other->query('START TRANSACTION');
+    $other->query("UPDATE $t SET v = v + 100 WHERE id = 2");
+    // The server ends the transaction that changed fewer rows.
+    $other->query("INSERT INTO $t VALUES (101, 0, 'x'), (102, 0, 'x'), (103, 0, 'x'), (104, 0, 'x'), (105, 0, 'x')");
+    $other->query("UPDATE $t SET v = v + 100 WHERE id = 1", MYSQLI_ASYNC);
+    // InnoDB refreshes this table only when nobody has read it for 100 ms.
+    for ($i = 0; 0 === (int) $GLOBALS['wpdb']->get_var("SELECT COUNT(*) FROM information_schema.INNODB_TRX WHERE trx_state = 'LOCK WAIT' AND trx_mysql_thread_id = $other->thread_id"); $i++) {
+      if ($i > 50) { throw new RuntimeException('the other session never waited'); }
+      usleep(150000);
+    }
+  };
+  try {
+    ${body}
+  } finally {
+    $w->query("DROP TABLE $t");
+  }
+`);
+
+test("after a deadlock the action caught, no later write is saved on its own", () => {
+  assert.deepEqual(twoSessions(`
+    $caught = 0;
+    try {
+      $c->transaction(function () use ($c, $block, $t, &$caught) {
+        $block();
+        try { $c->run("UPDATE $t SET v = 1 WHERE id = 2"); } catch (\\SpacePress\\Wp\\DbError $e) { $caught = $e->getCode(); }
+        $c->run("UPDATE $t SET v = 777 WHERE id = 3");
+      });
+      $end = 'saved';
+    } catch (\\SpacePress\\Wp\\DbError $e) {
+      $end = $e->getCode();
+    }
+    $other->reap_async_query();
+    $other->query('ROLLBACK');
+    echo wp_json_encode([$caught, $end, $v(1), $v(3)]);
+  `), [1213, 1213, 0, 0]);
+});
+
+test("a conflict found while a locking read returns its rows is a conflict, not an empty result", () => {
+  assert.deepEqual(twoSessions(`
+    try {
+      $end = $c->transaction(function () use ($c, $other, $t) {
+        $c->run("UPDATE $t SET v = 1 WHERE id = 1");
+        $c->run("SELECT * FROM $t");
+        $other->query("UPDATE $t SET v = 5 WHERE id = 2");
+        return $c->run("SELECT id FROM $t WHERE name = 'b' FOR UPDATE");
+      });
+    } catch (\\SpacePress\\HttpError $e) {
+      $end = $e->errorCode;
+    }
+    echo wp_json_encode([$end, $v(1)]);
+  `), ["conflict", 0]);
+});
+
+test("a conflict after the commit is not reported as nothing saved", () => {
+  assert.deepEqual(twoSessions(`
+    try {
+      $c->transaction(function () use ($c, $other, $t) {
+        $c->run("UPDATE $t SET v = 1 WHERE id = 1");
+        $c->afterCommit(fn() => $c->transaction(function () use ($c, $other, $t) {
+          $c->run("SELECT * FROM $t");
+          $other->query("UPDATE $t SET v = 5 WHERE id = 2");
+          $c->run("UPDATE $t SET v = 6 WHERE id = 2");
+        }));
+      });
+      $status = 200;
+    } catch (Throwable $e) {
+      $status = \\SpacePress\\App::problem($e)['status'];
+    }
+    echo wp_json_encode([$status, $v(1), $v(2)]);
+  `), [500, 1, 5]);
+});
+
+test("a long transaction loses its lease once another worker has taken the row", () => {
+  assert.deepEqual(twoSessions(`
+    $locks = $c->prefix() . 'sp__locks';
+    $held = new ReflectionProperty($c, 'heldLeases');
+    $run = function (bool $stolen) use ($c, $other, $locks, $held, $t) {
+      try {
+        return $c->locked('test:lease', 0, function () use ($c, $other, $locks, $held, $t, $stolen) {
+          $at = time() + 5;
+          $c->run("UPDATE $locks SET expires_at = ? WHERE name = 'test:lease'", [$at]);
+          $leases = $held->getValue($c);
+          $leases['test:lease']['expires'] = $at;
+          $c->transaction(function () use ($c, $other, $locks, $held, $leases, $t, $stolen) {
+            $c->run("SELECT * FROM $t");
+            if ($stolen) { $other->query("UPDATE $locks SET owner = REPEAT('b', 32), expires_at = expires_at + 60 WHERE name = 'test:lease'"); }
+            $held->setValue($c, $leases);
+            $c->run("UPDATE $t SET v = v + 1 WHERE id = 1");
+            $held->setValue($c, array_map(fn($l) => ['expires' => time()] + $l, $held->getValue($c)));
+            $c->run("UPDATE $t SET v = v + 1 WHERE id = 1");
+          });
+          return 'kept';
+        });
+      } catch (\\SpacePress\\Wp\\LockBusy) {
+        return 'lost';
+      } finally {
+        $other->query("DELETE FROM $locks WHERE name = 'test:lease'");
+      }
+    };
+    echo wp_json_encode([$run(false), $v(1), $run(true), $v(1)]);
+  `), ["kept", 2, "lost", 2]);
+});
+
+test("a core REST save that meets a conflict answers 409", () => {
+  const [status, code] = wpJson(`
+    wp_set_current_user(get_user_by('login', 'admin')->ID);
+    $w = $GLOBALS['wpdb'];
+    $id = wp_insert_post(['post_type' => 'sp_posts', 'post_status' => 'draft', 'post_title' => 'Clash ${run}']);
+    $other = new mysqli(DB_HOST, DB_USER, DB_PASSWORD, DB_NAME);
+    add_action('pre_post_update', function ($post) use ($w, $other, $id) {
+      if ($post === $id) {
+        $w->get_results("SELECT * FROM $w->posts WHERE ID = $id");
+        $other->query("UPDATE $w->posts SET menu_order = menu_order + 1 WHERE ID = $id");
+      }
+    }, 99);
+    $request = new WP_REST_Request('POST', "/wp/v2/sp_posts/$id");
+    $request->set_param('title', 'mine');
+    $w->suppress_errors();
+    $response = rest_do_request($request);
+    echo wp_json_encode([$response->get_status(), $response->get_data()['code'] ?? null]);
+  `);
+  assert.deepEqual([status, code], [409, "conflict"]);
+});
+
+test("once() replays a result that another request stored after this one began", () => {
+  assert.deepEqual(twoSessions(`
+    $receipts = $w->prefix . 'sp__receipts';
+    $c->transaction(function () use ($c, $other, $t, $receipts) {
+      $c->run("SELECT * FROM $t");
+      $c->run("SELECT COUNT(*) FROM $receipts");
+      $stored = $other->real_escape_string(serialize(['data' => 'theirs']));
+      $other->query("INSERT INTO $receipts (scope, \`key\`, userId, inputHash, state, result, createdAt) VALUES ('fn', 'raced-${run}', 0, SHA2('', 256), 'done', '$stored', '2026-01-01T00:00:00.000Z')");
+      echo wp_json_encode([\\SpacePress\\Jobs\\Receipts::once('fn', 'raced-${run}', fn() => 'mine'), $other->error]);
+    });
+  `), ["theirs", ""]);
+});
+
+test("a lease that expired in the row is over, also after a transaction that renewed it twice", () => {
+  assert.deepEqual(twoSessions(`
+    eval('namespace SpacePress\\\\Wp; function time(): int { return $GLOBALS["clock"]; }');
+    $second = new wpdb(DB_USER, DB_PASSWORD, DB_NAME, DB_HOST);
+    $second->set_prefix($w->prefix);
+    $contender = new \\SpacePress\\Wp\\Connection($second);
+    $add = fn(int $n) => $c->run("UPDATE $t SET v = v + $n WHERE id = 1");
+    // The worker's connection is replaced between two transactions, which gives its named lock up.
+    $run = function (bool $renew, callable $then) use ($c, $w, $other, $add) {
+      $GLOBALS['clock'] = \\time();
+      try {
+        $c->locked('test:renewed', 0, function () use ($c, $w, $other, $add, $renew, $then) {
+          $c->transaction(function () use ($add) {
+            foreach ([0, 61, 61] as $passed) { $GLOBALS['clock'] += $passed; $add(1); }
+          });
+          if ($renew) { $c->reading(fn() => $c->run('SELECT 1')); }
+          $other->query("KILL {$w->dbh->thread_id}");
+          $then();
+        });
+        return 'saved';
+      } catch (\\SpacePress\\Wp\\LockBusy) {
+        return 'refused';
+      }
+    };
+    $entered = false;
+    $results = [
+      $run(false, function () use ($c, $contender, $add, &$entered) {
+        $contender->locked('test:renewed', 0, function () use ($c, $add, &$entered) {
+          $entered = true;
+          $c->transaction(fn() => $add(100));
+        });
+      }),
+      $run(true, fn() => $c->transaction(function () use ($add) { $add(1000); $GLOBALS['clock'] += 3600; })),
+    ];
+    echo wp_json_encode([$entered, $results, $v(1)]);
+  `), [true, ["refused", "refused"], 6]);
+});
+
+test("a named lock taken inside a transaction the server ended is free again at once", () => {
+  assert.deepEqual(twoSessions(`
+    try {
+      $c->transaction(fn() => $c->locked('test:freed', 0, function () use ($c, $block, $t) {
+        $block();
+        $c->run("UPDATE $t SET v = 1 WHERE id = 2");
+      }));
+      $end = 'saved';
+    } catch (\\SpacePress\\Wp\\DbError $e) {
+      $end = $e->getCode();
+    }
+    $other->reap_async_query();
+    $other->query('ROLLBACK');
+    $second = new wpdb(DB_USER, DB_PASSWORD, DB_NAME, DB_HOST);
+    $second->set_prefix($w->prefix);
+    try {
+      $next = (new \\SpacePress\\Wp\\Connection($second))->locked('test:freed', 0, fn() => 'entered');
+    } catch (\\SpacePress\\Wp\\LockBusy) {
+      $next = 'busy';
+    }
+    echo wp_json_encode([$end, $next]);
+  `), [1213, "entered"]);
+});
+
+for (const how of ["SpacePress", "$wpdb", "throw"]) {
+  test(`nothing is saved after the transaction ended by a slow-query hook that ${how === "throw" ? "throws" : `writes through ${how}`}`, () => {
+    const [checked, ends, saved] = twoSessions(`
+      add_filter('spacepress_slow_query_ms', '__return_zero');
+      add_action('spacepress_slow_query', function ($sql) use ($c, $w, $t) {
+        if (!str_contains($sql, "SET v = 5 WHERE id = 2")) { return; }
+        if ('${how}' === 'throw') { throw new RuntimeException('a hook failed'); }
+        '${how}' === 'SpacePress' ? $c->run("UPDATE $t SET v = 88 WHERE id = 3") : $w->query("UPDATE $t SET v = 88 WHERE id = 3");
+      });
+      $w->suppress_errors();
+      $checked = 1 === (int) $w->get_var("SELECT /*M!110402 @@innodb_snapshot_isolation + */ 0");
+      $clash = function () use ($c, $other, $t) {
+        $c->run("UPDATE $t SET v = 1 WHERE id = 1");
+        $c->run("SELECT * FROM $t");
+        $other->query("UPDATE $t SET v = 3 WHERE id = 2");
+      };
+      foreach ($checked ? [$clash, $block] : [$block] as $end) {
+        try {
+          $c->transaction(function () use ($c, $w, $t, $end) {
+            $end();
+            try { $c->run("UPDATE $t SET v = 5 WHERE id = 2"); } catch (Throwable) {}
+            try { $c->run("UPDATE $t SET v = 77 WHERE id = 3"); } catch (Throwable) {}
+            $w->query("UPDATE $t SET v = 99 WHERE id = 3");
+          });
+          $ends[] = 'saved';
+        } catch (Throwable $e) {
+          $ends[] = $e instanceof \\SpacePress\\HttpError ? $e->errorCode : $e->getCode();
+        }
+      }
+      $other->reap_async_query();
+      $other->query('ROLLBACK');
+      echo wp_json_encode([$checked, $ends, [$v(1), $v(3)]]);
+    `);
+    assert.deepEqual([ends, saved], [checked ? ["conflict", 1213] : [1213], [0, 0]]);
+  });
+}

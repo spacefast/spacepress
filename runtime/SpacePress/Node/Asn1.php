@@ -57,6 +57,23 @@ final class Asn1 {
 		return null;
 	}
 
+	/**
+	 * Whether this is an encrypted PKCS#8 key: a sequence of an algorithm and an octet string. A plain one begins with
+	 * a version, and a public key ends with a bit string.
+	 */
+	public static function is_encrypted_pkcs8( string $der ): bool {
+		try {
+			$offset   = 0;
+			$sequence = self::read( $der, $offset, 0x30 );
+			$offset   = 0;
+			self::read( $sequence, $offset, 0x30 );
+			self::read( $sequence, $offset, 0x04 );
+			return strlen( $sequence ) === $offset;
+		} catch ( JsError ) {
+			return false;
+		}
+	}
+
 	public static function rsa_pkcs1( string $der, bool $is_private ): string {
 		[, $key] = self::asymmetric_parts( $der, $is_private );
 		return $is_private ? $key : substr( $key, 1 );

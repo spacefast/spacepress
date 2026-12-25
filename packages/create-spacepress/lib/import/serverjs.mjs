@@ -252,7 +252,7 @@ export function writeScripts(plan) {
   php.forEach((entry, i) => { entry.load = loaded.has(entry) ? `loadFile${i + 1}` : undefined; entry.under = [...new Set(under(entry))].filter((other) => loaded.has(other)); });
   for (const entry of entries) plan.files.set(entry.out, entry.target === 'php' ? phpModule(plan, entry) : nodeModule(plan, entry));
   // Pages and routes get the function to call, and the one that runs its files first.
-  for (const { out, script, name } of plan.runs ?? []) {
+  for (const { out, script, name, live } of plan.runs ?? []) {
     const from = origin(plan.project, script, name);
     const own = plan.scripts.get(`php:${from?.file}`);
     if (!own || own.common) { plan.block(script, `can't tell what \`${name}\` is here. Write it as a function in this file`); continue; }
@@ -261,7 +261,10 @@ export function writeScripts(plan) {
     if (value) plan.files.set(own.out, `${plan.files.get(own.out).trimEnd()}\nexport function ${MAIN}(...args) { return ${own.load}()${/^[A-Za-z_$][\w$]*$/.test(from.local) ? `.${from.local}` : `[${JSON.stringify(from.local)}]`}(...args); }\n`);
     const lines = [`import { ${value ? MAIN : from.local === 'default' ? MAIN : from.local} as run${start === own && start.load ? `, ${start.load} as load` : ''} } from ${JSON.stringify(toward(out, own.out))};`];
     if (start !== own && start.load) lines.push(`import { ${start.load} as load } from ${JSON.stringify(toward(out, start.out))};`);
-    plan.files.set(out, plan.files.get(out).replace('/*import run*/', lines.join('\n')).replaceAll('/*load*/', start.load ? ', load' : ''));
+    const fill = (text) => text.replace('/*import run*/', lines.join('\n')).replaceAll('/*load*/', start.load ? ', load' : '');
+    plan.files.set(out, fill(plan.files.get(out)));
+    // data/build.mjs writes the page again with the same code.
+    if (live) { live.imports = fill(live.imports); live.kept = fill(live.kept); }
   }
 }
 

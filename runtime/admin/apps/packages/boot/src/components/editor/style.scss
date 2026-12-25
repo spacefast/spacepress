@@ -17,7 +17,9 @@ $header-height: variables.$header-height;
 // Its card and toolbar only repeat the page's name and a lock nobody can open.
 .spacepress-admin-site-editor[data-fixed-page] {
 	.block-editor-block-inspector > .block-editor-block-card,
-	.block-editor-block-contextual-toolbar { display: none; }
+	.block-editor-block-contextual-toolbar,
+	// One locked block has no list. The sidebar has the page's sections.
+	.editor-document-tools__document-overview-toggle { display: none !important; }
 }
 
 .spacepress-admin-site-editor .interface-interface-skeleton {
@@ -92,7 +94,7 @@ $header-height: variables.$header-height;
 
 // Give the page controls their own row before they crowd out Save.
 @media (max-width: 1220px) {
-	body.spacepress-admin .editor-header:has(.spacepress-page-navigation) {
+	body.spacepress-admin .editor-header:has(.spacepress-page-navigation:not([data-fixed])) {
 		display: grid;
 		grid-template: auto auto / auto 1fr auto;
 		height: auto;

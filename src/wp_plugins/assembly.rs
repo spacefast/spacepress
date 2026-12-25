@@ -193,7 +193,7 @@ impl Prepared {
                         .is_none_or(|p| archive::tree_digest(&dest).ok().as_deref() != Some(p.tree_sha256.as_str()))
                 {
                     return Err(invalid(format!(
-                        "plugin {}: output collision with unmanaged or locally modified plugin",
+                        "plugin {}: output collision with unmanaged or locally modified plugin. If you pulled a new wp-plugins.lock.json, delete the output folder and build again",
                         tree.dependency.slug
                     )));
                 }

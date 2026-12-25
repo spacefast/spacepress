@@ -280,6 +280,87 @@ check( 'publishedAt is the post date', is_string( $row['publishedAt'] ?? null ) 
 // The post's URL is the kind's pattern, through core's post_link.
 check( 'get_permalink follows url', get_permalink( $hello ) === home_url( '/blog/hello-native/' ) || get_permalink( $hello ) === home_url( '/blog/hello-native' ), get_permalink( $hello ) );
 
+// A title WordPress makes no SpacePress slug from publishes at the address the API gives it, on posts and
+// on the app's own collection, whether published at once or from a draft.
+$wp->actAs( 'ed' );
+$publish = static function ( string $path, array $body ): array {
+	$request = new WP_REST_Request( 'POST', $path );
+	$request->set_header( 'content-type', 'application/json' );
+	$request->set_body( (string) wp_json_encode( $body ) );
+	$answer = rest_do_request( $request );
+	$post   = $answer->get_data();
+
+	return array( $answer->get_status(), $post['slug'] ?? $post['message'] ?? null, (int) ( $post['id'] ?? 0 ) );
+};
+foreach ( array( 'post', 'sp_notes' ) as $type ) {
+	$route = '/wp/v2/' . ( get_post_type_object( $type )->rest_base ?: $type );
+	foreach ( array( '犬の散歩', 'Привет мир', 'snake_case title' ) as $title ) {
+		$want = \SpacePress\Db::slugify( $title );
+		eq( "$type: '$title' publishes", array_slice( $publish( $route, array( 'title' => $title, 'status' => 'publish' ) ), 0, 2 ), array( 201, $want ) );
+		$draft = $publish( $route, array( 'title' => $title, 'status' => 'draft' ) )[2];
+		eq( "$type: a draft '$title' publishes, and a taken address is made unique", array_slice( $publish( "$route/$draft", array( 'status' => 'publish' ) ), 0, 2 ), array( 200, "$want-2" ) );
+	}
+	[$s, $slug, $id] = $publish( $route, array( 'title' => '🎉', 'status' => 'publish' ) );
+	// WordPress adds a suffix to a post named by a number alone, which could be a year in an address.
+	eq( "$type: a title with nothing to spell gets the post's id", array( $s, $slug ), array( 201, 'post' === $type ? "$id-2" : (string) $id ) );
+	// Trashed, its address is freed; restored, it has it back.
+	wp_trash_post( $id );
+	eq( "$type: a trashed post frees its address", get_post_field( 'post_name', $id ), "{$slug}__trashed" );
+	wp_untrash_post( $id );
+	wp_publish_post( $id );
+	eq( "$type: a restored post has its address back", get_post_field( 'post_name', $id ), $slug );
+	// So does one with an encoded address or an underscore, which the app would not make now.
+	foreach ( array( sanitize_title( '古い投稿' ), 'old_name' ) as $old ) {
+		$wpdb->update( $wpdb->posts, array( 'post_name' => $old ), array( 'ID' => $id ) );
+		clean_post_cache( $id );
+		wp_trash_post( $id );
+		eq( "$type: trashed, $old is free", get_post_field( 'post_name', $id ), "{$old}__trashed" );
+		add_filter( 'wp_untrash_post_status', 'wp_untrash_post_set_previous_status', 10, 3 );
+		wp_untrash_post( $id );
+		remove_filter( 'wp_untrash_post_status', 'wp_untrash_post_set_previous_status' );
+		eq( "$type: restored, it is $old again", array( get_post_status( $id ), get_post_field( 'post_name', $id ) ), array( 'publish', $old ) );
+	}
+	$wpdb->update( $wpdb->posts, array( 'post_name' => sanitize_title( '古い投稿' ) ), array( 'ID' => $id ) );
+	clean_post_cache( $id );
+	eq( "$type: an encoded address a post already has stays", array_slice( $publish( "$route/$id", array( 'title' => 'Edited' ) ), 0, 2 ), array( 200, sanitize_title( '古い投稿' ) ) );
+}
+// Two posts trashed from one old address: core stores the second as `old_name__trashed-2`.
+foreach ( array( 'old_name_too', sanitize_title( '別の投稿' ), str_repeat( 'old_name_', 22 ) . 'x' ) as $old ) {
+	$pair = array();
+	foreach ( array( 'One', 'Two' ) as $title ) {
+		$pair[] = $id = $publish( '/wp/v2/posts', array( 'title' => $title, 'status' => 'publish' ) )[2];
+		$wpdb->update( $wpdb->posts, array( 'post_name' => $old ), array( 'ID' => $id ) );
+		clean_post_cache( $id );
+		wp_trash_post( $id );
+	}
+	eq( "the second trashed $old", get_post_field( 'post_name', $pair[1] ), wp_truncate_slug( wp_truncate_slug( $old, 191 ) . '__trashed', 198 ) . '-2' );
+	add_filter( 'wp_untrash_post_status', 'wp_untrash_post_set_previous_status', 10, 3 );
+	wp_untrash_post( $pair[1] );
+	remove_filter( 'wp_untrash_post_status', 'wp_untrash_post_set_previous_status' );
+	eq( "restored, it is $old again", get_post_field( 'post_name', $pair[1] ), $old );
+	foreach ( $pair as $id ) {
+		wp_delete_post( $id, true );
+	}
+}
+// A plugin may leave the parent empty.
+eq( 'a slug without a parent is spelled too', wp_unique_post_slug( sanitize_title( '猫の昼寝' ), 0, 'publish', 'sp_notes', '' ), \SpacePress\Db::slugify( '猫の昼寝' ) );
+// WordPress takes a post as an object or a query string too.
+$id = $publish( '/wp/v2/posts', array( 'title' => 'As an object', 'status' => 'publish' ) )[2];
+wp_update_post( get_post( $id ) );
+eq( 'a post is saved from an object', wp_insert_post( (object) wp_slash( array( 'ID' => $id, 'post_title' => 'It\'s an object', 'post_status' => 'publish' ) ) ), $id );
+eq( 'and keeps its text', get_post_field( 'post_title', $id, 'raw' ), 'It\'s an object' );
+eq( 'a post is saved from a query string', wp_insert_post( "ID=$id&post_title=A+query+string&post_status=publish" ), $id );
+wp_delete_post( $id, true );
+// SpacePress's own writes keep the name of the file or route they are for.
+$own = \SpacePress\Wp\EditorSave::asSystem( static fn () => wp_insert_post( array( 'post_type' => 'post', 'post_title' => 'My page', 'post_name' => 'my_page', 'post_status' => 'publish' ), true ), 'post' );
+eq( 'a write of SpacePress\'s own keeps its slug', is_int( $own ) ? get_post_field( 'post_name', $own ) : $own, 'my_page' );
+wp_delete_post( (int) $own, true );
+// A post type the app has no collection for is WordPress's own to name.
+register_post_type( 'plain', array( 'public' => false ) );
+$plain = wp_insert_post( array( 'post_type' => 'plain', 'post_title' => '犬の散歩', 'post_status' => 'publish' ), true );
+eq( 'a post type outside the app keeps the slug WordPress makes', is_int( $plain ) ? get_post_field( 'post_name', $plain ) : $plain, sanitize_title( '犬の散歩' ) );
+$wp->actAs( null );
+
 // The fields are an SCF field group on posts, so the block editor shows them.
 $groups = array_column( acf_get_field_groups( array( 'post_type' => 'post' ) ), 'key' );
 check( 'posts get the app\'s field group', in_array( 'group_sp_wp_posts', $groups, true ), $groups );
@@ -786,5 +867,102 @@ $target    = array_values( array_filter( (array) ( $page['records'] ?? array() )
 	'bob'
 );
 check( 'an author can\'t trash another author\'s post through sync', 404 === $sx && get_post_status( $hello ) === 'publish', array( $sx, $px, get_post_status( $hello ) ) );
+
+$found = new WP_REST_Request( 'GET', '/wp/v2/search' );
+$found->set_query_params( array( 'search' => 'Hello native' ) );
+$found = rest_do_request( $found );
+eq( 'core\'s search finds a post with a permalink of the app\'s once', array( array_column( $found->get_data(), 'id' ), $found->get_headers()['X-WP-Total'] ), array( array( $hello ), 1 ) );
+// Without sp/app/ the theme renders these addresses, under the same rule.
+$wp->actAs( null );
+$both = array( 'post_status' => 'publish', 'post_name' => 'same-name' );
+$open      = wp_insert_post( $both + array( 'post_type' => 'post', 'post_title' => 'Open entry' ) );
+$concealed = wp_insert_post( $both + array( 'post_type' => 'page', 'post_title' => 'Open page' ) );
+// The newer of two posts with one name, as an import can leave them: the address finds it first.
+$wpdb->update( $wpdb->posts, array( 'post_title' => 'Hidden by app', 'post_type' => 'post', 'post_date' => '2030-01-01 00:00:00' ), array( 'ID' => $concealed ) );
+wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Lister', 'post_name' => 'lister', 'post_content' => 'Before [buffered] after' ) );
+clean_post_cache( $concealed );
+wp_insert_post( $both + array( 'post_type' => 'sp_notes', 'post_title' => 'Note of that name' ) );
+// A hidden post in front of a draft: neither is a visitor's.
+$behind = wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'publish', 'post_name' => 'in-front', 'post_title' => 'Hidden by app' ) );
+$wpdb->update( $wpdb->posts, array( 'post_date' => '2030-01-01 00:00:00' ), array( 'ID' => $behind ) );
+clean_post_cache( $behind );
+$draft = wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'draft', 'post_name' => 'draft-behind', 'post_title' => 'Unfinished' ) );
+$wpdb->update( $wpdb->posts, array( 'post_name' => 'in-front' ), array( 'ID' => $draft ) );
+clean_post_cache( $draft );
+putenv( 'SP_WP_THEMES=1' );
+file_put_contents( WPMU_PLUGIN_DIR . '/print-loop.php', <<<'PHP'
+<?php
+// What the query found, before a redirect goes to one post's address.
+isset( $_GET['name'] ) && add_action( 'template_redirect', static function (): void {
+	echo 'SEEN' . wp_json_encode( array( wp_list_pluck( $GLOBALS['wp_query']->posts, 'post_title' ), null ) );
+	exit;
+}, -10 );
+// A search service that knows no rule: `found` results, two to a page.
+isset( $_GET['found'] ) && add_filter( 'posts_pre_query', static function ( mixed $posts, WP_Query $query ): mixed {
+	if ( ! $query->is_main_query() ) {
+		return $posts;
+	}
+	$ids                  = array_slice( array_map( 'intval', explode( ',', $_GET['ids'] ) ), 0, (int) $_GET['found'] );
+	$query->found_posts   = count( $ids );
+	$query->max_num_pages = (int) ceil( count( $ids ) / 2 );
+	return array_slice( $ids, 2 * ( max( 1, (int) $query->get( 'paged' ) ) - 1 ), 2 );
+}, 10, 2 );
+isset( $_GET['found'] ) && add_action( 'template_redirect', static function (): void {
+	global $wp_query;
+	echo 'SEEN' . wp_json_encode( array( wp_list_pluck( $wp_query->posts, 'post_title' ), $wp_query->found_posts, $wp_query->max_num_pages ) );
+	exit;
+}, -10 );
+// A plugin that rewrites the page takes its own buffer back.
+isset( $_GET['rewrite'] ) && add_action( 'template_redirect', static function (): void {
+	ob_start();
+	add_action( 'shutdown', static function (): void {
+		echo str_replace( 'Open entry', 'Rewritten', (string) ob_get_clean() );
+	}, 0 );
+} );
+add_shortcode( 'buffered', static function (): string {
+	ob_start();
+	echo count( get_posts( array( 'name' => 'same-name' ) ) );
+	return '[' . ob_get_clean() . ']';
+} );
+add_filter( 'template_include', static function (): string {
+	if ( is_page( 'lister' ) ) {
+		echo "Printed first\n"; // The list comes after the page has begun, and its headers have left.
+		while ( ob_get_level() > 0 ) {
+			ob_end_flush();
+		}
+		flush();
+		echo 'SEEN' . wp_json_encode( trim( wp_strip_all_tags( apply_filters( 'the_content', get_post()->post_content ) ) ) );
+		exit;
+	}
+	$titles = array();
+	while ( have_posts() ) {
+		the_post();
+		$titles[] = get_the_title();
+	}
+	echo 'SEEN' . wp_json_encode( array( $titles, get_queried_object()->post_title ?? null ) );
+	exit;
+} );
+PHP );
+$wp->startServer();
+$see = static function ( string $path ) use ( $wp ): array {
+	$answer = wpHttp( $wp->url() . $path );
+
+	return array( $answer['status'], preg_match( '/SEEN(.*)/', $answer['body'], $m ) ? json_decode( $m[1], true ) : null, str_contains( $answer['headers']['cache-control'][0] ?? '', 'private' ) );
+};
+eq( 'the theme shows a post the rule allows, and shares no page the rule decided', $see( (string) wp_parse_url( get_permalink( $open ), PHP_URL_PATH ) ), array( 200, array( array( 'Open entry' ), 'Open entry' ), true ) );
+eq( 'the theme\'s 404 for a hidden post doesn\'t name it', $see( "/?p=$concealed" ), array( 404, array( array(), null ), true ) );
+eq( 'a list inside a shortcode\'s own buffer stays in its place, and the page is not shared', $see( '/lister/' ), array( 200, 'Before [1] after', true ) );
+eq( 'a draft behind a hidden post of the same name stays hidden', $see( str_replace( 'same-name', 'in-front', (string) wp_parse_url( get_permalink( $open ), PHP_URL_PATH ) ) ), array( 404, array( array(), null ), true ) );
+$trackback = wpHttp( $wp->url() . "/?p=$concealed&tb=1" );
+eq( 'a trackback address doesn\'t name a hidden post', array( $trackback['status'], $trackback['headers']['location'] ?? null ), array( 404, null ) );
+eq( 'a plugin can still rewrite the theme\'s page', $see( wp_parse_url( get_permalink( $open ), PHP_URL_PATH ) . '?rewrite=1' ), array( 200, array( array( 'Rewritten' ), 'Rewritten' ), true ) );
+$service = static fn ( int $found, int $page = 1 ): mixed => $see( "/?s=any&found=$found&paged=$page&ids=$concealed,$open,$hello" )[1];
+eq( 'a search service whose only match is hidden finds nothing', $service( 1 ), array( array(), 0, 0 ) );
+eq( 'one page of results counts what is shown', $service( 2 ), array( array( 'Open entry' ), 1, 1 ) );
+eq( 'on more pages only what can be shown is counted, the same on each', array( $service( 3 ), $service( 3, 2 ) ), array( array( array( 'Open entry', get_the_title( $hello ) ), 2, 1 ), array( array(), 2, 1 ) ) );
+eq( 'robots.txt depends on no rule', $see( '/?robots=1' ), array( 200, null, false ) );
+$titles = $see( '/?name=same-name&post_type[]=post&post_type[]=sp_notes' )[1][0] ?? array();
+sort( $titles );
+eq( 'a name asked for in several post types finds only what the rule allows', $titles, array( 'Note of that name', 'Open entry' ) );
 
 finish( 'native posts' );

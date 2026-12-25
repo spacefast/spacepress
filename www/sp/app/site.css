@@ -597,8 +597,6 @@ sp-sandbox:not(.sp-sb-ready) { min-height: 0; }
   background: currentColor;
 }
 .sp-sb-status[data-state="ok"]::before { background: var(--accent); }
-.sp-sb-status[data-state="warn"] { color: var(--warn); }
-.sp-sb-status[data-state="warn"]::before { background: var(--warn); }
 .sp-sb-status[data-state="error"] { color: var(--rose); }
 .sp-sb-status.is-clickable { cursor: pointer; }
 .sp-sb-status.is-clickable:hover { text-decoration: underline; text-underline-offset: 0.2em; }
@@ -663,7 +661,6 @@ sp-sandbox:not(.sp-sb-ready) { min-height: 0; }
 .sp-sb-problems code { color: var(--rose); background: transparent; border-color: rgba(255, 103, 98, 0.3); }
 .sp-sb-help { color: var(--ink-secondary); }
 
-.sp-sb-warnings,
 sp-play .sp-warnings {
   margin: 0;
   padding: 10px 16px;
@@ -675,52 +672,11 @@ sp-play .sp-warnings {
   display: grid;
   gap: 8px;
 }
-.sp-sb-warnings li,
 sp-play .sp-warnings li {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-}
-.sp-sb-warn-rule {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--warn);
-}
-.sp-sb-warnings code,
-sp-play .sp-warn-loc {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  color: #f5d06c;
-  background: transparent;
-  border: 1px solid rgba(245, 197, 66, 0.28);
-  border-radius: 6px;
-  padding: 2px 7px;
-  min-height: 0;
-}
-.sp-sb-warn-msg {
-  color: var(--ink-secondary);
-  margin-right: auto;
-}
-.sp-sb-autofix,
-sp-play button.sp-sb-autofix {
-  min-height: 28px;
-  padding: 3px 11px;
-  font-family: var(--font-mono);
-  font-size: 12px;
-  font-weight: 500;
-  border-radius: 999px;
-  border: 1px solid rgba(245, 197, 66, 0.4);
-  background: rgba(245, 197, 66, 0.14);
-  color: #fde68a;
-  cursor: pointer;
-  transition: background 0.15s, border-color 0.15s;
-}
-.sp-sb-autofix:hover,
-sp-play button.sp-sb-autofix:hover {
-  background: rgba(245, 197, 66, 0.24);
-  border-color: rgba(245, 197, 66, 0.65);
 }
 .sp-sb-grid {
   display: grid;
@@ -838,7 +794,7 @@ sp-play button.sp-sb-autofix:hover {
   flex-shrink: 0;
 }
 
-/* Inline compiler diagnostics & warnings inside @pierre/diffs editor */
+/* Inline compiler diagnostics inside @pierre/diffs editor */
 .sp-inline-diag {
   display: flex;
   flex-wrap: wrap;
@@ -851,25 +807,17 @@ sp-play button.sp-sb-autofix:hover {
   border-top: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
   white-space: normal;
-}
-.sp-inline-diag.is-error {
   background: rgba(255, 103, 98, 0.1);
   border-left: 2px solid var(--rose);
   color: #ffb4b1;
-}
-.sp-inline-diag.is-warning {
-  background: rgba(245, 197, 66, 0.09);
-  border-left: 2px solid var(--warn);
-  color: #f5d06c;
 }
 .sp-inline-diag-tag {
   font-family: var(--font-mono);
   font-size: 11.5px;
   font-weight: 500;
   opacity: 0.9;
+  color: var(--rose);
 }
-.sp-inline-diag.is-error .sp-inline-diag-tag { color: var(--rose); }
-.sp-inline-diag.is-warning .sp-inline-diag-tag { color: var(--warn); }
 .sp-inline-diag-msg {
   color: var(--ink);
   margin-right: auto;

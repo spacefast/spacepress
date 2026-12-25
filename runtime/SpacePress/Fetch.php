@@ -226,17 +226,22 @@ final class Fetch {
 		$deadline = microtime( true ) + self::timeout();
 		return JsJobs::async(
 			static function () use ( $url, $method, $headers, $body, $redirect, $hosts, $signal, $deadline, $max ): FetchResponse {
+				if ( self::has_dot_segment( $url ) ) {
+					throw self::refuse( 'sp_fetch_path_denied', 'fetch() paths cannot hold "." or ".." between slashes. Write the path out, and check values that may be "." or "..".' );
+				}
 				for ( $hop = 0; ; $hop++ ) {
 					if ( null !== $signal && $signal->aborted ) {
 						throw Js::throwable( $signal->reason );
 					}
+					$written                 = $url;
+					$url                     = self::encoded( $url );
 					[$host, $port, $address] = self::target( $url, $hosts );
 					$remaining               = $deadline - microtime( true );
 					if ( $remaining <= 0.0 ) {
 						throw self::refuse( 'sp_fetch_timeout', 'The fetch target did not answer in time.' );
 					}
 					$result = JsJobs::await(
-						self::start_hop( $url, $host, $port, $address, $method, $headers, $body, $redirect, $hop, $deadline, $remaining, $max, $signal )
+						self::start_hop( $url, $host, $port, $address, $method, $headers, $body, $redirect, $hop, $deadline, $remaining, $max, $signal, $url !== $written )
 					);
 					if ( $result instanceof FetchResponse ) {
 						return $result;
@@ -266,6 +271,37 @@ final class Fetch {
 				}
 			}
 		);
+	}
+
+	/**
+	 * Whether a segment of the path is `.` or `..` once decoded, with or without a `;` parameter. Some services resolve those and some don't, so
+	 * the app can't know what it asks for. Only the app's own address is checked: a redirect is the service's word.
+	 */
+	private static function has_dot_segment( string $url ): bool {
+		$path = preg_match( '~\A[a-z][a-z0-9+.-]*://[^/?#]*([^?#]*)~i', $url, $parts ) ? rawurldecode( $parts[1] ) : '';
+		return 1 === preg_match( '~(?:\A|[/\\\\])\.\.?(?:;[^/\\\\]*)?(?:[/\\\\]|\z)~', $path );
+	}
+
+	/**
+	 * An address with a space, a control character, a `\` or a letter outside ASCII after its host, with those
+	 * percent-encoded so that it can be sent. The rest stays as written. cURL would encode the letters in a path
+	 * too, but some versions write `%c3` and others `%C3`, and it leaves a query alone; Node writes `%C3` in both.
+	 *
+	 * Node parses the address and writes it anew. Here an app's address is sent as written, on purpose.
+	 */
+	private static function encoded( string $url ): string {
+		if ( 1 !== preg_match( '~\A(https://)([^/?#]*)(.*)\z~is', $url, $parts ) ) {
+			return $url;
+		}
+		[, $scheme, $host, $rest] = $parts;
+		if ( 1 === preg_match( '/[\x80-\xFF]/', $host ) && false === strpbrk( $host, '@\\' ) ) {
+			$host = JsUrl::parse( $scheme . $host )?->get( 'host' ) ?? $host;
+		}
+		if ( 1 === preg_match( '/[\x00-\x20\x7F-\xFF\\\\]/', $rest ) ) {
+			$rest = preg_replace_callback( '/[^\x21-\x5B\x5D-\x7E]/', static fn ( array $m ): string => rawurlencode( $m[0] ), $rest );
+		}
+
+		return $scheme . $host . $rest;
 	}
 
 	/**
@@ -588,6 +624,8 @@ final class Fetch {
 			CURLOPT_USERAGENT         => 'SpacePress (WordPress)',
 			CURLOPT_NOSIGNAL          => true,
 			CURLOPT_PROXY             => '',
+			// A path that is encoded where cURL would rewrite it is sent as written.
+			CURLOPT_PATH_AS_IS        => 0 !== preg_match( '~/\.*+%2e(?:\.|%2e)*+(?:/|\z)~i', (string) parse_url( $pinned_url, PHP_URL_PATH ) ),
 			CURLOPT_TIMEOUT_MS        => $timeout_ms,
 			CURLOPT_CONNECTTIMEOUT_MS => $timeout_ms,
 		);
@@ -627,12 +665,18 @@ final class Fetch {
 		float $remaining,
 		int $max_body,
 		?JsAbortSignal $signal,
+		bool $as_is,
 	): JsPromise {
 		if ( ! function_exists( 'curl_multi_init' ) || ! function_exists( 'curl_init' ) ) {
 			throw self::refuse( 'sp_fetch_upstream_unavailable', 'Outbound fetch needs the cURL extension to pin the checked address.' );
 		}
 		$curl    = self::pinned_curl( $url, $host, $port, $address, $remaining );
-		$options = array( CURLOPT_ENCODING => '' );
+		$options = array(
+			CURLOPT_ENCODING => '',
+		);
+		if ( $as_is ) {
+			$options[ CURLOPT_PATH_AS_IS ] = true;
+		}
 		if ( 'HEAD' === $method ) {
 			$options[ CURLOPT_NOBODY ]        = true;
 			$options[ CURLOPT_CUSTOMREQUEST ] = 'HEAD';

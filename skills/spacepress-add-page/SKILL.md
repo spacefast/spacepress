@@ -73,7 +73,7 @@ compatibility: "Targets SpacePress 1.1 (WordPress 7.2+, PHP 8.5+). Requires the 
    Set `feed: { date, description, size }` on the collection to customize it.
 
 4. Use `sp/app/layout.tsx` for shared styles and chrome. Native Pages also use it. A group can opt in with `export const pageLayout = true`.
-   Use `export const access = "subscriber";` to require sign-in. Pull Gutenberg edits to static pages with `spacepress sync` or opt out with `export const editable = false`.
+   Use `export const access = "subscriber";` to require sign-in. A page's text stays in code. Only if people should edit it in WordPress, add `export const editable = true` to the page, and to each component file whose text they may change. Pull their edits with `spacepress sync`.
 
 5. For raw HTTP, add `route.ts` at the URL's folder and export a function per method, with who
    may call it:

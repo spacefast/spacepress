@@ -20,7 +20,7 @@ compiled application files — is MIT (or your chosen license).
 | `runtime/identity/` | the `spacepress-identity` plugin and its screens |
 | `runtime/admin/` | the `spacepress-admin` plugin and its screens, emitted unless `admin: false` |
 | `runtime/spacepress-plugin/` | the `spacepress` WordPress deployment plugin |
-| `runtime/wp-plugin/` | the `spacepress-runtime`, loader, commerce bootstrap, and test fixture templates |
+| `runtime/wp-plugin/` | the `spacepress-runtime`, loader and commerce bootstrap templates |
 
 These WordPress runtime plugins are packaged separately from the CLI as a
 versioned, SHA-256-pinned archive (`spacepress-runtime-v<version>.tar.gz` +
@@ -30,7 +30,7 @@ versioned, SHA-256-pinned archive (`spacepress-runtime-v<version>.tar.gz` +
 
 | Path | What |
 |---|---|
-| `src/`, `crates/`, `build.rs`, `Cargo.toml`, `Cargo.lock` | the Rust compiler and CLI (`license = "MIT"`) |
+| `src/`, `crates/`, `build.rs`, `Cargo.toml`, `Cargo.lock` | the Rust compiler and CLI (`license = "MIT"`), including the app plugin's PHP templates in `src/app_plugin/` |
 | `runtime/client/` | the typed TypeScript client |
 | `runtime/SpacePress/Cli/commands.json`, `runtime/SpacePress/Wp/guard.json`, `runtime/SpacePress/Commerce/operations.json` | shared JSON contract/data tables read by the compiler |
 | `runtime/SpacePress/Render/FileList.html`, `runtime/SpacePress/Render/FileListRow.html` | shared HTML templates read by the static host renderer and the PHP runtime |
@@ -107,7 +107,12 @@ Third-party code keeps its own license and is not relicensed by this file:
 | `tests/fixtures/openapi-3.1.schema.json` | the OpenAPI Initiative's JSON Schema for OpenAPI 3.1 documents (Apache-2.0), unmodified; a test validates the generated `openapi.json` with it and no build ships it |
 
 Each vendored runtime directory carries a `THIRD-PARTY-LICENSES.txt` listing
-every package and its license. Rust dependencies are under their own
-permissive licenses, recorded in each crate's metadata and license files
-(`Cargo.lock` names the crates and versions); every compiler release archive
-retains them under `licenses/rust/`.
+every package and its license. Rust dependencies are under their own licenses,
+recorded in each crate's metadata and license files (`Cargo.lock` names the
+crates and versions); every compiler release archive retains them under
+`licenses/rust/`. These licenses are permissive, except that Lightning CSS
+(`lightningcss`, `lightningcss-derive`, `parcel_selectors`, `static-self`,
+`static-self-derive`) and the CSS crates `cssparser`, `cssparser-color`,
+`cssparser-macros`, `dtoa-short` and `selectors` are under the
+[MPL-2.0](https://www.mozilla.org/MPL/2.0/), used unmodified. Their source is on
+[crates.io](https://crates.io).

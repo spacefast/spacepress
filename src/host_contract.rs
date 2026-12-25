@@ -119,6 +119,11 @@ pub const HOOKS: &[(&str, &str, &str)] = &[
         "optional: the host's name as the Users screen and its refusals show it (\"Managed by %s\", \"Space members are managed in %s.\"), as plain text; defaults to the `SP_HOST_LABEL` constant, and without either the screen says \"the host\" and `sp_account.managed_by` is `null`",
     ),
     (
+        "sp_sync_command",
+        "filter",
+        "the command that pulls edits to pages and their text into the project, as SpacePress names it when such edits stop a sync or a push. Defaults to `spacepress sync`; a host with a CLI of its own returns that CLI's command as plain text",
+    ),
+    (
         "sp_members_url",
         "filter",
         "where the host manages the Space's members, with `($url, $userId)`, linked from a member's row",

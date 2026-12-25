@@ -1,4 +1,4 @@
-// Usage: node live-rows.mjs <site url> </queue, /plain, /panels, /turns or /react>   (served with SP_SERVE_MU=live-regions-mu.php)
+// Usage: node live-rows.mjs <site url> </queue, /plain, /panels, /turns, /sent or /react>   (served with SP_SERVE_MU=live-regions-mu.php)
 // Rows of records inside `<Live>` in Chromium (tests/app_router.rs `live_rows_*`), each with a `<Link>`,
 // a form that edits the record and one that removes it. /queue also has a component in each row, whose
 // text WordPress's router may have to draw; /plain has none; in /panels the row's form is inside it. Another visitor renames, removes and adds
@@ -364,6 +364,69 @@ const turns = async () => {
   });
 };
 
+// /sent: what a submit draws, once an update has patched the region.
+const submits = async () => {
+  const settled = async (page, names) => {
+    await ask(page);
+    await page.waitForFunction((n) => document.querySelector(".names").textContent === n, names, { timeout: 10000 });
+    await page.evaluate(() => globalThis[Symbol.for("sp/forms")].live);
+  };
+  const send = async (page, form, name) => {
+    await page.fill(`${form} [name=name]`, name);
+    await page.click(`${form} [type=submit]`);
+    await page.waitForFunction(() => !document.querySelector("[data-sp-pending]"));
+    await page.waitForTimeout(100);
+  };
+  await scenario("a component whose record a form renames", async (page) => {
+    const press = async () => {
+      await page.click(".pick");
+      await page.waitForTimeout(50);
+      return page.textContent(".pick");
+    };
+    await write({ op: "add", name: "D" });
+    await settled(page, "A,B,C,D");
+    const said = [await press()];
+    await send(page, ".newest", "D2");
+    said.push(await press());
+    await write({ op: "add", name: "E" });
+    await settled(page, "A,B,C,D2,E");
+    return [...said, await press()];
+  });
+  await scenario("the same, when the update before only changed a name", async (page, [a]) => {
+    await rename(a, "A2");
+    await settled(page, "A2,B,C");
+    await send(page, ".newest", "C2");
+    await rename(a, "A3");
+    await settled(page, "A3,B,C2");
+    await page.click(".pick");
+    await page.waitForTimeout(50);
+    return page.textContent(".pick");
+  });
+  for (const how of ["show", "showModal"]) await scenario(`a dialog opened with ${how}, whose form is refused, then sent`, async (page) => {
+    await write({ op: "add", name: "D" });
+    await settled(page, "A,B,C,D");
+    await page.evaluate((how) => document.querySelector("dialog")[how](), how);
+    const seen = [];
+    for (const name of ["much too long", "D2"]) {
+      await send(page, ".asked", name);
+      seen.push(await page.isVisible(".asked"));
+    }
+    return [...seen, await page.textContent(".names")];
+  });
+  await scenario("fields named like something of their form", async (page, [a]) => {
+    const last = () => page.$$eval(".last", (all) => all.map((el) => el.textContent).join());
+    await write({ op: "add", name: "D" });
+    await settled(page, "A,B,C,D");
+    await page.waitForFunction(() => [...document.querySelectorAll(".last")].every((el) => el.textContent === "D"), null, { timeout: 5000 }).catch(() => {});
+    const first = await last();
+    await remove(a);
+    await write({ op: "add", name: "E" });
+    await settled(page, "B,C,D,E");
+    await page.waitForFunction(() => [...document.querySelectorAll(".last")].every((el) => el.textContent === "E"), null, { timeout: 5000 }).catch(() => {});
+    return [first, await last()];
+  });
+};
+
 // /react: forms and a region the server wrote inside a React component, and a component that names the record.
 const react = async () => {
   await scenario("a server's form in a component", async (page, [a, b]) => {
@@ -430,6 +493,54 @@ const react = async () => {
     await page.waitForTimeout(200);
     return page.$$eval(".mark [name=name]", (all) => all.map((el) => el.value));
   });
+  await scenario("a closed drawer the server drew open", async (page, [a]) => {
+    await page.goto(`${url}/drawer`, { waitUntil: "networkidle" });
+    await page.waitForFunction(() => document.querySelector("[data-sp-react-island]").dataset.spHydrated === "1");
+    const shown = () => page.locator(".drawer .inner").count();
+    const seen = [await shown()];
+    await page.click(".drawer button");
+    seen.push(await shown());
+    await remove(a);
+    await settled(page, "B,C");
+    await page.waitForTimeout(200);
+    seen.push(await shown());
+    await page.click(".drawer button");
+    seen.push(await shown());
+    return seen;
+  });
+  await scenario("rows matched by their place, then sent and updated", async (page) => {
+    await page.goto(`${url}/mixed`, { waitUntil: "networkidle" });
+    const row = (n) => page.locator(".mixed").nth(n);
+    const seen = () => page.$$eval(".mixed", (all) => all.map((el) => `${el.querySelector("b").textContent} ${el.querySelector(".counter").textContent}: ${el.querySelector("[name=name]").value}`));
+    const press = async () => { for (const n of [0, 1, 2]) await row(n).locator(".counter").click(); };
+    await write({ op: "add", name: "D" }); // a row comes with a component, which nothing would start
+    await settled(page, "A,B,C,D");
+    await press();
+    await row(0).locator("[name=name]").fill("mine");
+    await row(2).locator("[name=name]").fill("D2");
+    await row(2).locator("[type=submit]").click();
+    await page.waitForFunction(() => !document.querySelector("[data-sp-pending]"));
+    await settled(page, "A,B,C,D2");
+    await press();
+    const sent = await seen();
+    await row(1).locator("[name=name]").fill("for C");
+    await write({ op: "rename", id: await row(0).locator("[name=id]").inputValue(), name: "B2" });
+    await settled(page, "A,B2,C,D2");
+    await press();
+    return [sent, await seen()];
+  });
+  await scenario("a component's text, when a form in its region is sent", async (page) => {
+    await page.goto(`${url}/two`, { waitUntil: "networkidle" });
+    await page.waitForSelector(".own textarea");
+    await write({ op: "add", name: "D" }); // a new link, which the router draws
+    await settled(page, "A,B,C,D");
+    await page.locator(".own textarea").pressSequentially("mine");
+    await page.fill(".two [name=name]", "C2");
+    await page.click(".two [type=submit]");
+    await page.waitForFunction(() => document.querySelector(".two button").textContent === "Save C2" && !document.querySelector("[data-sp-pending]"));
+    await page.waitForTimeout(100);
+    return page.inputValue(".own textarea");
+  });
   const named = {};
   for (const [form, at] of [[".target", path], [".named", "/named"]]) await scenario("a component that names the record", async (page) => {
     await page.goto(url + at, { waitUntil: "networkidle" });
@@ -445,7 +556,7 @@ const react = async () => {
   });
 };
 
-const only = { "/panels": panels, "/turns": turns, "/react": react }[path];
+const only = { "/panels": panels, "/turns": turns, "/sent": submits, "/react": react }[path];
 if (only) {
   try {
     await only();

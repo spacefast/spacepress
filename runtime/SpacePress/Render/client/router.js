@@ -523,12 +523,15 @@ store("sp/router", {
         // `force` puts this render in the router's page cache under the page's URL, so going back
         // to it shows what the visitor last saw, and nothing fetches the page again. Coming back to
         // the page the form is on replaces its history entry instead of adding one.
+        const running = [...document.querySelectorAll('[data-sp-react-island][data-sp-hydrated="1"]')].map((el) => [el, el.dataset.spReactIsland]);
         yield show(actions, href, {
-          html,
+          html: forms.placed?.(html) ?? html,
           force: true,
           replace: pagePath(href) === from,
           screenReaderAnnouncement: false,
         });
+        // The router takes this mark of packages/frontend away. client/live-region.js asks for it.
+        for (const [el, name] of running) if (el.isConnected && el.dataset.spReactIsland === name) el.dataset.spHydrated = "1";
         forms.drawn?.(html);
         document.dispatchEvent(new CustomEvent("sp:navigated", { detail: { href } }));
         // A form whose action succeeded starts over, as it does when the browser loads the page

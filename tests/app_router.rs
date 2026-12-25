@@ -6026,6 +6026,23 @@ fn live_forms_save_to_the_record_they_were_typed_for() {
     );
 }
 
+/// A submit after an update: a component about the record it changed still works, an open dialog stays open,
+/// refused or not. And a region updates whatever the fields of its forms are named.
+#[test]
+fn live_forms_draw_over_an_update() {
+    assert_eq!(
+        drive_live_regions("sent", "live-rows.mjs", &["/sent"]),
+        serde_json::json!({
+            "errors": [],
+            "a component whose record a form renames": ["D 1", "D2 1", "E 1"],
+            "the same, when the update before only changed a name": "C2 1",
+            "a dialog opened with show, whose form is refused, then sent": [true, true, "A,B,C,D2"],
+            "a dialog opened with showModal, whose form is refused, then sent": [true, true, "A,B,C,D2"],
+            "fields named like something of their form": ["D,D,D", "E,E,E"],
+        })
+    );
+}
+
 /// What the server wrote inside a React component follows the list while the component keeps its state, a
 /// region inside one keeps what is typed in it, and a component that names the record names the newest.
 #[test]
@@ -6075,6 +6092,19 @@ export function Dialog({ children }: { children: ReactNode }) {
   const [at, setAt] = useState<HTMLElement | null>(null);
   useEffect(() => setAt(document.body), []);
   return at && createPortal(<div role="dialog">{children}</div>, at);
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("sp/components/Drawer.tsx"),
+        r#""use client";
+import { useState } from "react";
+import type { ReactNode } from "react";
+export const islandRuntime = "react";
+export function Drawer({ children }: { children: ReactNode }) {
+  const [open, setOpen] = useState(true);
+  return <section className="drawer"><button type="button" onClick={() => setOpen(!open)}>{open ? "Close" : "Open"}</button>{open && <div>{children}</div>}</section>;
 }
 "#,
     )
@@ -6150,6 +6180,18 @@ export function Reply({ to }: { to: string }) {
             r#"<Live id="named"><ul>{all.map((s) => <li key={s.id}>{s.name}</li>)}</ul><form action={rename} className="named"><Target to={all.at(-1)?.id ?? 0} /><textarea name="name" /><button type="submit">Reply</button></form></Live>"#,
         ),
         (
+            "drawer",
+            r#"<Live id="drawer"><ul>{all.map((s) => <li key={s.id}>{s.name}</li>)}</ul><Drawer><p className="inner">{all.length}</p></Drawer></Live>"#,
+        ),
+        (
+            "mixed",
+            r#"<Reply to="all" /><Live id="mixed"><ul>{all.map((s) => <li key={s.id}>{s.name}</li>)}</ul>{all.slice(-3).map((s) => <div key={s.id} className="mixed"><b>{s.name}</b><Counter /><form action={rename}><input type="hidden" name="id" value={s.id} /><input name="name" /><button type="submit">Save</button></form></div>)}</Live>"#,
+        ),
+        (
+            "two",
+            r#"<Live id="one"><ul>{all.map((s) => <li key={s.id}><Link href={`/panels/${s.id}`}>{s.name}</Link></li>)}</ul></Live><Live id="two"><p>{all.length}</p><Reply to="all" /><form action={rename} className="two"><input type="hidden" name="id" value={all[2]?.id ?? 0} /><input name="name" /><button type="submit">Save {all[2]?.name}</button></form></Live>"#,
+        ),
+        (
             "still",
             r#"<Live id="still"><ul>{all.map((s) => <li key={s.id}>{s.name}</li>)}</ul>{all.slice(-3).map((s) => <p key={s.id} className="mark"><Rating /></p>)}</Live><section className="still"><Target to={7} /></section><Dialog><form action={rename} className="dialog"><input type="hidden" name="id" value={1} /><textarea name="name" /></form></Dialog>"#,
         ),
@@ -6159,7 +6201,7 @@ export function Reply({ to }: { to: string }) {
             project.join("sp/app").join(name).join("page.tsx"),
             format!(
                 r#"import {{ db }} from "spacepress/server";
-import {{ Live }} from "spacepress/app";
+import {{ {}Live }} from "spacepress/app";
 import {{ rename }} from "../../actions";
 import {{ Target }} from "../../components/Target";
 {}export default async function Page() {{
@@ -6167,9 +6209,12 @@ import {{ Target }} from "../../components/Target";
   return <main>{body}</main>;
 }}
 "#,
+                if name == "two" { "Link, " } else { "" },
                 match name {
+                    "drawer" => "import { Drawer } from \"../../components/Drawer\";\n",
+                    "mixed" => "import { Counter } from \"../../components/Counter\";\nimport { Reply } from \"../../components/Reply\";\n",
                     "still" => "import { Dialog } from \"../../components/Dialog\";\nimport { Rating } from \"../../components/Rating\";\n",
-                    "reply" => "import { Reply } from \"../../components/Reply\";\n",
+                    "reply" | "two" => "import { Reply } from \"../../components/Reply\";\n",
                     _ => "",
                 }
             ),
@@ -6202,6 +6247,9 @@ import {{ Target }} from "../../components/Target";
             "a component with a text and a button of its own": ["", "for D"],
             "components outside the region": ["mine", 1],
             "a component in a row that came": ["4 stars", "4 stars", "4 stars"],
+            "a closed drawer the server drew open": [1, 0, 0, 1],
+            "rows matched by their place, then sent and updated": [["B clicked 2: mine", "C clicked 2: ", "D2 clicked 2: "], ["B2 clicked 3: mine", "C clicked 3: for C", "D2 clicked 3: "]],
+            "a component's text, when a form in its region is sent": "mine",
             "a component that names the record": ["A,B,C,D,for E", "A,B,C,D,for E"],
         })
     );

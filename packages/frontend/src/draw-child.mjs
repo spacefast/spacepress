@@ -9,9 +9,10 @@ import path from 'node:path';
 import { types } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { createNodeImportMeta, ModuleRunner } from 'vite/module-runner';
-import { ADDRESS, connect, plainError } from './draw.mjs';
+import { ADDRESS, connect, NODE, plainError } from './draw.mjs';
 
 const root = process.argv[2];
+for (const name of NODE) delete process.env[name];
 const need = createRequire(path.join(root, 'package.json'));
 /** An island inside a layout's providers is drawn within them. Only what this element holds is its own HTML. */
 const OWN = /<sp-own>([^]*?)<\/sp-own>/;
@@ -132,10 +133,11 @@ async function draw({ file, name, props, hasChildren, path: at, ready, modules }
     } catch (error) { return { error: plainError(error), used: used() }; }
   };
   const address = { path: at ?? '/', read: false, query: false };
+  chance = false;
   const first = await once(address);
   const { read, query } = address;
   if (first.html === undefined) return { ...first, read };
-  // These only compare, so what the first one left behind matters to nobody: it had the same props and address.
+  // These have the same props and address as the first, and only compare with it. Nobody gets their HTML.
   let redraw = false;
   if (chance) {
     // The same moment and the same luck never come twice, so this draws at another.
@@ -192,7 +194,7 @@ async function pages({ islands, pages: list, sitemaps }) {
   const text = 'the build draws pages without the network';
   offline((fail) => { asked = true; queueMicrotask(() => fail(Object.defineProperty(Object.assign(new Error(text), { stack: `Error: ${text}` }), 'spStop', { value: true }))); });
   const runner = newRunner();
-  const load = (file) => timed(runner.import(path.resolve(root, file)));
+  const load = async (file) => { await build.call('runs', file); return timed(runner.import(path.resolve(root, file))); };
   const components = new Map();
   let out;
   const begin = () => { out = { found: [], said: [], why: [] }; };
@@ -303,5 +305,7 @@ function exportsOf(url) {
 }
 
 const build = connect(process, { draw, pages, more: (links) => more(links), exportsOf });
+// A package that finds these takes the build for a program that waits for its messages.
+process.send = process.disconnect = undefined;
 // Nothing is left to wait for, and the drawing isn't done.
 process.on('beforeExit', () => build.giveUp(new Error('it waits for something that never comes')));

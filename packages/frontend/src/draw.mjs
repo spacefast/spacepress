@@ -6,12 +6,16 @@ import { fork } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import path from 'node:path';
+import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 /** What the stand-ins for `usePathname()` and `useParams()` read while an island is drawn. */
 export const ADDRESS = Symbol.for('spacepress.address');
 /** A drawing that neither ends nor asks for a file this long is stopped. */
 const SLOW = 30_000;
+
+/** How Node finds packages, for a project that sets it. The project's code doesn't see these. */
+export const NODE = ['NODE_OPTIONS', 'NODE_PATH'];
 
 /** An error as data, with what `unreadable` looks at. */
 export const plainError = (error) => ({ name: String(error?.name ?? 'Error'), message: String(error?.message ?? error), ...Object.fromEntries(['code', 'plugin', 'pluginCode'].filter((name) => typeof error?.[name] === 'string').map((name) => [name, error[name]])) });
@@ -26,7 +30,8 @@ export function connect(end, handlers) {
   let last = 0;
   let gone;
   const hold = () => { if (end === process) end.channel?.[asked.size || !running.size ? 'ref' : 'unref'](); };
-  const send = (message) => { if (end.connected) end.send(message, () => {}); };
+  const post = end.send.bind(end);
+  const send = (message) => { if (end.connected) post(message, () => {}); };
   const answer = (id, message) => { if (running.delete(id)) send({ answer: id, ...message }); hold(); };
   end.on('message', (message) => {
     if ('answer' in message) {
@@ -52,8 +57,10 @@ export function connect(end, handlers) {
 }
 
 /** A process for the project's code. It can't write a file or start a program, which could go around what it blocks. */
-export function startChild({ root, env, answers = {} }) {
-  const child = fork(fileURLToPath(new URL('./draw-child.mjs', import.meta.url)), [root], { cwd: root, env, execArgv: ['--permission', '--allow-fs-read=*', '--allow-addons', '--no-warnings'], stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+export function startChild({ root, env, answers = {}, printed = new Set() }) {
+  const child = fork(fileURLToPath(new URL('./draw-child.mjs', import.meta.url)), [root], { cwd: root, env: { ...env, ...Object.fromEntries(NODE.filter((name) => process.env[name]).map((name) => [name, process.env[name]])) }, execArgv: ['--permission', '--allow-fs-read=*', '--allow-addons', '--no-warnings'], stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+  // Each process runs the same files again, so what they print is shown once.
+  for (const name of ['stdout', 'stderr']) createInterface({ input: child[name] }).on('line', (line) => { if (!printed.has(line)) { printed.add(line); process[name].write(`${line}\n`); } });
   const { call, lost } = connect(child, answers);
   child.on('error', lost);
   child.on('exit', () => lost(new Error('its process ended')));
@@ -114,12 +121,13 @@ export async function drawIslands({ server, root, env, islands, pages = [], site
     if (!files.has(key)) files.set(key, server.environments.ssr.hot.handleInvoke({ type: 'custom', event: 'vite:invoke', data: { name, data: name === 'fetchModule' ? [url, importer ?? undefined, { cached: false, inlineSourceMap: false }] : [] } }).then((made) => made.error ? { error: plainError(made.error) } : made));
     return files.get(key);
   };
+  const printed = new Set();
   const folder = mkdtempSync(path.join(tmpdir(), 'spacepress-draw-'));
-  /** What is known of each island from its earlier drawings: its files, saved for the next process, and the parts it loads. */
-  const known = new Map(islands.map((island, i) => [island, { i, keys: new Map(), saved: 0, modules: undefined, parts: [] }]));
+  /** The files of each island, saved for its next process. */
+  const known = new Map(islands.map((island, i) => [island, { i, keys: new Map(), saved: 0, modules: undefined }]));
   const once = async (one, about, ready) => {
     let timer;
-    const child = startChild({ root, env, answers: { module: async (...asked) => { clearTimeout(timer); try { const made = await answer(...asked); about.keys.set(JSON.stringify(asked), made); return made; } finally { wait(); } } } });
+    const child = startChild({ root, env, printed, answers: { module: async (...asked) => { clearTimeout(timer); try { const made = await answer(...asked); about.keys.set(JSON.stringify(asked), made); return made; } finally { wait(); } } } });
     const wait = () => { clearTimeout(timer); timer = setTimeout(() => child.stop(new Error(`it took longer than ${SLOW / 1000} seconds`)), SLOW); };
     wait();
     const { source, isDefault, exportName } = one.island;
@@ -136,11 +144,12 @@ export async function drawIslands({ server, root, env, islands, pages = [], site
   };
   const drawn = async (one) => {
     const about = known.get(one.island);
-    // Which parts it loads shows only once it is drawn, and a part can load others.
-    let ready = about.parts;
+    // Which parts it loads shows only once it is drawn, and a part can load others. Another drawing's parts are no hint:
+    // loading one could change what this one shows.
+    let ready = [];
     for (let turn = 0; turn < 10; turn += 1) {
       const made = await once(one, about, ready);
-      if (made.used.join('\n') === ready.join('\n')) { about.parts = ready; return made; }
+      if (made.used.join('\n') === ready.join('\n')) return made;
       ready = made.used;
     }
     return { error: { name: 'Error', message: 'the parts it loads never stay the same' }, used: [] };
@@ -187,11 +196,17 @@ export async function drawIslands({ server, root, env, islands, pages = [], site
   try {
     let links = await drawAll(islands.flatMap((island) => (island.ssrCases ?? []).map((one) => ({ island, props: one.props ?? {}, hasChildren: one.hasChildren, key: one.key }))));
     if (pages.length) {
-      runs = startChild({ root, env, answers: { module: answer } });
-      await runs.call('pages', { islands: islands.map((island) => ({ source: island.source, name: island.isDefault ? 'default' : island.exportName })), pages, sitemaps });
+      // One that never ends, or ends the process, is named, and the pages after it wait for the browser.
+      let timer;
+      let running = 'package.json';
+      const wait = () => { clearTimeout(timer); timer = setTimeout(() => runs.stop(new Error(`it took longer than ${SLOW / 1000} seconds`)), SLOW); };
+      runs = startChild({ root, env, printed, answers: { module: async (...asked) => { clearTimeout(timer); try { return await answer(...asked); } finally { wait(); } }, runs: (file) => { running = file; wait(); } } });
+      const ask = async (...about) => { wait(); try { return await runs.call(...about); } catch (error) { say(running, undefined, plainError(error), 'page'); return undefined; } finally { clearTimeout(timer); } };
+      await ask('pages', { islands: islands.map((island) => ({ source: island.source, name: island.isDefault ? 'default' : island.exportName })), pages, sitemaps });
       // Each page can link to more of them.
       for (let found = true; found;) {
-        const got = await runs.call('more', links);
+        const got = await ask('more', links);
+        if (!got) break;
         for (const { island, file, at, error } of got.said) { if (file) say(file, at, error, 'page'); else unloaded(islands[island], error); }
         for (const { name, reason } of got.why) if (!why.has(name)) why.set(name, reason);
         links = await drawAll(got.found.map((one) => ({ ...one, island: islands[one.island], key: keyOf(sorted(one.props), one.hasChildren) })));

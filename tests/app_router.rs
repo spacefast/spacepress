@@ -6090,8 +6090,9 @@ fn pages_answer_with_a_react_component_php_renders_as_nothing() {
     assert_eq!(seen[2], json!([200, "", "<main>Maintenance</main>"]), "{seen}");
 }
 
-/// What the build drew without a visitor or the network (packages/frontend/src/unknown.mjs) reaches only a visitor whose
+/// What the build drew without a visitor or the network (packages/frontend/src/draw.mjs) reaches only a visitor whose
 /// own page shows it: not one who is redirected, refused or told that there is nothing, nor one whose request says more.
+/// Text from a page that the proxy refuses doesn't reach a public one through a module both use.
 #[test]
 fn a_drawing_never_says_more_than_the_visitors_own_page() {
     let project = fixture("react-islands", "drawn");
@@ -6130,6 +6131,31 @@ fn a_drawing_never_says_more_than_the_visitors_own_page() {
                 "/** @jsxImportSource react */\n\"use client\";\nexport const islandRuntime = \"react\";\nfunction View({ data, who }: { data?: { text: string }; who: string }) { return <section><h2>Plan for {who}</h2>{data ? <p>{data.text}</p> : <p>Sign in first</p>}</section>; }\nexport function Card({ json }: { json: string }) { return <View {...JSON.parse(json)} />; }\n",
             ),
             (
+                "sp/app/proxy.ts",
+                "import type { ProxyResult, RouteRequest } from \"spacepress/app\";\nexport const matcher = [\"/closed\"];\nexport default async function proxy(request: RouteRequest): Promise<ProxyResult> { return (request.headers[\"cookie\"] ?? \"\").includes(\"in=yes\") ? {} : new Response(\"Not for you\", { status: 403 }); }\n",
+            ),
+            ("sp/lib/store.ts", "export const store: { title?: string } = {};\n"),
+            (
+                "sp/components/Announce.tsx",
+                "/** @jsxImportSource react */\n\"use client\";\nimport { store } from \"../lib/store\";\nexport const islandRuntime = \"react\";\nexport function Announce({ text }: { text: string }) { store.title = text; return <h2>{text}</h2>; }\n",
+            ),
+            (
+                "sp/components/Crumb.tsx",
+                "/** @jsxImportSource react */\n\"use client\";\nimport { store } from \"../lib/store\";\nexport const islandRuntime = \"react\";\nexport function Crumb({ at }: { at: string }) { return <h2>{at} {store.title ?? \"nothing\"}</h2>; }\n",
+            ),
+            (
+                "sp/app/closed/page.tsx",
+                "import { Announce } from \"../../components/Announce\";\nexport default function Page() { return <Announce text=\"BOARD-LAYOFFS\" />; }\n",
+            ),
+            (
+                "sp/app/before/page.tsx",
+                "import { Crumb } from \"../../components/Crumb\";\nexport default function Page() { return <Crumb at=\"before\" />; }\n",
+            ),
+            (
+                "sp/app/public/page.tsx",
+                "import { Crumb } from \"../../components/Crumb\";\nexport default function Page() { return <Crumb at=\"public\" />; }\n",
+            ),
+            (
                 "sp/app/members/page.tsx",
                 "import { Card } from \"../../components/Card\";\nexport const access = \"subscriber\";\nexport default function Page() { return <Card json={JSON.stringify({ who: \"members\" })} />; }\n",
             ),
@@ -6165,6 +6191,10 @@ fn a_drawing_never_says_more_than_the_visitors_own_page() {
         ("/gone", ""),
         ("/gone", "Cookie: in=yes"),
         ("/members", ""),
+        ("/closed", ""),
+        ("/closed", "Cookie: in=yes"),
+        ("/before", ""),
+        ("/public", ""),
     ];
     let seen = ask(
         &project,
@@ -6202,7 +6232,7 @@ fn a_drawing_never_says_more_than_the_visitors_own_page() {
         got,
         [
             shown(200, "Plan for all"),
-            shown(200, "Plan for all"),
+            shown(200, ""),
             shown(200, "Plan for nobody"),
             shown(200, ""),
             shown(307, ""),
@@ -6210,6 +6240,10 @@ fn a_drawing_never_says_more_than_the_visitors_own_page() {
             shown(404, ""),
             shown(200, "Plan for all"),
             shown(302, ""),
+            shown(403, ""),
+            shown(200, "BOARD-LAYOFFS"),
+            shown(200, "before nothing"),
+            shown(200, "public nothing"),
         ]
     );
 }

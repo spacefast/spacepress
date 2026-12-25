@@ -599,6 +599,11 @@ test('an error beside a drawing never ends the build, and one that stops it name
   assert.deepEqual(Object.values(made['live/Loose'].ssr), ['<h1>Orders</h1>']);
   assert.equal(made['live/Quits'].ssr, undefined);
   assert.deepEqual(said, ['sp/components/Quits.tsx: Quits isn\'t in the page\'s first HTML on /, because it can\'t be drawn during the build (it ends the process). The browser draws it.']);
+  const gone = await imported(t, {
+    'sp/components/Note.tsx': '/** @jsxImportSource react */\n"use client"; export function Note() { return <b>note</b>; }',
+    'sp/app/page.tsx': 'import { Note } from "../components/Note"; export default () => { process.kill(process.pid, "SIGKILL"); return <Note />; };',
+  }, ['Note'], [{ file: 'sp/app/page.tsx', layouts: [], pattern: '/' }]);
+  assert.deepEqual(gone.said, ['sp/app/page.tsx can\'t run during the build (its process ended), so its browser components may be missing from the page\'s first HTML.']);
 });
 
 test('an app from Next.js names Sass files from its own folder and its baseUrl', async (t) => {

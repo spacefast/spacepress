@@ -1180,7 +1180,6 @@ async function renderStaticSsr(root, islands, { appDir, manifest, assets, shared
   const ownApp = resolve.alias.find(({ find }) => find.test('spacepress/app'));
   const linkModule = run.length ? ownApp?.replacement ?? req.resolve('spacepress/app') : undefined;
   const modules = new Set();
-  let packages;
   const server = await createServer({
     root,
     configFile: false,
@@ -1220,7 +1219,7 @@ async function renderStaticSsr(root, islands, { appDir, manifest, assets, shared
           return null;
         },
       },
-      commonjsPackages((url) => (packages ??= startChild({ root, env: drawingEnv() })).call('exportsOf', url)),
+      commonjsPackages(async (url) => { const child = startChild({ root, env: drawingEnv() }); try { return await child.call('exportsOf', url); } finally { child.stop(); } }),
     ],
     server: { middlewareMode: true, hmr: false, watch: null },
   });
@@ -1229,7 +1228,6 @@ async function renderStaticSsr(root, islands, { appDir, manifest, assets, shared
     if (drawn.failed && process.env.SP_REQUIRE_HTML === '1') throw new Error('Some components are missing from the first HTML, and SP_REQUIRE_HTML=1 asks for all of them. The messages above name each one.');
     return { ...drawn, modules };
   } finally {
-    packages?.stop();
     await server.close();
   }
 }

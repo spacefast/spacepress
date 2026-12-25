@@ -738,6 +738,17 @@ body:has( .studio ) .spacepress-admin-notices__snackbar {
 		[data-keyboard] &:not( :focus-within ) .studio-settings { display: none; }
 		[data-keyboard] & { max-height: 30dvh; }
 		.studio-trail { align-items: center; }
+		// On a phone, keep both handles off the lines above and below the selection.
+		.studio-arrange { align-items: center; }
+		.studio-block-tools {
+			position: static;
+			transform: none;
+			height: auto;
+			background: transparent;
+			box-shadow: none;
+			button { width: 42px; height: 40px; }
+		}
+		.studio-arrange .studio-tool { height: 40px; }
 		.studio-sheet-toggle { transform: rotate( 180deg ); }
 		&[data-open] .studio-sheet-toggle { transform: none; }
 	}

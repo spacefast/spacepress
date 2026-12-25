@@ -86,7 +86,7 @@ test('publish pages from the visual editor', async (t) => {
 
   await t.test('what someone types stays clear of the controls around it', async () => {
     for (const options of [{ viewport: { width: 1120, height: 630 } }, PHONE]) {
-      const { page, canvas, button, clear, settings, close } = await pageWith(section('First', 'One.') + section('Second', 'Two.') + section('Last', 'The end.'), options);
+      const { page, canvas, button, clear, settings, close } = await pageWith(section('First', 'One.') + section('Second', 'Two.') + section('Last', 'Tell us which day you’re coming, and what you can’t eat.'), options);
       const last = canvas.locator('p.wp-block-paragraph').last();
       await last.click();
       await button('Add below').click();
@@ -96,6 +96,13 @@ test('publish pages from the visual editor', async (t) => {
       await page.keyboard.type('Seats are free, but there are only two hundred of them.');
       await expect.poll(() => clear(added)).toBe(true);
       if (options === PHONE) {
+        // A floating handle above the new paragraph would cover the preceding sentence.
+        const previous = canvas.locator('p.wp-block-paragraph').nth(-2);
+        for (const name of ['Add below', 'Drag to move']) {
+          const handle = await button(name).boundingBox();
+          const line = await previous.boundingBox();
+          assert.ok(handle.y >= line.y + line.height || handle.y + handle.height <= line.y);
+        }
         // The settings can slide under a finger, so that the press ends on them and not on the page.
         const at = await last.boundingBox();
         await page.mouse.move(at.x + 30, at.y + 8);

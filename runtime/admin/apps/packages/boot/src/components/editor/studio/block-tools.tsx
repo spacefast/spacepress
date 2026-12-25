@@ -100,7 +100,7 @@ function AddMenu( { body, clientId, close }: { body: HTMLElement; clientId: stri
 }
 
 /** Beside the selected block: add one below it, or drag it to another place. */
-export function BlockTools( { body, index, height }: { body: HTMLElement; index: number; height?: number } ) {
+export function BlockTools( { body, index, height, docked = false }: { body: HTMLElement; index: number; height?: number; docked?: boolean } ) {
 	const { clientId, root, name, movable, addable } = useSelect( ( select ) => {
 		const blocks = select( blockStore );
 		const id = blocks.getSelectedBlockClientId();
@@ -108,11 +108,11 @@ export function BlockTools( { body, index, height }: { body: HTMLElement; index:
 		const root = id ? blocks.getBlockRootClientId( id ) : null;
 		return { clientId: id, root, name: id ? blocks.getBlockName( id ) : null, movable: free && blocks.canMoveBlock( id ), addable: free && blocks.hasInserterItems( root ?? undefined ) };
 	}, [] );
-	const box = useBox( body, clientId, height );
-	if ( ! clientId || ! box || ( ! movable && ! addable ) ) return null;
+	const box = useBox( body, docked ? null : clientId, height );
+	if ( ! clientId || ( ! docked && ! box ) || ( ! movable && ! addable ) ) return null;
 	const label = blockName( name, root === '' );
 	return (
-		<div role="toolbar" aria-label={ label } className="studio-block-tools" style={ placed( index, box ) }>
+		<div role="toolbar" aria-label={ label } className="studio-block-tools" style={ box ? placed( index, box ) : undefined }>
 			{ addable && <Dropdown popoverProps={ { placement: 'bottom-start', offset: 6, className: 'studio-menu' } }
 				renderToggle={ ( { isOpen, onToggle } ) => <button type="button" aria-label={ __( 'Add below', 'spacepress-admin' ) } aria-haspopup="true" aria-expanded={ isOpen } onClick={ onToggle }><Icon icon={ plus } size={ 16 } /></button> }
 				renderContent={ ( { onClose } ) => <AddMenu body={ body } clientId={ clientId } close={ onClose } /> } /> }

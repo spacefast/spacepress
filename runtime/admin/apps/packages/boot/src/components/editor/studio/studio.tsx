@@ -365,7 +365,7 @@ export function Studio( { postType, postId, isPreview, entityEditorPath, childre
 							style={ on ? { '--i': all ? index : 0, '--h': frame.height ?? 640 } as CSSProperties : undefined }>
 							{ ( ! switcher.enabled || versions.ready ) && children }
 						</div>
-						{ editing && body && <BlockTools body={ body } index={ all ? index : 0 } height={ frame.height } /> }
+						{ editing && body && ! narrow && <BlockTools body={ body } index={ all ? index : 0 } height={ frame.height } /> }
 					</div>
 				</div>
 				{ on && outline && ! previewing && <Outline switcher={ switcher } homePath={ homePath } body={ live ? body : null } height={ frame.height } region={ outlineRegion } close={ closeOutline } open={ open } reveal={ ( at ) => {
@@ -373,7 +373,7 @@ export function Studio( { postType, postId, isPreview, entityEditorPath, childre
 					// On a phone the list covers what it just showed.
 					if ( narrow ) setOutline( false );
 				} } /> }
-				{ editing && body && <Inspector body={ body } height={ frame.height } locked={ !! mounted?.locked } field={ field } narrow={ narrow } /> }
+				{ editing && body && <Inspector index={ all ? index : 0 } body={ body } height={ frame.height } locked={ !! mounted?.locked } field={ field } narrow={ narrow } /> }
 				{ on && previewing && <Preview key={ previewing.key } switcher={ switcher } start={ previewing } from={ start.current } shown={ inPreview } phone={ phone } copyOf={ copyOf } exit={ () => setPreviewing( null ) } /> }
 				{ on && ! previewing && (
 					<div role="group" aria-label={ __( 'Zoom', 'spacepress-admin' ) } className="studio-pill studio-zoom">

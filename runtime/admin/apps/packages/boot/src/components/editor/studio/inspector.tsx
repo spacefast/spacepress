@@ -6,6 +6,7 @@ import { useDispatch, useSelect } from '@wordpress/data';
 import { __ } from '@wordpress/i18n';
 import { alignCenter, alignLeft, alignRight, arrowDown, arrowUp, chevronDown, copy, formatBold, formatItalic, link as linkIcon, trash } from '@wordpress/icons';
 import { FORMATS, SYMBOLS, faceOf, leadingIcon, styleAt, supportsOf, withStyle, wordsOf } from './block-style';
+import { BlockTools } from './block-tools';
 import { Swatches, pageColors, toHex } from './colors';
 import { useStudio, type Chosen } from './context';
 import { blockName, plain } from './names';
@@ -162,7 +163,7 @@ function Style( { clientId, name, attributes, body, height, choosePicture }: { c
 }
 
 /** The selected block: where it is, what can be done with it and how it looks. */
-export function Inspector( { body, height, locked, field, narrow }: { body: HTMLElement; height?: number; locked: boolean; field: Chosen | null; narrow: boolean } ) {
+export function Inspector( { body, index, height, locked, field, narrow }: { body: HTMLElement; index: number; height?: number; locked: boolean; field: Chosen | null; narrow: boolean } ) {
 	const { selectBlock, clearSelectedBlock, moveBlocksUp, moveBlocksDown, duplicateBlocks, removeBlock, updateBlockAttributes } = useDispatch( blockStore );
 	const found = useSelect( ( select ) => {
 		const blocks = select( blockStore );
@@ -219,7 +220,8 @@ export function Inspector( { body, height, locked, field, narrow }: { body: HTML
 					</ol></nav>
 					{ narrow && <Tool icon={ chevronDown } className="studio-sheet-toggle" label={ opened ? __( 'Hide settings', 'spacepress-admin' ) : __( 'Show settings', 'spacepress-admin' ) } aria-expanded={ opened } onClick={ () => setOpened( ! opened ) } /> }
 				</div>
-				{ ! locked && ( found.up || found.down || found.remove || found.duplicate ) && <div role="group" aria-label={ __( 'Arrange', 'spacepress-admin' ) } className="studio-arrange">
+				{ ! locked && ( narrow || found.up || found.down || found.remove || found.duplicate ) && <div role="group" aria-label={ __( 'Arrange', 'spacepress-admin' ) } className="studio-arrange">
+					{ narrow && <BlockTools body={ body } index={ index } docked /> }
 					<Tool icon={ arrowUp } label={ __( 'Move up', 'spacepress-admin' ) } disabled={ ! found.up } onClick={ () => void moveBlocksUp( [ block.clientId ], rootOf( trail ) ) } />
 					<Tool icon={ arrowDown } label={ __( 'Move down', 'spacepress-admin' ) } disabled={ ! found.down } onClick={ () => void moveBlocksDown( [ block.clientId ], rootOf( trail ) ) } />
 					<Tool icon={ copy } label={ __( 'Duplicate', 'spacepress-admin' ) } disabled={ ! found.duplicate } onClick={ () => void duplicateBlocks( [ block.clientId ] ) } />

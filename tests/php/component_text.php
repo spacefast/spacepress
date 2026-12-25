@@ -500,6 +500,54 @@ foreach ( $rows as $row ) {
 }
 wp_restore_post_revision( $noted );
 eq( 'With them back, so is the history', $live( $story, 'text_1' ), 'Zebra note' );
+// The live text can be newer than any copy, as after someone restored only the options. A revision that
+// brings no text of its own keeps it: its copy is gone, or was made to another version of the file.
+require_once ABSPATH . 'wp-admin/includes/post.php';
+$newer = static function ( string $file, string $key, string $text ) use ( $option ): void {
+	$entry = get_option( $option( $file ) );
+	update_option( $option( $file ), array( 'overrides' => array( $key => $text ) + $entry['overrides'] ) + $entry, true );
+};
+( static function () use ( $app, $copied, $ids, $live, $margin, $margin_key, $note, $one, $page_save, $rating, $read, $record, $rest, $save, $story, $tale, $newer ): void {
+	foreach ( array( 'Zebra older', 'Zebra margin' ) as $text ) {
+		eq( "The shared text says $text", $save( $record( $read( $one ), 'Rating' ), array( $margin => $text ), $one )->get_status(), 200 );
+	}
+	eq( 'The page has an older text too', array( $page_save( $tale, $read( $tale ), array( $note => 'Zebra older' ) )->get_status(), $page_save( $tale, $read( $tale ), array( $note => 'Zebra note' ) )->get_status() ), array( 200, 200 ) );
+	foreach ( array( $ids[0] => array( $rating, $margin_key, 'post_content', 'Zebra margin' ), $tale => array( $story, 'text_1', 'post_excerpt', 'Zebra note' ) ) as $document => list( $file, $key, $part, $was ) ) {
+		$old = array_values( array_filter( wp_get_post_revisions( $document ), static fn ( WP_Post $copy ): bool => str_contains( $copied( $copy->$part ), 'Zebra older' ) ) );
+		eq( "One revision of $file has the older text", count( $old ), 1 );
+		$all = get_post_meta( $document, '_sp_tsx_texts' );
+		$own = get_post( $document )->$part;
+		foreach ( array( 'is gone' => null, 'is of another version' => str_repeat( 'c', 64 ) ) as $how => $version ) {
+			foreach ( $all as $row ) {
+				if ( str_contains( $row, 'Zebra older' ) ) {
+					delete_post_meta( $document, '_sp_tsx_texts', wp_slash( $row ) );
+					if ( null !== $version ) {
+						add_post_meta( $document, '_sp_tsx_texts', wp_slash( str_replace( $app['editableTsxFiles'][ $file ]['sourceHash'], $version, $row ) ) );
+					}
+				}
+			}
+			$newer( $file, $key, 'Zebra newer' );
+			wp_restore_post_revision( $old[0]->ID );
+			eq( "Restoring a revision whose copy $how keeps the newer text of $file", $live( $file, $key ), 'Zebra newer' );
+			check( "And the document of $file has it when the copy $how", str_contains( $copied( get_post( $document )->$part ), 'Zebra newer' ), $copied( get_post( $document )->$part ) );
+			$newer( $file, $key, 'Zebra newest' );
+			wp_restore_post_revision( wp_create_post_autosave( wp_slash( array( 'post_ID' => $document, 'post_type' => get_post_type( $document ), 'post_title' => 'x', 'post_content' => $old[0]->post_content . ' ', 'post_excerpt' => $old[0]->post_excerpt ) ) ) );
+			eq( "So does an autosave that names a copy which $how", $live( $file, $key ), 'Zebra newest' );
+			if ( $document === $ids[0] ) {
+				$shared = $record( $read( $one ), 'Rating' );
+				eq( "And a save through the API when the copy $how", array( $rest( 'POST', "sp-tsx-text/$document", array( 'content' => $old[0]->post_content, '_rev' => $shared['_rev'], 'sp_page' => $one ) )->get_status(), $live( $file, $key ) ), array( 200, 'Zebra newest' ) );
+			}
+			// As it was, for what follows.
+			delete_post_meta( $document, '_sp_tsx_texts' );
+			foreach ( $all as $row ) {
+				add_post_meta( $document, '_sp_tsx_texts', wp_slash( $row ) );
+			}
+			$newer( $file, $key, $was );
+			$GLOBALS['wpdb']->update( $GLOBALS['wpdb']->posts, array( $part => $own ), array( 'ID' => $document ) );
+			clean_post_cache( $document );
+		}
+	}
+} )();
 // Someone else deletes the last revision that has a text, while it is being restored.
 eq( 'A text for one revision', $page_save( $tale, $read( $tale ), array( $note => 'Zebra crossed' ) )->get_status(), 200 );
 eq( 'And another after it', $page_save( $tale, $read( $tale ), array( $note => 'Zebra note' ) )->get_status(), 200 );

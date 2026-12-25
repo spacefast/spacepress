@@ -944,14 +944,16 @@ trait ComponentTexts {
 
 	/** What a write of a shared record leaves in it. */
 	private function restored_text( int $id, string $incoming ): string {
-		$file  = get_post_meta( $id, self::FILE_META, true );
-		$texts = $this->is_record( $file, $id ) ? $this->stored_texts( $file, $incoming, $id ) : null;
-		if ( null !== $texts && $this->is_unchanged( $id, $incoming, get_post( $id )->post_content ) ) {
-			return $this->text_document( array( $file => $this->component_overrides( $file ) ) );
+		$stored = get_post( $id )->post_content;
+		$file   = get_post_meta( $id, self::FILE_META, true );
+		if ( ! $this->is_record( $file, $id ) ) {
+			return $stored;
 		}
+		$texts = $this->is_unchanged( $id, $incoming, $stored ) ? null : $this->stored_texts( $file, $incoming, $id );
 
-		// Another version's text could land on another literal. Keep the copy that is live.
-		return null === $texts ? get_post( $id )->post_content : $this->text_document( array( $file => $this->component_edits( $file, $texts, $this->answering[ $id ] ?? array() ) ) );
+		// A copy can be gone, and another version's text could land on another literal. Keep the live text then.
+		// The record's own copy can be older.
+		return $this->text_document( array( $file => null === $texts ? $this->component_overrides( $file ) : $this->component_edits( $file, $texts, $this->answering[ $id ] ?? array() ) ) );
 	}
 
 	/** Someone else can restore an autosave, so it may hold no text that its writer cannot see. */

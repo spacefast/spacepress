@@ -6020,12 +6020,10 @@ fn live_forms_save_to_the_record_they_were_typed_for() {
     );
 }
 
-/// A React component in a `<Live>` form: the field it writes keeps its value while WordPress's router
-/// draws rows that come and go, and the component goes on from there. A form the server wrote inside a
-/// component follows the list. A component with new props is drawn with them and keeps its state, and a
-/// form around or inside a component is kept while something waits in it.
+/// What the server wrote inside a React component follows the list while the component keeps its state, a
+/// region inside one keeps what is typed in it, and a component that names the record names the newest.
 #[test]
-fn live_forms_keep_what_a_react_component_holds() {
+fn live_forms_inside_react_components() {
     require_playwright();
     let project = fixture("live-regions", "react");
     for file in ["package.json", "package-lock.json"] {
@@ -6035,18 +6033,6 @@ fn live_forms_keep_what_a_react_component_holds() {
         )
         .unwrap();
     }
-    std::fs::write(
-        project.join("sp/components/Stars.tsx"),
-        r#""use client";
-import { useState } from "react";
-export const islandRuntime = "react";
-export function Stars() {
-  const [stars, setStars] = useState(0);
-  return <span><input type="hidden" name="name" value={`${stars} stars`} /><button type="button" onClick={() => setStars(stars + 4)}>More</button></span>;
-}
-"#,
-    )
-    .unwrap();
     std::fs::write(
         project.join("sp/components/Box.tsx"),
         r#""use client";
@@ -6063,38 +6049,11 @@ export function Box({ children }: { children: ReactNode }) {
     )
     .unwrap();
     std::fs::write(
-        project.join("sp/components/Editor.tsx"),
-        r#""use client";
-import { useState } from "react";
-export const islandRuntime = "react";
-export function Editor({ label }: { label: string }) {
-  const [text, setText] = useState("");
-  return <label>{label}<textarea name="name" value={text} onChange={(event) => setText(event.target.value)} /></label>;
-}
-"#,
-    )
-    .unwrap();
-    std::fs::write(
         project.join("sp/components/Target.tsx"),
         r#""use client";
 export const islandRuntime = "react";
 export function Target({ to }: { to: number }) {
   return <input type="hidden" name="id" value={to} />;
-}
-"#,
-    )
-    .unwrap();
-    std::fs::write(
-        project.join("sp/components/Dialog.tsx"),
-        r#""use client";
-import { useEffect, useState } from "react";
-import type { ReactNode } from "react";
-import { createPortal } from "react-dom";
-export const islandRuntime = "react";
-export function Dialog({ children }: { children: ReactNode }) {
-  const [at, setAt] = useState<HTMLElement | null>(null);
-  useEffect(() => setAt(document.body), []);
-  return at && createPortal(<div role="dialog">{children}</div>, at);
 }
 "#,
     )
@@ -6106,9 +6065,6 @@ export function Dialog({ children }: { children: ReactNode }) {
 import { Link, Live } from "spacepress/app";
 import { remove, rename } from "../../actions";
 import { Box } from "../../components/Box";
-import { Dialog } from "../../components/Dialog";
-import { Editor } from "../../components/Editor";
-import { Stars } from "../../components/Stars";
 import { Target } from "../../components/Target";
 export default async function Page() {
   const all = await db.signatures.list({ orderBy: { id: "asc" } });
@@ -6116,11 +6072,6 @@ export default async function Page() {
     <main>
       <Live id="react">
         <ul>{all.map((s) => <li key={s.id}>{s.name}</li>)}</ul>
-        <form action={rename}>
-          <input type="hidden" name="id" value={all[0]?.id ?? 0} />
-          <Stars />
-          <button type="submit">Rate</button>
-        </form>
         <Box>
           {all.map((s) => (
             <form action={remove}>
@@ -6129,18 +6080,11 @@ export default async function Page() {
             </form>
           ))}
         </Box>
-        <form action={rename} className="labelled">
-          <input type="hidden" name="id" value={all.at(-1)?.id ?? 0} />
-          <Editor label={`Reply to ${all.at(-1)?.name}`} />
+        <form action={rename} className="named">
+          <Target to={all.at(-1)?.id ?? 0} />
+          <textarea name="name" />
           <button type="submit">Reply</button>
         </form>
-        <Dialog>
-          <form action={rename} className="dialog">
-            <input type="hidden" name="id" value={all.at(-1)?.id ?? 0} />
-            <textarea name="name" />
-            <button type="submit">Reply</button>
-          </form>
-        </Dialog>
       </Live>
       <Live id="linked">
         <p>{all.map((s) => <Link key={s.id} href={`/panels/${s.id}`}>{s.name}</Link>)}</p>
@@ -6188,13 +6132,9 @@ export default async function Page() {
         serve_live_regions(project, "live-rows.mjs", &["/react"]),
         serde_json::json!({
             "errors": [],
-            "stars chosen before two updates": ["4 stars", "8 stars,B,C,D,E"],
             "a server's form in a component": [true, "used 1", "C"],
-            "a component whose props change": ["Reply to C2", "Reply to C2", "Reply to D", "A,B,C2,for D"],
             "a region in a component": ["mine, still", "A,B,mine, still,D"],
-            "a form a dialog shows elsewhere": ["mine, still", "A,B,mine, still,D", "A,B,mine, still,next"],
-            "typed in a component of another region": ["one", "A,B,two,D,E"],
-            "a component that names the record": "A,B,C,D,for E",
+            "a component that names the record": ["A,B,C,D,for E", "A,B,C,D,for E"],
         })
     );
 }

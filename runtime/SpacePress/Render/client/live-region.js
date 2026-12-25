@@ -63,7 +63,7 @@ function isEdited(form, next) {
   const theirs = refused ? editable([...next.querySelectorAll("input, textarea, select")]) : [];
   return editable(elementsOf(form)).some((el, i) => {
     const { now, served } = fieldState(el);
-    return now !== served || (refused && (!theirs[i] || now !== fieldState(theirs[i]).served));
+    return now !== (refused && theirs[i] ? fieldState(theirs[i]).served : served);
   });
 }
 
@@ -73,28 +73,47 @@ const hasComponent = (form) => form.querySelector(COMPONENTS) !== null;
 const serverForms = new WeakMap(); // a kept form -> the form the server has in its place
 let keptKeys = new WeakMap(); // a kept form, and its copy in the answer -> what pairs the two
 
-/**
- * Leaves the forms the visitor has filled in as they are, so each is sent for the record it was filled
- * in for: the answer gets a copy of them in place of its own. A form's place is its row, by the author's
- * `key`, the elements it is in and its count there. Whether there was one.
- */
-function keepEdited(target, answer) {
+// Whether a React component in `form` names its record: it gets new props, and what it wrote in a field the
+// visitor can't type in is one of the old ones. It starts again then, or the form would stay about the old
+// record. That loses a text typed in it, which is better than sending it for another one.
+function namesOther(form, next) {
+  const theirs = next.querySelectorAll(REACT);
+  return [...form.querySelectorAll(REACT)].some((el, i) => {
+    const props = el.getAttribute("data-sp-props");
+    if (!props || !theirs[i] || props === theirs[i].getAttribute("data-sp-props")) return false;
+    const values = new Set();
+    JSON.parse(props, (_, value) => { if (value !== null && typeof value !== "object") values.add(String(value)); return value; });
+    return [...el.querySelectorAll('input[type="hidden"], input[readonly], select')].some((field) => values.has(field.value) && closest(field, `sp-slot, ${REACT}`) === el);
+  });
+}
+
+// The forms under `root` by their place: the row by the author's `key`, the elements around, the count there.
+function places(root) {
   // Between a React component and the server's content in it is what React drew.
   const above = (el) => (el.localName === "sp-slot" ? closest(el, REACT) : el.parentElement);
-  const places = (root) => {
-    const found = new Map();
-    const counts = new Map();
-    for (const form of root.querySelectorAll("form")) {
-      const path = [rowKey(form), form.getAttribute("action")];
-      for (let el = form.parentElement; el && !el.hasAttribute("data-sp-live"); el = above(el)) path.push(el.tagName);
-      const place = path.join(" ");
-      counts.set(place, (counts.get(place) ?? 0) + 1);
-      found.set(`${place} ${counts.get(place)}`, form);
-    }
-    return found;
-  };
+  const found = new Map();
+  const counts = new Map();
+  for (const form of root.querySelectorAll("form")) {
+    const path = [rowKey(form), form.getAttribute("action")];
+    for (let el = form.parentElement; el && !el.hasAttribute("data-sp-live"); el = above(el)) path.push(el.tagName);
+    const place = path.join(" ");
+    counts.set(place, (counts.get(place) ?? 0) + 1);
+    found.set(`${place} ${counts.get(place)}`, form);
+  }
+  return found;
+}
+const startsAgain = (target, answer) => {
   const theirs = places(answer);
-  let kept = 0;
+  return [...places(target)].some(([place, form]) => theirs.has(place) && hasComponent(form) && namesOther(form, theirs.get(place)));
+};
+
+/**
+ * Leaves the forms the visitor has filled in as they are, so each is sent for the record it was filled
+ * in for: the answer gets a copy of them in place of its own. Returns the kept forms with their copies.
+ */
+function keepEdited(target, answer) {
+  const theirs = places(answer);
+  const kept = [];
   keptKeys = new WeakMap();
   for (const [place, form] of places(target)) {
     const next = theirs.get(place);
@@ -104,7 +123,6 @@ function keepEdited(target, answer) {
       continue;
     }
     if (!isEdited(form, next)) continue;
-    kept++;
     serverForms.set(form, next);
     const copy = form.cloneNode(true);
     copy.querySelectorAll(`[${FORM_ERROR}]`).forEach((box) => box.remove());
@@ -116,10 +134,11 @@ function keepEdited(target, answer) {
     // Its fields and buttons elsewhere name it by its id.
     const [mine, its] = [form, next].map((el) => el.getAttribute("id"));
     if (mine && its) for (const el of answer.querySelectorAll(`[form="${CSS.escape(its)}"]`)) el.setAttribute("form", mine);
-    for (const el of [form, copy]) keptKeys.set(el, `kept:${kept}`);
+    kept.push([form, copy]);
+    for (const el of [form, copy]) keptKeys.set(el, `kept:${kept.length}`);
     next.replaceWith(copy);
   }
-  return kept > 0;
+  return kept;
 }
 
 /**
@@ -132,7 +151,8 @@ function holdTyped(target) {
   const range = (el) => (el === document.activeElement && typeof el.selectionStart === "number" ? [el.selectionStart, el.selectionEnd] : null);
   const typed = new Map();
   for (const el of document.querySelectorAll('[data-wp-router-region] :is(input:not([type="hidden"], [type="file"]), textarea, select)')) {
-    if (closest(el, COMPONENTS)) continue;
+    // What a component drew is its own. What the server wrote between a React component's tags isn't.
+    if ((closest(el, `sp-slot, ${COMPONENTS}`)?.localName ?? "sp-slot") !== "sp-slot") continue;
     const { now, served } = fieldState(el);
     const form = el.form;
     // A form in the region that isn't kept is about whatever the answer says.
@@ -262,7 +282,7 @@ const rowKeys = (root) => [...root.querySelectorAll("[data-wp-key]:not([data-wp-
 // Whether WordPress's router draws this answer. It does when rows came or went: it compares the next page
 // with what it drew last. But it also writes in a form with a component, which nothing keeps, so with one
 // of those it draws only what it did before rows had keys.
-const needsRouter = (target, answer) => needsIslandHydration(target, answer, false)
+const needsRouter = (target, answer) => needsIslandHydration(target, answer, false) || startsAgain(target, answer)
   || (![...target.querySelectorAll("form")].some(hasComponent) && (rowKeys(target) !== rowKeys(answer) || needsIslandHydration(target, answer, true)));
 
 function nodeKey(node) {
@@ -520,9 +540,11 @@ async function hydrateViaRouter(id, liveTarget, regionHtml) {
       // fresh hydrated instance with the new server context rather than keeping stale client state.
       // A link or a form holds no state, and a stamp on it would drop what is typed in it at the next one.
       for (const el of targetCopy.querySelectorAll("[data-wp-interactive]")) {
-        if (isRouterElement(el)) continue;
+        const form = el.tagName === "FORM" && hasComponent(el);
+        if (isRouterElement(el) && !form) continue;
+        const was = keepsIsland(existing, el);
+        const kept = was && form && namesOther(was, el) ? null : was;
         // One that stays keeps the stamp it has: Preact would start it again without.
-        const kept = keepsIsland(existing, el);
         const base = baseWpKey(el);
         const stamp = kept ? /sp-live-\d+$/.exec(kept.getAttribute("data-wp-key") ?? "")?.[0] : `sp-live-${++islandEpoch}`;
         if (stamp) el.setAttribute("data-wp-key", `${base ? `${base}::` : ""}${stamp}`);
@@ -603,7 +625,8 @@ async function apply(id, region, again, last = undefined) {
   const run = (async () => {
     let typed;
     try {
-      if (keepEdited(target, template.content)) waiting.set(id, { region, again });
+      const kept = keepEdited(target, template.content);
+      if (kept.length > 0) waiting.set(id, { region, again });
       else waiting.delete(id);
       typed = holdTyped(target);
       const { scrollX, scrollY } = window;
@@ -615,6 +638,8 @@ async function apply(id, region, again, last = undefined) {
       if (swapped && window.location.hash) window.scrollTo({ left: scrollX, top: scrollY, behavior: "instant" });
       // The router compares with what it drew last, which misses a change patched in since then.
       morphRegion(shown, template.content);
+      // The patch leaves alone what a component holds, but the router has drawn there too.
+      if (swapped) for (const [form, copy] of kept) if (form.isConnected) morphElement(form, copy);
       typed.putBack();
     } finally {
       typed?.release();

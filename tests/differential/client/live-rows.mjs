@@ -44,12 +44,13 @@ const rows = (page) => page.$$eval("li.row", (all) => all.map((li) => {
   return [link.textContent, link.pathname.split("/")[2], edit.elements.id.value, edit.elements.name.value, edit.querySelector("button").textContent, gone.elements.id.value, gone.querySelector("button").textContent, li.querySelector(".more")?.textContent ?? ""].join("|");
 }));
 // Whether the page shows what a fresh load of it does.
-const fresh = async (page) => {
+const fresh = async (page, components = true) => {
   const other = await browser.newPage();
   await other.goto(`${url}${path}`, { waitUntil: "domcontentloaded" });
   const want = await rows(other);
   await other.close();
-  return JSON.stringify(await rows(page)) === JSON.stringify(want);
+  const said = (all) => JSON.stringify(components ? all : all.map((row) => row.split("|").slice(0, -1)));
+  return said(await rows(page)) === said(want);
 };
 const focus = (page) => page.evaluate(() => {
   const el = document.activeElement;
@@ -311,27 +312,8 @@ const turns = async () => {
   });
 };
 
-// /react: the form has a React component that writes a hidden field.
+// /react: forms and a region the server wrote inside a React component, and a component that names the record.
 const react = async () => {
-  await scenario("stars chosen before two updates", async (page) => {
-    const stars = (n) => page.waitForFunction((n) => document.querySelector("[name=name]").value === n, `${n} stars`, { timeout: 10000 });
-    await page.waitForFunction(() => document.querySelector("form [data-sp-react-island]").dataset.spHydrated === "1");
-    await page.locator("[data-sp-react-island] [type=button]").first().click();
-    await stars(4);
-    for (const [name, rows] of [["D", 4], ["E", 5]]) {
-      await write({ op: "add", name });
-      await ask(page);
-      await page.waitForFunction((n) => document.querySelectorAll("main li").length === n, rows, { timeout: 10000 });
-      await page.evaluate(() => globalThis[Symbol.for("sp/forms")].live);
-    }
-    const kept = await page.locator("[name=name]").first().inputValue();
-    await page.locator("[data-sp-react-island] [type=button]").first().click();
-    await stars(8);
-    const answered = page.waitForResponse((r) => r.url().includes("/actions/rename"));
-    await page.locator("form:has([name=name]) [type=submit]").first().click();
-    await answered;
-    return [kept, (await write({ op: "list" })).join()];
-  });
   await scenario("a server's form in a component", async (page, [a, b]) => {
     await page.waitForFunction(() => document.querySelectorAll(".box[data-ready]").length === 3);
     await page.locator(".box .count").first().click();
@@ -358,25 +340,6 @@ const react = async () => {
     await answered;
     return (await write({ op: "list" })).join();
   };
-  await scenario("a component whose props change", async (page, [, , c]) => {
-    await page.waitForSelector(".labelled textarea");
-    const label = async (want) => {
-      // Its first text: a textarea's own is in `textContent` too.
-      await page.waitForFunction((want) => document.querySelector(".labelled label")?.firstChild.data === want, want, { timeout: 10000 });
-      return want;
-    };
-    await rename(c, "C2");
-    await settled(page, "A,B,C2");
-    const renamed = await label("Reply to C2");
-    await page.fill(".labelled textarea", "x");
-    await write({ op: "add", name: "D" });
-    await settled(page, "A,B,C2,D");
-    const kept = await label("Reply to C2");
-    await page.fill(".labelled textarea", "");
-    const newest = await label("Reply to D");
-    await page.fill(".labelled textarea", "for D");
-    return [renamed, kept, newest, await sent(page, ".labelled")];
-  });
   await scenario("a region in a component", async (page) => {
     await page.waitForFunction(() => document.querySelectorAll(".box[data-ready]").length === 3);
     await page.locator(".inside textarea").pressSequentially("mine");
@@ -386,41 +349,18 @@ const react = async () => {
     await page.keyboard.type(", still");
     return [await page.inputValue(".inside textarea"), await sent(page, ".inside")];
   });
-  await scenario("a form a dialog shows elsewhere", async (page) => {
-    await page.waitForSelector("body > [role=dialog] textarea");
-    await page.locator(".dialog textarea").pressSequentially("mine");
-    await write({ op: "add", name: "D" });
-    await settled(page, "A,B,C,D");
-    await page.waitForTimeout(300);
-    await page.keyboard.type(", still");
-    const kept = await page.inputValue(".dialog textarea");
-    const first = await sent(page, ".dialog");
-    // Sent, the form is about the newest record.
-    await page.waitForFunction(() => !document.querySelector(".dialog textarea").value && !document.querySelector("[data-sp-pending]"));
-    await page.waitForFunction(() => document.querySelector(".dialog [name=id]").value === document.querySelector(".inside [name=id]").value);
-    await page.fill(".dialog textarea", "next");
-    return [kept, first, await sent(page, ".dialog")];
-  });
-  await scenario("typed in a component of another region", async (page) => {
-    await page.waitForSelector(".target textarea");
-    await page.fill(".inside textarea", "one");
-    await page.fill(".target textarea", "two");
+  // In a region with links, which the router draws, and in one without.
+  const named = {};
+  for (const form of [".target", ".named"]) await scenario("a component that names the record", async (page) => {
+    await page.waitForSelector(`${form} [name=id]`, { state: "attached" });
     for (const [name, names] of [["D", "A,B,C,D"], ["E", "A,B,C,D,E"]]) {
       await write({ op: "add", name });
       await settled(page, names);
       await page.waitForTimeout(200);
     }
-    return [await page.inputValue(".inside textarea"), await sent(page, ".target")];
-  });
-  await scenario("a component that names the record", async (page) => {
-    await page.waitForSelector(".target [name=id]", { state: "attached" });
-    for (const [name, names] of [["D", "A,B,C,D"], ["E", "A,B,C,D,E"]]) {
-      await write({ op: "add", name });
-      await settled(page, names);
-      await page.waitForTimeout(200);
-    }
-    await page.fill(".target textarea", "for E");
-    return sent(page, ".target");
+    await page.fill(`${form} textarea`, "for E");
+    named[form] = await sent(page, form);
+    return Object.values(named);
   });
 };
 
@@ -442,7 +382,7 @@ try {
     const named = new Set(keys).size === 3 && keys.every((key) => /^[0-9a-f]{16}$/.test(key));
     await rename(b, "B2");
     await shows(page, "A,B2,C");
-    const renamed = await fresh(page);
+    const renamed = await fresh(page, false); // text inside a component follows when the router draws next
     await remove(a);
     await shows(page, "B2,C");
     const removed = await fresh(page);

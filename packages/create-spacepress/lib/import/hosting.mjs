@@ -3,7 +3,6 @@ import { isBuiltin } from 'node:module';
 import { posix } from 'node:path';
 import { effects, evaluate, isFunction, keyOf, line, property, unwrap, walk } from './ast.mjs';
 import { isScript, manifestAt } from './project.mjs';
-import { sameRobots } from './robots.mjs';
 import { isType, loads, uses } from './scope.mjs';
 import { HOSTS, atLoad, mayMatter } from './serverjs.mjs';
 import { importedNames, returned, simple, simpleStatements } from './simple.mjs';
@@ -23,9 +22,6 @@ export function hostRules(plan) {
   // An nginx file that only serves static files and compresses them sets no rule a visitor could notice.
   const PLAIN = new Set(['worker_processes', 'worker_connections', 'pid', 'events', 'http', 'server', 'include', 'default_type', 'access_log', 'error_log', 'sendfile', 'tcp_nopush', 'tcp_nodelay', 'keepalive_timeout', 'types', 'gzip', 'gzip_types', 'gzip_min_length', 'gzip_vary', 'gzip_proxied', 'gzip_comp_level', 'listen', 'server_name', 'root', 'index', 'location', 'try_files', 'error_page', 'internal', 'expires', 'client_body_temp_path', 'proxy_temp_path', 'fastcgi_temp_path', 'uwsgi_temp_path', 'scgi_temp_path']);
   const plainNginx = (file) => /(^|\/)nginx\.conf$/.test(file) && project.read(file).replace(/#[^\n]*/g, '').replace(/rewrite \^\/\(\.\+\)\/\$ \/\$1\.html break;|add_header Cache-Control [^;]*;/g, '').split(/[;{}]/).every((part) => !part.trim() || PLAIN.has(part.trim().split(/\s+/)[0]));
-  // public/ is served, except for addresses WordPress answers itself.
-  if (project.has('public/robots.txt')) sameRobots(plan, 'public/robots.txt');
-  for (const file of ['public/sitemap.xml', 'public/llms.txt']) if (project.has(file)) plan.note(file, `no longer served: WordPress answers /${file.slice('public/'.length)} itself. Check its version before you launch`);
   for (const file of project.files) {
     if (plainNginx(file)) { plan.note(file, 'this server config is no longer used. WordPress serves the site'); continue; }
     if (/^(functions|netlify|api|edge-functions)\/.+\.[cm]?[jt]sx?$|^(public\/)?(_worker\.js(\/.*)?|_routes\.json|\.htaccess|web\.config)$|^(staticwebapp\.config\.json|firebase\.json|nginx\.conf|Caddyfile|amplify\.yml|customHttp\.yml)$/.test(file)) plan.block(file, 'this runs or sets rules at your current host, and won\'t apply to a WordPress site. Move what it does into the app, then remove it');

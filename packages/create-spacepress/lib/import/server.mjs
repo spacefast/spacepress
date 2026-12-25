@@ -31,6 +31,13 @@ const FILL = 'position: "absolute", inset: 0, width: "100%", height: "100%"';
 /** `getImageProps()` for server code. */
 const IMAGE_HELPER = 'sp/components/image-props.ts';
 const imagePropsSource = readFileSync(new URL('./files/image-props.ts', import.meta.url), 'utf8');
+/** What robots.ts, sitemap.ts and manifest.ts return, and how it is sent. */
+const METADATA_FILES = 'sp/components/metadata-files.ts';
+const metadataSource = readFileSync(new URL('./files/metadata-files.ts', import.meta.url), 'utf8');
+export function metadataFiles(plan, from) {
+  plan.files.set(METADATA_FILES, metadataSource);
+  return relativeImport(from, METADATA_FILES);
+}
 const pascal = (text) => text.replace(/(^|[^A-Za-z0-9]+)([A-Za-z0-9])/g, (_, _sep, char) => char.toUpperCase());
 
 export const serverPath = (file) => `sp/components/${file.replace(/^src\//, '').replace(/\.(jsx?|mjs|mts)$/, (ext) => ext.endsWith('x') ? '.tsx' : '.ts')}`;
@@ -461,7 +468,7 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
   function frameworkImport(node, spec, specifiers, typeOnly) {
     edits.remove(node);
     // Next.js's own types for the head have the same fields here.
-    if (spec === 'next') for (const { imported, local } of specifiers) if (/^(Metadata|Viewport)$/.test(imported?.name)) types.add(imported.name === local.name ? local.name : `${imported.name} as ${local.name}`);
+    if (spec === 'next') for (const { imported, local } of specifiers) if (/^(Metadata|Viewport)$/.test(imported?.name)) types.add(imported.name === local.name ? local.name : `${imported.name} as ${local.name}`); else if (imported?.name === 'MetadataRoute') names.MetadataRoute = local.name;
     if (typeOnly || spec === 'next' || spec === 'server-only') return;
     for (const specifier of specifiers) {
       // A type, so it never counts as used by code that runs.
@@ -739,6 +746,11 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
     // React's types also come as a global, without an import.
     } else if (node.type === 'TSQualifiedName' && node.left.name === (names.React ?? (declared(module.program).has('React') ? undefined : 'React'))) {
       if (TYPES.has(node.right.name)) { if (node.right.name === 'PropsWithChildren') withChildren(); else types.add(node.right.name); edits.replace(node.start, node.end, node.right.name); }
+    } else if (node.type === 'TSQualifiedName' && names.MetadataRoute && node.left.name === names.MetadataRoute) {
+      const type = `${node.right.name}File`;
+      edits.replace(node.start, node.end, type);
+      const line = `import type { ${type} } from ${JSON.stringify(metadataFiles(plan, out))};`;
+      if (!head.includes(line)) head.push(line);
     } else if (node.type === 'MemberExpression' && !node.computed && /^(process\.env\.NEXT_PUBLIC_|import\.meta\.env\.VITE_)\w+$/.test(text.slice(node.start, node.end))) {
       const name = node.property.name;
       const to = name.replace(/^(NEXT_PUBLIC|VITE)_/, 'PUBLIC_');
@@ -763,8 +775,8 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
       if (target?.type === 'ObjectExpression') {
         const to = property(target, 'to') ?? property(target, 'href');
         if (!to || property(target, 'params') || property(target, 'search')) block(node, 'write this redirect\'s URL as one string');
-        else edits.replace(node.start, node.end, () => `redirect(${edits.render(to.value.start, to.value.end)})`);
-      } else edits.replace(node.start, node.end, () => `redirect(${edits.render(target.start, target.end)}${callee.name === names.permanentRedirect ? ', 308' : ''})`);
+        else edits.replace(node.start, node.end, () => `redirect(${edits.render(to.value.start, to.value.end)}, 307)`);
+      } else edits.replace(node.start, node.end, () => `redirect(${edits.render(target.start, target.end)}${callee.name === names.permanentRedirect ? ', 308' : ', 307'})`);
     } else if (callee.name === 'fetch') {
       const [url, options] = node.arguments;
       const path = known(url);

@@ -697,6 +697,7 @@ export default {
 export default defineConfig({
   name: "demo",
   trailingSlash: false,
+  wordpressUrls: false,
   headers: [
     { source: "/(.*)", headers: [{ key: "X-Frame-Options", value: "DENY" }] },
   ],
@@ -1353,36 +1354,52 @@ test('files Next.js reads from app/ count without a page beside them, whatever t
   const pages = { 'pages/index.js': 'export default function P() { return <p>x</p>; }' };
   const rule = 'export default function robots() { return { rules: { userAgent: "*", disallow: "/private/" } }; }';
   const beside = async (files) => { const root = await app(t, files, only); await rm(join(root, 'app/layout.tsx')); return plan(root); };
-  assert.match(reasons(await beside({ ...pages, 'app/robots.ts': rule })), /app\/robots\.ts WordPress serves its own robots\.txt/);
+  assert.match((await beside({ ...pages, 'app/robots.ts': rule })).files.get('sp/app/robots.txt/route.ts'), /disallow: "\/private\/"/);
   assert.match(reasons(await pagesApp(t, { ...pages, 'src/app/robots.ts': rule })), /in different places/);
   const state = await beside({ ...pages, 'app/sitemap.ts': 'export default function sitemap() { return []; }', 'app/manifest.json': '{}', 'app/favicon.ico': 'x', 'app/icon.png': 'x', 'app/constructor.ts': 'export {};', 'app/_private/robots.ts': rule });
   assert.deepEqual(state.blocks, []);
-  const notes = state.notes.map(({ at, reason }) => `${at} ${reason}`).join('\n');
-  for (const expected of [/app\/sitemap\.ts left out/, /app\/manifest\.json left out/, /app\/icon\.png this image isn't picked up/]) assert.match(notes, expected);
+  assert.match(state.notes.map(({ at, reason }) => `${at} ${reason}`).join('\n'), /app\/icon\.png this image isn't picked up/);
+  assert.ok(state.files.has('sp/app/sitemap.xml/route.ts'));
+  assert.equal(state.copies.get('public/manifest.json'), 'app/manifest.json');
   assert.equal(state.copies.get('sp/app/favicon.ico'), 'app/favicon.ico');
   // Names every JavaScript object has are ordinary file and import names.
   assert.deepEqual(plan(await app(t, { 'app/page.tsx': page, 'app/constructor.ts': 'export {};', 'app/toString.ts': 'export {};' })).blocks, []);
 });
 
-test('robots.txt rules are refused unless WordPress\'s own file says the same', async (t) => {
-  const code = (rules, more = '') => `${more}export default function robots() { const base = process.env.SITE; return { rules: ${rules}, sitemap: \`\${base}/sitemap.xml\` }; }`;
-  for (const [file, text] of [
-    ['app/robots.txt', 'User-agent: *\nDisallow: /\n'], ['public/robots.txt', 'User-Agent: *\r\nAllow: /\r\nDisallow: /private # no\r\n'], ['app/robots.txt', 'User-agent: *\nCrawl-delay: 10\n'],
-    ['app/robots.ts', code('{ userAgent: "*", disallow: "/" }')], ['app/robots.ts', code('[{ userAgent: "*", allow: "/" }, { userAgent: "GPTBot", disallow: ["/"] }]')],
-    ['app/robots.ts', code('rules', 'const rules = process.env.LIVE ? {} : { userAgent: "*", disallow: "/" }; ')], ['app/robots.ts', code('{ userAgent: "*", ...more }', 'import { more } from "./more"; ')],
-    // Rules that something else in the file changes, or could.
-    ['app/robots.ts', 'const rules = { userAgent: "*", disallow: [] as string[] }; const paths = rules.disallow; const n = paths.push("/"); export default function robots() { return { rules }; }'],
-    ['app/robots.ts', 'const rules = { userAgent: "*", allow: "/" }; export default function robots() { return { rules }; }'],
-    ['app/robots.ts', 'export default function robots() { if (process.env.X) return { rules: { userAgent: "*", disallow: "/" } }; return { rules: { userAgent: "*", allow: "/" } }; }'],
-    ['app/robots.ts', 'export default function robots() { return { rules: { userAgent: "*", allow: "/" }, sitemap: hide() }; } function hide() { throw new Error("x"); }'],
-    ['app/robots.ts', 'export default async function robots() { return (await fetch("https://a.test")).json(); }'],
-  ]) await refuses(t, { 'app/page.tsx': page, 'app/more.ts': 'export const more = { disallow: "/" };', [file]: text }, /robots\.\w+ WordPress serves its own robots\.txt/);
-  await refuses(t, { 'src/routes/__root.tsx': root, 'src/routes/index.tsx': 'import { createFileRoute } from "@tanstack/react-router"; export const Route = createFileRoute("/")({ component: () => <p>x</p> });', 'public/robots.txt': 'User-agent: *\nDisallow: /\n' }, /public\/robots\.txt WordPress serves/, start);
-  for (const [file, text] of [['app/robots.txt', '# all\nUser-agent: *\nAllow: /\n\nSitemap: https://a.test/sitemap.xml\n'], ['public/robots.txt', 'User-agent: *\nDisallow:\n'], ['app/robots.ts', code('{ userAgent: "*", allow: "/", disallow: "" }')], ['app/robots.ts', 'import type { MetadataRoute } from "next"; import { site } from "./site"; export const dynamic = "force-static"; const base = process.env.SITE ?? "https://a.test"; const robots = (): MetadataRoute.Robots => ({ rules: [{ userAgent: "*", allow: "/" }], sitemap: [`${base}/sitemap.xml`], host: site.url }); export default robots;']]) {
-    const state = plan(await app(t, { 'app/page.tsx': page, 'app/site.ts': 'export const site = { url: "https://a.test" };', [file]: text }));
-    assert.deepEqual(state.blocks, [], text);
-    assert.ok(state.notes.some((note) => note.at === file && /lets search engines read everything/.test(note.reason)));
+test('robots.txt, sitemap.xml and the manifest answer at their own addresses, with every rule they had', async (t) => {
+  const state = plan(await app(t, {
+    'app/page.tsx': page, 'app/site.ts': 'export const site = { url: "https://a.test" };', 'public/llms.txt': '# A\n',
+    'app/robots.ts': 'import type { MetadataRoute } from "next"; import { site } from "./site"; const robots = (): MetadataRoute.Robots => { if (process.env.CLOSED) return { rules: { userAgent: "*", disallow: "/" } }; return { rules: [{ userAgent: "GPTBot", disallow: ["/a", "/b"] }], host: site.url }; }; export default robots;',
+    'app/sitemap.ts': 'import type { MetadataRoute as M } from "next"; export default async function sitemap(): Promise<M.Sitemap> { return [{ url: "https://a.test" }]; }',
+    'app/news/sitemap.xml': '<urlset/>', 'app/manifest.ts': 'export default function () { return { name: "A" }; }',
+  }));
+  assert.deepEqual(state.blocks, []);
+  const robots = state.files.get('sp/app/robots.txt/route.ts');
+  assert.match(robots, /if \(process\.env\.CLOSED\) return \{ rules: \{ userAgent: "\*", disallow: "\/" \} \}; return \{ rules: \[\{ userAgent: "GPTBot", disallow: \["\/a", "\/b"\] \}\], host: site\.url \};/);
+  assert.match(robots, /export const access = "anyone";[\s\S]*new Response\(robotsText\(await robots\(\)\), \{ headers: \{ "content-type": "text\/plain"/);
+  assert.match(state.files.get('sp/app/sitemap.xml/route.ts'), /Promise<SitemapFile>[\s\S]*sitemapText\(await sitemap\(\)\)[\s\S]*"application\/xml"/);
+  assert.match(state.files.get('sp/app/manifest.webmanifest/route.ts'), /JSON\.stringify\(await content\(\)\)[\s\S]*"application\/manifest\+json"/);
+  assert.match(state.files.get('sp/app/layout.tsx'), /manifest: "\/manifest\.webmanifest"/);
+  assert.equal(state.copies.get('public/news/sitemap.xml'), 'app/news/sitemap.xml');
+  assert.match(written(state), /wordpressUrls: false/);
+  for (const file of ['app/robots.txt', 'public/robots.txt']) {
+    const plain = plan(await app(t, { 'app/page.tsx': page, [file]: 'User-agent: *\nDisallow: /\n' }));
+    assert.deepEqual(plain.blocks, [], file);
+    // One in public/ stays where it is.
+    assert.equal(plain.copies.get('public/robots.txt'), file.startsWith('app/') ? file : undefined);
+    assert.ok(!plain.remove.includes('public/robots.txt'));
   }
+});
+
+test('a robots.txt that can\'t be carried over stops the import, since it may keep crawlers out', async (t) => {
+  for (const [file, text, expected] of [
+    ['app/robots.ts', 'export default function robots() { return { rules: process.env.VERCEL_ENV === "production" ? { userAgent: "*", allow: "/" } : { userAgent: "*", disallow: "/" } }; }', /only your current host or Next\.js sets VERCEL_ENV/],
+    ['app/robots.ts', 'import { rules } from "./rules"; export default rules;', /write this function in robots\.ts itself|as a plain function/],
+    ['app/robots.ts', 'const robots = { rules: { userAgent: "*", disallow: "/" } }; export default robots;', /as a plain function/],
+    ['app/robots.ts', 'import { draftMode } from "next/headers"; export default async function robots() { return (await draftMode()).isEnabled ? { rules: { disallow: "/" } } : { rules: {} }; }', /draftMode from next\/headers/],
+    ['app/shop/sitemap.ts', 'export async function generateSitemaps() { return [{ id: 0 }]; } export default async function sitemap({ id }: any) { return []; }', /makes several sitemaps/],
+    ['app/[team]/sitemap.xml', '<urlset/>', /at every address its folder stands for/],
+  ]) await refuses(t, { 'app/page.tsx': page, 'app/rules.ts': 'export const rules = () => ({ rules: { disallow: "/" } });', [file]: text }, expected);
 });
 
 test('startup and entry files are only left out when they do nothing else', async (t) => {
@@ -1465,13 +1482,32 @@ test('TanStack\'s own blank template imports', async (t) => {
   assert.match(state.files.get('sp/app/layout.tsx'), /import (type )?\{[^}]*\bReactNode\b[^}]*\} from "spacepress\/app"[\s\S]*\{ children: ReactNode \}/);
 });
 
-test('query names WordPress keeps for itself are refused where it answers them', async (t) => {
+test('query names WordPress has its own use for are the app\'s', async (t) => {
   const reads = (name) => `export default async function Page({ searchParams }: { searchParams: Promise<{ ${name}?: string }> }) { return <p>{(await searchParams).${name}}</p>; }`;
-  await refuses(t, { 'app/page.tsx': reads('tag') }, /reads \?tag=, which WordPress answers itself on the home page/);
-  await refuses(t, { 'app/(shop)/page.tsx': reads('page') }, /\?page=/);
-  await refuses(t, { 'app/page.tsx': page, 'app/list/page.tsx': reads('feed') }, /on every page/);
-  assert.deepEqual(plan(await app(t, { 'app/page.tsx': reads('q'), 'app/list/page.tsx': reads('tag') })).blocks, []);
-  assert.match(reasons(await pagesApp(t, { 'pages/index.js': 'export default function P() { return <p>x</p>; }\nexport async function getServerSideProps({ query }) { return { props: { t: query.tag } }; }' })), /\?tag=/);
+  const state = plan(await app(t, { 'app/page.tsx': reads('tag'), 'app/list/page.tsx': reads('feed') }));
+  assert.deepEqual(state.blocks, []);
+  assert.match(written(state), /wordpressUrls: false/);
+});
+
+test('pages, layouts and metadata get params as Next.js gives them, and handlers the text itself', async (t) => {
+  const state = plan(await app(t, {
+    'app/page.tsx': page, 'app/old/page.tsx': 'import { permanentRedirect, redirect } from "next/navigation"; export default function Old({ gone }: { gone?: boolean }) { if (gone) permanentRedirect("/"); redirect("/new"); }',
+    'app/plots/[plot]/page.tsx': 'type Props = { params: Promise<{ plot: string }> }; export async function generateMetadata({ params }: Props) { return { title: (await params).plot }; }\nexport default async function Page({ params }: Props) { return <p>{decodeURIComponent((await params).plot)}</p>; }',
+    'app/docs/[[...rest]]/page.tsx': 'export default async function Docs({ params }: { params: Promise<{ rest?: string[] }> }) { return <p>{(await params).rest?.join("/")}</p>; }',
+    'app/plots/[plot]/layout.tsx': 'const RouteLayout = 1; export default async function Plot({ children, params }: { children: React.ReactNode; params: Promise<{ plot: string }> }) { return <div title={(await params).plot}>{children}{RouteLayout}</div>; }',
+    'app/plain/[id]/page.tsx': 'export default function Plain() { return <p>x</p>; }',
+    'app/api/[id]/route.ts': 'export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) { return Response.json({ id: (await params).id }); }',
+  }));
+  assert.deepEqual(state.blocks, []);
+  const plot = state.files.get('sp/app/plots/[plot]/page.tsx');
+  assert.match(plot, /async function Page\(\{ params \}: \{ params: \{ plot: string \} \}\)/);
+  assert.match(plot, /export default function RoutePage\(\{ params \}: \{ params: \{ plot: string \} \}\) \{\n {2}return <Page params=\{\{ plot: encodeURIComponent\(params\.plot\) \}\} \/>;/);
+  assert.match(plot, /generateMetadata\(\{ params \}\)/);
+  assert.match(state.files.get('sp/app/docs/[[...rest]]/page.tsx'), /rest: params\.rest\.length \? params\.rest\.map\(\(part\) => encodeURIComponent\(part\)\) : undefined/);
+  assert.match(state.files.get('sp/app/plots/[plot]/layout.tsx'), /export default function RouteLayout_\([\s\S]*<Plot params=\{\{ plot: encodeURIComponent\(params\.plot\) \}\}>\{children\}<\/Plot>/);
+  assert.doesNotMatch(state.files.get('sp/app/plain/[id]/page.tsx'), /encodeURIComponent/);
+  assert.match(state.files.get('sp/app/api/[id]/route.ts'), /id: \(request\.params\)\.id/);
+  assert.match(state.files.get('sp/app/old/page.tsx'), /redirect\("\/", 308\); redirect\("\/new", 307\);/);
 });
 
 test('a branch only a server takes stays out of the browser, however it asks', async (t) => {

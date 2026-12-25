@@ -149,7 +149,6 @@ function output(state) {
   const sources = new Set([...state.moved, ...state.browser.keys(), 'package.json', project.settings?.file]);
   if (react) for (const dep of ['@types/react', '@types/react-dom']) if (!project.dependency(dep)) state.typesFor = true;
   for (const file of [...files.keys(), ...state.copies.keys()]) if (existsSync(join(project.root, file)) && !sources.has(file)) state.block(file, 'the import needs to write this file, and it already exists. Rename yours first');
-  wordPressQueries(state);
   follow(state);
   state.remove = removable(state);
   for (const file of new Set([...files.keys(), ...state.copies.keys(), ...state.copies.values(), ...state.remove])) if (leaves(project.root, file)) state.block(file, 'this path is outside the project, or behind a symbolic link. Put the file itself in the project');
@@ -178,22 +177,11 @@ function output(state) {
 
 /** The config as code, with each request rule on a line of its own. */
 function configSource(options, { requests = {}, trailingSlash }) {
-  if (trailingSlash === undefined) return source(options);
   const list = (rules, indent) => `[\n${rules.map((rule) => `${indent}  ${source(rule)},\n`).join('')}${indent}]`;
-  const rows = Object.entries({ ...options, trailingSlash }).map(([key, value]) => `${key}: ${source(value)}`);
+  // The app never had WordPress's feeds, archives and query names, and may use those addresses itself.
+  const rows = Object.entries({ ...options, ...(trailingSlash === undefined ? {} : { trailingSlash }), wordpressUrls: false }).map(([key, value]) => `${key}: ${source(value)}`);
   for (const [key, rules] of Object.entries(requests)) rows.push(`${key}: ${Array.isArray(rules) ? list(rules, '  ') : `{\n${Object.entries(rules).map(([name, group]) => `    ${name}: ${list(group, '    ')},\n`).join('')}  }`}`);
   return `{\n${rows.map((row) => `  ${row},\n`).join('')}}`;
-}
-
-/** WordPress's own query names. On the home page it answers them itself, and `feed` everywhere. */
-const RESERVED = /^(m|p|posts|w|cat|withcomments|withoutcomments|s|search|exact|sentence|calendar|page|paged|more|tb|pb|author|order|orderby|year|monthnum|day|hour|minute|second|name|category_name|tag|feed|author_name|pagename|page_id|error|attachment|attachment_id|subpost|subpost_id|preview|robots|favicon|taxonomy|term|cpage|post_type|embed|post_format|rest_route|sitemap(-subtype|-stylesheet)?)$/;
-function wordPressQueries(state) {
-  for (const [file, text] of state.files) {
-    if (!/^sp\/app\/(.*\/)?page\.tsx$/.test(file)) continue;
-    const home = !file.split('/').slice(2, -1).some((part) => !/^\(.*\)$/.test(part));
-    const names = [...(/^export const search = \{(.*)\};$/m.exec(text)?.[1] ?? '').matchAll(/"([^"]+)": f\./g)].map(([, name]) => name).filter((name) => home ? RESERVED.test(name) : name === 'feed');
-    if (names.length) state.block(state.origins.get(file) ?? file, `this page reads ${names.map((name) => `?${name}=`).join(', ')}, which WordPress answers itself ${home ? 'on the home page' : 'on every page'}. Rename ${names.length === 1 ? 'it' : 'them'}, and the links that use ${names.length === 1 ? 'it' : 'them'}`);
-  }
 }
 
 /** Tests and other scripts that import a moved browser file follow it to its new place. */

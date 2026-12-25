@@ -70,6 +70,8 @@ export const redirect = (href: string): never => { window.location.replace(href)
 export const notFound = (): never => { throw new Error("This page could not be found"); };
 /** This site's addresses with parts that change, as in the folders of the old app. */
 const ROUTES: string[] = [];
+/** A part of the address as Next.js gives it: `x%3Ay` for `x:y`. */
+function encoded(part: string): string { try { return encodeURIComponent(decodeURIComponent(part)); } catch { return part; } }
 function paramsOf(path: string): Record<string, string | string[]> {
   const given = path.split("/").filter(Boolean);
   route: for (const route of ROUTES) {
@@ -77,9 +79,9 @@ function paramsOf(path: string): Record<string, string | string[]> {
     const parts = route.split("/").filter(Boolean);
     for (const [i, part] of parts.entries()) {
       const [, optional, rest, name] = /^\[(\[?)(\.\.\.)?([^\]]+)\]+$/.exec(part) ?? [];
-      if (rest) { if (given.length > i) found[name] = given.slice(i); else if (!optional) continue route; return found; }
+      if (rest) { if (given.length > i) found[name] = given.slice(i).map(encoded); else if (!optional) continue route; return found; }
       if (given[i] === undefined || (!name && given[i] !== part)) continue route;
-      if (name) found[name] = given[i];
+      if (name) found[name] = encoded(given[i]);
     }
     if (given.length === parts.length) return found;
   }

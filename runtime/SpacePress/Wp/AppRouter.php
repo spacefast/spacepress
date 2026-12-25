@@ -190,7 +190,8 @@ final class AppRouter {
 
 	/**
 	 * Where this request is, as the browser's `location.pathname` has it: the path below the home URL without a last
-	 * slash, the pattern of its route (`*` when there is none), and what the address has for each of its names.
+	 * slash, the pattern of its route (`*` when there is none), and what `useParams()` gives for each of its names:
+	 * every part encoded, as `x%3Ay` for `x:y`.
 	 *
 	 * @return array{0: ?string, 1: string, 2: array<string, string>}
 	 */
@@ -216,7 +217,8 @@ final class AppRouter {
 		$parts   = array();
 		foreach ( explode( '/', trim( $pattern, '/' ) ) as $i => $segment ) {
 			if ( 1 === preg_match( '/^(\*{1,2}|:)(.+)$/', $segment, $name ) ) {
-				$parts[ $name[2] ] = ':' === $name[1] ? $given[ $i ] ?? '' : implode( '/', array_slice( $given, $i ) );
+				$own               = array_slice( $given, $i, ':' === $name[1] ? 1 : null );
+				$parts[ $name[2] ] = implode( '/', array_map( static fn ( string $part ): string => \SpacePress\Js::encodeURIComponent( rawurldecode( $part ) ), $own ) );
 			}
 		}
 		return array( $path, $pattern, $parts );

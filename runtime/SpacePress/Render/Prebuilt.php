@@ -294,7 +294,8 @@ final class Prebuilt {
 	/** @return list<string> the compiled app's chunk files, sorted */
 	private static function compiled_chunks(): array {
 		$glob   = glob( self::$plugin->dir . '/sp/app/chunks/*.php' );
-		$chunks = is_array( $glob ) ? $glob : array();
+		// A chunk's line map (`<chunk>.map.php`) is read only for `error.stack`, as `functions.map.php` is.
+		$chunks = array_filter( is_array( $glob ) ? $glob : array(), static fn ( string $file ): bool => ! str_ends_with( $file, '.map.php' ) );
 		sort( $chunks );
 
 		return $chunks;

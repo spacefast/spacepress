@@ -1363,6 +1363,8 @@ pub struct App {
     /// Most specific first: the router takes the first match.
     pub routes: Vec<AppRoute>,
     pub not_found: Option<AppRoute>,
+    /// The 404 page inside the layout of an outermost route group, by that layout's file (`reactApp: "next"`).
+    pub not_found_in: IndexMap<String, AppRoute>,
     /// `login.tsx`: wp-login.php's sign-in view, rendered in the root layout.
     pub login: Option<AppRoute>,
     /// Layout chain that wraps native WordPress pages/singulars (`export const pageLayout = true`,
@@ -1388,6 +1390,7 @@ impl App {
         self.routes
             .iter()
             .chain(&self.not_found)
+            .chain(self.not_found_in.values())
             .chain(&self.login)
             .flat_map(|route| route.layouts.iter().chain(&route.error))
             .chain(

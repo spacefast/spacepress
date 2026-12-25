@@ -922,6 +922,13 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                     .layouts
                     .iter()
                     .filter(|l| app.files.get(*l).and_then(|f| f.guard.as_ref()).is_some())
+        if !app.not_found_in.is_empty() {
+            let _ = writeln!(out, "        'notFoundIn' => [");
+            for (layout, found) in &app.not_found_in {
+                let _ = writeln!(out, "            {} => ['within' => true] + {},", php_str(layout), route(found));
+            }
+            let _ = writeln!(out, "        ],");
+        }
                     .map(|l| php_str(l))
                     .collect();
                 let preloads = if pl.preloads.is_empty() {

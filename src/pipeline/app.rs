@@ -1568,6 +1568,11 @@ pub(super) fn register(
         kept_revision: None,
         routes,
         not_found: program.app.not_found.as_ref().map(route),
+        not_found_in: program
+            .not_found_groups()
+            .iter()
+            .map(|(layout, found)| (layout.clone(), route(found)))
+            .collect(),
         login: program.app.login.as_ref().map(route),
         page_layout,
         files,

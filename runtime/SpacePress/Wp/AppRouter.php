@@ -1160,7 +1160,8 @@ final class AppRouter {
 		$query->setup_postdata( $post );
 	}
 
-	private function notFound( bool $sharedItemMiss = false ): never { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
+	/** @param ?array<string, mixed> $from the page that turned out to have nothing to show */
+	private function notFound( bool $sharedItemMiss = false, ?array $from = null ): never { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
 		global $wp_query;
 		$wp_query->set_404();
 		$route  = $this->app['notFound'] ?? null;
@@ -1169,6 +1170,10 @@ final class AppRouter {
 			if ( $sharedItemMiss ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				$uri                = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
 				$this->cacheControl = \SpacePress\Render\Cache::not_found_policy( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		// Next.js keeps the layout of the page's outermost route group around its 404 page.
+		foreach ( $from['layouts'] ?? array() as $layout ) {
+			$route = $this->app['notFoundIn'][ $layout ] ?? $route;
+		}
 					! $this->rewritten_miss && null === $viewer->user && RoutePlan::requestAllowsSharing( $this->plugin )
 						&& ! \SpacePress\Render\Cache::visitorPrivate()
 						&& \SpacePress\Render\Cache::shareable( $uri, array() ),
@@ -1412,6 +1417,9 @@ final class AppRouter {
 			$this->notFound(
 				$error instanceof Halt && isset( $route['kind'] ) && null === $moved
 				&& $this->shareable_item_miss( $route, $params, $viewer, $uri )
+				if ( isset( $route['within'] ) ) {
+					$this->notFound(); // That layout was what found nothing.
+				}
 			);
 		} catch ( \Throwable $error ) {
 			$this->failed( $route, $error, $viewer, $params );

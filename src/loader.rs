@@ -834,6 +834,42 @@ pub(crate) struct FrontendInputs {
     pub shared: serde_json::Value,
 }
 
+impl Program {
+    /// Next.js keeps the layout of a page's outermost route group (`app/(site)/layout.tsx`) around the 404 page when
+    /// the page calls `notFound()`. Answers the 404 page inside each of those, by the layout's file.
+    pub(crate) fn not_found_groups(&self) -> std::collections::BTreeMap<String, crate::app::Route> {
+        let Some(page) = &self.app.not_found else {
+            return Default::default();
+        };
+        if self.react_app != Some(crate::layout::ReactApp::Next) {
+            return Default::default();
+        }
+        let group = |file: &str| {
+            matches!(file.split('/').collect::<Vec<_>>()[..], ["app", folder, "layout.tsx"] if folder.starts_with('(') && folder.ends_with(')'))
+        };
+        let routes = self.app.routes.iter().filter(|route| route.kind == crate::app::RouteKind::Page);
+        routes
+            .filter_map(|route| route.layouts.iter().find(|file| group(file)))
+            .map(|layout| {
+                let mut found = page.clone();
+                found.layouts.push(layout.clone());
+                (layout.clone(), found)
+            })
+            .collect()
+    }
+}
+
+/// The imported app's own sitemaps: they name addresses of its pages.
+#[cfg(feature = "cli")]
+fn app_sitemaps(program: &Program) -> Vec<serde_json::Value> {
+    let named = |pattern: &str| pattern.ends_with(".xml") && pattern.contains("sitemap") && !pattern.contains([':', '*']);
+    let routes = program.app.routes.iter().filter(|_| program.react_app.is_some());
+    routes
+        .filter(|route| route.kind == crate::app::RouteKind::Handler && named(&route.pattern()))
+        .map(|route| serde_json::json!({ "file": program.layout.rel(&route.file), "path": route.pattern() }))
+        .collect()
+}
+
 /// The pages of an imported app (`reactApp`), which the browser build runs to draw their islands. A folder's
 /// `addresses.ts` lists the params the framework built ahead of time.
 #[cfg(feature = "cli")]

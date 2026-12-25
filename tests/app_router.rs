@@ -9376,6 +9376,73 @@ fn request_rules_answer_as_nextjs_does() {
     let _ = std::fs::remove_dir_all(&project);
 }
 
+/// The 404 page of an app from Next.js, as Next.js 16.4.5 shows it: a page that calls `notFound()` keeps the layout of its
+/// outermost route group around `not-found.tsx`, and no other. The root layout reads what the proxy set either way.
+#[test]
+fn a_missing_page_keeps_the_layout_of_its_route_group() {
+    let layout = |name: &str, first: &str| {
+        format!(
+            "import {{ notFound }} from \"spacepress/app\";\nimport type {{ ReactNode }} from \"spacepress/app\";\nexport default function L({{ children }}: {{ children: ReactNode }}) {{ {first} return <div>[{name} {{children}}]</div>; }}\n"
+        )
+    };
+    let missing = "import { notFound } from \"spacepress/app\";\nexport default function P() { notFound(); return <p>secret</p>; }\n";
+    let run = |react_app: &str| {
+        let project = tempfile::tempdir().unwrap();
+        let group = layout("GROUP", "if (false) notFound();");
+        let (plain, deep, guard) = (
+            layout("PLAIN", "if (false) notFound();"),
+            layout("DEEP", "if (false) notFound();"),
+            layout("GUARD", "if (true) notFound();"),
+        );
+        let config = format!(
+            "import {{ defineConfig }} from \"spacepress\";\nexport default defineConfig({{ name: \"gone\"{react_app} }});\n"
+        );
+        let files = [
+            ("spacepress.config.ts", config.as_str()),
+            (
+                "sp/app/proxy.ts",
+                "import type { ProxyResult, RouteRequest } from \"spacepress/app\";\nexport const matcher = [\"/(.*)\"];\nexport default async function proxy(request: RouteRequest): Promise<ProxyResult> { return { headers: [], requestHeaders: { ...request.headers, \"x-theme\": \"light\" } }; }\n",
+            ),
+            (
+                "sp/app/layout.tsx",
+                "import { headers } from \"spacepress/server\";\nimport type { ReactNode } from \"spacepress/app\";\nexport default function L({ children }: { children: ReactNode }) { return <main>[ROOT {children}]</main>; }\nexport async function metadata() { return { htmlClass: `theme-${headers().get(\"x-theme\") ?? \"none\"}` }; }\n",
+            ),
+            ("sp/app/not-found.tsx", "export default function N() { return <p>gone</p>; }\n"),
+            ("sp/app/(g)/layout.tsx", group.as_str()),
+            ("sp/app/(g)/a/page.tsx", missing),
+            ("sp/app/(g)/deep/layout.tsx", deep.as_str()),
+            ("sp/app/(g)/deep/page.tsx", missing),
+            ("sp/app/plain/layout.tsx", plain.as_str()),
+            ("sp/app/plain/page.tsx", missing),
+            ("sp/app/(k)/layout.tsx", guard.as_str()),
+            ("sp/app/(k)/kept/page.tsx", "export default function P() { return <p>secret</p>; }\n"),
+        ];
+        write_files(project.path(), &files);
+        build(project.path());
+        let paths = ["/a", "/deep", "/plain", "/kept", "/nope"];
+        let seen = ask(
+            project.path(),
+            &paths.iter().map(|path| serde_json::json!([path, "", "GET"])).collect(),
+        );
+        paths.map(|path| {
+            let body = seen[path]["body"].as_str().unwrap().to_string();
+            assert_eq!(seen[path]["status"], 404, "{path}: {body}");
+            assert!(!body.contains("secret"), "{path}: {body}");
+            assert!(body.contains("theme-light"), "{path} loses what the proxy set: {body}");
+            ["ROOT", "GROUP", "DEEP", "PLAIN", "GUARD", "gone"]
+                .into_iter()
+                .filter(|name| body.contains(name))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+    };
+    assert_eq!(
+        run(", reactApp: \"next\""),
+        ["ROOT GROUP gone", "ROOT GROUP gone", "ROOT gone", "ROOT gone", "ROOT gone"]
+    );
+    assert_eq!(run(""), ["ROOT gone"; 5], "an app written for SpacePress keeps its 404 page");
+}
+
 /// `app/proxy.ts` may be where an app checks who sees a page. A page it keeps closed must not leave by any other
 /// address, copy or list, and what it changes reaches the pages it lets through.
 #[test]

@@ -2370,7 +2370,9 @@ fn prerender_and_static_params_reach_the_route_table() {
     assert!(!route("/").contains("'prerender'"), "{}", route("/"));
     // Without the opt-in nobody can edit the page, so it is prebuilt without being asked.
     assert!(route("terms").contains("'prerender' => true"), "{}", route("terms"));
+    assert!(route("terms").contains("'chosen' => true"), "{}", route("terms"));
     assert!(route("about").contains("'prerender' => true"));
+    assert!(!route("about").contains("'chosen'"), "its code asks for it");
     assert!(route("notes/[slug]").contains("'prerender' => true"));
     assert!(route("tags/[tag]").contains("'prerender' => true"));
     assert!(!schema.contains("'output' =>"), "server is the default");
@@ -7424,6 +7426,33 @@ fn a_page_that_never_changes_is_prebuilt() {
     assert!(wrong.is_empty(), "(page, should be prebuilt): {wrong:?}");
 }
 
+/// A static site prebuilds every page because its config says so, not because the compiler chose them:
+/// its export stores what each page renders, also what comes from today's date.
+#[test]
+fn a_static_site_chooses_no_page() {
+    let project = tempfile::tempdir().unwrap();
+    write_files(
+        project.path(),
+        &[
+            (
+                "spacepress.config.ts",
+                "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"still\", output: \"static\" });\n",
+            ),
+            (
+                "sp/app/today/page.tsx",
+                "export default function P() { return <p>{new Date(\"00:00 GMT 2026\").toISOString()}</p>; }\n",
+            ),
+        ],
+    );
+    build(project.path());
+    let schema = project
+        .path()
+        .join("sp/dist/wp-content/plugins/spacepress-app-still/sp/app/schema.php");
+    let schema = std::fs::read_to_string(schema).unwrap();
+    assert!(schema.contains("'prerender' => true"), "{schema}");
+    assert!(!schema.contains("'chosen'"), "{schema}");
+}
+
 /// What `export const revalidate` and `kept` refuse at build time. The answer `kept` loads is shown to
 /// everyone, so nothing in it, or in a function it calls, may tell one visitor from the next.
 #[test]
@@ -7596,12 +7625,22 @@ fn page_caches_drop_what_a_write_changed() {
     assert_eq!(seen["authorization"]["cache"], private, "{seen}");
     let mut paths = seen["literal prebuild"]["paths"].as_array().unwrap().clone();
     paths.sort_by_key(|path| path.to_string());
-    assert_eq!(paths, [json!("/about"), json!("/label"), json!("/stamp")], "{seen}");
+    assert_eq!(
+        paths,
+        [json!("/about"), json!("/boundary"), json!("/label"), json!("/stamp")],
+        "{seen}"
+    );
     assert_eq!(seen["literal prebuild"]["label"]["prebuilt"], "1", "{seen}");
     assert_eq!(seen["literal prebuild"]["label"]["line"], "A saved label", "{seen}");
-    // Its text comes from today's date, which the render reports, so it is never stored.
-    assert_eq!(seen["literal prebuild"]["stamp"]["status"], 200, "{seen}");
-    assert_eq!(seen["literal prebuild"]["stamp"]["prebuilt"], json!(null), "{seen}");
+    // Their text comes from today's date and from a random value. The render reports it, so they are never stored.
+    for page in ["stamp", "boundary"] {
+        assert_eq!(seen["literal prebuild"][page]["status"], 200, "{page}: {seen}");
+        assert_eq!(
+            seen["literal prebuild"][page]["prebuilt"],
+            json!(null),
+            "{page}: {seen}"
+        );
+    }
     assert_eq!(seen["literal prebuild"]["before"], json!(null), "{seen}");
     assert_eq!(seen["literal prebuild"]["after"]["prebuilt"], "1", "{seen}");
     assert_eq!(seen["literal prebuild"]["after"]["line"], "About this shop", "{seen}");

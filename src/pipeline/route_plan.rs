@@ -120,8 +120,10 @@ pub(super) fn build(
             && matches!(class, CacheClass::Immutable | CacheClass::AnonymousPublic)
             && dependencies.iter().all(|dep| dep.purge_key().is_some());
         // Every visitor gets the same page, whenever it is rendered. An editor's text needs the render.
+        // A static site has already chosen every page, and its export stores what the render gives.
         if settled
             && auto_prebuild
+            && !route.prerender
             && special.is_none()
             && !private
             && dependencies.is_empty()

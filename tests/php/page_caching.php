@@ -187,6 +187,7 @@ $out['literal prebuild'] = array(
 $out['literal prebuild']['after']         = fetch( "$url/about/" );
 $out['literal prebuild']['label']         = fetch( "$url/label/" );
 $out['literal prebuild']['stamp']         = fetch( "$url/stamp/" );
+$out['literal prebuild']['boundary']      = fetch( "$url/boundary/" );
 $out['literal prebuild']['authorization'] = fetch( "$url/about/", array( 'Authorization: Bearer fixture' ) );
 // A second nvme drive, also the most expensive one: it joins the filtered list and takes the top.
 $delta        = 0;

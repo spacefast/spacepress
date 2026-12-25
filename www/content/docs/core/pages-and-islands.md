@@ -1206,12 +1206,14 @@ password stay private, and so does a page whose plugin defines `DONOTCACHEPAGE`.
 
 For a fixed route with no query string, the compiler's purge map can cover the reads that the render made. Other shareable pages record their reads by URL, including query variants. Committed writes purge affected URLs and their Markdown twins.
 
-SpacePress renders editable TSX pages on request so saved changes can reach visitors immediately. With `output: "server"`, it also prebuilds a page by itself when the page has a fixed path and every visitor gets the same output. The page can use components, props, constants and client components.
+SpacePress renders editable TSX pages on request so saved changes can reach visitors immediately. With `output: "server"`, it also picks pages to prebuild by itself: those with a fixed path whose code gives every visitor the same output. The page can use components, props, constants and client components.
 
 A page stays rendered on request when the page, a layout or anything they call:
 
 - reads WordPress data, the visitor, the current time, a random value, an environment variable or an outside service
-- shows a form, or text that the editor can change
+- shows a form that posts to a mutation, or text that the editor can change
+
+If a page SpacePress picked still reads one of these while it is being saved, SpacePress doesn't store it and renders it on request. A plugin can print something that changes, such as a time in the page's head. SpacePress can't tell, so render such a page on request.
 
 A `page.md` stays a WordPress page. Apps with a WooCommerce store, locale routing, or compiled WordPress hooks prebuild only the pages that ask for it. Dates and numbers formatted without a time zone or locale use the server's settings, so name both on a prebuilt page.
 

@@ -1785,7 +1785,7 @@ final class AppRouter {
 					}
 					// Its layouts decide whether it shows; the navigation they add stays out of a twin.
 					// Neither do its scripts reach a page this request prints.
-					return \SpacePress\Islands::apart( fn (): array => Seam::asViewer( $viewer, fn (): array => \SpacePress\Render\CollectionLoop::within( $route['kind'] ?? null, $match['params'], fn (): array => $this->render( $page, $layouts, $props, false ), $props->p['search'] ?? null, $page['search'] ?? array() ) ) );
+					return \SpacePress\Islands::apart( fn (): array => Seam::asViewer( $viewer, fn (): array => \SpacePress\Render\CollectionLoop::within( $route['kind'] ?? null, $match['params'], fn (): array => \SpacePress\Render\Prebuilt::choose( ! empty( $route['chosen'] ), fn (): array => $this->render( $page, $layouts, $props, false ) ), $props->p['search'] ?? null, $page['search'] ?? array() ) ) );
 				},
 				$reads,
 				$also

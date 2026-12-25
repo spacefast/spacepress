@@ -5062,6 +5062,7 @@ fn editor_changes_to_app_pages_are_checked_before_push_and_pulled_without_overwr
 
 const TSX_FILE: &str = "sp/app/(site)/guide/page.tsx";
 const TSX_SOURCE: &str = r#"// Keep this comment and the layout.
+export const editable = true;
 export default function Guide() {
   return <h1 className="display">Original heading</h1>;
 }
@@ -5270,5 +5271,220 @@ fn editor_changes_to_tsx_pages_round_trip_without_overwriting_local_code() {
         read(&project, TSX_FILE),
         TSX_SOURCE.replace("Original heading", "Fresh edit")
     );
+    let _ = std::fs::remove_dir_all(&project);
+}
+
+const WORDS_FILE: &str = "sp/components/words.tsx";
+const WORDS_SOURCE: &str = r#"// Keep this comment.
+export const editable = true;
+const COPY = { en: { title: 'Heading one' }, es: { title: 'Heading two' } };
+export function Words({ lang }: { lang: "en" | "es" }) {
+  const t = lang === "es" ? COPY.es : COPY.en;
+  return <section className="wide"><h1>{t.title}</h1><p>Paragraph</p></section>;
+}
+"#;
+
+/// Save text of a shared component from the first page that shows it, through core REST.
+fn save_words(site: &Site, from: &str, to: &str) {
+    let output = Command::new("php")
+        .args(["-d", "memory_limit=512M", "-r"])
+        .arg(
+            r#"
+            require $argv[1];
+            wpLoad($argv[2]);
+            wp_set_current_user(get_user_by("login", "ed")->ID);
+            $id = \SpacePress\Wp\EditableTsx::ensure_post("/");
+            $read = new WP_REST_Request("GET", "/wp/v2/sp-tsx-pages/$id");
+            $read->set_query_params(["context" => "edit"]);
+            $shared = rest_do_request($read)->get_data()["tsxShared"][0];
+            $key = array_search($argv[3], $shared, true);
+            echo wp_json_encode(["id" => $shared["id"], "body" => [$key => $argv[4], "_rev" => $shared["_rev"], "sp_page" => $id]]);
+        "#,
+        )
+        .arg(root().join("tests/php/wp.php"))
+        .arg(&site.dir)
+        .args([from, to])
+        .output()
+        .unwrap();
+    let edit: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{output:?}"));
+    let (status, response) = core_call(
+        site,
+        "POST",
+        &format!("/wp/v2/sp-tsx-text/{}", edit["id"]),
+        edit["body"].clone(),
+    );
+    assert_eq!(status, 200, "{response}");
+}
+
+/// The editor can't know every type. An edit that would break `spacepress check` waits for a person.
+#[test]
+fn an_edit_that_does_not_fit_the_types_is_kept_for_review() {
+    // The compiler reads no `Capitalize`, so only TypeScript knows that this takes two texts.
+    let words = "export const editable = true;\nconst DEAL = { label: \"New\" } satisfies { label: Capitalize<\"new\" | \"sale\"> };\nexport function Words() { return <p>{DEAL.label}</p>; }\n";
+    let page = |dots: &str| {
+        format!(
+            "import {{ Words }} from \"{dots}components/words\";\nexport const editable = true;\nexport default function Page() {{ return <main><h1>Free</h1><Words /></main>; }}\n"
+        )
+    };
+    let (project, site) = setup_pages(
+        r#"import { defineConfig } from "spacepress"; export default defineConfig({ name: "typesync" });"#,
+        &[("SP_WP_THEMES", "1")],
+        &[
+            ("sp/app/page.tsx", &page("../")),
+            ("sp/app/two/page.tsx", &page("../../")),
+            (WORDS_FILE, words),
+        ],
+    );
+    save_words(&site, "New", "Featured");
+    let out = sync(&project, &site, &["--no-commit"]);
+    assert_eq!(out.status.code(), Some(5), "{out:?}");
+    assert_eq!(read(&project, WORDS_FILE), words);
+    let told = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        told.contains("don't fit the project's types")
+            && told.contains("Featured")
+            && told.contains("Type-checking the edits"),
+        "{told}"
+    );
+    // An error the project already has is not the edit's.
+    save_words(&site, "Featured", "Sale");
+    std::fs::write(project.join("sp/lib.ts"), "export const wrong: number = \"text\";\n").unwrap();
+    let out = sync(&project, &site, &["--no-commit"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(
+        read(&project, WORDS_FILE),
+        words.replace("{ label: \"New\" }", "{ label: \"Sale\" }")
+    );
+    // A project that doesn't compile can't be checked. The edit is written, and sync says so.
+    save_words(&site, "Sale", "Featured");
+    std::fs::write(project.join("sp/lib.ts"), "export const wrong = ;\n").unwrap();
+    std::fs::write(
+        project.join("sp/app/two/page.tsx"),
+        format!("import \"../../lib\";\n{}", page("../../")),
+    )
+    .unwrap();
+    let out = sync(&project, &site, &["--no-commit"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(read(&project, WORDS_FILE).contains("Featured"));
+    assert!(
+        data(&out)["notes"].to_string().contains("weren't type-checked"),
+        "{out:?}"
+    );
+    let _ = std::fs::remove_dir_all(&project);
+}
+
+/// Pages were editable by default once. What people saved then still shows and syncs without the opt-in.
+#[test]
+fn edits_from_before_the_opt_in_still_show_and_sync() {
+    let source = TSX_SOURCE.replace("export const editable = true;\n", "");
+    let (project, site) = setup_pages(
+        r#"import { defineConfig } from "spacepress"; export default defineConfig({ name: "optin" });"#,
+        &[("SP_WP_THEMES", "1")],
+        &[(TSX_FILE, &source)],
+    );
+    let output = Command::new("php")
+        .args(["-d", "memory_limit=512M", "-r"])
+        .arg(
+            r#"
+            require $argv[1];
+            wpLoad($argv[2]);
+            wp_set_current_user(get_user_by("login", "ed")->ID);
+            $pages = \SpacePress\Wp\Runtime::plugin()->schema->app()["editableTsx"];
+            $route = array_key_first($pages);
+            $entry = ["post" => 0, "save" => "x", "sourceHash" => $pages[$route]["sourceHash"],
+                "overrides" => [array_key_first($pages[$route]["fields"]) => "Saved before"]];
+            update_option("sp_optin_tsx_" . hash("sha256", $route), $entry, true);
+            echo wp_json_encode([$pages[$route]["open"], \SpacePress\Wp\EditableTsx::ensure_post($route), $pages[$route]["path"]]);
+        "#,
+        )
+        .arg(root().join("tests/php/wp.php"))
+        .arg(&site.dir)
+        .output()
+        .unwrap();
+    let opened: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{output:?}"));
+    assert_eq!(
+        (&opened[0], &opened[1]),
+        (&false.into(), &serde_json::Value::Null),
+        "{opened}"
+    );
+    let path = format!("{}/", opened[2].as_str().unwrap().trim_end_matches('/'));
+    let visit = || raw_call(site.port, "", "GET", &path, "");
+    assert!(visit().1.contains("Saved before"), "{:?}", visit());
+    assert_eq!(site.call("GET", "", None).1["data"]["pageSyncTsx"], true);
+    let out = sync(&project, &site, &["--check"]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let out = sync(&project, &site, &["--no-commit"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(
+        data(&out).to_string().contains("export const editable = true"),
+        "{out:?}"
+    );
+    assert_eq!(
+        read(&project, TSX_FILE),
+        source.replace("Original heading", "Saved before")
+    );
+    let _ = std::fs::remove_dir_all(&project);
+}
+
+#[test]
+fn component_text_returns_to_the_file_that_holds_it() {
+    let page = |dots: &str, lang: &str| {
+        format!(
+            "import {{ Words }} from \"{dots}components/words\";\nexport const editable = true;\nexport default function Page() {{ return <Words lang=\"{lang}\" />; }}\n"
+        )
+    };
+    let (home, spanish) = (page("../", "en"), page("../../", "es"));
+    let (project, site) = setup_pages(
+        r#"import { defineConfig } from "spacepress"; export default defineConfig({ name: "wordsync" });"#,
+        &[("SP_WP_THEMES", "1")],
+        &[
+            ("sp/app/page.tsx", &home),
+            ("sp/app/es/page.tsx", &spanish),
+            (WORDS_FILE, WORDS_SOURCE),
+        ],
+    );
+    assert_eq!(site.call("GET", "", None).1["data"]["pageSyncComponents"], true);
+    save_words(&site, "Heading one", "It's edited");
+    // A CLI that does not know component files is told to update, for a pull and before a push.
+    // It first gets the page records it can read, then follows the cursor to the refusal.
+    for query in ["", "&tsx=1"] {
+        let (status, first) = site.call("GET", &format!("/sync/pages/export?after=0{query}"), None);
+        assert_eq!(status, 200, "{first}");
+        assert_eq!(first["data"]["records"], serde_json::json!([]));
+        let next = first["data"]["next"].as_u64().expect("a cursor to the component files");
+        let (status, problem) = site.call("GET", &format!("/sync/pages/export?after={next}{query}"), None);
+        assert_eq!(status, 409, "{problem}");
+        assert_eq!(problem["code"], "tsx_sync_required");
+        assert!(
+            problem["detail"]
+                .as_str()
+                .unwrap()
+                .contains("Update the SpacePress CLI")
+        );
+    }
+    let out = sync(&project, &site, &["--check"]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert_eq!(read(&project, WORDS_FILE), WORDS_SOURCE);
+    let out = sync(&project, &site, &["--no-commit"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let edited = WORDS_SOURCE.replace("'Heading one'", "'It\\'s edited'");
+    assert_eq!(read(&project, WORDS_FILE), edited);
+    assert_eq!(read(&project, "sp/app/page.tsx"), home);
+    assert_eq!(read(&project, "sp/app/es/page.tsx"), spanish);
+
+    // A second save before the next publish, then a local change that the site does not know.
+    save_words(&site, "Paragraph", "Second edit");
+    let out = sync(&project, &site, &["--no-commit"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(read(&project, WORDS_FILE), edited.replace("Paragraph", "Second edit"));
+    let local = WORDS_SOURCE.replace("wide", "narrow");
+    std::fs::write(project.join(WORDS_FILE), &local).unwrap();
+    let out = sync(&project, &site, &["--no-commit"]);
+    assert_eq!(out.status.code(), Some(5), "{out:?}");
+    assert_eq!(read(&project, WORDS_FILE), local);
     let _ = std::fs::remove_dir_all(&project);
 }

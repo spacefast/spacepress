@@ -100,7 +100,7 @@ try {
   const plans = await insert("docskind/plans", { heading: "Pick", ctaLabel: "Start", ctaHref: "/start", tiers: [{ name: "Free", price: 0 }, { name: "Pro", price: 9 }] });
   const plan = (selector) => canvas().locator(`[data-block='${plans}'] ${selector}`);
   await plan("[data-sp-edit='tiers.1.name']").waitFor();
-  out.plansMarked = await plan(".sp-inline-preview").evaluate((n) => [...n.querySelectorAll("[data-sp-edit], [data-sp-edit-item], [data-sp-edit-list], [data-sp-edit-link]")].map((e) => [e.tagName.toLowerCase(), ...["data-sp-edit", "data-sp-edit-item", "data-sp-edit-list", "data-sp-edit-link"].filter((a) => e.hasAttribute(a)).map((a) => e.getAttribute(a))]));
+  out.plansMarked = await plan(".sp-inline-preview").evaluate((n) => [...n.querySelectorAll("[data-sp-edit], [data-sp-edit-item], [data-sp-edit-list]")].map((e) => [e.tagName.toLowerCase(), ...["data-sp-edit", "data-sp-edit-item", "data-sp-edit-list"].filter((a) => e.hasAttribute(a)).map((a) => e.getAttribute(a))]));
   // The second tier's name, typed in place.
   await editText(plan("[data-sp-edit='tiers.1.name']"), "Team");
   // The tier's own controls: move it up.
@@ -109,9 +109,12 @@ try {
   await plan("a.cta").click();
   await page.keyboard.press("Escape");
   await plan("a.cta").click();
-  const linkUrl = page.locator(".sp-inline-link input");
-  await linkUrl.waitFor();
-  await linkUrl.fill("/signup");
+  const popover = page.locator(".sp-inline-link");
+  await popover.getByLabel("Text", { exact: true }).fill("Join");
+  await popover.getByRole("button", { name: "Edit link", exact: true }).click();
+  await popover.getByRole("combobox").fill("/signup");
+  await popover.getByRole("button", { name: "Apply", exact: true }).click();
+  await popover.getByRole("button", { name: "Edit link", exact: true }).waitFor();
   out.plansAttributes = await attributes(plans);
   await canvas().locator(`[data-block='${plans}'] [data-sp-edit='tiers.0.name']`, { hasText: "Team" }).waitFor();
   out.plansShown = await plan(".sp-inline-preview").evaluate((n) => [...n.querySelectorAll("li.tier")].map((li) => li.textContent));

@@ -134,14 +134,18 @@ Open **Pages** in Admin and edit the draft. The document title or a leading plai
 
 In local development, sign in from the bar on the public page and choose **Edit**. On a Space, use **Edit** in the Space Bar. For supported records, Gutenberg opens at the visible top-level block. Choose **Back to page** after saving. **Revisions** lets you compare saved versions when the content type keeps them.
 
-The canvas shows the compiled site layout and page styles where available. Navigation, footers and other layout elements provide context and stay outside the saved blocks. Layout scripts and navigation stay inactive. Toggle **Use page styles** to work without the surrounding design.
+The canvas shows the compiled site layout and page styles where available. Navigation, footers and other layout elements provide context and stay outside the saved blocks. Layout scripts and navigation stay inactive. Turn off **Use page styles** in **Options → Appearance** to work without the surrounding design.
 
 ### Edit a React page
 
-Choose **Edit homepage** or the page path under **Content** on Home. In `spacepress dev`, you can also visit a fixed path such as `/studio/`, sign in as an editor and choose **Edit**. Click a heading or list item in the page to change it. The sidebar lists the page's sections. Open one to change its text, links, images and lists. Choose **Save** to show the changes to visitors immediately. [Sync them back into the original TSX](/docs/integrations/markdown-sync#pull-page-edits) before changing that file in code.
+A React page stays in code until its file says `export const editable = true`. Add the line to each `page.tsx` and each component file whose text people may change.
+
+Choose **Edit homepage** or the page path under **Content** on Home. In `spacepress dev`, you can also visit a fixed path such as `/studio/`, sign in as an editor and choose **Edit**. Text you can change has a dashed outline. Click it to edit it in place, or turn the outlines off with **Mark editable text** in **Options → Appearance**. Click a link to change its text and address in one place, or to search for the page it should open. The sidebar lists the page's sections. Open one to change its text, links, images and lists. Text that the page's code sets says so when you click it. Choose **Save** to show the changes to visitors immediately. [Sync them back into the original TSX](/docs/integrations/markdown-sync#pull-page-edits) before changing that file in code.
 
 ```tsx
 // sp/app/studio/page.tsx
+export const editable = true;
+
 const workshops = [{ title: "Screen printing" }, { title: "Bookbinding" }];
 
 export default function Studio() {
@@ -153,11 +157,15 @@ export default function Studio() {
 }
 ```
 
-SpacePress finds literal JSX text, link destinations, image sources and alt text, and common string props such as `heading`, `description`, `ctaHref` and `ctaLabel`. A simple `.map()` over a dedicated literal array can expose a list. Keep at least one item so the compiler can infer its shape. Computed values, handlers, classes and the surrounding layout stay in code. The canvas locks the page structure in Content mode. If you click text that is set in code, the sidebar says so.
+SpacePress finds literal JSX text, link destinations, image sources and alt text, and common string props such as `heading`, `description`, `ctaHref` and `ctaLabel`. Text can also sit in markup or data that you pass to a component, such as `title={<>Open <em>daily</em></>}` or `steps={[{ title: "Book", body: "Pick a time." }]}`. A simple `.map()` over a dedicated literal array can expose a list. Keep at least one item so the compiler can infer its shape. Computed values, handlers, classes and the surrounding layout stay in code. The canvas locks the page structure in Content mode. If you click text that you can't edit, the sidebar says whether the code works it out or writes it in a way the editor doesn't support yet.
+
+Text in the component files that an editable page imports can be edited too, if the component file has the same line. This includes text in a lib file such as `const COPY = { en: { title: "Hours" }, es: { title: "Horario" } }`. You can change the text the page shows you. A text in a component file stays in code if a type in your app names it, such as `"New" | "Sale"`, and so does a list with one or a list that could be a tuple. Run `spacepress sync` before you add such a type, because a saved edit of that text no longer shows. `spacepress sync` also type-checks each edit. If an edit doesn't fit the project's types, sync leaves the file as it is, says why and keeps the edit in `.sp/conflicts` for review. If the project doesn't compile or already has type errors, for example because a package isn't installed, sync can't check everything. It then writes the edits and says so. The check takes at most two minutes. Edits that sync can't check in that time are kept for review too. Text in a branch that you don't see, such as another language or a note for staff, is left out until you open a page that shows it. Files that start with `"use client"` stay in code.
+
+If only one page uses a component file, its text is saved with that page. If several pages use it, the file is **Shared content**: a change shows on all of them. **Save** then lists it by name, such as *Closing banner*, beside the page. Clear its checkbox to save the page and keep the shared change for later. Shared content has its own revision history. Select one of its texts, then choose **History of** beside its name to bring back earlier text. On a hosted site, each entry names the Spacefast build that was live. Nothing changes for visitors until you save. If the text would break a page with a fixed path that shows it, the save is refused. A page with a dynamic path can't be checked before the save. If an edited text breaks one, visitors get that page with the text from its code, and the error is logged. That copy is never cached, and the page's code runs twice for it, including anything it writes or requests while rendering. A `<Live>` region that shows edited text also runs its whole page at each check, so the region and the page always show the same version.
 
 If someone else saves the page while you have it open, your save is refused and your changes stay in the tab. Copy them, reload the page and apply them again.
 
-Add `export const editable = false` to the page to opt out. Editing requires a server-rendered page with a fixed, unguarded path. Dynamic routes, browser-only pages, explicit `prerender = true` and static exports stay outside this flow. Eligible pages render on request so a save can take effect without rebuilding.
+Each file opts in for itself: an editable page doesn't open the components it imports. A page without the line still shows edits to the text it takes from a file that has it. If its code does more with the text than show it, such as use it in `metadata` or put it in a variable, the editor names the page but the page keeps the text from the code until the next sync and build. Without the line, or with `export const editable = false`, a file stays in code. Edits that were saved while a page was editable by default still show and still sync, but nobody can change them on the site. Run `spacepress sync` before you add the line to such a page, because any change to the file holds its saved edits for review. Editing requires a server-rendered page with a fixed, unguarded path. Dynamic routes, browser-only pages, explicit `prerender = true` and static exports stay outside this flow. Eligible pages render on request so a save can take effect without rebuilding.
 
 ### Edit a block document
 

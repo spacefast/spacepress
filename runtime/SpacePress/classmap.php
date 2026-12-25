@@ -221,6 +221,7 @@ return array(
 	'SpacePress\\Wp\\Abilities\\LazyMcpTransport'  => __DIR__ . '/Wp/Abilities/LazyMcpTransport.php',
 	'SpacePress\\Wp\\Abilities\\Register'          => __DIR__ . '/Wp/Abilities/Register.php',
 	'SpacePress\\Wp\\Abilities\\SpacePressAbility' => __DIR__ . '/Wp/Abilities/SpacePressAbility.php',
+	'SpacePress\\Wp\\Address'                      => __DIR__ . '/Wp/Address.php',
 	'SpacePress\\Wp\\AgentScope'                   => __DIR__ . '/Wp/AgentScope.php',
 	'SpacePress\\Wp\\AgentSkills'                  => __DIR__ . '/Wp/AgentSkills.php',
 	'SpacePress\\Wp\\AppRouter'                    => __DIR__ . '/Wp/AppRouter.php',

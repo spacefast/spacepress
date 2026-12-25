@@ -11,6 +11,7 @@ use SpacePress\JsArray;
 use SpacePress\JsJobs;
 use SpacePress\JsObject;
 use SpacePress\JsUndefined;
+use SpacePress\JsUrl;
 use SpacePress\QueryString;
 use SpacePress\RegExp;
 use SpacePress\Render\Cache;
@@ -41,7 +42,9 @@ final class RequestRules {
 	/** Headers that only say how a browser treats a page. A picture or a script needs none of them. */
 	private const FOR_PAGES = array( 'x-frame-options', 'referrer-policy', 'permissions-policy', 'x-dns-prefetch-control', 'strict-transport-security' );
 
-	private static bool $dots = false;
+	/** Whether the app has rules. */
+	private static bool $ruled = false;
+	private static bool $dots  = false;
 	/** Without `trailingSlash`, a rule means a page at either spelling of its address: WordPress shows it at the one with a slash. */
 	private static bool $either = true;
 	/** @var array<string, string> header name in lower case => the line to send */
@@ -54,52 +57,52 @@ final class RequestRules {
 
 	public static function run( Plugin $plugin, AppRouter $router ): void {
 		$rules        = $plugin->schema->requests();
+		self::$ruled  = array() !== $rules;
 		self::$dots   = array() !== $rules && $plugin->schema->trailing_slash_set() && $plugin->schema->trailing_slash();
 		self::$either = ! $plugin->schema->trailing_slash_set();
-		$uri          = $_SERVER['REQUEST_URI'] ?? null; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- Matched as it was sent.
-		if ( array() === $rules || ! is_string( $uri ) || 'cli' === PHP_SAPI || is_admin() || wp_doing_cron()
+		if ( array() === $rules || 'cli' === PHP_SAPI || is_admin() || wp_doing_cron()
 			|| ! empty( $_GET['rest_route'] ) || ! empty( $_POST['rest_route'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification -- WordPress's REST API answers these.
 			return;
 		}
-		$base          = AppRouter::homePath();
-		[$sent, $text] = array_pad( explode( '?', $uri, 2 ), 2, null );
-		// Two spellings of one address would let the second one past its rules.
-		$clean = (string) preg_replace( '#/{2,}#', '/', '/' . strtr( $sent, '\\', '/' ) );
-		if ( $clean !== $sent && '' !== $sent ) {
-			self::redirect( 308, $clean . ( null === $text ? '' : '?' . $text ) );
-		}
-		// The router's own reading of the address, so that no two parts of a request see different pages.
-		$path = AppRouter::requestPath();
-		if ( '' !== $base ) {
-			if ( $path !== $base && ! str_starts_with( $path, $base . '/' ) ) {
-				return;
-			}
-			$path = substr( $path, strlen( $base ) );
-		}
-		// The web server's own copies of pages. A file has no address there.
-		$inner = NginxStatic::unwrapRewrittenPath( $path );
-		$path  = $inner ?? $path;
-		$path  = self::plain( self::ascii( '' === $path ? '/' : $path ) );
-		if ( in_array( strtolower( rawurldecode( explode( '/', ltrim( $path, '/' ), 2 )[0] ) ), self::OWN, true ) ) {
+		$address = Address::here();
+		if ( null === $address ) {
 			return;
 		}
-		$query = self::query( (string) $text );
+		[$sent, $text] = array_pad( explode( '?', $address->uri(), 2 ), 2, null );
+		// Two spellings of one address would let the second one past its rules.
+		$clean = (string) preg_replace( '#/{2,}#', '/', strtr( $sent, '\\', '/' ) );
+		if ( $clean !== $sent && str_starts_with( $clean, '/' ) ) {
+			self::redirect( 308, $clean . ( null === $text ? '' : '?' . $text ) );
+		}
+		// The web server's own copies of pages. A file has no address there.
+		$inner   = NginxStatic::unwrapRewrittenPath( $address->path );
+		$address = null === $inner ? $address : $address->at( $inner );
+		if ( in_array( strtolower( rawurldecode( explode( '/', ltrim( $address->path, '/' ), 2 )[0] ) ), self::OWN, true ) ) {
+			return;
+		}
+		$base = AppRouter::homePath();
+		if ( ! self::sound( $address ) ) {
+			self::pass_on( self::BAD );
+			self::send();
+			self::reply( self::BAD, $base );
+		}
 		foreach ( $rules['headers'] ?? array() as $rule ) {
-			$params = self::matches( $rule, $path, $query );
+			$params = self::matches( $rule, $address );
 			foreach ( null === $params ? array() : $rule['set'] as [$name, $value] ) {
 				self::set( self::fill( $name, $params ), self::fill( $value, $params ) );
 			}
 		}
-		$found = self::resolve( $rules, $router, $path, $query );
+		$found = self::resolve( $rules, $router, $address );
 		// Next.js has no Markdown copies. One is as open as its page: the page's rules decide.
-		if ( $plugin->schema->wordpress_urls() && null !== $found && array( $path, $query ) === $found && str_ends_with( $path, '.md' ) && ! $router->has( $path, false ) ) {
-			$page  = '/index.md' === $path ? '/' : substr( $path, 0, -3 );
-			$found = self::resolve( $rules, $router, $page, $query );
+		if ( $plugin->schema->wordpress_urls() && null !== $found && $found->same( $address ) && str_ends_with( $address->path, '.md' ) && ! $router->has( $address, false ) ) {
+			$page  = $address->at( '/index.md' === $address->path ? '/' : substr( $address->path, 0, -3 ) );
+			$found = self::resolve( $rules, $router, $page );
 			if ( null !== $found ) {
-				$found[0] = $page === $found[0] ? $path : ( '/' === $found[0] ? '/index' : $found[0] ) . '.md';
+				$found = $page->same( $found ) ? $address : $found->at( ( '/' === $found->path ? '/index' : $found->path ) . '.md' );
 			}
 		}
-		if ( array( $path, $query ) !== $found ) {
+		$moved = null === $found || ! $found->same( $address );
+		if ( $moved ) {
 			// The page at this address isn't what a visitor without cookies gets, so no file may hold it for the others.
 			Prebuilt::unrecorded( Prebuilt::RULED );
 		}
@@ -111,15 +114,33 @@ final class RequestRules {
 		}
 		self::send();
 		if ( null === $found ) {
-			self::reply( self::$answer, $base );
+			self::reply( self::$answer, $base, RouteRequest::share( $address->query ) );
 		}
-		self::$passed = null === $inner ? $found[0] : null;
-		if ( array( $path, $query ) !== $found ) {
-			self::$original = $uri;
-			self::become( $base . $router->canonical( $found[0] ), $found[1] );
+		self::$passed = null === $inner ? $found : null;
+		if ( $moved ) {
+			self::$original = $address->uri();
+			self::become( $found->with( $router->canonical( $found->at( $found->path ) ), $found->pairs() ) );
 			// A write purges the address the page has, and never this one.
 			Cache::ask();
 		}
+	}
+
+	/** What an address without one clear meaning gets, and one the proxy would read as another. */
+	private const BAD = array(
+		'status'  => 400,
+		'headers' => array( array( 'content-type', 'text/plain' ) ),
+		'body'    => 'Bad Request',
+		'rewrite' => null,
+		'request' => null,
+		'cookies' => null,
+	);
+
+	/**
+	 * Whether rules can decide about an address: it reads one way, and on a host with a name. `/__/<secret>` is a share
+	 * link of the host's. It never gets here, and the app's code must not see it if it does.
+	 */
+	private static function sound( Address $address ): bool {
+		return $address->clear && null !== $address->host() && 1 !== preg_match( '~\A/__/(?!collab(?:/|\z)).~', $address->path );
 	}
 
 	/** @var array{int, string} the redirect resolve() found: its status and address */
@@ -133,30 +154,31 @@ final class RequestRules {
 
 	/** What the proxy last answered, when it ran. @var ?array{status: ?int, headers: list<array{string, string}>, body: string, rewrite: ?string, request: ?array<string, string>, cookies: ?array<string, string>} */
 	private static ?array $answer = null;
-	/** The path below the home URL that the rules let this request through to. */
-	private static ?string $passed = null;
+	/** The address that the rules let this request through to. */
+	private static ?Address $passed = null;
 	/** The address as it was sent, when a rule leads somewhere else. */
 	private static ?string $original = null;
 
 	/**
 	 * Whether the rules send someone who asks for a page's address somewhere else, so nothing may list the
 	 * page or show a copy of it. By default for a signed-out visitor with no cookies, since a list or a copy
-	 * is the same for everyone. Without `$plain`, for the visitor of this request, with the address's query.
+	 * is the same for everyone. Without `$plain`, for the visitor of this request.
 	 */
-	public static function hides( Plugin $plugin, AppRouter $router, string $path, bool $plain = true, string $query = '' ): bool {
+	public static function hides( Plugin $plugin, AppRouter $router, Address $address, bool $plain = true ): bool {
 		$rules = $plugin->schema->requests();
 		if ( array() === $rules ) {
 			return false;
 		}
-		$key = ( $plain ? '' : ' ' ) . $path . '?' . $query;
+		$address = $plain ? $address->shared() : $address->asked();
+		$key     = ( $plain ? '' : ' ' ) . ( $address->clear ? '' : '!' ) . $address->uri();
 		if ( ! isset( self::$hides[ $key ] ) ) {
 			$before = array( self::$plain, self::$moved, self::$answer, self::$seen, self::$asking );
-			$asked  = array( self::plain( self::ascii( '/' === $path ? '/' : AppRouter::address( $path ) ) ), self::query( $query ) );
+			$asked  = $address->at( AppRouter::address( $address->path ) );
 			try {
 				self::$plain         = $plain;
 				self::$asking        = true;
 				self::$seen          = null;
-				self::$hides[ $key ] = self::resolve( $rules, $router, ...$asked ) !== $asked;
+				self::$hides[ $key ] = true !== self::resolve( $rules, $router, $asked )?->same( $asked );
 			} finally {
 				[self::$plain, self::$moved, self::$answer, self::$seen, self::$asking] = $before;
 			}
@@ -165,11 +187,22 @@ final class RequestRules {
 	}
 
 	/**
+	 * Whether the visitor may not have what is shown because of its own address `$shown`, which isn't the one the rules
+	 * let through.
+	 */
+	public static function strays( Plugin $plugin, AppRouter $router, Address $shown ): bool {
+		$same = static fn ( ?Address $address ): ?string => null === $address ? null : AppRouter::address( $address->path );
+		return $same( self::$passed ) !== $same( $shown ) && self::hides( $plugin, $router, $shown, false );
+	}
+
+	/**
 	 * Renders a page for something other than a request for its address, with the `headers()` and
 	 * `cookies()` the proxy would pass on there: for `$plain`, those of a visitor who sends none, as what
 	 * is made is the same for everyone.
+	 *
+	 * @throws \SpacePress\HttpError 404 when the rules send that visitor somewhere else.
 	 */
-	public static function within( Plugin $plugin, AppRouter $router, string $path, bool $plain, \Closure $render, string $query = '' ): mixed {
+	public static function within( Plugin $plugin, AppRouter $router, Address $address, bool $plain, \Closure $render ): mixed {
 		$rules = $plugin->schema->requests();
 		if ( array() === $rules && ! $plain ) {
 			return $render();
@@ -180,7 +213,11 @@ final class RequestRules {
 			self::$asking = true;
 			self::$seen   = null;
 			self::$answer = null;
-			self::resolve( $rules, $router, self::plain( self::ascii( '/' === $path ? '/' : AppRouter::address( $path ) ) ), self::query( $query ) );
+			$address      = $plain ? $address->shared() : $address->asked();
+			$asked        = $address->at( AppRouter::address( $address->path ) );
+			if ( array() !== $rules && true !== self::resolve( $rules, $router, $asked )?->same( $asked ) ) {
+				throw \SpacePress\HttpError::notFound( 'Nothing is shown at ' . $address->path );
+			}
 			if ( null !== self::$answer ) {
 				self::pass_on( self::$answer );
 			}
@@ -191,49 +228,50 @@ final class RequestRules {
 	}
 
 	/** Whether the proxy runs for a page's address, whatever it then decides. */
-	public static function proxied( Schema $schema, string $path ): bool {
+	public static function proxied( Schema $schema, Address $address ): bool {
 		$proxy = $schema->requests()['proxy'] ?? null;
-		return null !== $proxy && self::fits( $proxy, self::plain( self::ascii( $path ) ), null );
+		return null !== $proxy && self::fits( $proxy, $address, true );
 	}
 
-	/** The path the rules let this request through to, or null when they didn't run for it, as for REST. */
-	public static function passed(): ?string {
+	/** The address the rules let this request through to, or null when they didn't run for it, as for REST. */
+	public static function passed(): ?Address {
 		return self::$passed;
 	}
 
 	/** The address this request now has, for a caller that still holds the one it came with. */
-	public static function rewritten( string $uri ): string {
-		return self::$original === $uri ? (string) $_SERVER['REQUEST_URI'] : $uri; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- Built by become().
+	public static function rewritten( string $uri ): ?Address {
+		return self::$original === Address::unquoted( $uri ) ? Address::here() : Address::from( $uri );
 	}
 
-	/**
-	 * The path and query a page is chosen by, or null for a redirect ({@see $moved}).
-	 *
-	 * @param array<string, string|list<string>> $query
-	 * @return ?array{string, array<string, string|list<string>>}
-	 */
-	private static function resolve( array $rules, AppRouter $router, string $path, array $query ): ?array {
+	/** The address a page is chosen by, or null for a redirect ({@see $moved}) and an answer of the proxy's. */
+	private static function resolve( array $rules, AppRouter $router, Address $address ): ?Address {
+		if ( ! self::sound( $address ) ) {
+			self::$answer = self::BAD;
+			return null;
+		}
 		foreach ( $rules['redirects'] ?? array() as $rule ) {
-			$params = self::matches( $rule, $path, $query );
+			$params = self::matches( $rule, $address );
 			if ( null !== $params ) {
-				self::$moved  = array( $rule['status'], self::address( $rule['to'], $params, $query ) );
+				self::$moved  = array( $rule['status'], self::address( $rule['to'], $params, $address->pairs() ) );
 				self::$answer = null;
 				return null;
 			}
 		}
-		if ( isset( $rules['proxy'] ) && self::fits( $rules['proxy'], $path, $query ) ) {
-			self::$answer = self::proxy( $rules['proxy']['run'], $path, $query );
+		if ( isset( $rules['proxy'] ) && self::fits( $rules['proxy'], $address ) ) {
+			self::$answer = self::proxy( $rules['proxy']['run'], $address );
 			if ( null !== self::$answer['status'] ) {
 				return null;
 			}
 			if ( null !== self::$answer['rewrite'] ) {
-				[$path, $more] = array_pad( explode( '?', explode( '#', self::$answer['rewrite'], 2 )[0], 2 ), 2, '' );
-				$path          = self::plain( self::ascii( $path ) );
-				$query         = self::query( $more );
+				$address = $address->to( self::shared( explode( '#', self::$answer['rewrite'], 2 )[0], RouteRequest::share( $address->query ) ) );
+				if ( ! self::sound( $address ) ) {
+					self::$answer = self::BAD;
+					return null;
+				}
 			}
 		}
-		$rewrite = static function ( array $rule ) use ( &$path, &$query ): bool {
-			$params = self::matches( $rule, $path, $query );
+		$rewrite = static function ( array $rule ) use ( &$address ): bool {
+			$params = self::matches( $rule, $address );
 			if ( null === $params ) {
 				return false;
 			}
@@ -241,50 +279,65 @@ final class RequestRules {
 			if ( array() === array_intersect( array_keys( $params ), $rule['to']['uses'] ) ) {
 				$added += $params;
 			}
-			$path  = self::ascii( explode( '#', self::build( $rule['to']['path'], $params ), 2 )[0] );
-			$query = array_replace( $query, $added );
+			$address = $address->with( explode( '#', self::build( $rule['to']['path'], $params ), 2 )[0], array_replace( $address->pairs(), $added ) );
 			return true;
 		};
+		$found   = null;
 		foreach ( $rules['beforeFiles'] ?? array() as $rule ) {
 			$rewrite( $rule );
 		}
-		if ( $router->has( $path, false ) ) {
-			return array( $path, $query );
+		if ( $router->has( $address, false ) ) {
+			$found = $address;
 		}
-		foreach ( array( 'afterFiles', 'fallback' ) as $group ) {
+		foreach ( null === $found ? array( 'afterFiles', 'fallback' ) : array() as $group ) {
 			foreach ( $rules[ $group ] ?? array() as $rule ) {
-				if ( $rewrite( $rule ) && $router->has( $path ) ) {
-					return array( $path, $query );
+				if ( $rewrite( $rule ) && $router->has( $address ) ) {
+					$found = $address;
+					break 2;
 				}
 			}
-			if ( $router->has( $path ) ) {
+			if ( $router->has( $address ) ) {
 				break;
 			}
 		}
-		return array( $path, $query );
+		// A value of the visitor's can put `..` or `//` into the address a rule makes.
+		if ( ! self::sound( $address ) ) {
+			self::$answer = self::BAD;
+			return null;
+		}
+		return $address;
+	}
+
+	/** An address of this site with the visitor's share-link secret, unless it has one: the host asks for it there too. */
+	private static function shared( string $url, string $secret ): string {
+		[$url, $hash]   = array_pad( explode( '#', $url, 2 ), 2, null );
+		[$path, $query] = array_pad( explode( '?', $url, 2 ), 2, '' );
+		if ( '' !== $secret && '' === RouteRequest::share( $query ) ) {
+			$url = $path . '?' . ( '' === $query ? '' : $query . '&' ) . $secret;
+		}
+		return $url . ( null === $hash ? '' : '#' . $hash );
 	}
 
 	/**
 	 * Whether the web server must leave a public file to PHP: a rule changes what its address answers.
 	 * Conditions count as met, since only a request can tell.
 	 */
-	public static function touches( Schema $schema, string $path ): bool {
-		$path = self::ascii( implode( '/', array_map( rawurlencode( ... ), explode( '/', $path ) ) ) );
-		$page = 1 === preg_match( '/\.(html?|pdf|svg|xml)$/i', $path );
+	public static function touches( Schema $schema, Address $file ): bool {
+		$page = 1 === preg_match( '/\.(html?|pdf|svg|xml)$/i', $file->path );
 		foreach ( $schema->requests() as $kind => $rules ) {
 			// The file wins over these.
 			if ( 'afterFiles' === $kind || 'fallback' === $kind ) {
 				continue;
 			}
 			if ( 'proxy' === $kind ) {
-				if ( self::fits( $rules, $path, null ) ) {
+				if ( self::fits( $rules, $file, true ) ) {
 					return true;
 				}
 				continue;
 			}
 			foreach ( $rules as $rule ) {
 				$only = 'headers' === $kind && ! $page && array() === array_filter( $rule['set'], static fn ( array $header ): bool => ! in_array( strtolower( $header[0] ), self::FOR_PAGES, true ) );
-				if ( ! $only && null !== self::values( $rule, $path ) ) {
+				if ( ! $only && null !== self::values( $rule, $file->path ) ) {
 					return true;
 				}
 			}
@@ -297,11 +350,10 @@ final class RequestRules {
 	/**
 	 * The values a rule takes from the request, or null when it isn't about it.
 	 *
-	 * @param array<string, string|list<string>> $query
 	 * @return ?array<string, string|list<string>>
 	 */
-	private static function matches( array $rule, string $path, array $query ): ?array {
-		$params = self::values( $rule, $path );
+	private static function matches( array $rule, Address $address ): ?array {
+		$params = self::values( $rule, $address->path );
 		if ( null === $params ) {
 			return null;
 		}
@@ -311,7 +363,7 @@ final class RequestRules {
 					// Whatever the answer, another visitor's could differ, and a cache may take both for one address.
 					Cache::ask();
 				}
-				$found = self::condition( $type, $key, $value, $query );
+				$found = self::condition( $type, $key, $value, $address );
 				if ( ( null !== $found ) !== ( 'has' === $kind ) ) {
 					return null;
 				}
@@ -323,13 +375,12 @@ final class RequestRules {
 
 	/** @return ?array<string, string|list<string>> the values in the path, or null when the pattern doesn't fit */
 	private static function values( array $rule, string $path ): ?array {
-		// `/%61dmin` is `/admin` to WordPress, so it is to a rule.
-		$spellings = array( $path, self::plain( $path ) );
+		$spellings = array( $path );
 		if ( self::$either && '/' !== $path ) {
-			$spellings[] = rtrim( $spellings[1], '/' );
+			$spellings[] = rtrim( $path, '/' );
 		}
 		// `/a%2Bb.pdf` and `/a+b.pdf` are one file.
-		$spellings[] = (string) preg_replace_callback( '/%(?:2[14678ABC]|3[ABD]|40)/i', static fn ( array $m ): string => rawurldecode( $m[0] ), $spellings[1] );
+		$spellings[] = (string) preg_replace_callback( '/%(?:2[124678ABC]|3[A-E]|40|5E|60|7[BD])/i', static fn ( array $m ): string => rawurldecode( $m[0] ), $path );
 		$spellings   = array_unique( $spellings );
 		if ( isset( $rule['path'] ) ) {
 			return in_array( $rule['path'], array_map( strtolower( ... ), $spellings ), true ) ? array() : null;
@@ -360,12 +411,12 @@ final class RequestRules {
 	}
 
 	/** One `has` or `missing` condition: the values it gives, or null when the request doesn't meet it. */
-	private static function condition( string $type, string $key, ?string $value, array $query ): ?array {
+	private static function condition( string $type, string $key, ?string $value, Address $address ): ?array {
 		$found = match ( $type ) {
-			'header' => self::$plain ? null : Facade::headers()[ $key ] ?? null,
-			'cookie' => self::$plain ? null : self::cookies( Facade::headers()['cookie'] ?? '' )[ $key ] ?? null,
-			'query' => $query[ $key ] ?? null,
-			default => strtolower( explode( ':', (string) ( $_SERVER['HTTP_HOST'] ?? '' ), 2 )[0] ), // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- Compared only.
+			'header' => self::$plain ? null : self::sent()[ $key ] ?? null,
+			'cookie' => self::$plain ? null : self::cookies( self::sent()['cookie'] ?? '' )[ $key ] ?? null,
+			'query' => $address->pairs()[ $key ] ?? null,
+			default => $address->host(),
 		};
 		if ( null === $found || '' === $found ) {
 			return null;
@@ -425,39 +476,21 @@ final class RequestRules {
 		return $out;
 	}
 
-	/** @return array<string, string|list<string>> a list for a name given more than once */
-	private static function query( string $text ): array {
-		$out = array();
-		foreach ( QueryString::parse( $text ) as [$name, $value] ) {
-			$out[ $name ] = array_key_exists( $name, $out ) ? array( ...(array) $out[ $name ], $value ) : $value;
-		}
-		return $out;
-	}
-
-	/** A path with every byte that isn't printable ASCII percent-encoded, as browsers send it. */
-	private static function ascii( string $path ): string {
-		return (string) preg_replace_callback( '/[^\x21-\x7E]/', static fn ( array $m ): string => rawurlencode( $m[0] ), $path );
-	}
-
-	/** A path without escapes of characters that need none. */
-	private static function plain( string $path ): string {
-		return (string) preg_replace_callback( '/%(?:4[1-9A-F]|5[0-9A]|6[1-9A-F]|7[0-9AE]|3[0-9]|2[DE]|5F)/i', static fn ( array $m ): string => rawurldecode( $m[0] ), $path );
-	}
-
 	// ------------------------------------------------------------------ the proxy
 
-	/** Whether the proxy's `matcher` fits. Without a query, its conditions count as met. */
-	private static function fits( array $proxy, string $path, ?array $query ): bool {
+	/** Whether the proxy's `matcher` fits. With `$ever`, its conditions count as met. */
+	private static function fits( array $proxy, Address $address, bool $ever = false ): bool {
 		if ( null === $proxy['matcher'] ) {
 			return true;
 		}
+		$path  = $address->path;
 		$plain = rawurldecode( $path );
 		foreach ( $proxy['matcher'] as $rule ) {
 			$regex = self::regex( $rule['regex'] );
 			if ( null === $regex->matchAt( $path, 0 ) && ( ! mb_check_encoding( $plain, 'UTF-8' ) || null === $regex->matchAt( $plain, 0 ) ) ) {
 				continue;
 			}
-			if ( null === $query || null !== self::matches( array( 'path' => strtolower( $path ) ) + $rule, $path, $query ) ) {
+			if ( $ever || null !== self::matches( array( 'path' => strtolower( $path ) ) + $rule, $address ) ) {
 				return true;
 			}
 		}
@@ -469,22 +502,29 @@ final class RequestRules {
 	 *
 	 * @return array{status: ?int, headers: list<array{string, string}>, body: string, rewrite: ?string, request: ?array<string, string>, cookies: ?array<string, string>}
 	 */
-	private static function proxy( string $run, string $path, array $query ): array {
+	private static function proxy( string $run, Address $address ): array {
 		if ( ! self::$plain ) {
 			// It may answer the next visitor otherwise.
 			Cache::ask();
 		}
-		$headers = self::given( self::$plain ? self::plain_headers() : Facade::headers() );
-		$text    = self::text( $query );
+		$headers = self::given( self::$plain ? self::plain_headers() : self::sent() );
+		$text    = RouteRequest::query( Address::text( $address->pairs() ) );
+		$host    = $address->host();
+		$url     = 'https://' . $host . $address->path . ( '' === $text ? '' : '?' . $text );
+		$read    = JsUrl::parse( $url );
+		// What the proxy checks has to be what is shown then, however strange the request.
+		if ( null === $read || array( $host, $address->path, '' === $text ? '' : "?$text", '' ) !== array( $read->get( 'host' ), $read->get( 'pathname' ), $read->get( 'search' ), $read->get( 'username' ) ) ) {
+			return self::BAD;
+		}
 		$method  = self::$asking ? 'GET' : strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- Compared only.
 		$body    = in_array( $method, array( 'GET', 'HEAD' ), true ) ? '' : (string) file_get_contents( 'php://input' );
 		$request = new JsObject(
 			array(
 				'method'  => $method,
-				'url'     => RouteRequest::url( (string) ( $headers['host'] ?? '' ), $path . ( '' === $text ? '' : '?' . $text ) ),
-				'path'    => $path,
+				'url'     => $url,
+				'path'    => $address->path,
 				'params'  => new JsObject( array() ),
-				'query'   => QueryString::toJs( QueryString::parse( RouteRequest::query( $text ) ) ),
+				'query'   => QueryString::toJs( QueryString::parse( $text ) ),
 				'headers' => new JsObject( array_map( static fn ( string $value ): string => mb_scrub( $value, 'UTF-8' ), $headers ) ),
 				'body'    => $body,
 			)
@@ -578,6 +618,32 @@ final class RequestRules {
 		return 1 === preg_match( '/\A(?:127(?:\.\d{1,3}){3}|\[::1\])\z/', $name ) ? 'localhost' : $name;
 	}
 
+	/**
+	 * The request's headers, without one whose name has an underscore. nginx drops those, and PHP can't tell `x_vip` from
+	 * `x-vip`, which a server in front may set or take away.
+	 *
+	 * @return array<string, string>
+	 */
+	private static function sent(): array {
+		$headers = Facade::headers();
+		if ( ! self::$ruled || 'fpm-fcgi' === PHP_SAPI || ! function_exists( 'getallheaders' ) ) {
+			return $headers; // PHP only has the names it made of them.
+		}
+		$given = array_change_key_case( getallheaders(), CASE_LOWER );
+		foreach ( array_keys( $given ) as $name ) {
+			$name = (string) $name;
+			$dash = str_replace( '_', '-', $name );
+			if ( $dash !== $name && isset( $headers[ $dash ] ) ) {
+				if ( isset( $given[ $dash ] ) ) {
+					$headers[ $dash ] = $given[ $dash ];
+				} else {
+					unset( $headers[ $dash ] );
+				}
+			}
+		}
+		return $headers;
+	}
+
 	/** What a visitor with no cookies sends. */
 	private static function plain_headers(): array {
 		return array(
@@ -588,7 +654,7 @@ final class RequestRules {
 
 	/** Gives the rest of the request what the proxy changed. */
 	private static function pass_on( array $answer ): void {
-		$headers = $answer['request'] ?? self::given( self::$plain ? self::plain_headers() : Facade::headers() );
+		$headers = $answer['request'] ?? self::given( self::$plain ? self::plain_headers() : self::sent() );
 		$made    = array();
 		foreach ( $answer['headers'] as [$name, $line] ) {
 			if ( 'set-cookie' === $name ) {
@@ -607,7 +673,7 @@ final class RequestRules {
 	}
 
 	/** Sends the proxy's own answer. */
-	private static function reply( array $answer, string $base ): never {
+	private static function reply( array $answer, string $base, string $secret = '' ): never {
 		$status   = $answer['status'];
 		$location = null;
 		foreach ( $answer['headers'] as [$name, $line] ) {
@@ -615,6 +681,7 @@ final class RequestRules {
 		}
 		if ( null !== $location && in_array( $status, array( 301, 302, 303, 307, 308 ), true ) ) {
 			$to = self::own( $location, (string) ( $_SERVER['HTTP_HOST'] ?? '' ) ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- Compared only.
+			$to = 1 === preg_match( '#\A(?:[a-z][a-z0-9+.-]*:|[/\\\\]{2})#i', $to ) ? $to : self::shared( $to, $secret );
 			// The app writes its addresses without the folder WordPress is in.
 			self::$headers = array_diff_key( self::$headers, array( 'location' => true ) );
 			self::redirect( $status, ( str_starts_with( $to, '/' ) && ! str_starts_with( $to, '//' ) && '' !== $base && ! str_starts_with( $to, $base . '/' ) ? $base : '' ) . $to );
@@ -662,7 +729,7 @@ final class RequestRules {
 
 	/** The request's headers as the app reads them. @return array<string, string> */
 	public static function seen(): array {
-		return self::$seen[0] ?? ( self::$plain ? self::plain_headers() : Facade::headers() );
+		return self::$seen[0] ?? ( self::$plain ? self::plain_headers() : self::sent() );
 	}
 
 	/** `headers()` in compiled code. */
@@ -786,7 +853,7 @@ final class RequestRules {
 	// ------------------------------------------------------------------ answering
 
 	private static function redirect( int $status, string $location ): never {
-		$location = self::ascii( $location );
+		$location = (string) preg_replace_callback( '/[^\x21-\x7E]/', static fn ( array $m ): string => rawurlencode( $m[0] ), $location );
 		if ( function_exists( 'batcache_cancel' ) ) {
 			batcache_cancel(); // It keeps a redirect without its headers.
 		}
@@ -811,24 +878,12 @@ final class RequestRules {
 		header_remove( 'Content-Type' );
 	}
 
-	private static function text( array $query ): string {
-		$pairs = array();
-		foreach ( $query as $name => $values ) {
-			foreach ( (array) $values as $value ) {
-				$pairs[] = self::encode( (string) $name ) . '=' . self::encode( $value );
-			}
-		}
-		return implode( '&', $pairs );
-	}
-
 	/** Makes the rest of WordPress see another address, as if the visitor had asked for it. */
-	private static function become( string $path, array $query ): void {
-		$text                    = self::text( $query );
-		$_SERVER['REQUEST_URI']  = $path . ( '' === $text ? '' : '?' . $text );
-		$_SERVER['QUERY_STRING'] = $text;
+	private static function become( Address $address ): void {
+		Address::enter( $address );
 		unset( $_SERVER['PATH_INFO'] );
 		$gone = $_GET; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Replaced, not read.
-		parse_str( $text, $_GET ); // WordPress adds its slashes to these after plugins load.
+		parse_str( $address->query, $_GET ); // WordPress adds its slashes to these after plugins load.
 		$_REQUEST = array_replace( array_diff_key( $_REQUEST, $gone ), $_GET, $_POST ); // phpcs:ignore WordPress.Security.NonceVerification -- As PHP fills it.
 	}
 

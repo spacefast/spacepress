@@ -36,7 +36,7 @@ function sp_test_query(): string
 add_action('template_redirect', static fn () => header('X-Test-Resolved: ' . sp_test_query()), PHP_INT_MIN);
 add_action('sp_app_rendered', static function (): void {
     if (isset($_SERVER['HTTP_X_TEST_TWIN'])) {
-        $twin = \SpacePress\Wp\AppRouter::instance()->twin(home_url('/docs/guides/' . $_SERVER['HTTP_X_TEST_TWIN'] . '/'));
+        $twin = \SpacePress\Wp\AppRouter::instance()->twin(\SpacePress\Wp\Address::of('/docs/guides/' . $_SERVER['HTTP_X_TEST_TWIN'] . '/'));
         header('X-Twin-Status: ' . $twin[0]);
     }
 });

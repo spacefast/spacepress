@@ -6,6 +6,7 @@ namespace SpacePress\Render;
 
 use SpacePress\Extensions;
 use SpacePress\SystemTables;
+use SpacePress\Wp\Address;
 use SpacePress\Wp\CompositeStore;
 use SpacePress\Wp\LockBusy;
 use SpacePress\Wp\Plugin;
@@ -513,7 +514,7 @@ final class Cache {
 	}
 
 	/**
-	 * `$uri` without the tracking tags ({@see TRACKING}, `utm_*`) the page doesn't declare: the
+	 * An address without the tracking tags ({@see TRACKING}, `utm_*`) the page doesn't declare: the
 	 * request the page renders for, and the URL its reads are recorded under, so a tagged link is
 	 * answered from the untagged page's copy and the untagged URL's purge reaches it. The other
 	 * parameters keep their spelling and order, and the `?` stays unless nothing is left after it:
@@ -521,13 +522,13 @@ final class Cache {
 	 *
 	 * @param list<string> $declared the page's `search` field names
 	 */
-	public static function untracked( string $uri, array $declared ): string {
-		$at = strpos( $uri, '?' );
-		if ( false === $at ) {
-			return $uri;
+	public static function untracked( Address $address, array $declared ): Address {
+		if ( '' === $address->query ) {
+			return $address;
 		}
+		$all  = explode( '&', $address->query );
 		$kept = array_filter(
-			explode( '&', substr( $uri, $at + 1 ) ),
+			$all,
 			static function ( string $sequence ) use ( $declared ): bool {
 				// A segment's own leading `?` is part of its name (`??fbclid=1` names `?fbclid`), not a
 				// tag a cache leaves out of its key; QueryString::parse() would strip it as a query's.
@@ -538,33 +539,31 @@ final class Cache {
 				return in_array( $name, $declared, true ) || ! self::tracks( $name );
 			}
 		);
-		if ( count( $kept ) === substr_count( $uri, '&', $at ) + 1 ) {
-			return $uri;
-		}
-		return substr( $uri, 0, $at ) . ( array() !== $kept ? '?' . implode( '&', $kept ) : '' );
+		return count( $kept ) === count( $all ) ? $address : $address->asking( array() === $kept ? null : implode( '&', $kept ) );
 	}
 
 	/**
-	 * Whether a response to `$uri` may be shared as far as its query string goes: every parameter is
+	 * Whether a response to an address may be shared as far as its query string goes: every parameter is
 	 * one the page declares, and the address fits the read index. A shared cache keeps each query
 	 * string as its own page, so `/?junk=1` … `/?junk=500` would be 500 copies of one page, each
 	 * needing its own purge. A request with any other parameter is answered, privately.
 	 *
 	 * @param list<string> $declared the page's `search` field names
-	 * @param ?string       $path     {@see path()} of $uri, when the caller has it already
+	 * @param ?string       $path     {@see path()} of the address, when the caller has it already
 	 */
-	public static function shareable( string $uri, array $declared, ?string $path = null ): bool {
+	public static function shareable( ?Address $address, array $declared, ?string $path = null ): bool {
 		// A cache keeps the URI as sent, and a purge names the path the router served: `//shop/a/`
-		// is the page `/shop/a/` to the router (AppRouter::requestPath) but another URL to a cache,
+		// is the page `/shop/a/` to the router (Wp\Address) but another URL to a cache,
 		// so no purge would reach that copy. Only a URI that starts with its own path is shared.
-		if ( ! str_starts_with( $uri, '/' ) || str_starts_with( $uri, '//' ) ) {
+		$uri = $address?->uri() ?? '';
+		if ( ! str_starts_with( $uri, '/' ) || str_starts_with( $uri, '//' ) || str_contains( $uri, '#' ) ) {
 			return false;
 		}
-		$pairs = \SpacePress\QueryString::parse( (string) ( wp_parse_url( $uri, PHP_URL_QUERY ) ?? '' ) );
+		$pairs = \SpacePress\QueryString::parse( $address->query );
 		if ( array() === $pairs ) {
 			// `/about/?` is another URL to a cache, and the index records it as `/about/`. So is
 			// `/about/?&`, a query string that names no parameter.
-			return ! str_contains( $uri, '?' ) && strlen( $path ?? self::path( $uri ) ) <= self::MAX_URL;
+			return ! str_contains( $uri, '?' ) && strlen( $path ?? self::path( $address ) ) <= self::MAX_URL;
 		}
 		foreach ( $pairs as [$name] ) {
 			if ( ! in_array( $name, $declared, true ) ) {
@@ -572,11 +571,11 @@ final class Cache {
 			}
 		}
 
-		return strlen( $path ?? self::path( $uri ) ) <= self::MAX_URL;
+		return strlen( $path ?? self::path( $address ) ) <= self::MAX_URL;
 	}
 
 	/**
-	 * Records what a cacheable render of `$uri` read, replacing what that URL read before. False
+	 * Records what a cacheable render of an address read, replacing what that URL read before. False
 	 * when the URL can't be recorded, so it can't be purged and its response must not be shared: its
 	 * query string is not the page's own ({@see shareable()}), or the path already has MAX_VARIANTS
 	 * query variants on record.
@@ -586,9 +585,9 @@ final class Cache {
 	 * @param list<string> $declared the page's `search` field names
 	 * @param ?\Closure(): void $replacing runs, under the same lock, just before a different read set replaces a stored one
 	 */
-	public static function record( string $uri, array $reads, array $also = array(), array $declared = array(), ?\Closure $replacing = null ): bool {
-		$url = self::path( $uri );
-		if ( ! self::shareable( $uri, $declared, $url ) ) {
+	public static function record( ?Address $address, array $reads, array $also = array(), array $declared = array(), ?\Closure $replacing = null ): bool {
+		$url = null === $address ? '' : self::path( $address );
+		if ( ! self::shareable( $address, $declared, $url ) ) {
 			return false;
 		}
 		// A prerender records what it read, so a write knows which prebuilt URLs it changed; other
@@ -852,26 +851,16 @@ final class Cache {
 	 * stored canonically has the bare spelling, and gives the same address.
 	 */
 	private static function address( string $url ): string {
-		$parts = wp_parse_url( $url ) ?: array(); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- A malformed URL parses to false.
-		$path  = (string) ( $parts['path'] ?? '/' );
-		$query = (string) ( $parts['query'] ?? '' );
-		return home_url( self::canonical( $path ) . ( '' !== $query ? '?' . $query : '' ) );
+		return home_url( self::path( Address::of( $url ) ) );
 	}
 
 	/**
-	 * A request URI as stored: the path below the home path as WordPress links it (`/notes/a/` for a
+	 * An address as stored: the path below the home path as WordPress links it (`/notes/a/` for a
 	 * visit to `/notes/a`), with its query string. A `.md` twin keeps its own address. Never cut to
 	 * fit the column: a URL longer than MAX_URL is not recorded at all ({@see shareable()}).
 	 */
-	private static function path( string $uri ): string {
-		$base = \SpacePress\Wp\AppRouter::homePath();
-		// The path the router served (`requestPath`), so a record is never filed under another page.
-		$path  = \SpacePress\Wp\AppRouter::requestPath( $uri );
-		$query = (string) ( wp_parse_url( $uri, PHP_URL_QUERY ) ?? '' );
-		if ( '' !== $base && str_starts_with( $path, $base ) ) {
-			$path = substr( $path, strlen( $base ) ) ?: '/'; // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
-		}
-		return self::canonical( $path ) . ( '' !== $query ? '?' . $query : '' );
+	private static function path( Address $address ): string {
+		return self::canonical( $address->sent ) . ( '' !== $address->query ? '?' . $address->query : '' );
 	}
 
 	/** @param list<int|float|string|null> $params @return list<array<string, mixed>> */

@@ -296,10 +296,27 @@ $drawn_plugin = ( new ReflectionClass( \SpacePress\Wp\Plugin::class ) )->newInst
 ( new ReflectionProperty( $drawn_plugin, 'schema' ) )->setValue( $drawn_plugin, new \SpacePress\Schema( array( 'version' => 5, 'reactIslands' => $drawings ) ) );
 ( new ReflectionProperty( $drawn_plugin, 'dir' ) )->setValue( $drawn_plugin, $dir );
 $plugin_property->setValue( null, $drawn_plugin );
-$here  = new ReflectionProperty( \SpacePress\Wp\AppRouter::class, 'here' );
-$shown = static function ( string $island, ?string $at = null ) use ( $props, $here ): string {
-	$here->setValue( null, array( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), $at ) );
-	return Html::child( Islands::react( $island, $props ) );
+function home_url( string $path = '' ): string {
+	return "https://garden.example$path";
+}
+function wp_parse_url( string $url, int $part = -1 ): mixed {
+	return parse_url( $url, $part );
+}
+// Without a router there is no address.
+$router = new ReflectionProperty( \SpacePress\Wp\AppRouter::class, 'instance' );
+$app    = ( new ReflectionClass( \SpacePress\Wp\AppRouter::class ) )->newInstanceWithoutConstructor();
+$go     = static function ( ?string $at ) use ( $router, $app ): void {
+	$router->setValue( null, null === $at ? null : $app );
+	$_SERVER['REQUEST_URI'] = $at ?? $_SERVER['REQUEST_URI'] ?? '/';
+};
+$shown  = static function ( string $island, ?string $at = null ) use ( $props, $go ): string {
+	$asked = $_SERVER['REQUEST_URI'] ?? null;
+	$go( $at );
+	try {
+		return Html::child( Islands::react( $island, $props ) );
+	} finally {
+		$_SERVER['REQUEST_URI'] = $asked;
+	}
 };
 check( 'a drawing for its props is used on any page', str_contains( $shown( 'demo/Any' ), 'data-sp-ssr="1"' ) && str_contains( $shown( 'demo/Any' ), '<b>any</b>' ) );
 check( 'a long drawing comes from its file', str_contains( $shown( 'demo/Long' ), $long ) );
@@ -314,12 +331,13 @@ check( 'a drawing made without a query isn\'t used for an address with one', ! s
 $_SERVER['REQUEST_URI'] = '/';
 check( 'and is without one', str_contains( $shown( 'demo/Query' ), '<b>no query</b>' ) );
 $_SERVER['REQUEST_URI'] = $asked;
-$here->setValue( null, array( '/a/one', '/a/one' ) );
-$asked                  = $_SERVER['REQUEST_URI'] ?? null;
+$asked = $_SERVER['REQUEST_URI'] ?? null;
+$go( '/a/one' );
+Html::child( Islands::react( 'demo/Menu', $props ) );
 $_SERVER['REQUEST_URI'] = '/b';
 check( 'another address in the same request never gets the last one\'s drawing', ! str_contains( Html::child( Islands::react( 'demo/Menu', $props ) ), '<b>one</b>' ) );
 $_SERVER['REQUEST_URI'] = $asked;
-$here->setValue( null, null );
+$go( null );
 // An island that reads a context has a drawing for each set of islands around it, and no other gets it.
 $door    = static fn (): \SpacePress\Html => Islands::react( 'demo/Door', new JsObject( array( 'n' => 1 ) ) );
 $give_to = static fn ( string $plan, mixed $children, string $island = 'demo/Give' ): \SpacePress\Html => Islands::react(
@@ -339,9 +357,9 @@ check( 'in another order it has none', ! str_contains( $render( $give_to( 'pro',
 check( 'other props around it mean no drawing', ! str_contains( $render( $give_to( 'none', $door() ) ), 'data-sp-ssr' ) );
 check( 'one beside another isn\'t inside it', str_contains( $render( \SpacePress\Html::children( $give_to( 'free', null ), $door() ) ), '<b>none</b>' ) );
 check( 'an outer one that starts later leaves it alone', ! str_contains( $render( $give_to( 'free', $give_to( 'free', $door() ), 'demo/Late' ) ), 'data-sp-ssr' ) );
-$here->setValue( null, array( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), '/a/one' ) );
+$go( '/a/one' );
 check( 'what is around it and the address count together', str_contains( $render( $give_to( 'here', $door() ) ), '<b>here</b>' ) );
-$here->setValue( null, array( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), '/a/two' ) );
+$go( '/a/two' );
 check( 'and another address gets none', ! str_contains( $render( $give_to( 'here', $door() ) ), 'data-sp-ssr' ) );
 check( 'outside of a page nobody can say what is around it', ! str_contains( Html::child( $door() ), 'data-sp-ssr' ) && ! str_contains( Html::child( $give_to( 'free', $door() ) ), 'data-sp-ssr' ) );
 $region = static fn (): \SpacePress\Html => \SpacePress\Render\Live::region( 'one', $door );
@@ -349,7 +367,7 @@ check( 'nor in a region that is rendered before it has its place', ! str_contain
 check( 'props in another order get no drawing', ! str_contains( $render( Islands::react( 'demo/Rank', new JsObject( array( 'a' => 2, 'z' => 1 ) ) ) ), 'data-sp-ssr' ) && str_contains( $render( Islands::react( 'demo/Rank', new JsObject( array( 'z' => 1, 'a' => 2 ) ) ) ), '<b>z a</b>' ) );
 $shut = $render( Islands::react( 'demo/Shut', new JsObject( array( 'children' => \SpacePress\Html::raw( '<p>kept</p>' ) ) ) ) );
 check( 'an island that hides its children shows them until its JavaScript runs', str_contains( $shut, '<p>kept</p>' ) && ! str_contains( $shut, 'closed' ) && ! str_contains( $shut, 'data-sp-ssr' ) );
-$here->setValue( null, null );
+$go( null );
 unlink( $dir . '/sp/app/drawn/' . $name . '.php' );
 $plugin_property->setValue( null, null );
 

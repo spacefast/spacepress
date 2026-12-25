@@ -98,18 +98,22 @@ final class RouteRequest {
 
 	/** `req.query` without the share-link secret, so it is not a second way to read the token. */
 	public static function query( string $query ): string {
-		if ( '' === $query || ! str_contains( $query, self::ACCESS_PARAM ) ) {
-			return $query;
+		return self::parts( $query, false );
+	}
+
+	/** The share-link secret in a query, as it was sent: the host reads it, and the app's code never does. */
+	public static function share( string $query ): string {
+		return self::parts( $query, true );
+	}
+
+	private static function parts( string $query, bool $secret ): string {
+		if ( '' === $query || ( ! str_contains( $query, '_' ) && ! str_contains( $query, '%5' ) ) ) {
+			return $secret ? '' : $query;
 		}
 		$kept = array_filter(
 			explode( '&', $query ),
-			static function ( string $part ): bool {
-				$name = explode( '=', $part, 2 )[0];
-
-				return rawurldecode( str_replace( '+', ' ', $name ) ) !== self::ACCESS_PARAM;
-			}
+			static fn ( string $part ): bool => $secret === ( rawurldecode( str_replace( '+', ' ', explode( '=', $part, 2 )[0] ) ) === self::ACCESS_PARAM )
 		);
-
 		return implode( '&', $kept );
 	}
 }

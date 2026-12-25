@@ -200,12 +200,12 @@ final class Markup {
 			$props['href'] = str_starts_with( $href, '/' )
 				? set_url_scheme( $absolute_href, 'relative' )
 				: $absolute_href;
-			$path          = (string) ( wp_parse_url( $local, PHP_URL_PATH ) ?? '/' );
+			$address       = \SpacePress\Wp\Address::of( explode( '#', $local, 2 )[0] );
 			$router        = \SpacePress\Wp\AppRouter::instance();
-			if ( '/' === $path && \SpacePress\Wp\AppRouter::wordPressHomeQuery( $local ) ) {
+			if ( '/' === $address->path && \SpacePress\Wp\AppRouter::wordPressHomeQuery( $address ) ) {
 				$router = null;
 			}
-			if ( is_bool( $requireAuth ) ? $requireAuth : $router?->linkRequiresLogin( $path ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			if ( is_bool( $requireAuth ) ? $requireAuth : $router?->linkRequiresLogin( $address ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				// Static HTML can be opened by anyone. An inferred guard will run at the destination.
 				if ( Prebuilt::prerendering() ) {
 					if ( true === $requireAuth ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -218,7 +218,7 @@ final class Markup {
 					return Html::element( 'a', $props, $children );
 				}
 			}
-			$template = true === $reload_document ? null : $router?->linkTemplateFor( $path );
+			$template = true === $reload_document ? null : $router?->linkTemplateFor( $address );
 			if ( null !== $template ) {
 				Navigation::used();
 				$props['data-wp-interactive'] = Navigation::NAMESPACE;

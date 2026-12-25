@@ -1004,10 +1004,10 @@ check( '…and finds the post', str_contains( $backslash, '/backslash.md' ), $ba
 // Servers that set PATH_INFO (index.php/…-style front controllers) are rewritten the same way.
 $reflection           = new ReflectionMethod( MarkdownTwins::class, 'rewrite' );
 $_SERVER['PATH_INFO'] = '/index.md';
-$reflection->invoke( null, '/' );
+$reflection->invoke( null, \SpacePress\Wp\Address::of( '/' ) );
 $root_info            = $_SERVER['PATH_INFO'];
 $_SERVER['PATH_INFO'] = '/hello-world.md';
-$reflection->invoke( null, '/hello-world' );
+$reflection->invoke( null, \SpacePress\Wp\Address::of( '/hello-world' ) );
 eq( 'PATH_INFO follows REQUEST_URI, /index.md included', array( $root_info, $_SERVER['PATH_INFO'] ), array( '/', '/hello-world' ) );
 unset( $_SERVER['PATH_INFO'] );
 eq( 'the next browser request still gets HTML', str_starts_with( fetch( "$url/hello-world/" )['headers']['content-type'][0] ?? '', 'text/html' ), true );

@@ -112,7 +112,7 @@ function sp_admin_home_data( array $menu ) {
 	if ( $router && null === \SpacePress\Wp\AgentScope::current() && current_user_can( 'edit_pages' ) ) {
 		foreach ( \SpacePress\Wp\Runtime::plugin()->schema->app()['editableTsx'] ?? array() as $page ) {
 			$path = $page['path'];
-			if ( null === $router->editable_tsx_route( $path ) ) {
+			if ( null === $router->editable_tsx_route( \SpacePress\Wp\Address::of( $path ) ) ) {
 				continue;
 			}
 			$items[] = array(

@@ -61,7 +61,7 @@ final class RoutePages {
 			$routes[ (string) $route['id'] ] = array(
 				'pattern' => $pattern,
 				'title'   => self::title( $app['files'][ $page ] ?? array(), $pattern ),
-				'status'  => array() !== $route['guards'] || RequestRules::proxied( $plugin->schema, $pattern ) || RequestRules::hides( $plugin, AppRouter::instance(), $pattern ) ? 'private' : 'publish',
+				'status'  => array() !== $route['guards'] || RequestRules::proxied( $plugin->schema, Address::of( $pattern ) ) || RequestRules::hides( $plugin, AppRouter::instance(), Address::of( $pattern ) ) ? 'private' : 'publish',
 			);
 		}
 		if ( array() === $routes ) {
@@ -487,12 +487,11 @@ final class RoutePages {
 		if ( null === $route ) {
 			return;
 		}
-		$have  = '/' . trim( (string) wp_parse_url( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), PHP_URL_PATH ), '/' );
-		$base  = rtrim( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ), '/' );
-		$path  = '' !== $base && str_starts_with( $have, $base ) ? ( '/' . ltrim( substr( $have, strlen( $base ) ), '/' ) ) : $have;
+		$here  = Address::here() ?? Address::of( '/' );
+		$asked = $here->at( rtrim( $here->path, '/' ) ?: '/' ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
 		$query = wp_unslash( array_filter( $_GET, 'is_string' ) );
 		// The front page can declare one of these names for itself.
-		$own = '/' === $path && ! AppRouter::wordPressHomeQuery( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ) ) ? array() : array_intersect_key(
+		$own = '/' === $asked->path && ! AppRouter::wordPressHomeQuery( $here ) ? array() : array_intersect_key(
 			$query,
 			array(
 				'page_id'  => 1,
@@ -500,10 +499,9 @@ final class RoutePages {
 				'pagename' => 1,
 			)
 		);
-		$asked = rtrim( $path, '/' ) ?: '/'; // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
 		// Pages of `/about` and `/home/about` both want the slug `about`, so WordPress can find either
 		// one for `/about`. An address the app has a page for is that page's.
-		if ( array() === $own && ( rawurldecode( $asked ) === $this->routes[ $route ]['pattern'] || null !== AppRouter::instance()?->templateFor( $asked ) ) ) {
+		if ( array() === $own && ( rawurldecode( $asked->path ) === $this->routes[ $route ]['pattern'] || null !== AppRouter::instance()?->templateFor( $asked ) ) ) {
 			return;
 		}
 		wp_safe_redirect( add_query_arg( urlencode_deep( array_diff_key( $query, $own ) ), home_url( AppRouter::address( $this->routes[ $route ]['pattern'] ) ) ), 301 );

@@ -3182,6 +3182,8 @@ export default defineConfig({ name: "dated", seed: true });
         assert_eq!(super::matches_js_pattern(r"^bar$", "m", "foo\rbar"), None);
         assert_eq!(super::matches_js_pattern(r"^\A$", "", "A"), None);
         assert_eq!(super::matches_js_pattern(r"^\w+$", "", "café"), None);
+        assert_eq!(super::matches_js_pattern("^ſ$", "i", "s"), None);
+        assert_eq!(super::matches_js_pattern(r"^\u212a$", "i", "k"), None);
         // Plain ASCII regexes still validate deterministically.
         assert_eq!(super::matches_js_pattern(r"^[a-z0-9-]+$", "", "ok-1"), Some(true));
         assert_eq!(super::matches_js_pattern(r"^[a-z0-9-]+$", "", "BAD!"), Some(false));

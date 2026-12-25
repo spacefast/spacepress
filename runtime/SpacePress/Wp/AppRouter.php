@@ -2785,7 +2785,7 @@ final class AppRouter {
 		$out = '';
 		foreach ( is_array( $head['links'] ?? null ) ? $head['links'] : array() as $link ) {
 			if ( ! is_array( $link ) || ! is_string( $link['rel'] ?? null ) || ! is_string( $link['href'] ?? null ) || '' === $link['rel'] || '' === $link['href']
-				|| $modules !== ( 1 === preg_match( '/(?<!\S)modulepreload(?!\S)/i', $link['rel'] ) ) ) {
+				|| ( 1 === preg_match( '/(?<!\S)modulepreload(?!\S)/i', $link['rel'] ) ) !== $modules ) {
 				continue;
 			}
 			$attributes = '';

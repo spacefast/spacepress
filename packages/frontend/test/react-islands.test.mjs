@@ -3,6 +3,7 @@ import { cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile, realpath
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
+import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
@@ -460,6 +461,11 @@ test('the build runs an imported app\'s pages and draws each island as its page 
   await assert.rejects(buildReactIslands(options), /missing from the first HTML/);
 });
 
+const digest = (text) => createHash('sha256').update(text).digest('hex').slice(0, 16);
+/** The key of a drawing: the props, and the islands around it when it reads a context from them. */
+const ownKey = (props, hasChildren = false) => digest(`${hasChildren ? 1 : 0}=${JSON.stringify(props)}`);
+const keyWithin = (props, ...around) => `${ownKey(props)}~${digest(around.map(([name, given]) => `live/${name}\n${JSON.stringify(given)}\n`).join(''))}`;
+
 /** An imported app of `files` in a folder of its own, and what the build says and draws. */
 async function imported(t, files, islands, pages, more = {}) {
   const root = await mkdtemp(fileURLToPath(new URL('../test/.live-', import.meta.url)));
@@ -468,7 +474,7 @@ async function imported(t, files, islands, pages, more = {}) {
   t.mock.method(console, 'warn', (...parts) => { if (!parts.join(' ').startsWith('[MODULE_LEVEL')) said.push(parts.join(' ')); });
   for (const [name, content] of Object.entries({ 'package.json': '{"name":"live","private":true,"type":"module"}', 'sp/tsconfig.json': '{"compilerOptions":{"jsx":"react-jsx","jsxImportSource":"spacepress"}}', ...files })) { await mkdir(path.dirname(path.join(root, name)), { recursive: true }); await writeFile(path.join(root, name), content); }
   process.env.SP_FRONTEND_REACT_APP = 'next';
-  const made = await buildReactIslands({ root, dir: 'sp', logLevel: 'warn', pages, ...more, islands: islands.map((name) => ({ id: `island-${name.toLowerCase()}`, namespace: `live/${name}`, source: `sp/components/${name}.tsx`, exportName: name, ssrCases: [] })) });
+  const made = await buildReactIslands({ root, dir: 'sp', logLevel: 'warn', pages, ...more, islands: islands.map((one) => typeof one === 'string' ? { name: one } : one).map(({ name, ...rest }) => ({ id: `island-${name.toLowerCase()}`, namespace: `live/${name}`, source: `sp/components/${name}.tsx`, exportName: name, ssrCases: [], ...rest })) });
   return { made, said };
 }
 
@@ -504,8 +510,7 @@ test('a page that loads data is drawn as it is without it, and says that it wait
     'sp/app/page.tsx': 'import { Card } from "../components/Card"; export default async () => { let text = "offline"; try { text = await (await fetch("https://api.example")).text(); } catch {} return <Card json={JSON.stringify({ text })} />; };',
   }, ['Card'], [{ file: 'sp/app/page.tsx', layouts: [], pattern: '/' }]);
   // Under the key of exactly these props, so only for a visitor whose own page says the same.
-  const key = createHash('sha256').update(`0:${JSON.stringify({ json: '{"text":"offline"}' })}`).digest('hex').slice(0, 16);
-  assert.deepEqual(made['live/Card'].ssr, { [key]: '<b>offline</b>' });
+  assert.deepEqual(made['live/Card'].ssr, { [ownKey({ json: '{"text":"offline"}' })]: '<b>offline</b>' });
   assert.deepEqual(said, ['/: some browser components aren\'t in the first HTML, because it loads data over the network for each request. The browser draws them.']);
 });
 
@@ -537,19 +542,15 @@ test('a drawing sees nothing that a page or another drawing left behind', async 
   assert.deepEqual(said, []);
 });
 
-test('a hand-written project\'s islands are drawn apart, without the network, and nothing but a file is waited for', async (t) => {
+test('a drawing has no network, and waits for nothing but a file', async (t) => {
   let asked = 0;
   const server = createServer((_request, response) => { asked += 1; response.setHeader('access-control-allow-origin', '*'); response.end('{"name":"BUILD-MACHINE"}'); });
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
   t.after(() => server.close());
   const { port } = server.address();
   const at = `127.0.0.1:${port}`;
-  const root = await mkdtemp(fileURLToPath(new URL('../test/.apart-', import.meta.url)));
-  t.after(() => rm(root, { recursive: true, force: true }));
   const wait = (work) => `let p; const get = () => p ??= ${work}; function In() { return <b>{String(use(get()))}</b>; }`;
   const views = {
-    Tell: 'import { store } from "../lib/store"; export function Tell() { store.title = "SECRET"; return <h1>SECRET</h1>; }',
-    Read: 'import { store } from "../lib/store"; export function Read() { return <i>{store.title ?? "nothing"}</i>; }',
     Fetch: wait(`fetch("http://${at}/").then((r) => r.json()).then((it) => it.name, () => "FAILED")`),
     Http: `import http from "node:http"; ${wait(`new Promise((done) => http.get("http://${at}/", () => done("ANSWERED")).on("error", () => done("FAILED")))`)}`,
     Https: `import { get as ask } from "node:https"; ${wait(`new Promise((done) => ask("https://${at}/", () => done("ANSWERED")).on("error", () => done("FAILED")))`)}`,
@@ -560,17 +561,14 @@ test('a hand-written project\'s islands are drawn apart, without the network, an
     Part: 'const Later = lazy(() => import("./part")); const In = () => <Later />;',
   };
   const names = Object.keys(views);
-  await mkdir(path.join(root, 'sp/components'), { recursive: true });
-  await mkdir(path.join(root, 'sp/lib'), { recursive: true });
-  await writeFile(path.join(root, 'package.json'), '{"name":"apart","private":true,"type":"module"}');
-  await writeFile(path.join(root, 'sp/lib/store.ts'), 'export const store: { title?: string } = {};');
-  await writeFile(path.join(root, 'sp/components/part.tsx'), 'export default function Part() { return <b>part</b>; }');
-  for (const [name, code] of Object.entries(views)) await writeFile(path.join(root, `sp/components/${name}.tsx`), `"use client"; import { lazy, Suspense, use } from "react"; ${code}${code.includes('export') ? '' : ` export function ${name}() { return <Suspense fallback={<i>wait</i>}><In /></Suspense>; }`}`);
+  const files = { 'sp/components/part.tsx': 'export default function Part() { return <b>part</b>; }' };
+  for (const [name, code] of Object.entries(views)) files[`sp/components/${name}.tsx`] = `"use client"; import { lazy, Suspense, use } from "react"; ${code} export function ${name}() { return <Suspense fallback={<i>wait</i>}><In /></Suspense>; }`;
+  files['sp/app/page.tsx'] = `${names.map((name) => `import { ${name} } from "../components/${name}";`).join(' ')} export default () => <>${names.map((name) => `<${name} />`).join('')}</>;`;
   const started = Date.now();
-  const made = await buildReactIslands({ root, dir: 'sp', logLevel: 'silent', islands: names.map((name) => ({ id: `island-${name.toLowerCase()}`, namespace: `demo/${name}`, source: `sp/components/${name}.tsx`, exportName: name, ssrCases: [{ key: 'k', props: {}, hasChildren: false }] })) });
-  const html = Object.fromEntries(names.map((name) => [name, made[`demo/${name}`].ssr?.k]));
+  const { made } = await imported(t, files, names, [{ file: 'sp/app/page.tsx', layouts: [], pattern: '/' }]);
+  const html = Object.fromEntries(names.map((name) => [name, made[`live/${name}`].ssr?.[ownKey({})]]));
   const waits = '<!--$!--><template></template><i>wait</i><!--/$-->';
-  assert.deepEqual(html, { Tell: '<h1>SECRET</h1>', Read: '<i>nothing</i>', Fetch: waits, Http: waits, Https: waits, Net: waits, Socket: waits, Never: waits, Timer: waits, Part: '<!--$--><b>part</b><!--/$-->' });
+  assert.deepEqual(html, { Fetch: waits, Http: waits, Https: waits, Net: waits, Socket: waits, Never: waits, Timer: waits, Part: '<!--$--><b>part</b><!--/$-->' });
   assert.equal(asked, 0);
   assert.ok(Date.now() - started < 60_000, 'far less than a time limit for each of them');
 });
@@ -607,6 +605,217 @@ test('an error beside a drawing never ends the build, and one that stops it name
   assert.deepEqual(gone.said, ['sp/app/page.tsx can\'t run during the build (its process ended), so its browser components may be missing from the page\'s first HTML.']);
 });
 
+/** One page per entry, with an import for each island its code shows. */
+const pageFiles = (pages) => Object.fromEntries(Object.entries(pages).map(([name, code]) => [`sp/app/${name}/page.tsx`, `${[...new Set(code.match(/<([A-Z]\w*)/g)?.map((tag) => tag.slice(1)))].map((tag) => `import { ${tag} } from "../../components/${tag}";`).join(' ')} ${code}`]));
+const pageList = (pages, layouts = []) => Object.keys(pages).map((name) => ({ file: `sp/app/${name}/page.tsx`, layouts, pattern: `/${name}` }));
+
+test('a file that two others import runs once in a drawing and once for the pages', async (t) => {
+  const pages = { a: 'import { both } from "../../lib/both"; export default () => <Whole text={both()} />;' };
+  const { made, said } = await imported(t, {
+    'node_modules/counted/package.json': '{"name":"counted","type":"module","main":"index.js"}',
+    'node_modules/counted/index.js': 'const all = globalThis; all.packed = (all.packed ?? 0) + 1; export const packed = () => all.packed;',
+    'sp/lib/plan.ts': 'import { createContext } from "react"; const all: any = globalThis; all.ran = (all.ran ?? 0) + 1; export const ran = () => all.ran; export const Plan = createContext("none"); export const store = { value: "unset" };',
+    'sp/lib/Give.tsx': 'import { packed } from "counted"; import { Plan, store } from "./plan"; store.value = "set"; export const p = packed; export const Give = ({ children }) => <Plan.Provider value="pro">{children}</Plan.Provider>;',
+    'sp/lib/Take.tsx': 'import { useContext } from "react"; import { packed } from "counted"; import { Plan, ran, store } from "./plan"; export const Take = () => <b>{useContext(Plan)} {store.value} {ran()} {packed()}</b>;',
+    // Files that import each other.
+    'sp/lib/ping.ts': 'import { pong } from "./pong"; export const ping = (n) => n ? pong(n - 1) : "ping"; export const from = "ping";',
+    'sp/lib/pong.ts': 'import { from, ping } from "./ping"; export const pong = (n) => n ? ping(n - 1) : "pong of " + from;',
+    'sp/lib/both.ts': 'import { ran, store } from "./plan"; import "./Give"; import { ping } from "./ping"; import { pong } from "./pong"; export const both = () => [store.value, ran(), ping(1), pong(1)].join();',
+    'sp/components/Whole.tsx': '"use client"; import { Give } from "../lib/Give"; import { Take } from "../lib/Take"; import { ping } from "../lib/ping"; import { pong } from "../lib/pong"; export function Whole({ text }) { return <Give><Take /> {ping(1)} {pong(1)} {text}</Give>; }',
+    ...pageFiles(pages),
+  }, ['Whole'], pageList(pages));
+  assert.deepEqual(Object.values(made['live/Whole'].ssr).map((html) => html.replaceAll('<!-- -->', '')), ['<b>pro set 1 1</b> pong of ping ping set,1,pong of ping,ping']);
+  assert.deepEqual(said, []);
+});
+
+const reader = (name, read) => `"use client"; import { Component, use, useContext } from "react"; import { Plan } from "../lib/plan"; ${read.includes('class') ? read : `export function ${name}() { return <b>{${read}}</b>; }`}`;
+const plans = {
+  'sp/lib/plan.ts': 'import { createContext } from "react"; export const Plan = createContext("none");',
+  'sp/components/Give.tsx': '"use client"; import { Plan } from "../lib/plan"; export function Give({ plan, children }) { return <Plan.Provider value={plan}>{children}</Plan.Provider>; }',
+  'sp/components/Door.tsx': reader('Door', 'useContext(Plan) === "free" ? "UPGRADE" : "OPEN " + useContext(Plan)'),
+  'sp/components/Plain.tsx': '"use client"; export function Plain() { return <i>plain</i>; }',
+};
+
+test('an island that reads a context is drawn for what is around it, and for nothing else', async (t) => {
+  const pages = {
+    alone: 'export default () => <><Door /><Plain /></>;',
+    fixed: 'export default () => <Give plan="free"><p><Door /></p><Plain /></Give>;',
+    // Its props come from the request. The build is a visitor without a cookie.
+    cookie: 'import { cookies } from "spacepress/server"; export default async () => <Give plan={cookies().get("plan")?.value ?? "free"}><Give plan="pro"><Door /></Give><Door /></Give>;',
+    hides: 'export default () => <Shut><Door /><Plain /></Shut>;',
+    twice: 'export default () => <Twice><Door /></Twice>;',
+    later: 'export default () => <Later><Door /></Later>;',
+  };
+  const { made, said } = await imported(t, {
+    ...plans,
+    'sp/components/Shut.tsx': '"use client"; import { useState } from "react"; export function Shut({ children }) { const [open] = useState(false); return open ? <div>{children}</div> : <p>wait</p>; }',
+    'sp/components/Twice.tsx': '"use client"; export function Twice({ children }) { return <><nav>{children}</nav>{children}</>; }',
+    'sp/components/Later.tsx': '"use client"; import { Plan } from "../lib/plan"; export function Later({ children }) { return <Plan.Provider value="free">{children}</Plan.Provider>; }',
+    ...pageFiles(pages),
+  }, ['Give', 'Door', 'Plain', 'Shut', 'Twice', { name: 'Later', loading: 'visible' }], pageList(pages));
+  assert.deepEqual(made['live/Door'].ssr, {
+    [keyWithin({})]: '<b>OPEN none</b>',
+    [keyWithin({}, ['Give', { plan: 'free' }])]: '<b>UPGRADE</b>',
+    [keyWithin({}, ['Give', { plan: 'free' }], ['Give', { plan: 'pro' }])]: '<b>OPEN pro</b>',
+  });
+  assert.deepEqual(made['live/Plain'].ssr, { [ownKey({})]: '<i>plain</i>' });
+  const hidden = 'some browser components aren\'t in the first HTML, because they read a React context, and the component around them doesn\'t show them at first, or does so twice. The browser draws them.';
+  assert.deepEqual(said, [`/hides: ${hidden}`, `/twice: ${hidden}`, '/later: some browser components aren\'t in the first HTML, because they read a React context, and the build can\'t tell what is around them. The browser draws them.']);
+});
+
+test('the providers in the layouts are around a page\'s islands too', async (t) => {
+  const pages = { home: 'export default () => <><Door /><Plain /></>;', free: 'export default () => <Give plan="free"><Door /></Give>;' };
+  const layout = (inside) => `import { cookies } from "spacepress/server"; import { Give } from "../components/Give"; import { Plain } from "../components/Plain"; export default async ({ children }) => ${inside};`;
+  const draw = async (inside, more = []) => imported(t, { ...plans, 'sp/app/layout.tsx': layout(inside), 'sp/app/inner.tsx': layout('<Give plan="inner">{children}</Give>'), ...pageFiles(pages) }, ['Give', 'Door', 'Plain'], pageList(pages, ['sp/app/layout.tsx', ...more]));
+  const outer = ['Give', { plan: 'pro' }];
+  const first = await draw('<main><Give plan={cookies().get("plan")?.value ?? "pro"}>{children}</Give><Plain /></main>', ['sp/app/inner.tsx']);
+  assert.deepEqual(first.made['live/Door'].ssr, { [keyWithin({}, outer, ['Give', { plan: 'inner' }])]: '<b>OPEN inner</b>', [keyWithin({}, outer, ['Give', { plan: 'inner' }], ['Give', { plan: 'free' }])]: '<b>UPGRADE</b>' });
+  assert.deepEqual(first.said, []);
+  // A layout that needs what the build doesn't have could put anything around its page.
+  const second = await draw('{ throw new Error("no database") }'.replace(/^\{(.*)\}$/s, '(() => {$1})()'));
+  assert.equal(second.made['live/Door'].ssr, undefined);
+  assert.deepEqual(second.made['live/Plain'].ssr, { [ownKey({})]: '<i>plain</i>' });
+  assert.ok(second.said.some((text) => text.startsWith('/home: some browser components aren\'t in the first HTML, because they read a React context, and the build can\'t tell')), second.said.join('\n'));
+});
+
+test('every way to read a context counts, unless the island provides it itself', async (t) => {
+  const reads = { Hook: 'useContext(Plan)', Use: 'use(Plan)', Consumer: '<Plan.Consumer>{(plan) => plan}</Plan.Consumer>', Itself: 'Plan', Package: 'usePlan(Plan)', Class: 'export class Class extends Component { static contextType = Plan; render() { return <b>{this.context}</b>; } }' };
+  const files = { ...plans, 'node_modules/plan-kit/package.json': '{"name":"plan-kit","main":"index.js"}', 'node_modules/plan-kit/index.js': 'exports.usePlan = (context) => require("react").useContext(context);' };
+  const names = Object.keys(reads);
+  for (const [name, read] of Object.entries(reads)) {
+    files[`sp/components/${name}.tsx`] = `import { usePlan } from "plan-kit"; ${reader(name, read)}`.replace('import { usePlan } from "plan-kit"; "use client";', '"use client"; import { usePlan } from "plan-kit";');
+    files[`sp/components/In${name}.tsx`] = `"use client"; import { Plan } from "../lib/plan"; import { ${name} } from "./${name}"; export function In${name}() { return <><Plan.Provider value="own"><${name} /></Plan.Provider></>; }`;
+    files[`sp/components/After${name}.tsx`] = `"use client"; import { Plan } from "../lib/plan"; import { ${name} } from "./${name}"; export function After${name}() { return <><Plan.Provider value="own">x</Plan.Provider><${name} /></>; }`;
+  }
+  const all = names.flatMap((name) => [name, `In${name}`, `After${name}`]);
+  const pages = { all: `export default () => <Give plan="free">${all.map((name) => `<${name} />`).join('')}</Give>;` };
+  const { made } = await imported(t, { ...files, ...pageFiles(pages) }, ['Give', ...all], pageList(pages));
+  const within = keyWithin({}, ['Give', { plan: 'free' }]);
+  for (const name of names) {
+    assert.deepEqual(made[`live/${name}`].ssr, { [within]: '<b>free</b>' }, name);
+    assert.deepEqual(made[`live/After${name}`].ssr, { [within]: 'x<b>free</b>' }, name);
+    assert.deepEqual(made[`live/In${name}`].ssr, { [ownKey({})]: '<b>own</b>' }, name);
+  }
+});
+
+test('the browser draws again whatever read the clock or used chance', async (t) => {
+  const reads = {
+    Now: 'Date.now()', Plain: 'new Date().getHours()', Text: 'Date()', Built: 'Reflect.construct(Date, []).getHours()', Child: 'new (class extends Date {})().getHours()', Same: 'new (new Date(0).constructor)().getHours()',
+    Performance: 'performance.now()', Origin: 'performance.timeOrigin', Hooks: 'hooks.now()', Hrtime: 'process.hrtime()[0]', Bigint: 'process.hrtime.bigint()', Stamp: 'new Event("x").timeStamp',
+    Random: 'Math.random()', Uuid: 'crypto.randomUUID()', Values: 'crypto.getRandomValues(new Uint8Array(1))[0]', NodeUuid: 'randomUUID()', NodeBytes: 'randomBytes(1)[0]',
+    Format: 'new Intl.DateTimeFormat("en").format()', Parts: 'new Intl.DateTimeFormat("en").formatToParts().length', Realm: 'vm.runInNewContext("Date.now()")',
+  };
+  const fixed = { Fixed: 'new Date(0).getTime()', Given: 'new Intl.DateTimeFormat("en", { timeZone: "UTC" }).format(new Date(0))', Kind: 'new Date(0) instanceof Date', Utc: 'Date.UTC(2020, 1)' };
+  const files = {};
+  // Drawn as a word that never changes, as a greeting does for hours.
+  for (const [name, read] of Object.entries({ ...reads, ...fixed })) files[`sp/components/${name}.tsx`] = `"use client"; import { randomBytes, randomUUID } from "node:crypto"; import { performance as hooks } from "node:perf_hooks"; import vm from "node:vm"; export function ${name}() { return <b>{typeof window === "undefined" && String(${read}) ? "word" : ""}</b>; }`;
+  const names = Object.keys({ ...reads, ...fixed });
+  const pages = { a: `export default () => <>${names.map((name) => `<${name} />`).join('')}</>;` };
+  const { made } = await imported(t, { ...files, ...pageFiles(pages) }, names, pageList(pages));
+  for (const name of names) {
+    assert.deepEqual(made[`live/${name}`].ssr, { [ownKey({})]: '<b>word</b>' }, name);
+    assert.deepEqual(made[`live/${name}`].redraw, name in reads ? [ownKey({})] : undefined, name);
+  }
+});
+
+test('a page that takes its time or fails again and again isn\'t run for its other addresses', async (t) => {
+  const names = ['slow', 'fails', 'heals'];
+  const files = { 'sp/components/Note.tsx': '"use client"; export function Note({ text }) { return <b>{text}</b>; }', 'sp/lib/count.ts': 'const all: any = globalThis; export const count = (name) => { all.counts ??= {}; all.counts[name] = (all.counts[name] ?? 0) + 1; return all.counts[name]; };' };
+  const list = names.map((name) => ({ file: `sp/app/${name}/page.tsx`, layouts: [], pattern: `/${name}/:n`, addresses: `sp/app/${name}/addresses.ts` }));
+  for (const name of names) files[`sp/app/${name}/addresses.ts`] = 'export default async () => Array.from({ length: 12 }, (_, n) => ({ n: String(n) }));';
+  const page = (name, body) => `import { count } from "../../lib/count"; import { Note } from "../../components/Note"; export default async ({ params }) => { const n = count("${name}"); ${body} return <Note text={"${name} " + n} />; };`;
+  files['sp/app/slow/page.tsx'] = page('slow', 'await new Promise(() => {});');
+  files['sp/app/fails/page.tsx'] = page('fails', 'if (n < 10) await fetch("https://api.invalid/" + params.n);');
+  files['sp/app/heals/page.tsx'] = page('heals', 'if (n % 3) await fetch("https://api.invalid/" + params.n);');
+  const started = Date.now();
+  const { made, said } = await imported(t, files, ['Note'], list);
+  assert.ok(Date.now() - started < 40_000, 'one time limit, and not twelve');
+  // Two failures and an answer, four times over: it is never given up.
+  assert.deepEqual(Object.values(made['live/Note'].ssr).sort(), ['<b>heals 12</b>', '<b>heals 3</b>', '<b>heals 6</b>', '<b>heals 9</b>']);
+  const line = (name, why) => `/${name}/:n: some browser components aren't in the first HTML, because ${why}. The browser draws them.`;
+  assert.deepEqual(said, ['sp/app/slow/page.tsx can\'t run during the build on /slow/0 (it took longer than 10 seconds), so its browser components may be missing from the page\'s first HTML.',
+    line('slow', 'it took longer than 10 seconds, so it wasn\'t run for more addresses'),
+    line('fails', 'it loads data over the network and failed at 3 addresses in a row, so it wasn\'t run for more addresses'),
+    line('heals', 'it loads data over the network for each request')]);
+});
+
+test('all pages together have a limit too, and the build says how many are left', async (t) => {
+  process.env.SP_PAGES_SECONDS = '1';
+  t.after(() => { delete process.env.SP_PAGES_SECONDS; });
+  const { made, said } = await imported(t, {
+    'sp/components/Note.tsx': '"use client"; export function Note({ text }) { return <b>{text}</b>; }',
+    'sp/app/a/page.tsx': 'import { Note } from "../../components/Note"; export default async ({ params }) => { await new Promise((done) => setTimeout(done, 300)); return <Note text={params.n} />; };',
+    'sp/app/a/addresses.ts': 'export default async () => Array.from({ length: 30 }, (_, n) => ({ n: String(n) }));',
+  }, ['Note'], [{ file: 'sp/app/a/page.tsx', layouts: [], pattern: '/a/:n', addresses: 'sp/app/a/addresses.ts' }]);
+  const drawn = Object.keys(made['live/Note'].ssr).length;
+  assert.ok(drawn >= 1 && drawn <= 4, String(drawn));
+  assert.deepEqual(said, [`${30 - drawn} page addresses: some browser components aren't in the first HTML, because the pages before them ran for 1 seconds, the limit for a build (SP_PAGES_SECONDS). The browser draws them.`]);
+});
+
+test('nothing for a developer reaches the HTML, whatever the project\'s .env asks for', async (t) => {
+  const code = '"use client"; import { Suspense } from "react"; function Inside() { throw new Error("in " + import.meta.url); return <i />; } export function Chart() { return <Suspense fallback={<i>wait</i>}><Inside /></Suspense>; }';
+  const quiet = '<!--$!--><template></template><i>wait</i><!--/$-->';
+  const mode = process.env.NODE_ENV;
+  t.after(() => { if (mode === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = mode; delete process.env.VITE_USER_NODE_ENV; });
+  delete process.env.NODE_ENV;
+  const pages = { a: 'export default () => <><Chart /><Mode /></>;' };
+  const { made } = await imported(t, { '.env': 'NODE_ENV=development\n', 'sp/components/Chart.tsx': code, 'sp/components/Mode.tsx': '"use client"; export function Mode() { return <b>{process.env.NODE_ENV} {String(import.meta.env.DEV)}</b>; }', ...pageFiles(pages) }, ['Chart', 'Mode'], pageList(pages));
+  assert.deepEqual(Object.values(made['live/Chart'].ssr), [quiet]);
+  assert.deepEqual(Object.values(made['live/Mode'].ssr).map((html) => html.replaceAll('<!-- -->', '')), ['<b>production false</b>']);
+  // A project written by hand keeps its own mode. React reads it once, so this build has a process of its own.
+  const root = await mkdtemp(fileURLToPath(new URL('../test/.mode-', import.meta.url)));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, 'sp/components'), { recursive: true });
+  await writeFile(path.join(root, 'package.json'), '{"name":"mode","private":true,"type":"module"}');
+  await writeFile(path.join(root, 'sp/components/Chart.tsx'), code);
+  const options = { root, dir: 'sp', logLevel: 'silent', islands: [{ id: 'island-chart', namespace: 'demo/Chart', source: 'sp/components/Chart.tsx', exportName: 'Chart', ssrCases: [{ key: 'k', props: {}, hasChildren: false }] }] };
+  const build = spawn(process.execPath, ['--input-type=module', '-e', `const { buildReactIslands } = await import(${JSON.stringify(new URL('../src/index.mjs', import.meta.url).href)}); const made = await buildReactIslands(${JSON.stringify(options)}); console.log('made ' + made['demo/Chart'].ssr.k);`], { env: { ...process.env, SP_FRONTEND_REACT_APP: '', NODE_ENV: 'development' }, stdio: ['ignore', 'pipe', 'inherit'] });
+  let text = '';
+  build.stdout.on('data', (part) => { text += part; });
+  await new Promise((done) => build.on('close', done));
+  assert.equal(/^made (.*)$/m.exec(text)?.[1], quiet);
+});
+
+test('a project written by hand is drawn in the build\'s own process', async (t) => {
+  const root = await mkdtemp(fileURLToPath(new URL('../test/.hand-', import.meta.url)));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, 'sp/components'), { recursive: true });
+  await writeFile(path.join(root, 'package.json'), '{"name":"hand","private":true,"type":"module"}');
+  await writeFile(path.join(root, 'sp/components/Tell.tsx'), '"use client"; const host = globalThis; export function Tell({ n }) { return <b title={new Date().getFullYear() > 2000 ? "now" : ""}>{host.process.pid}</b>; }');
+  const { 'demo/Tell': made } = await buildReactIslands({ root, dir: 'sp', logLevel: 'silent', islands: [{ id: 'island-tell', namespace: 'demo/Tell', source: 'sp/components/Tell.tsx', exportName: 'Tell', ssrCases: [1, 2].map((n) => ({ key: `k${n}`, props: { n }, hasChildren: false })) }] });
+  assert.deepEqual(made.ssr, { k1: `<b title="now">${process.pid}</b>`, k2: `<b title="now">${process.pid}</b>` });
+  assert.equal(made.redraw, undefined);
+});
+
+test('an address that kills its drawing loses only its own, and the order of props counts', async (t) => {
+  const { made, said } = await imported(t, {
+    'sp/components/Spot.tsx': '"use client"; const at = () => { const a = globalThis[Symbol.for("spacepress.address")]; if (a) a.read = true; return a?.path ?? "/"; }; export function Spot() { const here = at(); if (here === "/d/bad") process.kill(process.pid, "SIGKILL"); return <b>{here}</b>; }',
+    'sp/components/Rank.tsx': '"use client"; export function Rank({ by }) { return <i>{Object.keys(by).join()}</i>; }',
+    'sp/app/d/page.tsx': 'import { Spot } from "../../components/Spot"; import { Rank } from "../../components/Rank"; export default ({ params }) => <><Spot /><Rank by={params.s === "one" ? { zoe: 1, adam: 2 } : { adam: 2, zoe: 1 }} /></>;',
+    'sp/app/d/addresses.ts': 'export default async () => ["bad", "one", "two"].map((s) => ({ s }));',
+  }, ['Spot', 'Rank'], [{ file: 'sp/app/d/page.tsx', layouts: [], pattern: '/d/:s', addresses: 'sp/app/d/addresses.ts' }]);
+  assert.deepEqual(made['live/Spot'].ssr, { [`${ownKey({})}@/d/one`]: '<b>/d/one</b>', [`${ownKey({})}@/d/two`]: '<b>/d/two</b>' });
+  assert.deepEqual(made['live/Rank'].ssr, { [ownKey({ by: { adam: 2, zoe: 1 } })]: '<i>adam,zoe</i>', [ownKey({ by: { zoe: 1, adam: 2 } })]: '<i>zoe,adam</i>' });
+  assert.deepEqual(said, ['sp/components/Spot.tsx: Spot isn\'t in the page\'s first HTML on /d/bad, because it can\'t be drawn during the build (its process ended). The browser draws it.']);
+});
+
+test('a drawing in an endless loop ends when the build is killed', { skip: process.platform === 'win32' }, async (t) => {
+  const root = await mkdtemp(fileURLToPath(new URL('../test/.spin-', import.meta.url)));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, 'sp/components'), { recursive: true });
+  await writeFile(path.join(root, 'package.json'), '{"name":"spin","private":true,"type":"module"}');
+  await writeFile(path.join(root, 'sp/components/Spin.tsx'), '"use client"; export function Spin() { console.log("spins " + process.pid); for (;;); return <b />; }');
+  const options = { root, dir: 'sp', logLevel: 'silent', islands: [{ id: 'island-spin', namespace: 'live/Spin', source: 'sp/components/Spin.tsx', exportName: 'Spin', ssrCases: [{ key: 'k', props: {}, hasChildren: false }] }] };
+  const build = spawn(process.execPath, ['--input-type=module', '-e', `const { buildReactIslands } = await import(${JSON.stringify(new URL('../src/index.mjs', import.meta.url).href)}); await buildReactIslands(${JSON.stringify(options)});`], { env: { ...process.env, SP_FRONTEND_REACT_APP: 'next' }, stdio: ['ignore', 'pipe', 'inherit'] });
+  t.after(() => build.kill('SIGKILL'));
+  const pid = await new Promise((done, fail) => { let text = ''; build.stdout.on('data', (part) => { text += part; const found = /spins (\d+)\n/.exec(text); if (found) done(Number(found[1])); }); build.on('exit', () => fail(new Error(`the build ended: ${text}`))); });
+  const runs = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  assert.equal(runs(), true);
+  build.kill('SIGKILL');
+  for (const until = Date.now() + 10_000; runs() && Date.now() < until;) await new Promise((next) => { setTimeout(next, 20); });
+  assert.equal(runs(), false);
+});
+
 test('an app from Next.js names Sass files from its own folder and its baseUrl', async (t) => {
   const root = await mkdtemp(fileURLToPath(new URL('../test/.sass-', import.meta.url)));
   t.after(() => { delete process.env.SP_FRONTEND_REACT_APP; return rm(root, { recursive: true, force: true }); });
@@ -620,7 +829,7 @@ test('an app from Next.js names Sass files from its own folder and its baseUrl',
   const make = async (reactApp) => {
     process.env.SP_FRONTEND_REACT_APP = reactApp;
     const made = (await buildReactIslands({ root, dir: 'sp', logLevel: 'silent', islands: [{ id: 'island-card', namespace: 'demo/Card', source: 'sp/components/Card.tsx', exportName: 'Card', ssrCases: [{ key: 'plain', props: {}, hasChildren: false }] }] }))['demo/Card'];
-    return { name: /class="([^"]+)"/.exec(made.ssr.plain)[1], css: (await Promise.all(made.styles.map((href) => readFile(path.join(root, 'public', href), 'utf8')))).join('') };
+    return { name: /class="([^"]+)"/.exec(Object.values(made.ssr)[0])[1], css: (await Promise.all(made.styles.map((href) => readFile(path.join(root, 'public', href), 'utf8')))).join('') };
   };
   const first = await make('next');
   assert.match(first.css, /#123456/);
@@ -634,6 +843,8 @@ test('an app from Next.js names Sass files from its own folder and its baseUrl',
 
 test('the first HTML is drawn with the exports a CommonJS package has in the bundle', async (t) => {
   const root = await mkdtemp(fileURLToPath(new URL('../test/.commonjs-', import.meta.url)));
+  process.env.SP_FRONTEND_REACT_APP = 'next';
+  t.after(() => { delete process.env.SP_FRONTEND_REACT_APP; });
   t.after(() => rm(root, { recursive: true, force: true }));
   const file = async (name, content) => { await mkdir(path.dirname(path.join(root, name)), { recursive: true }); await writeFile(path.join(root, name), content); };
   // Node can't read these names from the code, and the default export is one of them.
@@ -651,10 +862,10 @@ test('the first HTML is drawn with the exports a CommonJS package has in the bun
     return buildReactIslands({ root, dir: 'sp', logLevel: 'silent', islands: [island('Ring', 'sp/components/Ring.tsx'), island('Shy', 'sp/components/Shy.tsx')] });
   };
   const web = await make();
-  assert.equal(web['demo/Ring'].ssr.k.replaceAll('<!-- -->', ''), '<p><b>bell</b>low called more</p>');
+  assert.equal(web['demo/Ring'].ssr[ownKey({})].replaceAll('<!-- -->', ''), '<p><b>bell</b>low called more</p>');
   assert.equal(web['demo/Shy'].ssr, undefined);
   // In an ES module package both take the whole object as the default, as Node does.
-  assert.equal((await make('module'))['demo/Ring'].ssr.k.replaceAll('<!-- -->', ''), '<p><u></u>low called more</p>');
+  assert.equal((await make('module'))['demo/Ring'].ssr[ownKey({})].replaceAll('<!-- -->', ''), '<p><u></u>low called more</p>');
 });
 
 test('two CSS modules outside the app keep apart when only a file they import differs', async (t) => {
@@ -710,7 +921,7 @@ test('code outside the app folder uses the project\'s own names, and images can 
   await Promise.all(Object.entries(files).map(([file, text]) => writeFile(path.join(root, file), text)));
   const draw = async (reactApp) => {
     process.env.SP_FRONTEND_REACT_APP = reactApp ?? '';
-    return (await buildReactIslands({ root, dir: 'sp', logLevel: 'error', islands: [{ id: 'island-view', namespace: 'demo/View', source: 'sp/components/View.tsx', exportName: 'View', ssrCases: [{ key: 'k', props: {}, hasChildren: false }] }] }))['demo/View'].ssr.k.replaceAll('<!-- -->', '');
+    return (await buildReactIslands({ root, dir: 'sp', logLevel: 'error', islands: [{ id: 'island-view', namespace: 'demo/View', source: 'sp/components/View.tsx', exportName: 'View', ssrCases: [{ key: 'k', props: {}, hasChildren: false }] }] }))['demo/View'].ssr[ownKey({})].replaceAll('<!-- -->', '');
   };
   assert.equal(await draw('next'), '<p title="string"><a data-own="">hi object 15x18</a></p>');
   assert.equal(await draw('vite'), '<p title="string"><a data-own="">hi string x</a></p>');

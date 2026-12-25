@@ -266,6 +266,9 @@ $dir      = sys_get_temp_dir() . '/sp-drawn-' . bin2hex( random_bytes( 6 ) );
 $name     = substr( hash( 'sha256', $long ), 0, 16 );
 $props    = new JsObject( array( 'n' => 1 ) );
 $key      = Islands::reactSsrKey( array( 'n' => 1 ), false );
+$digest   = static fn ( string $text ): string => substr( hash( 'sha256', $text ), 0, 16 );
+$own_key  = static fn ( string $json, int $children = 0 ): string => $digest( $children . '=' . $json );
+$give     = "demo/Give\n{\"plan\":\"free\"}\n";
 $drawings = array(
 	'demo/Any'   => array( 'ssr' => array( $key => '<b>any</b>' ) ),
 	'demo/Long'  => array( 'ssr' => array( $key => 'file:' . $name ) ),
@@ -273,6 +276,19 @@ $drawings = array(
 	'demo/Clock' => array( 'ssr' => array( $key => '<b>12:00</b>' ), 'redraw' => array( $key ) ),
 	'demo/Menu'  => array( 'ssr' => array( $key . '@/a/one' => '<b>one</b>' ) ),
 	'demo/Query' => array( 'ssr' => array( $key => '<b>no query</b>' ), 'query' => array( $key ) ),
+	'demo/Give'  => array(),
+	'demo/Late'  => array( 'loading' => 'visible' ),
+	'demo/Shut'  => array( 'ssr' => array( $own_key( '{}', 1 ) => '<p>closed</p>' ) ),
+	'demo/Rank'  => array( 'ssr' => array( $own_key( '{"z":1,"a":2}' ) => '<b>z a</b>' ) ),
+	'demo/Door'  => array(
+		'ssr'    => array(
+			$own_key( '{"n":1}' ) . '~' . $digest( '' ) => '<b>none</b>',
+			$own_key( '{"n":1}' ) . '~' . $digest( $give ) => '<b>free</b>',
+			$own_key( '{"n":1}' ) . '~' . $digest( $give . "demo/Give\n{\"plan\":\"pro\"}\n" ) => '<b>free pro</b>',
+			$own_key( '{"n":1}' ) . '~' . $digest( "demo/Give\n{\"plan\":\"here\"}\n" ) . '@/a/one' => '<b>here</b>',
+		),
+		'redraw' => array( $own_key( '{"n":1}' ) . '~' . $digest( $give ) ),
+	),
 );
 mkdir( $dir . '/sp/app/drawn', 0777, true );
 file_put_contents( $dir . '/sp/app/drawn/' . $name . '.php', '<?php return ' . var_export( $long, true ) . ';' );
@@ -303,6 +319,36 @@ $asked                  = $_SERVER['REQUEST_URI'] ?? null;
 $_SERVER['REQUEST_URI'] = '/b';
 check( 'another address in the same request never gets the last one\'s drawing', ! str_contains( Html::child( Islands::react( 'demo/Menu', $props ) ), '<b>one</b>' ) );
 $_SERVER['REQUEST_URI'] = $asked;
+$here->setValue( null, null );
+// An island that reads a context has a drawing for each set of islands around it, and no other gets it.
+$door    = static fn (): \SpacePress\Html => Islands::react( 'demo/Door', new JsObject( array( 'n' => 1 ) ) );
+$give_to = static fn ( string $plan, mixed $children, string $island = 'demo/Give' ): \SpacePress\Html => Islands::react(
+	$island,
+	new JsObject(
+		array(
+			'plan'     => $plan,
+			'children' => $children,
+		)
+	)
+);
+$render  = static fn ( mixed $view ): string => Islands::around( array(), static fn (): string => Html::child( $view ) );
+check( 'a drawing made with nothing around it is used there', str_contains( $render( $door() ), '<b>none</b>' ) );
+check( 'the islands around it pick its drawing', str_contains( $render( $give_to( 'free', $door() ) ), '<b>free</b>' ) && str_contains( $render( $give_to( 'free', $door() ) ), 'data-sp-redraw="1"' ) );
+check( 'all of them count, from the outside in', str_contains( $render( $give_to( 'free', $give_to( 'pro', $door() ) ) ), '<b>free pro</b>' ) );
+check( 'in another order it has none', ! str_contains( $render( $give_to( 'pro', $give_to( 'free', $door() ) ) ), 'data-sp-ssr' ) );
+check( 'other props around it mean no drawing', ! str_contains( $render( $give_to( 'none', $door() ) ), 'data-sp-ssr' ) );
+check( 'one beside another isn\'t inside it', str_contains( $render( \SpacePress\Html::children( $give_to( 'free', null ), $door() ) ), '<b>none</b>' ) );
+check( 'an outer one that starts later leaves it alone', ! str_contains( $render( $give_to( 'free', $give_to( 'free', $door() ), 'demo/Late' ) ), 'data-sp-ssr' ) );
+$here->setValue( null, array( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), '/a/one' ) );
+check( 'what is around it and the address count together', str_contains( $render( $give_to( 'here', $door() ) ), '<b>here</b>' ) );
+$here->setValue( null, array( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), '/a/two' ) );
+check( 'and another address gets none', ! str_contains( $render( $give_to( 'here', $door() ) ), 'data-sp-ssr' ) );
+check( 'outside of a page nobody can say what is around it', ! str_contains( Html::child( $door() ), 'data-sp-ssr' ) && ! str_contains( Html::child( $give_to( 'free', $door() ) ), 'data-sp-ssr' ) );
+$region = static fn (): \SpacePress\Html => \SpacePress\Render\Live::region( 'one', $door );
+check( 'nor in a region that is rendered before it has its place', ! str_contains( $render( $give_to( 'free', $region() ) ), 'data-sp-ssr' ) );
+check( 'props in another order get no drawing', ! str_contains( $render( Islands::react( 'demo/Rank', new JsObject( array( 'a' => 2, 'z' => 1 ) ) ) ), 'data-sp-ssr' ) && str_contains( $render( Islands::react( 'demo/Rank', new JsObject( array( 'z' => 1, 'a' => 2 ) ) ) ), '<b>z a</b>' ) );
+$shut = $render( Islands::react( 'demo/Shut', new JsObject( array( 'children' => \SpacePress\Html::raw( '<p>kept</p>' ) ) ) ) );
+check( 'an island that hides its children shows them until its JavaScript runs', str_contains( $shut, '<p>kept</p>' ) && ! str_contains( $shut, 'closed' ) && ! str_contains( $shut, 'data-sp-ssr' ) );
 $here->setValue( null, null );
 unlink( $dir . '/sp/app/drawn/' . $name . '.php' );
 $plugin_property->setValue( null, null );

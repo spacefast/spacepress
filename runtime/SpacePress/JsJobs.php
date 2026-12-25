@@ -200,7 +200,9 @@ final class JsJobs {
 			$once_scope[0] = self::once_scope();
 			return $awaited;
 		};
-		$awaited = Seam::asViewer( $viewer[0], static fn (): mixed => self::in_once_scope( $once_scope[0], $run ) );
+		$resumed = static fn (): mixed => Seam::asViewer( $viewer[0], static fn (): mixed => self::in_once_scope( $once_scope[0], $run ) );
+		// A body can stop half way, and what it renders itself has no place on the page yet.
+		$awaited = class_exists( Islands::class, false ) ? Islands::around( null, $resumed ) : $resumed();
 		if ( $fiber->isTerminated() ) {
 			return; }
 		if ( ! $awaited instanceof JsPromise ) {

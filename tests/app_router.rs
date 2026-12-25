@@ -6160,6 +6160,35 @@ fn a_drawing_never_says_more_than_the_visitors_own_page() {
                 "sp/app/closed/page.tsx",
                 "import { Announce } from \"../../components/Announce\";\nexport default function Page() { return <Announce text=\"BOARD-LAYOFFS\" />; }\n",
             ),
+            // A provider around every page, with a value from the request, and one of a page's own.
+            (
+                "sp/app/layout.tsx",
+                "\"use javascript\";\nimport type { ReactNode } from \"spacepress/app\";\nimport { cookies } from \"spacepress/server\";\nimport { Give } from \"../components/Plan\";\nexport default function Layout({ children }: { children: ReactNode }) { return <main><Give plan={cookies().get(\"plan\")?.value ?? \"none\"}>{children}</Give></main>; }\n",
+            ),
+            (
+                "src/plan.ts",
+                "import { createContext } from \"react\";\nexport const Plan = createContext(\"default\");\n",
+            ),
+            (
+                "sp/components/Plan.tsx",
+                "/** @jsxImportSource react */\n\"use client\";\nimport type { ReactNode } from \"spacepress/app\";\nimport { Plan } from \"../../src/plan\";\nexport const islandRuntime = \"react\";\nexport function Give({ plan, children }: { plan: string; children?: ReactNode }) { return <Plan.Provider value={plan}>{children as any}</Plan.Provider>; }\n",
+            ),
+            (
+                "sp/components/Door.tsx",
+                "/** @jsxImportSource react */\n\"use client\";\nimport { useContext } from \"react\";\nimport { Plan } from \"../../src/plan\";\nexport const islandRuntime = \"react\";\nexport function Door({ children }: { children?: string }) { const plan = useContext(Plan); return <h2>{plan === \"pro\" ? \"ARTICLE\" : \"Subscribe\"} {plan} {children}</h2>; }\n",
+            ),
+            (
+                "sp/app/root/page.tsx",
+                "import { Door } from \"../../components/Door\";\nexport default function Page() { return <Door>text</Door>; }\n",
+            ),
+            (
+                "sp/app/fixed/page.tsx",
+                "import { Give } from \"../../components/Plan\";\nimport { Door } from \"../../components/Door\";\nexport default function Page() { return <Give plan=\"pro\"><p><Door>text</Door></p></Give>; }\n",
+            ),
+            (
+                "sp/app/member/page.tsx",
+                "\"use javascript\";\nimport { cookies } from \"spacepress/server\";\nimport { Give } from \"../../components/Plan\";\nimport { Door } from \"../../components/Door\";\nexport default function Page() { return <Give plan={cookies().get(\"in\") ? \"free\" : \"pro\"}><Door>text</Door></Give>; }\n",
+            ),
             (
                 "sp/app/before/page.tsx",
                 "import { Crumb } from \"../../components/Crumb\";\nexport default function Page() { return <Crumb at=\"before\" />; }\n",
@@ -6208,6 +6237,13 @@ fn a_drawing_never_says_more_than_the_visitors_own_page() {
         ("/closed", "Cookie: in=yes"),
         ("/before", ""),
         ("/public", ""),
+        ("/public", "Cookie: plan=pro"),
+        ("/root", ""),
+        ("/root", "Cookie: plan=pro"),
+        ("/fixed", ""),
+        ("/fixed", "Cookie: plan=pro"),
+        ("/member", ""),
+        ("/member", "Cookie: in=yes"),
     ];
     let seen = ask(
         &project,
@@ -6257,6 +6293,14 @@ fn a_drawing_never_says_more_than_the_visitors_own_page() {
             shown(200, "BOARD-LAYOFFS"),
             shown(200, "before nothing"),
             shown(200, "public nothing"),
+            // This one reads no context, so the provider's value doesn't matter to it.
+            shown(200, "public nothing"),
+            shown(200, "Subscribe none text"),
+            shown(200, ""),
+            shown(200, "ARTICLE pro text"),
+            shown(200, ""),
+            shown(200, "ARTICLE pro text"),
+            shown(200, ""),
         ]
     );
 }

@@ -2139,7 +2139,7 @@ final class AppRouter {
 			}
 			$html = $this->wrap_layouts( $html, $layouts, $props );
 			// Rendering runs every component now, so their reads happen inside the visitor binding.
-			$body = Html::child( $html );
+			$body = \SpacePress\Islands::around( array(), static fn (): string => Html::child( $html ) );
 			if ( ! $wrap ) {
 				$body = explode( $mark, $body )[1] ?? throw Halt::notFoundSignal();
 			}

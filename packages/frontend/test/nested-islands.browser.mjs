@@ -27,14 +27,19 @@ test('an island inside another one\'s children reads its context and keeps its s
     'sp/components/Theme.tsx': '"use client"; import { useEffect } from "react"; export function Theme({ children }: any) { useEffect(() => { document.body.className += " outer"; }, []); return <section>{children}</section>; }',
     'sp/components/Plain.tsx': '"use client"; import { useEffect } from "react"; export function Plain() { useEffect(() => { document.body.className += " inner"; }, []); return <i id="plain">plain</i>; }',
     'sp/components/Dialog.tsx': '"use client"; import { useLayoutEffect, useRef } from "react"; export function Dialog() { const at = useRef(null); useLayoutEffect(() => { at.current.focus(); }, []); return <button id="ok" ref={at}>ok</button>; }',
+    'sp/components/Falls.tsx': '"use client"; export function Falls() { if (typeof document !== "undefined") throw new Error("falls"); return <i id="falls">up</i>; }',
+    'sp/app/page.tsx': 'import { Inner } from "../components/Inner"; export default () => <Inner name="a" />;',
     'sp/components/part.tsx': 'export default function Part() { return <i id="part">part</i>; }',
     'sp/components/Lazy.tsx': '"use client"; import { useEffect } from "react"; import dynamic from "../../src/spacepress/dynamic"; const Part = dynamic(() => import("./part")); const Own = dynamic(() => import("./part"), { ssr: false, loading: () => <u id="loading">wait</u> }); export function Lazy() { useEffect(() => { document.body.dataset.ready = "1"; }, []); return <main><Part /><p id="own"><Own /></p></main>; }',
     'sp/components/Inner.tsx': '"use client"; import { useContext, useState } from "react"; import { Store } from "./store"; export function Inner({ name }: any) { const { n, add } = useContext(Store); const [own, set] = useState(0); return <button id={name} onClick={() => { add(); set(own + 1); }}>{name} {n} {own}</button>; }',
   });
   await cp(fileURLToPath(new URL('../../create-spacepress/lib/import/files/dynamic.tsx', import.meta.url)), path.join(root, 'src/spacepress/dynamic.tsx'));
   const island = (name, loading) => ({ id: `island-${name.toLowerCase()}`, namespace: `demo/${name}`, source: `sp/components/${name}.tsx`, exportName: name, loading, ssrCases: [{ key: 'k', props: name === 'Inner' ? { name: 'a' } : name === 'Outer' ? { label: 'x' } : {}, hasChildren: ['Outer', 'Theme'].includes(name) }] });
-  const manifest = await buildReactIslands({ root, dir: 'sp', logLevel: 'silent', islands: ['Outer', 'Inner', 'Bad', 'Field', 'Pick', 'Slow', 'Twice', 'Moody', 'Search', 'Dialog', 'Lazy', 'Theme', 'Plain'].map((name) => island(name)) });
-  const html = Object.fromEntries(Object.entries(manifest).map(([name, entry]) => [name, entry.ssr.k]));
+  // As an import makes it, which also draws the parts behind `lazy`.
+  process.env.SP_FRONTEND_REACT_APP = 'next';
+  t.after(() => { delete process.env.SP_FRONTEND_REACT_APP; });
+  const manifest = await buildReactIslands({ root, dir: 'sp', logLevel: 'silent', pages: [{ file: 'sp/app/page.tsx', layouts: [], pattern: '/' }], islands: ['Outer', 'Inner', 'Bad', 'Field', 'Pick', 'Slow', 'Twice', 'Moody', 'Search', 'Dialog', 'Lazy', 'Theme', 'Plain', 'Falls'].map((name) => island(name)) });
+  const html = Object.fromEntries(Object.entries(manifest).map(([name, entry]) => [name, Object.values(entry.ssr)[0]]));
   const inner = (name) => `<div data-sp-react-island="demo/Inner" data-sp-props='{"name":"${name}"}' ${name === 'a' ? `data-sp-ssr="1">${html['demo/Inner']}` : '>'}</div>`;
   const slot = `<p>server text</p>${inner('a')}${inner('c')}`;
   const outer = { rendered: `<div data-sp-react-island="demo/Outer" data-sp-props='{"label":"x"}' data-sp-has-children="1" data-sp-ssr="1">${html['demo/Outer'].replace(/<sp-slot[^>]*><\/sp-slot>/, `<sp-slot style="display:contents">${slot}</sp-slot>`)}</div>`,
@@ -54,6 +59,7 @@ test('an island inside another one\'s children reads its context and keeps its s
   pages.suspense = other('Slow', inner('a')) + ['Slow', 'Inner'].map(script).join('');
   pages.twice = other('Twice', inner('a')) + ['Twice', 'Inner'].map(script).join('');
   pages.moody = wrap('<div data-sp-react-island="demo/Moody" data-sp-props="{}"></div>') + ['Outer', 'Moody'].map(script).join('');
+  pages.falls = wrap(plain('Falls') + inner('a')) + ['Outer', 'Inner', 'Falls'].map(script).join('');
   pages.search = wrap(plain('Search')) + ['Outer', 'Search'].map(script).join('');
   pages.elsewhere = `<input id="page">${wrap(plain('Search'))}<script src="/wait.js"></script>${['Outer', 'Search'].map(script).join('')}`;
   pages.lazy = wrap(plain('Lazy')) + ['Outer', 'Lazy'].map(script).join('');
@@ -109,6 +115,17 @@ test('an island inside another one\'s children reads its context and keeps its s
     await page.waitForFunction(() => !document.querySelector('#bad'), null, { timeout: 5000 });
     await page.click('#a');
     await shows(page, 'a', 'a 1 1');
+    await page.close();
+  });
+  await t.test('one that throws while React draws it is reported once, with its own error', async () => {
+    const page = await browser.newPage();
+    const errors = [];
+    page.on('pageerror', (error) => errors.push(String(error)));
+    await page.goto(`http://127.0.0.1:${server.address().port}/falls`, { waitUntil: 'commit' });
+    await shows(page, 'a', 'a 0 0');
+    await page.waitForFunction(() => !document.querySelector('#falls'), null, { timeout: 5000 });
+    await page.waitForTimeout(100);
+    assert.deepEqual(errors, ['Error: falls']);
     await page.close();
   });
   await t.test('text typed before the script ran is kept', async () => {
@@ -245,4 +262,35 @@ test('an island inside another one\'s children reads its context and keeps its s
     await shows(page, 'c', 'c -1 0');
     await page.close();
   });
+});
+
+test('an imported app\'s island that read the clock gets its attributes from the visitor\'s', async (t) => {
+  const root = await mkdtemp(fileURLToPath(new URL('./.nested-clock-', import.meta.url)));
+  t.after(() => { delete process.env.SP_FRONTEND_REACT_APP; return rm(root, { recursive: true, force: true }); });
+  await writeFiles(root, {
+    'package.json': '{"name":"clock","private":true,"type":"module"}',
+    'sp/components/Menu.tsx': '"use client"; import { useEffect, useState } from "react"; export function Menu() { const [at] = useState(() => Date.now()); useEffect(() => { document.body.dataset.ready = String(at); }, []); return <a id="menu" href={"/at/" + at} className={"c" + at}>Menu</a>; }',
+    'sp/app/page.tsx': 'import { Menu } from "../components/Menu"; export default () => <Menu />;',
+  });
+  process.env.SP_FRONTEND_REACT_APP = 'next';
+  const { 'demo/Menu': made } = await buildReactIslands({ root, dir: 'sp', logLevel: 'silent', pages: [{ file: 'sp/app/page.tsx', layouts: [], pattern: '/' }], islands: [{ id: 'island-menu', namespace: 'demo/Menu', source: 'sp/components/Menu.tsx', exportName: 'Menu', ssrCases: [] }] });
+  const [[key, html]] = Object.entries(made.ssr);
+  const server = createServer(async (request, response) => {
+    if (request.url.startsWith('/spacepress-islands/')) { response.setHeader('content-type', 'text/javascript'); response.end(await readFile(path.join(root, 'public', request.url.split('?')[0]))); return; }
+    response.setHeader('content-type', 'text/html');
+    response.end(`<!doctype html><body><div data-sp-react-island="demo/Menu" data-sp-props="{}" data-sp-ssr="1"${made.redraw?.includes(key) ? ' data-sp-redraw="1"' : ''}>${html}</div><script type="module" src="${made.scripts[0]}"></script>`);
+  });
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  t.after(() => server.close());
+  const browser = await playwright().chromium.launch({ executablePath: chromiumPath() });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await page.goto(`http://127.0.0.1:${server.address().port}/`);
+  await page.waitForFunction(() => document.body.dataset.ready, null, { timeout: 5000 });
+  const { at, link } = await page.evaluate(() => ({ at: document.body.dataset.ready, link: document.querySelector('#menu').outerHTML }));
+  assert.equal(link, `<a id="menu" href="/at/${at}" class="c${at}">Menu</a>`);
+  assert.notEqual(link, html);
+  assert.deepEqual(errors, []);
 });

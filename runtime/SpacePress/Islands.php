@@ -24,12 +24,37 @@ final class Islands {
 	/** @var array<string, array{rel: string, href: string}> link tags queued for React 19 islands */
 	private static array $react_links = array();
 
+	/**
+	 * The islands around what is being rendered, from the outside in, each as its namespace and props. Null when nobody
+	 * can say: only a page's own render starts outside of every island ({@see around()}).
+	 *
+	 * @var ?list<string>
+	 */
+	private static ?array $around = null;
+
+	/**
+	 * Renders with these islands around it. Content that is rendered before its place on the page is known, such as a
+	 * block inside another block, says null.
+	 *
+	 * @param ?list<string> $around
+	 */
+	public static function around( ?array $around, \Closure $render ): mixed {
+		$was          = self::$around;
+		self::$around = $around;
+		try {
+			return $render();
+		} finally {
+			self::$around = $was;
+		}
+	}
+
 	/** Resets per-request island tracking (used by tests). */
 	public static function reset(): void {
 		self::$used        = array();
 		self::$used_react  = array();
 		self::$react_links = array();
 		self::$client_used = false;
+		self::$around      = null;
 	}
 
 	/**
@@ -150,16 +175,26 @@ final class Islands {
 	}
 
 	/**
-	 * The build's HTML for these props, for any address or for this one.
+	 * The build's HTML for these props. A project written by hand has it by {@see reactSsrKey()}. An imported app
+	 * has it by the props in their own order (`packages/frontend/src/draw.mjs`): for any place, for these islands
+	 * around it when it reads a context from them, and for any address or for this one.
 	 *
 	 * @param array<string, string> $drawings
 	 * @return array{0: string, 1: ?string} its key, and the HTML
 	 */
-	private static function drawn( array $drawings, string $key ): array {
-		if ( ! isset( $drawings[ $key ] ) ) {
-			$key .= '@' . ( Wp\AppRouter::current() ?? '' );
+	private static function drawn( array $drawings, array $props, string $json, bool $has_children ): array {
+		$digest = static fn ( string $text ): string => substr( hash( 'sha256', $text ), 0, 16 );
+		$own    = $digest( ( $has_children ? '1=' : '0=' ) . $json );
+		$places = null === self::$around ? array( $own ) : array( $own, $own . '~' . $digest( implode( '', self::$around ) ) );
+		$at     = '@' . ( Wp\AppRouter::current() ?? '' );
+		foreach ( array( self::reactSsrKey( $props, $has_children ), ...$places ) as $key ) {
+			foreach ( array( $key, $key . $at ) as $found ) {
+				if ( isset( $drawings[ $found ] ) ) {
+					return array( $found, self::drawing( $drawings[ $found ] ) );
+				}
+			}
 		}
-		return array( $key, isset( $drawings[ $key ] ) ? self::drawing( $drawings[ $key ] ) : null );
+		return array( '', null );
 	}
 
 	/** A long drawing is a file of its own, since schema.php is read for every request. */
@@ -181,6 +216,11 @@ final class Islands {
 	 * - Records the island so `Islands::enqueue()` loads its hashed Vite ES module + CSS.
 	 */
 	public static function react( string $namespace, mixed $props = null, ?string $loading = null, ?string $ssr_html = null ): Html { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.namespaceFound -- Matches context() parameter name.
+		// Only once it is placed is it known which islands are around it.
+		return Html::syncComponent( static fn (): Html => self::placed( $namespace, $props, $loading, $ssr_html ), null );
+	}
+
+	private static function placed( string $namespace, mixed $props, ?string $loading, ?string $ssr_html ): Html { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.namespaceFound -- Matches context() parameter name.
 		self::useReactIsland( $namespace );
 		$raw_props = array();
 		if ( $props instanceof JsObject ) {
@@ -194,7 +234,6 @@ final class Islands {
 		$raw_children    = $raw_props['children'] ?? null;
 		$scalar_children = is_string( $raw_children ) || is_int( $raw_children ) || is_float( $raw_children ) || is_bool( $raw_children );
 		$has_children    = array_key_exists( 'children', $raw_props ) && null !== $raw_children && JsUndefined::Value !== $raw_children && ! $scalar_children;
-		$children_html   = $has_children ? Html::child( $raw_children ) : '';
 		$data_props      = array();
 		foreach ( $raw_props as $key => $value ) {
 			if ( 'key' === $key || JsUndefined::Value === $value ) {
@@ -210,14 +249,19 @@ final class Islands {
 		$plugin     = Wp\Runtime::plugin();
 		$spec       = $plugin?->schema->reactIslands()[ $namespace ] ?? null;
 		if ( null === $ssr_html && is_array( $spec ) && is_array( $spec['ssr'] ?? null ) ) {
-			$key      = self::reactSsrKey( $data_props, $has_children );
-			[$found, $ssr_html] = self::drawn( $spec['ssr'], $key );
+			[$found, $ssr_html] = self::drawn( $spec['ssr'], $data_props, $props_json, $has_children );
 			$redraw = in_array( $found, $spec['redraw'] ?? array(), true );
 			if ( in_array( $found, $spec['query'] ?? array(), true ) && Wp\AppRouter::queried() ) {
 				$ssr_html = null;
 			}
 		}
 		$effective_loading = $loading ?? ( is_string( $spec['loading'] ?? null ) ? $spec['loading'] : null );
+		$children_html     = '';
+		if ( $has_children ) {
+			// One that starts later leaves the islands inside it to themselves.
+			$inside        = null === self::$around || ! in_array( $effective_loading, array( null, '', 'eager' ), true ) ? null : array( ...self::$around, $namespace . "\n" . $props_json . "\n" );
+			$children_html = self::around( $inside, static fn (): string => Html::child( $raw_children ) );
+		}
 
 		// Pages with `islandRouter` islands show each other in place, so one with other props starts again, as
 		// on a page of its own: the router's edits to a list React drew could leave items in the wrong place.
@@ -302,7 +346,7 @@ final class Islands {
 	 */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function eachChild( mixed $rendered, string $source ): Html {
-		$html = Html::child( $rendered );
+		$html = self::around( null, static fn (): string => Html::child( $rendered ) );
 		if ( '' === $html || ! class_exists( \WP_HTML_Tag_Processor::class ) ) {
 			return Html::raw( $html );
 		}
@@ -338,7 +382,7 @@ final class Islands {
 	public static function template( string $each, string $path, mixed $content, ?string $key = null ): Html {
 		$attributes = ' ' . $each . '="' . Html::escape( $path ) . '"' . ( null === $key ? '' : ' data-wp-each-key="' . Html::escape( $key ) . '"' );
 
-		return Html::raw( '<template' . $attributes . '>' . Html::child( $content ) . '</template>' );
+		return Html::raw( '<template' . $attributes . '>' . self::around( null, static fn (): string => Html::child( $content ) ) . '</template>' );
 	}
 
 	/** @return list<string> */

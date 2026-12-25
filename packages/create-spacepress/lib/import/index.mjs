@@ -59,7 +59,6 @@ function planOnce(root, forced, version, unchecked, react, still, named, loose) 
   const major = Number(/\d+/.exec(project.dependency('react') ?? '')?.[0]);
   if (state.islands.size && major && major < 18) state.block('package.json', `browser components need React 18 or later, and this app uses ${major}. Upgrade react and react-dom first`);
   lasting(state);
-  contexts(state);
   finishDocument(state);
   references(state);
   sharedStyles(state);
@@ -70,38 +69,6 @@ function planOnce(root, forced, version, unchecked, react, still, named, loose) 
   state.blocks = [...blocks.values()];
   state.notes = [...notes.values()];
   return state;
-}
-
-/**
- * In the browser, an island inside another one's children renders within it, so contexts reach it.
- * The build renders each island alone. There, the providers in the root layout go around it.
- */
-function contexts(state) {
-  const { files } = state;
-  const list = [...state.islands.values()].filter((item) => item.body);
-  const hosts = list.filter((item) => [...files.values()].some((text) => text.includes(`</${item.id}>`)));
-  if (!hosts.length) return;
-  // The components around the page in the root layout, outermost first, when their props are fixed.
-  const layout = files.get('sp/app/layout.tsx') ?? '';
-  const around = [];
-  const open = [];
-  for (const [, close, id, props, end] of layout.matchAll(/<(\/?)(\w+Island\d*)((?:"(?:\\.|[^"\\])*"|[^">])*?)(\/?)>/g)) {
-    if (close) open.pop(); else if (!end) open.push({ id, json: /json=\{("(?:\\.|[^"\\])*")\}/.exec(props)?.[1] });
-    if (/\{children\}/.test(layout.slice(layout.indexOf(`<${id}`)).split(`</${id}>`)[0]) && !close && !end) around.push(open.at(-1));
-  }
-  const providers = around.every((item) => item.json) ? around.map((item) => ({ ...item, island: list.find((one) => one.id === item.id) })).filter((item) => item.island) : [];
-  for (const item of list) {
-    // A provider's own view must not hold itself.
-    const outer = providers.slice(0, providers.some((one) => one.island === item) ? providers.findIndex((one) => one.island === item) : undefined);
-    if (!outer.length) continue;
-    const names = outer.map((one, i) => `Around${i}`);
-    const imports = outer.map((one, i) => `import ${one.island.name === 'default' ? names[i] : `{ ${one.island.name} as ${names[i]} }`} from ${JSON.stringify(one.island.local ? relativeImport(item.file, place(state, one.island.target)) : one.island.target)};\n`).join('');
-    const first = outer.reduceRight((inner, one, i) => `<${names[i]} {...JSON.parse(${one.json})}>${inner}</${names[i]}>`, `<sp-own>${item.body}</sp-own>`);
-    files.set(item.file, files.get(item.file)
-      .replace('\nexport const islandRuntime', `${imports}\nexport const islandRuntime`)
-      .replace(`  return ${item.body};`, `  // The build renders this alone, so it adds the layout's providers. In the browser they are already around it.\n  if (typeof window === "undefined") return ${first};\n  return ${item.body};`));
-    state.unchecked.add(item.file);
-  }
 }
 
 /** A stylesheet that server code uses too is one file for both, in sp/. So both get the same class names, and a page links it once. */

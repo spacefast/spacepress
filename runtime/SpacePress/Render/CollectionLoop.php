@@ -142,7 +142,8 @@ final class CollectionLoop {
 			$rows  = array();
 		}
 		if ( array() === $rows && null !== $fallback ) {
-			$html = Html::child( $fallback() );
+			// This runs before the loop has its place on the page, and so do its items.
+			$html = \SpacePress\Islands::around( null, static fn (): string => Html::child( $fallback() ) );
 			Feeds::advertise( $kind, null === $narrow ? null : $term );
 
 			return Html::raw( $html );
@@ -394,7 +395,7 @@ final class CollectionLoop {
 		}
 		[$row, $index] = $loop['rows'][ $id ];
 		try {
-			return Html::child( ( $loop['item'] )( $row, $index, $loop['items'] ) );
+			return \SpacePress\Islands::around( null, static fn (): string => Html::child( ( $loop['item'] )( $row, $index, $loop['items'] ) ) );
 		} catch ( \Throwable $error ) {
 			// Thrown through core's loop it would leave the block context of this item installed
 			// for the rest of the request: render() throws it once the loop has unwound.

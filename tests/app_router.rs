@@ -6006,6 +6006,7 @@ fn live_rows_keep_what_a_visitor_is_doing() {
             "a form whose hidden field follows the list": ["half a message", "note"],
             "text a component wrote": "local time",
             "two links clicked in turn": ["/panels/2/", "A,B,C,D"],
+            "a record that goes while a link loads": "B2,C",
             "focus moved on during an update": "hello",
         })
     );
@@ -6033,6 +6034,9 @@ fn live_forms_save_to_the_record_they_were_typed_for() {
             "a field outside its form": "A,B,mine,D",
             "typed in a region of its own, two records arrive": "A,B,mine,D,E",
             "a kept form and a click on a fragment": "A,B,mine,D",
+            "a reply, a newer record and Back from a fragment": "A,B,mine,D",
+            "a name typed over another, a rename and Back from a fragment": "mine,B,C",
+            "a refused reply after a link and Back": ["much too long", "error"],
             "a kept form after a link and Back": "A,B,C,for D",
             "a kept form after two quick clicks and Back": "A,B,C,for D",
             "a kept form that is emptied": "A,B,C,for D",
@@ -6058,12 +6062,13 @@ fn live_forms_draw_over_an_update() {
         drive_live_regions("sent", "live-rows.mjs", &["/sent"]),
         serde_json::json!({
             "errors": [],
-            "a component whose record a form renames": ["D 1", "D2 2", "E 1"],
+            "a component whose record a form renames": ["D 1", "D2 1", "E 1"],
             "the same, when the update before only changed a name": "C2 1",
             "a dialog opened with show, whose form is refused, then sent": [true, true, "A,B,C,D2"],
             "a dialog opened with showModal, whose form is refused, then sent": [true, true, "A,B,C,D2"],
             "a text typed over another, when a form beside it is sent": ["A2,B,C,D,E", "mine"],
             "what is beside a region whose rows come and go": [3, "tiles"],
+            "what is beside rows with a component the server numbers": [4, "tiles", "false true,true true"],
             "fields named like something of their form": ["D,D,D", "E,E,E"],
         })
     );

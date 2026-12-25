@@ -32,8 +32,9 @@ const SUBMITS = 'button:not([type]), button[type="submit"], input[type="submit"]
 //   one is dropped (the router changes the URL only once the next page has loaded);
 // - `going`: a promise for the end of the `<Link>` navigation in progress, which a `<Live>` swap waits
 //   for, or null;
-// - `patched`, `drawing`, `drawn`: set by client/live-region.js: whether an update has patched the page, what the
-//   router should draw for a page's HTML, and what to call once it has.
+// - `patched`, `drawing`, `drawn`: set by client/live-region.js: how often an update has patched the page, what the
+//   router should draw for a page's HTML, and what to call once it has;
+// - `refresh`: from there too, brings the patched regions of a page Back or Forward goes to up to date.
 const forms = (globalThis[Symbol.for("sp/forms")] ??= { pending: 0, idle: Promise.resolve(), ticket: 0, last: 0, renders: 0, living: false, live: Promise.resolve(), navigations: 0, going: null });
 forms.navigations ??= 0;
 let idleNow = () => {};
@@ -277,27 +278,6 @@ const pageAt = async (href) => {
     return null;
   }
 };
-// Draws the page the visitor went Back to once more, as it is now. The router kept it as it was then,
-// and an update may have changed it since.
-const again = async () => {
-  const [left, navigation, ticket, { href }] = [pops, forms.navigations, forms.ticket, window.location];
-  let typed = false; // what someone writes in the meantime stays
-  const note = () => { typed = true; };
-  document.addEventListener("input", note, true);
-  try {
-    const html = await pageAt(href);
-    const { actions } = await import("@wordpress/interactivity-router");
-    await forms.live;
-    if (!html || typed || pops !== left || forms.navigations !== navigation || forms.ticket !== ticket || window.location.href !== href) return;
-    const { scrollX, scrollY } = window;
-    await show(actions, href, { html: forms.drawing(html), force: true, replace: true, loadingAnimation: false, screenReaderAnnouncement: false }).catch(() => {});
-    if (pops !== left) return;
-    forms.drawn();
-    if (window.location.hash) window.scrollTo({ left: scrollX, top: scrollY, behavior: "instant" });
-  } finally {
-    document.removeEventListener("input", note, true);
-  }
-};
 // The address of the page WordPress's router shows. It has no page for an address an island added with
 // `pushState({ ...history.state, spShown })` for the page it is on, and would reload on Back to it.
 let shown = pagePath(window.location.href);
@@ -316,6 +296,11 @@ window.navigation?.addEventListener("currententrychange", (event) => {
 // Without the Navigation API its entry has no state at first. WordPress's own marks it, so Back to it has one.
 const { wpInteractivityId } = window.history.state ?? {};
 let pops = 0;
+// Whether the visitor has gone nowhere, and sent nothing, since this was called.
+const staying = () => {
+  const [left, navigations, ticket, { href }] = [pops, forms.navigations, forms.ticket, window.location];
+  return () => pops === left && forms.navigations === navigations && forms.ticket === ticket && window.location.href === href;
+};
 window.addEventListener("popstate", (event) => {
   // The router may draw again without a new `navigating`. What a script changed since it last did stays.
   if (was) was = states();
@@ -323,7 +308,7 @@ window.addEventListener("popstate", (event) => {
   if (window.navigation ? entry !== "traverse" : event.state === null) return;
   pops++;
   if (event.state?.spShown === undefined || event.state.spShown !== shown || loading) {
-    if (forms.patched?.()) void again();
+    void forms.refresh?.(staying());
     return;
   }
   event.stopImmediatePropagation();
@@ -425,7 +410,10 @@ store("sp/router", {
           // The router swapped the page and pushed its URL, then failed to scroll to a fragment that
           // isn't a valid selector (`#1intro`); the fragment is found by id below instead.
         }
-        if (html && forms.navigations === navigation && shown === pagePath(href)) forms.drawn();
+        if (html && forms.navigations === navigation && shown === pagePath(href)) {
+          forms.drawn();
+          if (forms.patched() !== patched) void forms.refresh(staying());
+        }
       } finally {
         if (forms.going === going) forms.going = null;
         arrived();

@@ -298,6 +298,8 @@ function rowKey(el) {
 
 function islandIdentityKey(el, contextValue, rows = true) {
   const id = el.getAttribute("id");
+  // A generated id is only a count, which starts again in each answer (`keepIds`).
+  if (!rows && numbered(el)) return `ui:${id.replace(/\d+$/, "")}:${contextValue ?? ""}`;
   if (id) return `id:${id}`;
   const row = rows ? rowKey(parentOf(el)) : "";
   const wpKey = rows || el.hasAttribute("data-sp-react-island") ? baseWpKey(el) : null;
@@ -367,7 +369,7 @@ function matchRows(mine, theirs, { reuse = false, place = false } = {}) {
         same.push([from, to]);
         // Without the stamp of `hydrateViaRouter` the router starts it again, and the form beside it.
         const [stamp] = /sp-live-\d+$/.exec(from.getAttribute("data-wp-key") ?? "") ?? [];
-        if (stamp && !row && from.getAttribute("data-wp-interactive") === to.getAttribute("data-wp-interactive")) {
+        if (stamp && !row && islandContext(from) === to.getAttribute("data-wp-context") && from.getAttribute("data-wp-interactive") === to.getAttribute("data-wp-interactive")) {
           to.setAttribute("data-wp-key", [baseWpKey(to), stamp].filter(Boolean).join("::"));
         }
       }
@@ -394,8 +396,8 @@ function matchRows(mine, theirs, { reuse = false, place = false } = {}) {
 // Render/Ui.php numbers its components in the order it renders them, so a row that goes changes the ids after
 // it. Each component in `theirs` gets the id of the one it is in `mine`, and one that came an id of its own.
 const NUMBERED = /\bsp-(copy|disclosure|modal|tabs|theme)-(\d+)\b/g;
+const numbered = (el) => (el.getAttribute("id") ?? "").replace(NUMBERED, "") === "" ? el.getAttribute("id") : null;
 function keepIds(mine, theirs, same) {
-  const numbered = (el) => (el.getAttribute("id") ?? "").replace(NUMBERED, "") === "" ? el.getAttribute("id") : null;
   const ids = new Map();
   for (const [from, to] of same) if (numbered(to) && numbered(from)?.replace(/\d+$/, "") === numbered(to).replace(/\d+$/, "")) ids.set(numbered(to), numbered(from));
   const taken = new Set([...document.querySelectorAll("[id]"), ...theirs.querySelectorAll("[id]")].map((el) => el.getAttribute("id")));
@@ -412,9 +414,29 @@ function keepIds(mine, theirs, same) {
     }
     ids.set(id, own);
   }
+  renumber([...theirs.querySelectorAll("*")], ids);
+  // A whole page: what is outside the region there makes way for an id kept in it.
+  const page = theirs.getRootNode();
+  if (page.nodeType !== 9) return;
+  const outside = [...page.querySelectorAll("*")].filter((el) => !theirs.contains(el));
+  const free = new Map();
+  for (const el of outside) {
+    const id = numbered(el);
+    if (!id || ![...ids.values()].includes(id)) continue;
+    let n = 1;
+    while (taken.has(id.replace(/\d+$/, String(n))) || page.getElementById(id.replace(/\d+$/, String(n)))) n++;
+    free.set(id, id.replace(/\d+$/, String(n)));
+    taken.add(free.get(id));
+  }
+  renumber(outside, free);
+}
+function renumber(elements, ids) {
   if ([...ids].every(([id, own]) => id === own)) return;
   for (const name of ["id", "for", "aria-controls", "aria-labelledby", "aria-describedby"]) {
-    for (const el of theirs.querySelectorAll(`[${name}*="sp-"]`)) el.setAttribute(name, el.getAttribute(name).replace(NUMBERED, (id) => ids.get(id) ?? id));
+    for (const el of elements) {
+      const value = el.getAttribute(name);
+      if (value?.includes("sp-")) el.setAttribute(name, value.replace(NUMBERED, (id) => ids.get(id) ?? id));
+    }
   }
 }
 
@@ -819,7 +841,7 @@ async function apply(id, region, again, last = undefined) {
       const kept = keepEdited(target, template.content);
       if (kept.length > 0) waiting.set(id, { region, again });
       else waiting.delete(id);
-      patched.add(id);
+      patched.set(id, (patched.get(id) ?? 0) + 1);
       typed = holdTyped(target);
       const { scrollX, scrollY } = window;
       // The router remembers the page it is given, so that has the server's forms, not the kept ones.
@@ -848,7 +870,8 @@ async function apply(id, region, again, last = undefined) {
   await forms.live;
 }
 
-const patched = new Set(); // the regions patched here
+const patched = new Map(); // the regions patched here -> how often
+const asks = new Map(); // region id -> asks for its answer once more
 
 // Whether `answer` has a component that isn't in `target`, whatever the two hold.
 function missesComponent(target, answer) {
@@ -872,7 +895,7 @@ function settle(doc, except = null) {
   ours = [];
   const keys = keptKeys; // of the region an update is about to patch
   keptKeys = new WeakMap();
-  for (const id of patched) {
+  for (const id of patched.keys()) {
     const [target, answer] = [document, doc].map((root) => regionIn(root, id));
     if (!target || !answer) continue;
     // The router took a component that is gone to be there still. The next update has it draw one that starts.
@@ -900,16 +923,16 @@ function dropAdded(target, added) {
   }
 }
 
-// router.js asks this when a link, Back or Forward goes to a page: whether the router can't draw it by itself.
-// It may also have kept that page from before an update.
-forms.patched = () => patched.size > 0;
+// router.js asks this when a link goes to a page: how often an update has patched this one. The router can't
+// draw the next page by itself then.
+forms.patched = () => [...patched.values()].reduce((sum, n) => sum + n, 0);
 
 // router.js has the router draw a page it has the HTML of as this, and calls `forms.drawn` after.
 forms.drawing = (page) => {
   drawing = null;
   if (patched.size === 0) return page;
   drawing = new DOMParser().parseFromString(page, "text/html");
-  for (const id of patched) {
+  for (const id of patched.keys()) {
     const [target, answer] = [document, drawing].map((root) => regionIn(root, id));
     if (target && answer) matchRows(target, answer);
   }
@@ -918,6 +941,24 @@ forms.drawing = (page) => {
 forms.drawn = () => {
   if (drawing) settle(drawing);
   drawing = null;
+};
+
+// router.js calls this on Back or Forward, and when an update came while a link's page was loading, with whether the visitor is still there. The router shows that page as
+// it kept it, which can be from before an update, so each patched region gets its answer of now, as an update.
+forms.refresh = (stays) => {
+  const url = window.location.pathname + window.location.search;
+  return Promise.all([...patched.keys()].map(async (id) => {
+    for (let left = 3; left > 0; left--) {
+      const seen = patched.get(id);
+      const answer = await pageRead(client, url, id, []).catch(() => null);
+      await forms.live;
+      if (typeof answer?.html !== "string" || !stays() || !regionIn(document, id)) return;
+      if (patched.get(id) !== seen) continue; // this one may be older than the update
+      html.set(id, parse(answer.html).innerHTML);
+      await apply(id, answer.html, asks.get(id) ?? (() => {}));
+      return;
+    }
+  }));
 };
 
 // Once nothing is waiting in a kept form any more, the form is the server's again.
@@ -959,13 +1000,14 @@ function watch(element) {
       parsed.innerHTML = answer.html;
       if (parsed.innerHTML === html.get(id)) return;
       html.set(id, parsed.innerHTML);
-      apply(id, answer.html, () => {
-        const current = element.isConnected ? element : document.querySelector(`[data-sp-live="${CSS.escape(id)}"]`);
-        html.set(id, current?.innerHTML ?? "");
-        subscribe(kinds, undefined);
-      });
+      apply(id, answer.html, asks.get(id));
     }, undefined, initial);
   };
+  asks.set(id, () => {
+    const current = element.isConnected ? element : regionIn(document, id);
+    html.set(id, current?.innerHTML ?? "");
+    subscribe(kinds, undefined);
+  });
   subscribe(kinds, seed.token ? { token: seed.token, data: { html: element.innerHTML, kinds } } : undefined);
 }
 

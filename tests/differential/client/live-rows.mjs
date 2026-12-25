@@ -116,6 +116,23 @@ const panels = async () => {
     await page.waitForFunction(() => document.querySelectorAll("li.row").length === 4, null, { timeout: 10000 });
     return [new URL(page.url()).pathname, await reads(page)];
   });
+  await scenario("a record that goes while a link loads", async (page, [a, b]) => {
+    await rename(b, "B2");
+    await settled(page, "A,B2,C");
+    let load;
+    const held = new Promise((resolve) => { load = resolve; });
+    let asked;
+    const old = new Promise((resolve) => { asked = resolve; });
+    await page.route("**/panels/2/", async (r) => { const response = await r.fetch(); asked(); await held; await r.fulfill({ response }); });
+    await page.locator('a[href$="/panels/2/"]').click();
+    await old;
+    await remove(a);
+    await settled(page, "B2,C");
+    load();
+    await page.waitForSelector(".entry", { timeout: 10000 });
+    await page.waitForTimeout(400);
+    return reads(page);
+  });
   await scenario("focus moved on during an update", async (page, [a]) => {
     await row(page, 1).locator(".more button").first().click();
     await row(page, 1).locator("summary").click();
@@ -235,6 +252,43 @@ const turns = async () => {
     await page.waitForFunction(() => location.hash === "#there");
     await page.waitForTimeout(200);
     return saved(page, page.locator(".newest"));
+  });
+  // To a fragment, an update, and Back to the same page.
+  const back = async (page, change, shown) => {
+    await page.click(".hash");
+    await page.waitForFunction(() => location.hash === "#there");
+    await change();
+    await ask(page);
+    await page.waitForFunction(shown);
+    await page.evaluate(() => globalThis[Symbol.for("sp/forms")].live);
+    const answered = page.waitForResponse((r) => r.url().endsWith("/_live"));
+    await page.goBack();
+    await answered;
+    await page.waitForTimeout(300);
+  };
+  await scenario("a reply, a newer record and Back from a fragment", async (page) => {
+    await page.fill(".newest textarea", "mine");
+    await back(page, () => write({ op: "add", name: "D" }), () => document.querySelectorAll(".shown li").length === 4);
+    return saved(page, page.locator(".newest"));
+  });
+  await scenario("a name typed over another, a rename and Back from a fragment", async (page, [a]) => {
+    await page.locator(".names [name=name]").first().fill("mine");
+    await back(page, () => rename(a, "A2"), () => document.querySelector(".ticks").textContent.startsWith("A2"));
+    return saved(page, page.locator(".names form").first());
+  });
+  await scenario("a refused reply after a link and Back", async (page) => {
+    await write({ op: "add", name: "D" });
+    await count(page, 4);
+    await page.fill(".refused textarea", "much too long");
+    await saved(page, page.locator(".refused"));
+    await page.click(".away");
+    await page.waitForFunction(() => location.pathname === "/panels/" && !document.querySelector(".newest"));
+    const answered = page.waitForResponse((r) => r.url().endsWith("/_live"));
+    await page.goBack();
+    await answered;
+    await page.waitForSelector(".refused");
+    await page.waitForTimeout(300);
+    return [await page.inputValue(".refused textarea"), await page.getAttribute(".refused", "data-sp-form-state")];
   });
   await scenario("a kept form after a link and Back", async (page) => {
     await page.fill(".newest textarea", "mine");
@@ -435,6 +489,24 @@ const submits = async () => {
     await settled(page, "B,C,D");
     await add.click();
     return page.evaluate(() => [document.querySelectorAll(".basket li").length, document.querySelector(".map").textContent]);
+  });
+  await scenario("what is beside rows with a component the server numbers", async (page, [a, b, c]) => {
+    await page.goto(`${url}/unfold`, { waitUntil: "networkidle" });
+    const add = page.locator(".basket button");
+    await add.click();
+    await page.evaluate(() => document.querySelector(".map").append("tiles"));
+    for (const [change, names] of [[() => remove(a), "B,C"], [() => rename(b, "B2"), "B2,C"], [() => rename(c, "C2"), "B2,C2"]]) {
+      await change();
+      await settled(page, names);
+      await add.click();
+    }
+    const opened = page.locator("main li button").nth(1);
+    await opened.click();
+    return page.evaluate(() => [
+      document.querySelectorAll(".basket li").length,
+      document.querySelector(".map").textContent,
+      [...document.querySelectorAll("main li button")].map((el) => `${el.getAttribute("aria-expanded")} ${el.closest("li").contains(document.getElementById(el.getAttribute("aria-controls")))}`).join(),
+    ]);
   });
   await scenario("fields named like something of their form", async (page, [a]) => {
     const last = () => page.$$eval(".last", (all) => all.map((el) => el.textContent).join());

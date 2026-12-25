@@ -36,9 +36,9 @@ impl Default for Budget {
 }
 
 impl Budget {
-    /// The most that a real package was seen to take is 2.2 MB, so this has room for 29 of them. All
-    /// of it, spent on the costliest input found, was 3 seconds and 2.2 GB of memory.
-    pub const SIZE: usize = 64 * 1024 * 1024;
+    /// The most that a real package was seen to take is 2.2 MB, so this has room for 14 of them. All
+    /// of it, spent on the costliest input found, was 2 seconds and 0.5 GB of memory.
+    pub const SIZE: usize = 32 * 1024 * 1024;
 
     /// One that a test empties quickly.
     #[cfg(test)]

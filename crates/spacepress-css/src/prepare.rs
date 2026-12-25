@@ -29,7 +29,7 @@ use std::{
 };
 
 /// Brackets inside brackets. Lightning CSS reads each level on the stack, and npm packages use 11.
-const MAX_DEPTH: usize = 64;
+pub(crate) const MAX_DEPTH: usize = 64;
 
 /// The functions that Lightning CSS reads as maths.
 const MATHS: [&str; 21] = [
@@ -183,6 +183,8 @@ pub(crate) struct Prepared {
     /// By the number in the name of the rule that marks the place.
     pub late: BTreeMap<usize, LateImport>,
     pub warnings: Vec<Warning>,
+    /// How deep its brackets are.
+    pub height: usize,
 }
 
 /// Reads `source`, which has `depth` blocks and imports around it. `mentioned` gets every name in a custom property.
@@ -194,12 +196,10 @@ pub(crate) fn prepare(
     mentioned: &mut HashSet<String>,
 ) -> Result<Prepared, Refusal> {
     let file = source.file;
-    let too_deep = |offset| Refusal {
-        at: At { file, offset },
-        message: format!("brackets and imports are nested more than {MAX_DEPTH} deep"),
-        help: "nest fewer rules, functions or imports in each other",
-    };
-    let missing = missing_end(&source.text, &read_all(&source.text, depth).map_err(too_deep)?);
+    let too_deep = |offset| too_deep(At { file, offset });
+    let tokens = read_all(&source.text, depth).map_err(too_deep)?;
+    let (missing, height) = (missing_end(&source.text, &tokens), height(&tokens));
+    drop(tokens);
     let mut text = source.text.clone() + &missing;
     let lines = lines(&text);
     hold_deep_maths(&mut text, held);
@@ -223,6 +223,7 @@ pub(crate) fn prepare(
     Ok(Prepared {
         warnings: writer.warnings.into_iter().map(Skipped::warning).collect(),
         late: writer.late,
+        height,
         read: Read::new(
             file,
             source.path.clone(),
@@ -298,6 +299,31 @@ fn on_one_line(source: &str, tokens: &[CssToken<'_>]) -> String {
         }
     }
     out
+}
+
+pub(crate) fn too_deep(at: At) -> Refusal {
+    Refusal {
+        at,
+        message: format!("brackets and imports are nested more than {MAX_DEPTH} deep"),
+        help: "nest fewer rules, functions or imports in each other",
+    }
+}
+
+/// How many brackets are open at most.
+fn height(tokens: &[CssToken<'_>]) -> usize {
+    // Where each one that is open ends.
+    let mut open = Vec::new();
+    let mut most = 0;
+    for (i, token) in tokens.iter().enumerate() {
+        while open.last().is_some_and(|end| *end < i) {
+            open.pop();
+        }
+        if token.close > i {
+            open.push(token.close);
+            most = most.max(open.len());
+        }
+    }
+    most
 }
 
 /// How many tokens a file has.

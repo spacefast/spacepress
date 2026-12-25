@@ -4,7 +4,7 @@ use crate::{
     At, Budget, Growth, Refusal, Stylesheet, Warning,
     modules::{self, From},
     nesting::{self, Count},
-    prepare::{Held, LateImport, Prepared, Read, held_number, prepare, tokens},
+    prepare::{Held, LateImport, MAX_DEPTH, Prepared, Read, held_number, prepare, tokens, too_deep},
 };
 use lightningcss::{
     css_modules,
@@ -75,6 +75,9 @@ pub fn bundle<H: Host>(host: &mut H, source: Source, module: bool) -> Result<Sty
         mentioned: HashSet::new(),
         warnings: Vec::new(),
         free: 0,
+        known: HashMap::new(),
+        size: 0,
+        deepest: 0,
         class_prefix,
     };
     let (rules, _) = bundler.read(source, 0, first)?;
@@ -144,7 +147,25 @@ struct Bundler<'h, H> {
     warnings: Vec<Warning>,
     /// What it may print before that counts as growth: twice what it read.
     free: usize,
+    /// The files it imported.
+    known: HashMap<PathBuf, Known>,
+    /// What all files read so far take of the budget when they are read again.
+    size: usize,
+    /// How deep the brackets and imports were, at most.
+    deepest: usize,
     class_prefix: usize,
+}
+
+/// A file to copy the next time it is imported. Reading it takes several times longer.
+struct Known {
+    rules: Vec<CssRule<'static>>,
+    remote: bool,
+    /// What it takes of the budget, with the files it imports.
+    size: usize,
+    /// What it may print without the budget.
+    free: usize,
+    /// How deep the brackets and imports in it are.
+    height: usize,
 }
 
 enum Import {
@@ -164,8 +185,13 @@ impl<H: Host> Bundler<'_, H> {
     fn read(&mut self, source: Source, depth: usize, first: bool) -> Result<(Vec<CssRule<'static>>, bool), H::Error> {
         let index = self.texts.len();
         self.free += 2 * source.text.len();
-        let Prepared { read, late, warnings } =
-            prepare(&source, depth, self.module, &mut self.held, &mut self.mentioned).map_err(H::refuse)?;
+        let Prepared {
+            read,
+            late,
+            warnings,
+            height,
+        } = prepare(&source, depth, self.module, &mut self.held, &mut self.mentioned).map_err(H::refuse)?;
+        self.deepest = self.deepest.max(depth + height);
         let mut sheet = parse(&read, index as u32, self.module).map_err(H::refuse)?;
         self.texts.push(read);
         if first {
@@ -313,13 +339,6 @@ impl<H: Host> Bundler<'_, H> {
                 help: "remove the cycle between the imported stylesheets",
             }));
         }
-        let first = self.host.budget().first(&child.path);
-        if !first {
-            // In memory, a token takes far more than its text. An empty file isn't free either.
-            let bytes = child.text.len().max(8 * tokens(&child.text)) + 512;
-            let budget = self.host.budget();
-            budget.take(bytes, Growth::Import, at).map_err(H::refuse)?;
-        }
         // Each condition becomes a block.
         let conditions = [
             rule.layer.is_some(),
@@ -327,8 +346,37 @@ impl<H: Host> Bundler<'_, H> {
             !rule.media.media_queries.is_empty(),
         ];
         let depth = depth + 1 + conditions.into_iter().filter(|condition| *condition).count();
-        let (mut rules, remote) = self.read(child.clone(), depth, first)?;
-        rules.shrink_to_fit();
+        if let Some(known) = self.known.get(&child.path) {
+            let budget = self.host.budget();
+            budget.take(known.size, Growth::Import, at).map_err(H::refuse)?;
+            if depth + known.height > MAX_DEPTH {
+                return Err(H::refuse(too_deep(at)));
+            }
+            self.free += known.free;
+            self.size += known.size;
+            self.deepest = self.deepest.max(depth + known.height);
+            return Ok((child, known.rules.clone(), known.remote));
+        }
+        // In memory, a token takes far more than its text. An empty file isn't free either.
+        let size = child.text.len().max(8 * tokens(&child.text)) + 512;
+        let first = self.host.budget().first(&child.path);
+        if !first {
+            let budget = self.host.budget();
+            budget.take(size, Growth::Import, at).map_err(H::refuse)?;
+        }
+        let before = (self.size, self.free);
+        let deepest = std::mem::replace(&mut self.deepest, depth);
+        self.size += size;
+        let (rules, remote) = self.read(child.clone(), depth, first)?;
+        let known = Known {
+            rules: rules.clone(),
+            remote,
+            size: self.size - before.0,
+            free: self.free - before.1,
+            height: self.deepest - depth,
+        };
+        self.known.insert(child.path.clone(), known);
+        self.deepest = self.deepest.max(deepest);
         Ok((child, rules, remote))
     }
 }
@@ -413,7 +461,8 @@ fn parse(read: &Read, index: u32, module: bool) -> Result<StyleSheet<'static>, R
         ..Default::default()
     };
     match StyleSheet::parse(&read.text, options) {
-        Ok(sheet) => Ok(sheet.into_owned()),
+        // While it parses, each list keeps room for four items. A copy is a third of the size.
+        Ok(sheet) => Ok(sheet.clone().into_owned()),
         Err(error) => {
             let (line, column) = error.loc.as_ref().map_or((0, 1), |loc| (loc.line, loc.column));
             let (message, help) = explain(&error.kind);

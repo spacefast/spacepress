@@ -28,7 +28,15 @@ mb_internal_encoding( 'ISO-8859-1' );
 
 $re = Js::re( ... );
 
+// A server without a language: Node reads it as US English.
+Locale::setDefault( 'en_US_POSIX' );
+$by_name = static fn ( string $x, string $y ): int => \SpacePress\JsIntl::locale_compare( $x, $y );
+
 $cases = array(
+	array(
+		'["Zoom", "iMessage", "CSV", "Canva", "élan", "f", "Jira", "a b", "ab", "A"].sort((x, y) => x.localeCompare(y))',
+		static fn () => Js::toSorted( new JsArray( array( 'Zoom', 'iMessage', 'CSV', 'Canva', 'élan', 'f', 'Jira', 'a b', 'ab', 'A' ) ), $by_name ),
+	),
 	// Without the u flag, `.` and classes take one UTF-16 unit. Half an emoji reads as U+FFFD.
 	array(
 		'(() => { const w = (v) => v === undefined ? v : v.toWellFormed(); const all = (s, r) => (s.match(r) ?? []).map(w); return [

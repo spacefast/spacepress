@@ -31,9 +31,10 @@ final class PublicFiles {
 	public const MANIFEST        = 'sp/app/public-files.json';
 	public const IMMUTABLE_MAP   = 'sp/app/public-immutable.php';
 	public const PRIVATE_MAP     = 'sp/app/private-files.php';
+	public const SYMLINKS_OPTION = 'sp_public_symlinks';
+
 	/** What a private file starts with (src/app_plugin.rs `PRIVATE_HEAD`). PHP reads nothing after it. */
 	private const PRIVATE_HEAD = '<?php __halt_compiler();';
-	public const SYMLINKS_OPTION = 'sp_public_symlinks';
 
 	/** `public/` directories holding generated frontend bundles (served from `wp-content/`, kept out of root symlinks). */
 	private const GENERATED_ASSET_DIRS = array( 'spacepress-assets/', 'spacepress-styles/', 'spacepress-islands/', 'typedpress-styles/' );

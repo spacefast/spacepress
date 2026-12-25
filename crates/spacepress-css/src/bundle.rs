@@ -77,6 +77,7 @@ pub fn bundle<H: Host>(host: &mut H, source: Source, module: bool) -> Result<Sty
         free: 0,
         known: HashMap::new(),
         size: 0,
+        text: 0,
         deepest: 0,
         class_prefix,
     };
@@ -151,6 +152,8 @@ struct Bundler<'h, H> {
     known: HashMap<PathBuf, Known>,
     /// What all files read so far take of the budget when they are read again.
     size: usize,
+    /// The bytes read so far. Unlike `free`, it only grows.
+    text: usize,
     /// How deep the brackets and imports were, at most.
     deepest: usize,
     class_prefix: usize,
@@ -162,8 +165,8 @@ struct Known {
     remote: bool,
     /// What it takes of the budget, with the files it imports.
     size: usize,
-    /// What it may print without the budget.
-    free: usize,
+    /// The bytes of its text and theirs.
+    text: usize,
     /// How deep the brackets and imports in it are.
     height: usize,
 }
@@ -184,6 +187,7 @@ impl<H: Host> Bundler<'_, H> {
     /// warnings.
     fn read(&mut self, source: Source, depth: usize, first: bool) -> Result<(Vec<CssRule<'static>>, bool), H::Error> {
         let index = self.texts.len();
+        self.text += source.text.len();
         self.free += 2 * source.text.len();
         let Prepared {
             read,
@@ -352,7 +356,8 @@ impl<H: Host> Bundler<'_, H> {
             if depth + known.height > MAX_DEPTH {
                 return Err(H::refuse(too_deep(at)));
             }
-            self.free += known.free;
+            self.text += known.text;
+            self.free += 2 * known.text;
             self.size += known.size;
             self.deepest = self.deepest.max(depth + known.height);
             return Ok((child, known.rules.clone(), known.remote));
@@ -364,7 +369,7 @@ impl<H: Host> Bundler<'_, H> {
             let budget = self.host.budget();
             budget.take(size, Growth::Import, at).map_err(H::refuse)?;
         }
-        let before = (self.size, self.free);
+        let before = (self.size, self.text);
         let deepest = std::mem::replace(&mut self.deepest, depth);
         self.size += size;
         let (rules, remote) = self.read(child.clone(), depth, first)?;
@@ -372,7 +377,7 @@ impl<H: Host> Bundler<'_, H> {
             rules: rules.clone(),
             remote,
             size: self.size - before.0,
-            free: self.free - before.1,
+            text: self.text - before.1,
             height: self.deepest - depth,
         };
         self.known.insert(child.path.clone(), known);

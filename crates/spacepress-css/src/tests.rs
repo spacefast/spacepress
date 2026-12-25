@@ -1000,6 +1000,17 @@ fn imports_that_grow_without_end_are_refused() {
     let message = read(&files, false).1.unwrap_err().message;
     assert!(message.starts_with("this `@import` reads a file again"), "{message}");
 
+    // A file that emits more than twice its size uses the allowance up. Its copy doesn't refill it.
+    let nested: &'static str = format!(".a {{ {}top: 0{}", "& & {".repeat(9), "}".repeat(10)).leak();
+    let far: &'static str = "@import \"./c.css\"; @import \"https://fonts.example/a.css\";";
+    let twice: &'static str = "@import \"./b.css\" print; @import \"./b.css\" screen;";
+    let (host, sheet) = read(&[("a.css", twice), ("b.css", far), ("c.css", nested)], false);
+    assert!(
+        sheet.is_ok() && host.budget.left() < Budget::small().left(),
+        "{:?}",
+        host.budget
+    );
+
     let once = |i: usize| -> &'static str { format!("@import \"./{}.css\" print;", i + 1).leak() };
     let mut files: Vec<(&'static str, &'static str)> = (0..100).map(|i| (name(i), once(i))).collect();
     files.push((name(100), ".a { top: 0 }"));

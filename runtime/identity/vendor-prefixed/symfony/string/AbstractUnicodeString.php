@@ -172,7 +172,7 @@ abstract class AbstractUnicodeString extends AbstractString
         }
 
         for ($i = 1, $count = \count($parts); $i < $count; ++$i) {
-            $parts[$i] = preg_replace_callback('/^./u', static fn ($m) => mb_convert_case($m[0], \MB_CASE_TITLE, 'UTF-8'), $parts[$i]);
+            $parts[$i] = preg_replace_callback('/^./u', static fn ($m) => mb_convert_case($m[0], \SP_IDENTITY_VENDOR_MB_CASE_TITLE, 'UTF-8'), $parts[$i]);
         }
 
         $str->string = implode('', $parts);
@@ -390,7 +390,7 @@ abstract class AbstractUnicodeString extends AbstractString
 
         $limit = $allWords ? -1 : 1;
 
-        $str->string = preg_replace_callback('/\b./u', static fn (array $m): string => mb_convert_case($m[0], \MB_CASE_TITLE, 'UTF-8'), $str->string, $limit);
+        $str->string = preg_replace_callback('/\b./u', static fn (array $m): string => mb_convert_case($m[0], \SP_IDENTITY_VENDOR_MB_CASE_TITLE, 'UTF-8'), $str->string, $limit);
 
         return $str;
     }
@@ -405,7 +405,7 @@ abstract class AbstractUnicodeString extends AbstractString
         if (null !== $transliterator = $this->getLocaleTransliterator($locale, 'Title')) {
             $str->string = $transliterator->transliterate($str->string);
         } else {
-            $str->string = mb_convert_case($str->string, \MB_CASE_TITLE, 'UTF-8');
+            $str->string = mb_convert_case($str->string, \SP_IDENTITY_VENDOR_MB_CASE_TITLE, 'UTF-8');
         }
 
         return $str;

@@ -98,6 +98,10 @@ $issues   = 'caller-owned';
 require "$identity/src/autoload.php";
 eq( 'identity platform check preserves the caller scope', $issues, 'caller-owned' );
 check( 'identity exposes Composer functions before any private class is requested', function_exists( 'spacepress_identity_vendor_trigger_deprecation' ) );
+// On a PHP without ctype or mbstring, the runtime's own calls run on these too.
+foreach ( array( 'ctype', 'mbstring' ) as $extension ) {
+	check( "identity loads its $extension polyfill", in_array( realpath( "$identity/vendor-prefixed/symfony/polyfill-$extension/bootstrap.php" ), get_included_files(), true ) );
+}
 check( 'identity boots without the private class map', ! class_exists( 'ComposerAutoloaderInitSpacePressIdentity', false ) );
 check( 'a missing private class leaves the loader usable', ! class_exists( 'SpacePress\\Identity\\Vendor\\MissingDependency' ) );
 $class_maps = array(
@@ -109,7 +113,7 @@ eq( 'identity registers every Composer global polyfill class', array_keys( requi
 // Files that nothing loads stay out of both bundles, and no class map row points at a missing file.
 $unused = array(
 	'SpacePress' => array( 'composer/autoload_classmap.php', 'composer/autoload_files.php', 'composer/autoload_namespaces.php', 'composer/autoload_psr4.php', 'composer/installed.json', 'composer/installed.php', 'composer/InstalledVersions.php', 'scrivo/highlight.php/styles', 'scrivo/highlight.php/SpacePress/Vendor/SpacePress', 'symfony/http-client-contracts/Test', 'wp-php-toolkit/markdown/vendor-patched/autoload.php', 'wp-php-toolkit/markdown/vendor-patched/bin', 'wp-php-toolkit/markdown/vendor-patched/composer', 'wp-php-toolkit/markdown/vendor-patched/symfony/polyfill-ctype', 'wp-php-toolkit/markdown/vendor-patched/symfony/polyfill-php80' ),
-	'identity'   => array( 'composer/autoload_classmap.php', 'composer/autoload_namespaces.php', 'composer/autoload_psr4.php', 'composer/installed.json', 'composer/installed.php', 'composer/InstalledVersions.php', 'symfony/polyfill-ctype', 'symfony/polyfill-mbstring' ),
+	'identity'   => array( 'composer/autoload_classmap.php', 'composer/autoload_namespaces.php', 'composer/autoload_psr4.php', 'composer/installed.json', 'composer/installed.php', 'composer/InstalledVersions.php' ),
 );
 foreach ( $class_maps as $name => $classes ) {
 	$bundle = __DIR__ . "/../../runtime/$name/vendor-prefixed";

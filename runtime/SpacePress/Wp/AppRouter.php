@@ -782,7 +782,7 @@ final class AppRouter {
 			$found instanceof \WP_Post_Type => get_post_type_archive_link( $found->name ),
 			default => null,
 		};
-		$own   = is_string( $url ) ? Address::from( $url ) : null;
+		$own = is_string( $url ) ? Address::from( $url ) : null;
 		return null !== $own && RequestRules::strays( $this->plugin, $this, $own );
 	}
 
@@ -1351,8 +1351,8 @@ final class AppRouter {
 		}
 		$guards   = $route['guards'];
 		$plan           = $route['plan'] ?? array();
-		$raw            = Address::here();
-		$uri            = $raw;
+		$raw      = Address::here();
+		$uri      = $raw;
 		$declared       = array();
 		if ( null !== $moved && 'immutable' === ( $plan['class'] ?? null )
 			&& $this->shareable_redirect( $route, $viewer, $raw, $moved ) ) {

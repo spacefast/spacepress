@@ -112,7 +112,7 @@ final class RouteRequest {
 		}
 		$kept = array_filter(
 			explode( '&', $query ),
-			static fn ( string $part ): bool => $secret === ( rawurldecode( str_replace( '+', ' ', explode( '=', $part, 2 )[0] ) ) === self::ACCESS_PARAM )
+			static fn ( string $part ): bool => ( self::ACCESS_PARAM === rawurldecode( str_replace( '+', ' ', explode( '=', $part, 2 )[0] ) ) ) === $secret
 		);
 		return implode( '&', $kept );
 	}

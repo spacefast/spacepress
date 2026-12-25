@@ -240,7 +240,7 @@ final class RequestRules {
 
 	/** The address this request now has, for a caller that still holds the one it came with. */
 	public static function rewritten( string $uri ): ?Address {
-		return self::$original === Address::unquoted( $uri ) ? Address::here() : Address::from( $uri );
+		return Address::unquoted( $uri ) === self::$original ? Address::here() : Address::from( $uri );
 	}
 
 	/** The address a page is chosen by, or null for a redirect ({@see $moved}) and an answer of the proxy's. */

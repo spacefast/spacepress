@@ -1102,7 +1102,7 @@ final class KindUrls {
 			return;
 		}
 		$want     = $this->path( $kind, $post );
-		$have     = '/' . trim( Address::here()?->path ?? '/', '/' );
+		$have = '/' . trim( Address::here()?->path ?? '/', '/' );
 		if ( null !== $want && rawurldecode( $have ) !== rawurldecode( $want ) ) {
 			$this->move( $kind, $post, (string) $this->build( $kind, $post ) );
 		}

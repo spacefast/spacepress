@@ -392,7 +392,7 @@ final class MarkdownTwins {
 		}
 		if ( null !== self::$twin ) {
 			// A `sp/app/` page renders its own twin, from its compiled output (rendering.md §5).
-			$app             = AppRouter::instance()?->twin( Address::here() ?? Address::of( '/' ), $reads, $also, $search, true );
+			$app = AppRouter::instance()?->twin( Address::here() ?? Address::of( '/' ), $reads, $also, $search, true );
 			if ( null === $app ) {
 				// What its blocks list ({@see Listings}): a write to those rows changes this copy too.
 				[$status, $body] = \SpacePress\Render\Reads::during(

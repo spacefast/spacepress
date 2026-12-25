@@ -5,8 +5,6 @@
   "license": "GPL-2.0-or-later",
   "require": {
     "php": ">=8.5",
-    "ext-ctype": "*",
-    "ext-mbstring": "*",
     "ext-openssl": "*",
     "ext-sodium": "*",
     "firebase/php-jwt": "^7.1",
@@ -14,8 +12,6 @@
     "web-auth/webauthn-lib": "^5.3"
   },
   "replace": {
-    "symfony/polyfill-ctype": "*",
-    "symfony/polyfill-mbstring": "*",
     "symfony/polyfill-php81": "*",
     "symfony/polyfill-php83": "*",
     "symfony/polyfill-php84": "*"

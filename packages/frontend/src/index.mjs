@@ -958,7 +958,11 @@ function render(el, state) {
   const tree = createElement(state.island.component, props);
   if (adopt) {
     state.served = [...el.childNodes];
-    state.root = hydrateRoot(el, tree, options);
+    // Navigation can remove an island before React has adopted its HTML.
+    state.root = hydrateRoot(el, tree, { onRecoverableError(error) {
+      if (state.left && /error #424;|received an early update/.test(error?.message)) return;
+      options.onRecoverableError(error);
+    } });
   } else {
     state.root ??= state.host ? guestRoot(state.host, el) : spSsr === "1" && !drawn.has(el) ? replacingRoot(el) : createRoot(el, options);
     // At once, so an emptied island is never shown.
@@ -1023,6 +1027,7 @@ function update(el) {
     roots.delete(el);
     original.delete(el);
     current.cancel?.();
+    current.left = !el.isConnected;
     if (current.root) leave(el, current);
     delete el.dataset.spScheduled;
     delete el.dataset.spHydrated;

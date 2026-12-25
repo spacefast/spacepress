@@ -23,7 +23,8 @@
 //!
 //! Response: `{ "check": <spacepress-diagnostics envelope>, "output": null }` on a diagnostic, otherwise
 //! `output` carries `schemaPhp`, `functionsPhp`, `migrations` (`[relativePath, text]` pairs), `snapshot`,
-//! `client` (`types.ts` and `schema.ts`), `genTs`, `warnings`, `unsupportedPlugins`, `hints`,
+//! `client` (`types.ts` and `schema.ts`), `genTs`, `warnings`, `unsupportedPlugins`, `styleWarnings`,
+//! `hints`,
 //! `appPlugin` (every file of the `spacepress-app-<name>` plugin `spacepress build` writes, by path below the
 //! plugins directory: the migration folders under `sp/_generated/migrations/` in `files` and this
 //! compile's new ones; its `sp/app/openapi.json` is the document `spacepress build` also writes,
@@ -63,6 +64,7 @@ struct Output {
     gen_ts: String,
     warnings: Vec<String>,
     unsupported_plugins: Vec<String>,
+    style_warnings: Vec<String>,
     hints: Vec<String>,
     /// The app plugin `spacepress build` writes, file by file, by path below the plugins directory.
     app_plugin: BTreeMap<String, String>,
@@ -424,6 +426,7 @@ fn compile_request(request: Request) -> String {
                 gen_ts: built.gen_ts,
                 warnings: built.warnings,
                 unsupported_plugins: built.unsupported_plugins,
+                style_warnings: built.style_warnings,
                 hints: built.hints.into_iter().chain(built.code_warnings).collect(),
             };
             (Vec::new(), Some(output))
@@ -559,6 +562,7 @@ pub fn operation(operation: &str, request: &str) -> String {
                     };
                     Ok(serde_json::json!({ "check": check }))
                 }
+                "writeback" => write_back(&*fs, &project, &request),
                 _ => Err("unknown operation".into()),
             }
         })();
@@ -566,6 +570,38 @@ pub fn operation(operation: &str, request: &str) -> String {
             Ok(value) => value.to_string(),
             Err(error) => serde_json::json!({"error":error}).to_string(),
         }
+    })
+}
+
+/// A site's edits of one file, brought into its `source` as `spacepress sync` does. `file` is below
+/// `root`, the app's source root. `component` says that the edits are of component text, not of a page's own.
+/// The host still has to compare the file with the one the edits were made on, and to check types.
+fn write_back(
+    fs: &dyn Fs,
+    project: &Path,
+    request: &serde_json::Value,
+) -> std::result::Result<serde_json::Value, String> {
+    use crate::editable_tsx::{WritebackResult, apply_overrides, components, is_page_path};
+    let text = |name: &str| request[name].as_str().ok_or_else(|| format!("{name} must be a string"));
+    let (root, file, source) = (text("root")?, text("file")?, text("source")?);
+    let overrides = request["overrides"].as_object().ok_or("overrides must be an object")?;
+    let component = request["component"]
+        .as_bool()
+        .ok_or("component must be true or false")?;
+    let result = if component {
+        let layout = crate::layout::Layout::new(root).map_err(|d| d.message)?;
+        let imported = components::imported_by_pages(fs, &layout.root_path(project));
+        components::write_back(&imported, file, source, overrides)
+    } else if is_page_path(file, true) {
+        apply_overrides(source, overrides)
+    } else {
+        Err("invalid app page path".into())
+    };
+    Ok(match result {
+        Ok(WritebackResult::Unchanged) => serde_json::json!({ "status": "unchanged" }),
+        Ok(WritebackResult::Updated(source)) => serde_json::json!({ "status": "updated", "source": source }),
+        Ok(WritebackResult::Conflict(reason)) => serde_json::json!({ "status": "conflict", "reason": reason }),
+        Err(reason) => serde_json::json!({ "status": "invalid", "reason": reason }),
     })
 }
 
@@ -626,6 +662,7 @@ mod abi {
     }
     operation!(sp_sources, "sources");
     operation!(sp_check, "check");
+    operation!(sp_writeback, "writeback");
 }
 
 #[cfg(test)]
@@ -689,6 +726,51 @@ mod tests {
             fs.canonicalize(Path::new("/p/nothing")).unwrap_err().kind(),
             std::io::ErrorKind::NotFound
         );
+    }
+
+    #[test]
+    fn a_host_brings_edits_back_into_the_files_that_pages_import() {
+        let text = "export const editable = true;\nexport function A() { return <p>Text</p>; }\n";
+        let page = "import { A } from '../components/a'; export default () => <><h1>Home</h1><A /></>;";
+        let run = |file: &str, source: &str, component: bool, overrides: serde_json::Value| -> serde_json::Value {
+            let request = serde_json::json!({
+                "project": "/project",
+                "files": {
+                    "cms/app/page.tsx": page,
+                    "cms/components/a.tsx": text,
+                    "cms/components/unused.tsx": text,
+                },
+                "root": "cms", "file": file, "source": source, "component": component, "overrides": overrides,
+            });
+            serde_json::from_str(&operation("writeback", &request.to_string())).unwrap()
+        };
+        let edit = serde_json::json!({ "text_1": "New <b>" });
+        let updated = run("components/a.tsx", text, true, edit.clone());
+        let source = text.replace("Text", "New &lt;b&gt;");
+        assert_eq!(updated, serde_json::json!({ "status": "updated", "source": source }));
+        assert_eq!(
+            run("components/a.tsx", &source, true, edit.clone())["status"],
+            "unchanged"
+        );
+        let unused = run("components/unused.tsx", text, true, edit.clone());
+        assert_eq!(unused["reason"], "no page of this checkout imports the file");
+        let missing = run("components/a.tsx", text, true, serde_json::json!({ "text_9": "x" }));
+        assert_eq!(missing["status"], "conflict");
+        for file in ["../a.tsx", "/etc/a.tsx", "app/layout.tsx", "node_modules/a.tsx"] {
+            assert_eq!(run(file, text, true, edit.clone())["status"], "invalid", "{file}");
+        }
+        assert_eq!(
+            run("components/a.tsx", text, true, serde_json::json!({ "text_1": 1 }))["status"],
+            "invalid"
+        );
+        let heading = serde_json::json!({ "heading_1": "Welcome" });
+        let own = run("app/page.tsx", page, false, heading.clone());
+        assert_eq!(own["source"], page.replace("Home", "Welcome"));
+        for file in ["../app/page.tsx", "app/[slug]/page.tsx", "components/a.tsx"] {
+            assert_eq!(run(file, page, false, heading.clone())["status"], "invalid", "{file}");
+        }
+        // The page's own text is no component text.
+        assert_eq!(run("app/page.tsx", page, true, heading)["status"], "conflict");
     }
 
     #[test]
@@ -1415,6 +1497,14 @@ export const posts = collection({ title: f.text(), sku: f.text().max(40).unique(
         let request = serde_json::json!({"project":"/example", "files":mixed, "planFrontend":true});
         let plan: serde_json::Value = serde_json::from_str(&operation("sources", &request.to_string())).unwrap();
         assert_eq!(plan["pageImports"]["configured"], true);
+        let mut islands = files.clone();
+        islands["sp/components/Bar.tsx"] =
+            "\"use client\"; export const islandRuntime = \"react\"; export function Bar() { return <p>Bar</p>; }"
+                .into();
+        islands["sp/app/layout.tsx"] = r#"import type { ReactNode } from "spacepress/app"; import { Bar } from "../components/Bar"; export default function Layout({ children }: { children: ReactNode }) { return <div><Bar />{children}</div>; }"#.into();
+        let request = serde_json::json!({"project":"/example", "files":islands, "planFrontend":true});
+        let layout: serde_json::Value = serde_json::from_str(&operation("sources", &request.to_string())).unwrap();
+        assert_eq!(layout["pageImports"]["islands"][0]["usedBy"], "layouts", "{layout}");
         assert_eq!(
             plan["pageImports"]["entries"],
             serde_json::json!({"main":"browser/index.ts", (name):source})

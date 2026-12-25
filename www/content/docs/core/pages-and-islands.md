@@ -226,6 +226,66 @@ happen before the first paint.
 All of them print through WordPress's script and head APIs, so plugins that
 add nonces or manage scripts see them.
 
+## Stylesheets and CSS modules
+
+Import a `.css` file from a page, layout or component. SpacePress links it on
+every page that reaches the import, in import order, and minifies it.
+
+```tsx
+// sp/app/page.tsx
+import "./home.css";
+import styles from "./card.module.css";
+
+export default function Home() {
+  return <article className={styles.card}>Hello</article>;
+}
+```
+
+A `.module.css` file renames its classes, so two files can both define `.card`.
+Reuse a class with `composes`, and use `:global()` for a class that something
+else puts on the page:
+
+```css
+/* sp/app/card.module.css */
+.card {
+  composes: surface from "./base.module.css";
+  composes: is-layout-flow from global;
+  color: var(--ink);
+}
+
+.card :global(.wp-block-image) {
+  margin: 0;
+}
+```
+
+`styles.card` is then the names of all three classes. `composes` works in a rule
+for one class. The rules of the file it names load first, so `.card` can override
+them. `@keyframes` keep their names, unless another stylesheet has a different
+animation with the same name. Then one gets a number, like `spin2`, unless a
+stylesheet uses the name without defining it, one defines it only inside a
+condition such as `@media`, or a custom property, a `@property` or a `@function`
+of the module mentions it. Read the name from the module when you need it in a
+`style` prop: `styles.spin`. The build warns when a `style` prop that it can
+read has the old name.
+
+`@import` inlines a file beside the stylesheet or one an installed package has,
+such as `@import "modern-normalize"`. Inside a module, the imported
+classes are renamed too. A remote `@import` stays a link. Files that
+`url()` names are copied with the stylesheet.
+
+An imported file is copied into each stylesheet that imports it. A project can
+repeat at most 32 MB of CSS through imports, nesting and `composes`, and a large
+token file that hundreds of modules import adds up. Import shared tokens once, in
+the layout: every page in it can use them.
+
+SpacePress writes CSS for Chrome and Edge 111, Firefox 114 and Safari 16.4, the
+browsers Vite targets by default. It rewrites nesting and adds the prefixes they
+need. What browsers skip, such as a `*zoom: 1` hack in an old package, is left out
+with a warning that names the file and line. An element name after `&`, as in
+`.card { &form { } }`, gets a warning too: browsers skip it, and the output has
+`form.card`, which works. Tailwind needs the [frontend build](#separate-browser-entries). Sass, Less
+and `@value` aren't supported.
+
 ## Run a browser module on a page
 
 Import a `.client.ts` or `.client.tsx` file for its side effects. Write the relative
@@ -328,10 +388,11 @@ export function OpenNotes() {
 `scroll: false`, to keep the scroll position. An address that isn't a page of
 the app loads in full. So does one with a query name that no page of the app
 declares in `search`, because a plugin may act on it, as WooCommerce does on
-`?add-to-cart=1`. An island with `islandRouter` starts again when its props change. Any other island in the root layout keeps its state when the
-next page has the same island. If the build wrote its HTML, that HTML must have
-the same elements on both pages. Text and attributes can differ. Give an island a
-`key` to start it again when the key changes.
+`?add-to-cart=1`. An island that a page renders starts again on the next page, as it would after a page load. One that only
+layouts render keeps its state, and gets the next page's props. One that both render keeps its state
+only with the same props. An island with `islandRouter`, or with HTML from the build, starts again with other props in
+a layout too, and the islands in its children with it. A change of the query alone isn't a next page: there, only an island with `islandRouter`, or with HTML from the build, starts again when its props change. Give an island a `key` to start it again when the
+key changes.
 
 ### Render a nested document
 
@@ -793,8 +854,8 @@ JSX component. Put `/** @jsxImportSource react */` on the first line of that com
 If the component takes `children`, `check` can still refuse it.
 
 SpacePress manages the React root for each island. An island inside another island's `children` renders through the outer one, so it can read the contexts the outer one provides. When the WordPress router
-keeps the island's DOM element, React receives the new props and keeps local
-state. When the element goes away, SpacePress unmounts the root. Render
+keeps the island's DOM element, the island starts again or keeps its local state, as
+[Navigate with Link](#navigate-with-link) says. When the element goes away, SpacePress unmounts the root. Render
 server-provided `children` where they belong in the React tree, including
 inside a portal. SpacePress moves the server markup there. Avoid copying it
 or calling `createRoot` on an island yourself.
@@ -932,6 +993,12 @@ package and a hash of its code and everything it imports, stylesheets and
 assets included: `spacepress-plugin-widget/src/Counter.tsx@sha256-…`. A new or
 changed island shows up as a lock change to review, and
 `spacepress build --frozen` refuses one the lock doesn't list.
+
+An upgrade of SpacePress can change that hash too, because the hash covers the
+stylesheets as built. This happens when a new version prints CSS differently, as
+the one that added `composes` does. If `--frozen` or CI then stops with `F4201`,
+run `spacepress build` without `--frozen`, review the change to
+`sp/_generated/plugins.lock.json` and commit it.
 
 ## Site identity and style
 

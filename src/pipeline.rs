@@ -44,6 +44,8 @@ pub struct Built {
     pub unsupported_plugins: Vec<String>,
     /// Places in the app's code, or its packages, that can fail when PHP runs.
     pub code_warnings: Vec<String>,
+    /// CSS that browsers skip in the imported stylesheets, with its place.
+    pub style_warnings: Vec<String>,
     pub hints: Vec<String>,
     /// Where `defineConfig({ style })` is written.
     pub(crate) style_span: Span,
@@ -856,6 +858,14 @@ pub(crate) fn build_with_options(
         plugins: ext.plugins,
         unsupported_plugins,
         code_warnings,
+        style_warnings: program
+            .warnings
+            .iter()
+            .map(|(span, warning)| {
+                let (file, line, column) = diag::position(*span, root).unwrap_or_default();
+                format!("{file}:{line}:{column}: {warning}")
+            })
+            .collect(),
         client_files,
         api_js,
         api_d_ts,

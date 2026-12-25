@@ -1541,6 +1541,90 @@ Inline <Example text="As prose" />.
     assert_eq!(pricing.fields["plans"]["item"]["fields"]["image"]["kind"], "media");
 }
 
+/// The browser starts a page's island again on the next page and keeps a layout's, so the build says who renders
+/// each one, also through a server component or a file that only passes components on.
+#[test]
+fn an_island_knows_whether_pages_or_layouts_render_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(
+        root,
+        "spacepress.config.ts",
+        r#"import { defineConfig } from "spacepress"; export default defineConfig({ name: "used" });"#,
+    );
+    let block = "export const blocks = [\"Note\"];";
+    let names = ["Bar", "Both", "Card", "Menu", "Tile", "Typed", "Star"];
+    for (name, blocks) in names.map(|name| (name, "")).into_iter().chain([("Note", block)]) {
+        write(
+            root,
+            &format!("sp/components/{name}.tsx"),
+            &format!(
+                "\"use client\";\nexport const islandRuntime = \"react\";\n{blocks}\nexport function {name}() {{ return <p>{name}</p>; }}\n"
+            ),
+        );
+    }
+    write(
+        root,
+        "sp/components/index.ts",
+        r#"import { Tile } from "./Tile"; export { Menu, Menu as Other } from "./Menu"; export { Tile }; export * from "./Star"; export * from "./Typed";"#,
+    );
+    // One component under two exports, and files whose default export is something else than their names.
+    write(
+        root,
+        "sp/components/Twin.tsx",
+        "\"use client\";\nexport const islandRuntime = \"react\";\nfunction Twin() { return <p>Twin</p>; }\nexport { Twin };\nexport default Twin;\n",
+    );
+    write(
+        root,
+        "sp/components/Only.tsx",
+        "\"use client\";\nexport const islandRuntime = \"react\";\nexport default function Only() { return <p>Only</p>; }\n",
+    );
+    write(
+        root,
+        "sp/components/mixed.ts",
+        r#"import { Card } from "./Card"; import { Menu } from "./Menu"; export { Menu }; export default Card;"#,
+    );
+    write(
+        root,
+        "sp/components/named.ts",
+        r#"export { Bar } from "./Bar"; export * from "./Only";"#,
+    );
+    write(
+        root,
+        "sp/components/Header.tsx",
+        r#"import { Bar } from "./Bar"; import { Both } from "./Both"; import { Note } from "./Note"; export function Header() { return <header><Bar /><Both /><Note /></header>; }"#,
+    );
+    write(
+        root,
+        "sp/app/layout.tsx",
+        r#"import type { ReactNode } from "spacepress/app"; import { Header } from "../components/Header"; import { Other } from "../components"; import { Twin } from "../components/Twin"; import * as named from "../components/named"; import type { Card } from "../components/Card";
+export type Shown = typeof Card;
+export default function Layout({ children }: { children: ReactNode }) { return <div><Header /><Other /><Twin /><named.Bar />{children}</div>; }"#,
+    );
+    write(
+        root,
+        "sp/app/page.tsx",
+        r#"import { Both } from "../components/Both"; import { Card } from "../components/Card"; import { Star, Tile } from "../components"; import * as all from "../components/Typed"; import Mixed from "../components/mixed"; import Only from "../components/Only";
+export default function Page() { return <main><Both /><Card /><Star /><Tile /><all.Typed /><Mixed /><Only /></main>; }"#,
+    );
+    let inputs = loader::react_island_inputs(root).unwrap();
+    let used_by = |name: &str| inputs.iter().find(|i| i.export_name == name).unwrap().used_by;
+    assert_eq!(
+        (used_by("Bar"), used_by("Both"), used_by("Card")),
+        ("layouts", "both", "pages")
+    );
+    assert_eq!(used_by("Menu"), "layouts");
+    assert_eq!(["Star", "Tile", "Typed"].map(used_by), ["pages"; 3]);
+    // An editor can put a block on any page.
+    assert_eq!(used_by("Note"), "both");
+    let of = |namespace: &str| -> Vec<_> {
+        let inputs = inputs.iter().filter(|i| i.namespace == namespace);
+        inputs.map(|i| i.used_by).collect()
+    };
+    assert_eq!(of("used/Twin"), ["layouts"; 2]);
+    assert_eq!(of("used/Only"), ["pages"]);
+}
+
 #[test]
 fn explicit_block_lists_win_and_ambiguous_page_components_need_an_owner() {
     let tmp = tempfile::tempdir().unwrap();

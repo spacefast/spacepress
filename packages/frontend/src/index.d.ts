@@ -39,6 +39,8 @@ export interface ReactIslandInput {
   loading?: string | null;
   isBlock: boolean;
   blockName?: string | null;
+  /** What renders it. The next page keeps a layout's island and starts a page's again. */
+  usedBy?: "pages" | "layouts" | "both";
   ssrCases?: ReactIslandSsrCase[];
 }
 
@@ -61,7 +63,7 @@ export function buildReactIslands(options?: {
   pages?: { file: string; layouts: string[]; pattern: string; addresses?: string; missing?: boolean }[];
   /** The app's sitemaps, which the build runs to find more addresses of its pages. */
   sitemaps?: { file: string; path: string }[];
-  /** Stylesheets that PHP pages use too, by path: the compiler's file, and its name for each class. */
-  styles?: Record<string, { file: string; classes: Record<string, string> }>;
+  /** Stylesheets that PHP pages use too, by path: the compiler's file, its name for each class, and the files it composes from. */
+  styles?: Record<string, { file: string; classes: Record<string, string>; composed?: string[] }>;
   logLevel?: "info" | "warn" | "error" | "silent";
 }): Promise<Record<string, ReactIslandEntry>>;

@@ -3,7 +3,8 @@
 
 use crate::diag::{self, Diag, Result, Span};
 use crate::ir::{
-    ArrEl, ClassFieldKey, DeclKind, Expr, ExprKind, FnBody, Func, Module, Pat, Prop, PropKey, Stmt, StmtChild,
+    ArrEl, ClassFieldKey, DeclKind, Expr, ExprKind, FnBody, Func, ImportName, Module, Pat, Prop, PropKey, Stmt,
+    StmtChild,
 };
 use crate::lower::Lowerer;
 use oxc_allocator::Allocator;
@@ -479,6 +480,10 @@ pub struct Program {
     /// "tailwindcss"`), so the compiler never reads them as CSS it copies.
     frontend: bool,
     discover_styles: bool,
+    /// What the stylesheets it reads have that browsers skip.
+    pub(crate) warnings: Vec<(Span, String)>,
+    /// What the stylesheets may still repeat.
+    css_budget: spacepress_css::Budget,
 }
 
 /// One `sp/wp-hooks/` file: `sp/wp-hooks/<hook>.ts`, or `sp/wp-hooks/<hook>/<file>.ts`.
@@ -603,6 +608,9 @@ pub struct ReactIslandInput {
     pub is_block: bool,
     pub block_name: Option<String>,
     pub ssr_cases: Vec<ReactIslandSsrCase>,
+    /// Whether `pages` (or their blocks), `layouts` or `both` render it. When a link shows another page, the
+    /// browser keeps a layout's island and starts a page's one again.
+    pub used_by: &'static str,
 }
 
 fn json_number(n: f64) -> Option<serde_json::Value> {
@@ -801,9 +809,9 @@ fn collect_static_island_calls(
                         continue;
                     }
                     let export_key = match &spec.imported {
-                        crate::ir::ImportName::Named(n) => n.clone(),
-                        crate::ir::ImportName::Default => "default".to_string(),
-                        crate::ir::ImportName::Namespace => continue,
+                        ImportName::Named(n) => n.clone(),
+                        ImportName::Default => "default".to_string(),
+                        ImportName::Namespace => continue,
                     };
                     if let Some(ns) = targets.get(&(target_id, export_key)) {
                         local_to_ns.insert(spec.local.clone(), ns.clone());
@@ -925,6 +933,183 @@ pub(crate) fn frontend_inputs(project: &Path) -> std::result::Result<FrontendInp
     })
 }
 
+/// The React islands that modules of the server render, each as its module and export. What an island's own
+/// file imports is part of that island.
+struct RenderedIslands<'a> {
+    program: &'a Program,
+    /// The modules whose own code was read, and those whose every export was.
+    read: std::collections::HashSet<(usize, bool)>,
+    /// The exports that were followed, and whether the module has them.
+    names: HashMap<(usize, String), bool>,
+    islands: std::collections::HashSet<(usize, String)>,
+}
+
+impl<'a> RenderedIslands<'a> {
+    fn of(program: &'a Program, files: impl Iterator<Item = usize>) -> std::collections::HashSet<(usize, String)> {
+        let mut found = Self {
+            program,
+            read: Default::default(),
+            names: HashMap::new(),
+            islands: Default::default(),
+        };
+        for id in files {
+            found.code(id);
+            found.every_export(id);
+        }
+        found.islands
+    }
+
+    fn target(&self, id: usize, source: &str) -> Option<usize> {
+        self.program.resolved.get(&(id, source.to_string())).copied()
+    }
+
+    /// The names a module's own code imports.
+    fn code(&mut self, id: usize) {
+        if !self.read.insert((id, false)) {
+            return;
+        }
+        for stmt in &self.program.modules[id].body {
+            if let Stmt::Import {
+                source,
+                specs,
+                type_only: false,
+                ..
+            } = stmt
+            {
+                for spec in specs.iter().filter(|spec| !spec.type_only) {
+                    self.import(id, source, &spec.imported);
+                }
+            }
+        }
+    }
+
+    fn import(&mut self, id: usize, source: &str, name: &ImportName) {
+        let Some(target) = self.target(id, source) else { return };
+        match name {
+            ImportName::Named(name) => _ = self.export(target, name),
+            ImportName::Default => _ = self.export(target, "default"),
+            ImportName::Namespace => self.every_export(target),
+        }
+    }
+
+    fn every_export(&mut self, id: usize) {
+        if !self.read.insert((id, true)) {
+            return;
+        }
+        for name in self.export_names(id, &mut Default::default()) {
+            self.export(id, &name);
+        }
+    }
+
+    /// What a namespace import of the module has. `export *` passes on no default export.
+    fn export_names(
+        &self,
+        id: usize,
+        seen: &mut std::collections::HashSet<usize>,
+    ) -> std::collections::HashSet<String> {
+        if !seen.insert(id) {
+            return Default::default();
+        }
+        let body = &self.program.modules[id].body;
+        let mut names: std::collections::HashSet<String> = crate::eval::own_exports(body).into_iter().collect();
+        for stmt in body {
+            if let Stmt::ExportAll {
+                from, exported: None, ..
+            } = stmt
+                && let Some(target) = self.target(id, from)
+            {
+                names.extend(
+                    self.export_names(target, seen)
+                        .into_iter()
+                        .filter(|name| name != "default"),
+                );
+            }
+        }
+        names
+    }
+
+    /// Follows one export to the module that declares it, so a file that only passes components on doesn't
+    /// make each of them part of every page that imports one.
+    fn export(&mut self, id: usize, name: &str) -> bool {
+        let key = (id, name.to_string());
+        if let Some(&known) = self.names.get(&key) {
+            return known;
+        }
+        self.names.insert(key.clone(), false);
+        let module = &self.program.modules[id];
+        let found = if module.react_island {
+            let own = crate::eval::own_exports(&module.body).contains(name);
+            if own {
+                self.islands.insert(key.clone());
+            }
+            own
+        } else {
+            self.passed_on(id, &module.body, name)
+        };
+        self.names.insert(key, found);
+        found
+    }
+
+    /// What a name in the module stands for: an import, or code of the module itself.
+    fn local(&mut self, id: usize, body: &[Stmt], name: &str) {
+        let imported = body.iter().find_map(|stmt| match stmt {
+            Stmt::Import { source, specs, .. } => {
+                let spec = specs.iter().find(|spec| spec.local == name)?;
+                Some((source, &spec.imported))
+            }
+            _ => None,
+        });
+        match imported {
+            Some((source, imported)) => self.import(id, source, imported),
+            None => self.code(id),
+        }
+    }
+
+    fn passed_on(&mut self, id: usize, body: &[Stmt], name: &str) -> bool {
+        for stmt in body {
+            match stmt {
+                Stmt::Exported(inner) if crate::eval::exported_bindings(inner).iter().any(|(n, _)| *n == name) => {
+                    self.code(id);
+                    return true;
+                }
+                Stmt::ExportDefault(value) if name == "default" => {
+                    match &value.kind {
+                        ExprKind::Ident(local) => self.local(id, body, local),
+                        _ => self.code(id),
+                    }
+                    return true;
+                }
+                Stmt::ExportNames { names, from, .. } => {
+                    let Some((local, _)) = names.iter().find(|(_, exported)| exported == name) else {
+                        continue;
+                    };
+                    match from {
+                        Some(source) => self.import(id, source, &ImportName::Named(local.clone())),
+                        None => self.local(id, body, local),
+                    }
+                    return true;
+                }
+                Stmt::ExportAll {
+                    from,
+                    exported: Some(exported),
+                    ..
+                } if exported == name => {
+                    self.import(id, from, &ImportName::Namespace);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        name != "default"
+            && body.iter().any(|stmt| match stmt {
+                Stmt::ExportAll {
+                    from, exported: None, ..
+                } => self.target(id, from).is_some_and(|target| self.export(target, name)),
+                _ => false,
+            })
+    }
+}
+
 fn island_inputs(program: &Program, project: &Path) -> std::result::Result<Vec<ReactIslandInput>, Vec<Diag>> {
     let has_react_islands = program.modules.iter().any(|m| m.react_island);
     if !has_react_islands {
@@ -941,7 +1126,14 @@ fn island_inputs(program: &Program, project: &Path) -> std::result::Result<Vec<R
     let app_name = extract_app_name(program, &default_name);
     let tags = crate::content_blocks::page_tags(program);
     let components: std::collections::HashSet<usize> = program.components.iter().map(|(_, id)| *id).collect();
+    let is_layout = |file: &str| Path::new(file).file_name().is_some_and(|name| name == "layout.tsx");
+    let (layouts, pages): (Vec<_>, Vec<_>) = program.app_files.iter().partition(|(file, _)| is_layout(file));
+    let in_layouts = RenderedIslands::of(program, layouts.into_iter().map(|(_, id)| *id));
+    let in_pages = RenderedIslands::of(program, pages.into_iter().map(|(_, id)| *id));
     let mut inputs = Vec::new();
+    // Whether layouts and pages render a namespace. The browser has one component for each, also when a file
+    // exports it by name and as its default.
+    let mut users: HashMap<String, (bool, bool)> = HashMap::new();
     let mut targets: HashMap<(usize, String), String> = HashMap::new();
     let mut seen_ids = std::collections::HashSet::new();
 
@@ -1059,6 +1251,10 @@ fn island_inputs(program: &Program, project: &Path) -> std::result::Result<Vec<R
             if ssr_enabled {
                 targets.insert((module.id, export_key.clone()), namespace.clone());
             }
+            let export = (module.id, export_key.clone());
+            let (layouts, pages) = users.entry(namespace.clone()).or_default();
+            *layouts |= in_layouts.contains(&export);
+            *pages |= is_block || in_pages.contains(&export);
             inputs.push(ReactIslandInput {
                 id,
                 namespace,
@@ -1069,6 +1265,7 @@ fn island_inputs(program: &Program, project: &Path) -> std::result::Result<Vec<R
                 is_block,
                 block_name,
                 ssr_cases: Vec::new(),
+                used_by: "pages",
             });
         }
     }
@@ -1079,6 +1276,11 @@ fn island_inputs(program: &Program, project: &Path) -> std::result::Result<Vec<R
         if let Some(cases) = static_calls.remove(&input.namespace) {
             input.ssr_cases = cases;
         }
+        input.used_by = match users[&input.namespace] {
+            (true, true) => "both",
+            (true, false) => "layouts",
+            _ => "pages",
+        };
     }
 
     Ok(inputs)
@@ -1242,6 +1444,8 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, assets: Frontend) -> std::resu
         react_islands_manifest,
         frontend,
         discover_styles,
+        warnings: Vec::new(),
+        css_budget: Default::default(),
         modules: Vec::new(),
         resolved: HashMap::new(),
         refused: HashMap::new(),
@@ -1475,14 +1679,20 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, assets: Frontend) -> std::resu
         }
         Err(d) => diagnostics.push(d.phase(diag::Code::Import)),
     }
+    // Every stylesheet after the one that spent the budget fails for the same reason.
+    if let Some(refusal) = program.css_budget.spent() {
+        return Err(vec![css_refusal(refusal.clone())]);
+    }
     settle_type_imports(&mut program);
     if diagnostics.is_empty() {
         diagnostics.extend(jsx_reachability(&program));
     }
-    // Two CSS modules may name a class alike; the later one takes a numbered name before any
-    // import of it is bound.
-    crate::assets::dedupe(&mut program.assets.values_mut().collect::<Vec<_>>());
     if diagnostics.is_empty() {
+        // Name CSS module classes before any import of one is bound.
+        let renamed =
+            crate::assets::finish(&mut program.assets, &mut program.css_budget).map_err(|refused| vec![refused])?;
+        let missed = missed_animations(&program, &renamed);
+        program.warnings.extend(missed);
         Ok(program)
     } else {
         Err(diagnostics)
@@ -2209,17 +2419,12 @@ fn load_query_asset(
             }
             Some(crate::assets::Kind::Css | crate::assets::Kind::CssModule) => {
                 // Bundle & minify the stylesheet, then expose its hashed URL without auto-enqueuing it.
-                let mut stack = Vec::new();
-                let (file, rewritten, preloads, _) = bundle_css(fs, path, false, program, by_path, &mut stack, span)?;
-                let minified = crate::css::minify(&rewritten).into_bytes();
-                let asset = crate::assets::Asset::with_preloads(
-                    &relative,
-                    crate::assets::Kind::File,
-                    minified,
-                    file,
-                    preloads,
-                )?;
-                return Ok(push_asset_module(program, file, path.to_path_buf(), asset));
+                let css = bundle_css(fs, path, false, program, by_path, span)?;
+                let bytes = css.sheet.css(&Default::default()).into_bytes();
+                let mut asset = crate::assets::Asset::new(&relative, crate::assets::Kind::File, bytes, css.file)?;
+                asset.preloads = css.preloads;
+                asset.inlined = css.inlined;
+                return Ok(push_asset_module(program, css.file, path.to_path_buf(), asset));
             }
             // Copies raw entry bytes for self-contained `.js`/`.mjs` scripts without bundling
             // relative imports.
@@ -2306,35 +2511,30 @@ fn load_asset(
     // `@spacepress/frontend` builds this stylesheet (Tailwind's `@import "tailwindcss"`): it is
     // never read as CSS the compiler copies.
     let built = authored_css && (program.frontend || program.discover_styles || bundled_url.is_some());
-    let (file, bytes, preloads) = match kind {
+    let unreadable =
+        |e: std::io::Error| Diag::new(span, format!("can't import {relative}: {e}")).code(diag::Code::Import);
+    let (file, mut asset) = match kind {
         crate::assets::Kind::File => {
-            let bytes = fs
-                .read(path)
-                .map_err(|e| Diag::new(span, format!("can't import {relative}: {e}")).code(diag::Code::Import))?;
-            (diag::register_file(path, ""), bytes, Vec::new())
+            let bytes = fs.read(path).map_err(unreadable)?;
+            let file = diag::register_file(path, "");
+            (file, crate::assets::Asset::new(&relative, kind, bytes, file)?)
         }
         crate::assets::Kind::Css if built => {
-            let text = fs
-                .read_to_string(path)
-                .map_err(|e| Diag::new(span, format!("can't import {relative}: {e}")).code(diag::Code::Import))?;
-            (diag::register_file(path, &text), Vec::new(), Vec::new())
+            let text = fs.read_to_string(path).map_err(unreadable)?;
+            (
+                diag::register_file(path, &text),
+                crate::assets::Asset::built_stylesheet(&relative),
+            )
         }
         crate::assets::Kind::Css | crate::assets::Kind::CssModule => {
-            let mut stack = Vec::new();
-            let (file, rewritten, preloads, _) = bundle_css(
-                fs,
-                path,
-                kind == crate::assets::Kind::CssModule,
-                program,
-                by_path,
-                &mut stack,
-                span,
-            )?;
-            (file, rewritten.into_bytes(), preloads)
+            let module = kind == crate::assets::Kind::CssModule;
+            let css = bundle_css(fs, path, module, program, by_path, span)?;
+            let mut asset = crate::assets::Asset::stylesheet(&relative, kind, css.sheet, css.preloads);
+            asset.inlined = css.inlined;
+            (css.file, asset)
         }
         crate::assets::Kind::Raw | crate::assets::Kind::Inline | crate::assets::Kind::Meta => unreachable!(),
     };
-    let mut asset = crate::assets::Asset::with_preloads(&relative, kind, bytes, file, preloads)?;
     if built && bundled_url.is_none() && !program.discover_styles {
         // Not built yet (a fresh clone, or a stylesheet added since the last build). The program
         // still compiles for `check`; a command that writes the site refuses the missing file.
@@ -2357,279 +2557,313 @@ fn load_asset(
         }
         asset.file = url;
     }
+    let composes = asset
+        .sheet
+        .as_ref()
+        .map(|sheet| sheet.composes.clone())
+        .unwrap_or_default();
     by_path.insert(path.to_path_buf(), program.modules.len());
-    Ok(push_asset_module(program, file, path.to_path_buf(), asset))
+    let id = push_asset_module(program, file, path.to_path_buf(), asset);
+    // Two modules may compose each other's classes, so this one is registered first.
+    for composition in composes {
+        let spacepress_css::From::File { href, in_file } = composition.from else {
+            continue;
+        };
+        let span = css_span(composition.at);
+        let target = resolve_css(fs, program, &in_file, &href, span)?;
+        if crate::assets::kind(&target) != Some(crate::assets::Kind::CssModule) {
+            return Err(Diag::new(span, format!("`composes` can't read \"{href}\""))
+                .help("name a `.module.css` file, or write `from global` for a class in a plain stylesheet")
+                .code(diag::Code::Import));
+        }
+        let other = load_asset(fs, &target, crate::assets::Kind::CssModule, program, by_path, span)?;
+        let defined = program.assets[&other].sheet.as_ref();
+        let missing = |class: &&String| !defined.is_some_and(|sheet| sheet.classes.contains(*class));
+        if let Some(class) = composition.names.iter().find(missing) {
+            return Err(
+                Diag::new(span, format!("\"{href}\" doesn't define the class `{class}`"))
+                    .help("check the class name in that module")
+                    .code(diag::Code::Import),
+            );
+        }
+        let asset = program.assets.get_mut(&id).expect("registered above");
+        let composes = crate::assets::Composes { module: other, span };
+        asset.composes_from.insert((in_file, href), composes);
+    }
+    Ok(id)
 }
 
-/// Recursively bundles local relative `@import` rules and relative `url(...)` references inside a
-/// stylesheet, returning `(diag_file_id, rewritten_css, font_preloads, has_external_import)`.
-/// `css_stack` holds the stylesheets being bundled, to refuse `@import` cycles.
+pub(crate) fn css_span(at: spacepress_css::At) -> Span {
+    Span {
+        file: at.file,
+        start: at.offset as u32,
+        end: at.offset as u32 + 1,
+    }
+}
+
+pub(crate) fn css_refusal(refusal: spacepress_css::Refusal) -> Diag {
+    Diag::new(css_span(refusal.at), refusal.message)
+        .help(refusal.help)
+        .code(diag::Code::Import)
+}
+
+/// The stylesheet `href` names in the stylesheet `from`: a file beside it, or an installed package's.
+fn resolve_css(fs: &dyn Fs, program: &Program, from: &Path, href: &str, span: Span) -> Result<PathBuf> {
+    let relative = slash_relative(&program.root, from);
+    if href == "tailwindcss" || href.starts_with("tailwindcss/") {
+        return Err(
+            Diag::new(span, format!("{relative} needs the frontend build to compile Tailwind"))
+                .help("set `browser` in spacepress.config.ts to turn it on")
+                .code(diag::Code::Import),
+        );
+    }
+    if href.starts_with('/') {
+        return Err(
+            Diag::new(span, format!("`@import \"{href}\"` isn't a local relative stylesheet"))
+                .help("use a relative path (`@import \"./theme.css\";`) or import the stylesheet from TSX")
+                .code(diag::Code::Import),
+        );
+    }
+    let explicit = href.starts_with("./") || href.starts_with("../");
+    let candidate = from.parent().expect("stylesheet has a directory").join(href);
+    // As in a browser, `theme.css` is the file beside this one. A package is next.
+    let (spec, target) = if fs.is_file(&candidate) {
+        let canonical = fs
+            .canonicalize(&candidate)
+            .map_err(|e| Diag::new(span, e.to_string()).code(diag::Code::Import))?;
+        let spec = if explicit {
+            href.to_string()
+        } else {
+            format!("./{href}")
+        };
+        (spec, canonical)
+    } else if explicit {
+        return Err(
+            Diag::new(span, format!("can't find \"{href}\" imported from {relative}"))
+                .help("check the path relative to this stylesheet")
+                .code(diag::Code::Import),
+        );
+    } else {
+        let resolved = resolve_with(fs, from, href, span, Conditions::Style).map_err(|diag| {
+            if diag.code == diag::Code::SourceNeedsLocalCapture {
+                return diag;
+            }
+            diag.help("check the path relative to this stylesheet, or install the package that has it")
+        })?;
+        (href.to_string(), resolved)
+    };
+    fence(&program.root, &program.layout, from, &spec, target, span)
+}
+
+/// Bundles a stylesheet's local `@import` rules and relative `url(...)` references.
 fn bundle_css(
     fs: &dyn Fs,
     path: &Path,
-    is_module: bool,
+    module: bool,
     program: &mut Program,
     by_path: &mut HashMap<PathBuf, usize>,
-    css_stack: &mut Vec<PathBuf>,
     span: Span,
-) -> Result<(u32, String, Vec<crate::assets::FontPreload>, bool)> {
-    if css_stack.iter().any(|p| p == path) {
-        let relative = slash_relative(&program.root, path);
-        return Err(Diag::new(span, format!("circular CSS `@import` involving {relative}"))
-            .help("remove the cycle between the imported stylesheets")
-            .code(diag::Code::Import));
+) -> Result<BundledCss> {
+    let mut host = CssFiles {
+        fs,
+        program,
+        by_path,
+        inlined: Vec::new(),
+    };
+    let source = host.read(path, span)?;
+    let file = source.file;
+    let sheet = spacepress_css::bundle(&mut host, source, module)?;
+    let warnings = sheet.warnings.iter();
+    let warnings = warnings.map(|warning| (css_span(warning.at), warning.message.clone()));
+    host.program.warnings.extend(warnings);
+    let inlined = host.inlined;
+    // One preload per `@font-face`, preferring woff2.
+    let mut preloads: Vec<crate::assets::FontPreload> = Vec::new();
+    for face in &sheet.font_faces {
+        let fonts: Vec<_> = face
+            .iter()
+            .filter_map(|url| {
+                let file = url.trim_start_matches("./").split(['?', '#']).next()?;
+                Some(crate::assets::FontPreload {
+                    file: file.to_string(),
+                    mime: crate::assets::font_mime(file)?,
+                })
+            })
+            .collect();
+        let best = fonts.iter().find(|f| f.mime == "font/woff2").or(fonts.first());
+        if let Some(font) = best
+            && !preloads.iter().any(|p| p.file == font.file)
+        {
+            preloads.push(font.clone());
+        }
     }
-    css_stack.push(path.to_path_buf());
-    let result = bundle_css_inner(fs, path, is_module, program, by_path, css_stack, span);
-    css_stack.pop();
-    result
+    Ok(BundledCss {
+        file,
+        sheet,
+        preloads,
+        inlined,
+    })
 }
 
-fn bundle_css_inner(
-    fs: &dyn Fs,
-    path: &Path,
-    is_module: bool,
-    program: &mut Program,
-    by_path: &mut HashMap<PathBuf, usize>,
-    css_stack: &mut Vec<PathBuf>,
-    span: Span,
-) -> Result<(u32, String, Vec<crate::assets::FontPreload>, bool)> {
-    let relative = slash_relative(&program.root, path);
-    let text = fs
-        .read_to_string(path)
-        .map_err(|e| Diag::new(span, format!("can't import {relative}: {e}")).code(diag::Code::Import))?;
-    let file = diag::register_file(path, &text);
-    let scanned = crate::css::scan(&text, is_module).map_err(|r| {
-        Diag::new(
-            Span {
-                file,
-                start: r.at as u32,
-                end: r.at as u32 + 1,
-            },
-            r.message,
-        )
-        .help(r.help)
-        .code(diag::Code::Import)
-    })?;
-
-    let mut edits: Vec<(usize, usize, String)> = Vec::new();
-    let mut preloads: Vec<crate::assets::FontPreload> = Vec::new();
-    let mut seen_preloads: std::collections::HashSet<String> = std::collections::HashSet::new();
-
-    // First resolve all local `@import` targets so we know whether any nested stylesheet contains
-    // an external (`http(s)://`/`//`) `@import`. Per CSS Cascade, `@import` rules must precede all
-    // style rules; if any local `@import` precedes an external `@import` (direct or nested), emit
-    // the local sheet as a sibling hashed `.css` asset kept as `@import "./<hashed>.css"` so later
-    // external `@import` rules remain valid while preserving exact cascade order.
-    enum ResolvedImport<'a> {
-        External,
-        Local {
-            imp: &'a crate::css::CssImport,
-            target: PathBuf,
-            inner_file: u32,
-            inner: String,
-            has_external: bool,
-        },
+/// Inline styles that name an animation as its module wrote it, when the output has another name.
+fn missed_animations(program: &Program, renamed: &[crate::assets::RenamedKeyframes]) -> Vec<(Span, String)> {
+    use crate::ir::{ExprKind, Prop, PropKey};
+    let mut found = Vec::new();
+    let mut by_sheet: HashMap<usize, Vec<&crate::assets::RenamedKeyframes>> = HashMap::new();
+    for keyframes in renamed {
+        by_sheet.entry(keyframes.module).or_default().push(keyframes);
     }
-    let mut resolved_imports: Vec<ResolvedImport<'_>> = Vec::with_capacity(scanned.imports.len());
-    let mut last_external_idx: Option<usize> = None;
-    for (idx, imp) in scanned.imports.iter().enumerate() {
-        let lower_href = imp.href.to_ascii_lowercase();
-        if lower_href.starts_with("http://") || lower_href.starts_with("https://") || imp.href.starts_with("//") {
-            last_external_idx = Some(idx);
-            resolved_imports.push(ResolvedImport::External);
+    // In order, so a build always warns the same way.
+    let imports: std::collections::BTreeSet<_> = program.resolved.iter().map(|((from, _), to)| (*from, *to)).collect();
+    let mut by_module: HashMap<usize, Vec<&crate::assets::RenamedKeyframes>> = HashMap::new();
+    for (from, to) in imports {
+        by_module
+            .entry(from)
+            .or_default()
+            .extend(by_sheet.get(&to).into_iter().flatten().copied());
+    }
+    for module in &program.modules {
+        let Some(imported) = by_module.get(&module.id).filter(|imported| !imported.is_empty()) else {
             continue;
-        }
-        let imp_span = Span {
-            file,
-            start: imp.start as u32,
-            end: (imp.start + "@import".len()) as u32,
         };
-        if !imp.href.starts_with("./") && !imp.href.starts_with("../") {
-            return Err(Diag::new(
-                imp_span,
-                format!("`@import \"{}\"` isn't a local relative stylesheet", imp.href),
-            )
-            .help("use a relative path (`@import \"./theme.css\";`) or import the stylesheet from TSX")
-            .code(diag::Code::Import));
+        let mut check = |e: &Expr| {
+            let ExprKind::Object(props) = &e.kind else { return };
+            for prop in props {
+                let Prop::KV(PropKey::Static(key), value) = prop else {
+                    continue;
+                };
+                let ExprKind::Str(text) = &value.kind else { continue };
+                if key != "animation" && key != "animationName" {
+                    continue;
+                }
+                let named = |name: &str| text.split([' ', ',']).any(|word| word == name);
+                for keyframes in imported.iter().filter(|keyframes| named(&keyframes.name)) {
+                    let (name, output) = (&keyframes.name, &keyframes.output);
+                    let source = &program.assets[&keyframes.module].source;
+                    found.push((
+                        value.span,
+                        format!("`@keyframes {name}` of {source} is named `{output}` in the output, because another stylesheet has a different `{name}`. Read the name from the module's import: `styles.{name}`"),
+                    ));
+                }
+            }
+        };
+        for stmt in &module.body {
+            crate::client_component::stmt_exprs(stmt, &mut |e| crate::client_component::visit_deep(e, &mut check));
         }
-        let candidate = path.parent().expect("stylesheet has a directory").join(&imp.href);
-        if !fs.is_file(&candidate) {
-            return Err(Diag::new(
-                imp_span,
-                format!("can't find \"{}\" imported from {relative}", imp.href),
-            )
-            .help("check the path relative to this stylesheet")
-            .code(diag::Code::Import));
-        }
-        let canonical = fs
-            .canonicalize(&candidate)
-            .map_err(|e| Diag::new(imp_span, e.to_string()).code(diag::Code::Import))?;
-        let target = fence(&program.root, &program.layout, path, &imp.href, canonical, imp_span)?;
+    }
+    found
+}
+
+struct BundledCss {
+    /// The diagnostic file id of the entry stylesheet.
+    file: u32,
+    sheet: spacepress_css::Stylesheet,
+    preloads: Vec<crate::assets::FontPreload>,
+    inlined: Vec<(String, Span, PathBuf)>,
+}
+
+/// The project's files, as a stylesheet names them.
+struct CssFiles<'a> {
+    fs: &'a dyn Fs,
+    program: &'a mut Program,
+    by_path: &'a mut HashMap<PathBuf, usize>,
+    inlined: Vec<(String, Span, PathBuf)>,
+}
+
+impl CssFiles<'_> {
+    fn read(&self, path: &Path, span: Span) -> Result<spacepress_css::Source> {
+        let text = self.fs.read_to_string(path).map_err(|e| {
+            let relative = slash_relative(&self.program.root, path);
+            Diag::new(span, format!("can't import {relative}: {e}")).code(diag::Code::Import)
+        })?;
+        Ok(spacepress_css::Source {
+            file: diag::register_file(path, &text),
+            path: path.to_path_buf(),
+            text,
+        })
+    }
+}
+
+impl spacepress_css::Host for CssFiles<'_> {
+    type Error = Diag;
+
+    fn refuse(refusal: spacepress_css::Refusal) -> Diag {
+        css_refusal(refusal)
+    }
+
+    fn budget(&mut self) -> &mut spacepress_css::Budget {
+        &mut self.program.css_budget
+    }
+
+    fn import(&mut self, from: &Path, href: &str, at: spacepress_css::At) -> Result<spacepress_css::Source> {
+        let span = css_span(at);
+        let target = resolve_css(self.fs, self.program, from, href, span)?;
         if !matches!(
             crate::assets::kind(&target),
             Some(crate::assets::Kind::Css | crate::assets::Kind::CssModule)
         ) {
+            return Err(Diag::new(span, format!("`@import \"{href}\"` must name a .css file")).code(diag::Code::Import));
+        }
+        self.inlined.push((href.to_string(), span, target.clone()));
+        self.read(&target, span)
+    }
+
+    fn url(&mut self, from: &Path, target: &str, at: spacepress_css::At) -> Result<String> {
+        let span = css_span(at);
+        let split = target.find(['?', '#']).unwrap_or(target.len());
+        let (raw_path, suffix) = target.split_at(split);
+        let decoded = percent_decode_url(raw_path).ok_or_else(|| {
+            Diag::new(span, format!("invalid percent-encoding in `url({target})`")).code(diag::Code::Import)
+        })?;
+        let candidate = from.parent().expect("stylesheet has a directory").join(&decoded);
+        if !self.fs.is_file(&candidate) {
             return Err(
-                Diag::new(imp_span, format!("`@import \"{}\"` must name a .css file", imp.href))
+                Diag::new(span, format!("can't find \"{raw_path}\" referenced by `url({target})`"))
+                    .help(
+                        "check the path relative to this stylesheet, or put the file in public/ and write `url(/name)`",
+                    )
                     .code(diag::Code::Import),
             );
         }
-        let (inner_file, inner, inner_preloads, child_has_external) =
-            bundle_css(fs, &target, false, program, by_path, css_stack, imp_span)?;
-        for p in inner_preloads {
-            if seen_preloads.insert(p.file.clone()) {
-                preloads.push(p);
-            }
-        }
-        if child_has_external {
-            last_external_idx = Some(idx);
-        }
-        resolved_imports.push(ResolvedImport::Local {
-            imp,
-            target,
-            inner_file,
-            inner,
-            has_external: child_has_external,
-        });
-    }
-
-    let mut has_external_import = last_external_idx.is_some();
-    for (idx, item) in resolved_imports.into_iter().enumerate() {
-        let ResolvedImport::Local {
-            imp,
-            target,
-            inner_file,
-            mut inner,
-            has_external: child_has_external,
-        } = item
-        else {
-            continue;
-        };
-        let keep_as_import = last_external_idx.is_some_and(|last| idx < last || (child_has_external && idx > 0));
-        if keep_as_import {
-            has_external_import = true;
-            let target_rel = slash_relative(&program.root, &target);
-            let child = crate::assets::Asset::with_preloads(
-                &target_rel,
-                crate::assets::Kind::File,
-                inner.into_bytes(),
-                inner_file,
-                Vec::new(),
-            )?;
-            let child_file = child.file.clone();
-            push_asset_module(program, inner_file, target, child);
-            let mut rule = format!("@import \"./{child_file}\"");
-            if let Some(layer) = &imp.layer {
-                if layer.is_empty() {
-                    rule.push_str(" layer");
-                } else {
-                    rule.push_str(&format!(" layer({layer})"));
-                }
-            }
-            if let Some(supports) = &imp.supports {
-                rule.push_str(&format!(" supports({supports})"));
-            }
-            if let Some(media) = &imp.media {
-                rule.push(' ');
-                rule.push_str(media);
-            }
-            rule.push(';');
-            edits.push((imp.start, imp.end, rule));
-            continue;
-        }
-        if let Some(media) = &imp.media {
-            inner = format!("@media {media} {{\n{inner}\n}}");
-        }
-        if let Some(supports) = &imp.supports {
-            let cond = if supports.starts_with('(') || supports.to_ascii_lowercase().starts_with("not ") {
-                supports.clone()
-            } else {
-                format!("({supports})")
-            };
-            inner = format!("@supports {cond} {{\n{inner}\n}}");
-        }
-        if let Some(layer) = &imp.layer {
-            inner = if layer.is_empty() {
-                format!("@layer {{\n{inner}\n}}")
-            } else {
-                format!("@layer {layer} {{\n{inner}\n}}")
-            };
-        }
-        edits.push((imp.start, imp.end, inner));
-    }
-
-    // Bundle relative `url(...)` assets and track `@font-face` preloads (preferring woff2 per block).
-    let mut font_face_candidates: std::collections::BTreeMap<usize, Vec<crate::assets::FontPreload>> =
-        std::collections::BTreeMap::new();
-    for rel in &scanned.urls {
-        let url_span = Span {
-            file,
-            start: rel.at as u32,
-            end: (rel.at + 4) as u32,
-        };
-        let split = rel.target.find(['?', '#']).unwrap_or(rel.target.len());
-        let (raw_path, suffix) = (&rel.target[..split], &rel.target[split..]);
-        let decoded = percent_decode_url(raw_path).ok_or_else(|| {
-            Diag::new(url_span, format!("invalid percent-encoding in `url({})`", rel.target)).code(diag::Code::Import)
-        })?;
-        let candidate = path.parent().expect("stylesheet has a directory").join(&decoded);
-        if !fs.is_file(&candidate) {
-            return Err(Diag::new(
-                url_span,
-                format!("can't find \"{raw_path}\" referenced by `url({})`", rel.target),
-            )
-            .help("check the path relative to this stylesheet, or put the file in public/ and write `url(/name)`")
-            .code(diag::Code::Import));
-        }
-        let canonical = fs
+        let canonical = self
+            .fs
             .canonicalize(&candidate)
-            .map_err(|e| Diag::new(url_span, e.to_string()).code(diag::Code::Import))?;
+            .map_err(|e| Diag::new(span, e.to_string()).code(diag::Code::Import))?;
         let spec = if decoded.starts_with('.') {
             decoded.clone()
         } else {
             format!("./{decoded}")
         };
-        let target = fence(&program.root, &program.layout, path, &spec, canonical, url_span)?;
-        if crate::assets::kind(&target) != Some(crate::assets::Kind::File) {
-            return Err(Diag::new(
-                url_span,
-                format!("can't bundle \"{raw_path}\" from `url({})`", rel.target),
-            )
-            .help("relative CSS `url(...)` supports static assets (images, fonts, media, etc.)")
-            .code(diag::Code::Import));
+        let file = fence(&self.program.root, &self.program.layout, from, &spec, canonical, span)?;
+        if crate::assets::kind(&file) != Some(crate::assets::Kind::File) {
+            return Err(
+                Diag::new(span, format!("can't bundle \"{raw_path}\" from `url({target})`"))
+                    .help("relative CSS `url(...)` supports static assets (images, fonts, media, etc.)")
+                    .code(diag::Code::Import),
+            );
         }
-        let target_id = load_asset(fs, &target, crate::assets::Kind::File, program, by_path, url_span)?;
-        let target_file = program.assets[&target_id].file.clone();
-        if let Some(ff) = rel.font_face
-            && let Some(mime) = crate::assets::font_mime(&target_file)
-        {
-            font_face_candidates
-                .entry(ff)
-                .or_default()
-                .push(crate::assets::FontPreload {
-                    file: target_file.clone(),
-                    mime,
-                });
-        }
-        edits.push((rel.start, rel.end, format!("./{target_file}{suffix}")));
+        let id = load_asset(
+            self.fs,
+            &file,
+            crate::assets::Kind::File,
+            self.program,
+            self.by_path,
+            span,
+        )?;
+        Ok(format!("./{}{suffix}", self.program.assets[&id].file))
     }
 
-    for (_, candidates) in font_face_candidates {
-        let best = candidates
-            .iter()
-            .find(|c| c.mime == "font/woff2")
-            .or_else(|| candidates.first());
-        if let Some(chosen) = best
-            && seen_preloads.insert(chosen.file.clone())
-        {
-            preloads.push(chosen.clone());
-        }
+    fn emit(&mut self, source: &spacepress_css::Source, css: String) -> Result<String> {
+        let relative = slash_relative(&self.program.root, &source.path);
+        let asset = crate::assets::Asset::new(&relative, crate::assets::Kind::File, css.into_bytes(), source.file)?;
+        let url = format!("./{}", asset.file);
+        push_asset_module(self.program, source.file, source.path.clone(), asset);
+        Ok(url)
     }
 
-    edits.sort_by_key(|(s, _, _)| *s);
-    let rewritten = crate::css::rewrite_ranges(&text, &edits);
-    Ok((file, rewritten, preloads, has_external_import))
+    fn name(&self, path: &Path) -> String {
+        slash_relative(&self.program.root, path)
+    }
 }
 
 fn percent_decode_url(s: &str) -> Option<String> {
@@ -2835,7 +3069,7 @@ fn import_source_with_kind(s: &Stmt, react_island: bool) -> Option<(String, Span
                 && !specs.is_empty()
                 && specs
                     .iter()
-                    .all(|s| s.type_only || matches!(&s.imported, crate::ir::ImportName::Named(name) if name == "Link"))
+                    .all(|s| s.type_only || matches!(&s.imported, ImportName::Named(name) if name == "Link"))
             {
                 return None;
             }
@@ -3725,6 +3959,8 @@ enum Conditions {
     Import,
     /// `require`, then `default`; `module` entries are ignored, as Node does.
     Require,
+    /// `@import` in a stylesheet: `style`, then `default`; a `style` entry is used before `main`.
+    Style,
 }
 
 fn resolve(fs: &dyn Fs, from: &Path, spec: &str, span: Span) -> Result<PathBuf> {
@@ -3882,10 +4118,12 @@ fn resolve_package(fs: &dyn Fs, from: &Path, spec: &str, span: Span, conditions:
         .map_err(|e| package_error(spec, span, &format!("can't read package.json: {e}")))?;
     let manifest: serde_json::Value =
         serde_json::from_str(&source).map_err(|e| package_error(spec, span, &format!("invalid package.json: {e}")))?;
-    let module_entry = manifest
-        .get("module")
-        .and_then(|value| value.as_str())
-        .filter(|_| conditions == Conditions::Import);
+    let module_entry = match conditions {
+        Conditions::Import => manifest.get("module"),
+        Conditions::Style => manifest.get("style"),
+        Conditions::Require => None,
+    }
+    .and_then(|value| value.as_str());
     // Without an export map, `require("pkg/sub")` probes like Node's CommonJS resolver.
     let legacy_main = manifest.get("exports").is_none()
         && ((subpath == "." && module_entry.is_none()) || conditions == Conditions::Require);
@@ -3910,6 +4148,7 @@ fn resolve_package(fs: &dyn Fs, from: &Path, spec: &str, span: Span, conditions:
                         "no exact import/default source export (patterns and require-only exports are unsupported)"
                     }
                     Conditions::Require => "no exact require/default source export (patterns are unsupported)",
+                    Conditions::Style => "no exact style/default stylesheet export (patterns are unsupported)",
                 },
             )
         })?;
@@ -3965,7 +4204,7 @@ fn resolve_package(fs: &dyn Fs, from: &Path, spec: &str, span: Span, conditions:
         Ok(resolved)
     };
     // A stylesheet or file a package exports (`import "@acme/ui/styles.css"`) loads as an asset.
-    if crate::assets::kind(&path).is_some() && fs.is_file(&path) && conditions == Conditions::Import {
+    if crate::assets::kind(&path).is_some() && fs.is_file(&path) && conditions != Conditions::Require {
         return contained(&path);
     }
     if !fs.is_file(&path)
@@ -3992,6 +4231,7 @@ fn package_export(value: &serde_json::Value, conditions: Conditions) -> Option<&
     let wanted = match conditions {
         Conditions::Import => "import",
         Conditions::Require => "require",
+        Conditions::Style => "style",
     };
     let (_, target) = value
         .as_object()?

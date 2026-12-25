@@ -56,6 +56,8 @@ export interface Output {
   warnings: string[];
   /** Declared WordPress plugins outside the tested list; they still install. */
   unsupportedPlugins: string[];
+  /** CSS that browsers skip in the imported stylesheets, with its place. */
+  styleWarnings: string[];
   hints: string[];
   /**
    * Every file of the `spacepress-app-<name>` plugin `spacepress build` writes, by path below the plugins

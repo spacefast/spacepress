@@ -291,13 +291,13 @@ fn writeback_changes_one_literal_of_a_component() {
 fn only_files_a_page_imports_can_be_named() {
     let dir = tempfile::tempdir().unwrap();
     let write = |file: &str, source: &str| {
-        let path = dir.path().join(file);
+        let path = dir.path().join("sp").join(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, source).unwrap();
     };
     write(
         "app/page.tsx",
-        "import { A } from \"../components/a\"; export default () => <A />;",
+        "import { A } from \"../components/a\"; import { O } from \"../../outside\"; export default () => <A />;",
     );
     write(
         "components/a.tsx",
@@ -305,9 +305,20 @@ fn only_files_a_page_imports_can_be_named() {
     );
     write("lib/words.ts", "export const WORDS = { a: \"Text\" };");
     write("components/unused.tsx", "export function U() { return <p>Text</p>; }");
-    let imported = |file: &str| imported_by_page(dir.path(), file);
+    // Next to the source root, so it is no file of the app.
+    write("../outside.tsx", "export { U } from \"./sp/components/unused\";");
+    let root = dir.path().join("sp");
+    let files = imported_by_pages(&crate::loader::Disk, &root);
+    let imported = |file: &str| files.contains(Path::new(file));
     assert!(imported("components/a.tsx") && imported("lib/words.ts"));
     assert!(!imported("components/unused.tsx") && !imported("components/none.tsx"));
+    assert_eq!(files.len(), 3);
+    // A root behind a link has the same files.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&root, dir.path().join("link")).unwrap();
+        assert_eq!(imported_by_pages(&crate::loader::Disk, &dir.path().join("link")), files);
+    }
 }
 
 #[test]

@@ -341,6 +341,29 @@ try {
 } catch ( \SpacePress\HttpError $error ) {
 	eq( 'Nor can they export it', array( $error->errorCode, str_contains( $error->getMessage(), 'secret' ) ), array( 'component_text_hidden', false ) );
 }
+// A host can have a CLI of its own.
+$told = static function ( callable $ask ): string {
+	try {
+		$ask();
+	} catch ( \SpacePress\HttpError $error ) {
+		return $error->getMessage();
+	}
+	return '';
+};
+$as_host = static function ( mixed $command, callable $ask ) use ( $told ): string {
+	$name = static fn (): mixed => $command;
+	add_filter( 'sp_sync_command', $name );
+	try {
+		return $told( $ask );
+	} finally {
+		remove_filter( 'sp_sync_command', $name );
+	}
+};
+$export_all = static fn () => EditableTsx::changes( 0, false, 50, true );
+$no_page    = 'This site has pending edits to text that no page shows this account. Run spacepress sync as an administrator.';
+eq( 'They are told which command to run', $told( $export_all ), $no_page );
+eq( 'Which is the host\'s own', $as_host( 'host pull --pages', $export_all ), str_replace( 'spacepress sync', 'host pull --pages', $no_page ) );
+eq( 'And stays the usual one when the host gives none', array( $as_host( '', $export_all ), $as_host( null, $export_all ) ), array( $no_page, $no_page ) );
 $site->actAs( 'admin' );
 eq( 'The administrator takes it back', $page_save( $tale, $read( $tale ), array( $name( $story, 'text_1' ) => 'Story staff note' ) )->get_status(), 200 );
 eq( 'A deliberate revert is exported too', (array) array_column( EditableTsx::changes()['records'], null, 'file' )[ $story ]['overrides'], array( 'heading_1' => 'Story kept', 'text_1' => 'Story staff note' ) );
@@ -365,6 +388,9 @@ try {
 } catch ( \SpacePress\HttpError $error ) {
 	eq( 'An earlier CLI is stopped', $error->errorCode, 'tsx_sync_required' );
 }
+$export_old = static fn () => EditableTsx::changes( $known['next'], false, 50, false );
+eq( 'With what to do', $told( $export_old ), 'This site has pending edits to text in component files. Update the SpacePress CLI and run spacepress sync before pushing.' );
+eq( 'In the host\'s words', $as_host( 'host pull --pages', $export_old ), 'This site has pending edits to text in component files. Update your CLI first, then run host pull --pages before pushing.' );
 wp_set_current_user( $editor );
 update_option( 'sp_words_tsx_' . hash( 'sha256', "file:$story" ), array( 'overrides' => array( 'heading_1' => 'Story kept' ) ) + get_option( 'sp_words_tsx_' . hash( 'sha256', "file:$story" ) ), true );
 check( 'An editor exports what their pages show', isset( $changes()[ $words ], $changes()[ $story ] ) );
@@ -670,6 +696,8 @@ $got = array( count( EditableTsx::changes( 0 )['records'] ) );
 wp_set_current_user( $editor );
 $got[] = count( EditableTsx::changes( 0 )['records'] );
 $running->setValue( null, $editing );
+$export_pages = static fn () => \SpacePress\Wp\Facade::route( $site->plugin(), 'GET', '/sync/pages/export', array(), '' );
+eq( 'As a CLI that knows no edits to a page\'s code', $as_host( ' host pull --pages ', $export_pages ), 'This site has pending TSX page edits. Update your CLI first, then run host pull --pages before pushing.' );
 update_option( 'sp_words_tsx_' . hash( 'sha256', (string) $story_id ), $own_edit, true );
 eq( 'Nor do they get the saved edits of a page that does not opt in, and an editor does', $got, array( 0, 1 ) );
 check( 'An editor finds the documents they can open', $found( 'sp-tsx' ) > 0 );

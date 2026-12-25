@@ -103,14 +103,15 @@ test('an island inside another one\'s children reads its context and keeps its s
     await text('c', 'c 1 0');
     // One outside keeps its own root and the default context.
     await text('b', 'b -1 0');
-    // New props keep both components' state.
+    // New props keep both components' state. HTML from the server starts again with them, and so does what is inside.
+    const [n, own] = query.startsWith('outer=rendered') ? [0, 0] : [1, 1];
     await page.evaluate(() => { document.querySelector('[data-sp-react-island="demo/Outer"]').dataset.spProps = '{"label":"y"}'; });
     await text('label', 'y');
-    await text('a', 'a 1 1');
+    await text('a', `a ${n} ${own}`);
     assert.equal(await page.locator('p').count(), 1);
     await page.evaluate(() => { document.querySelector('#c').closest('[data-sp-react-island]').remove(); });
     await page.click('#a');
-    await text('a', 'a 2 2');
+    await text('a', `a ${n + 1} ${own + 1}`);
     assert.deepEqual(errors, []);
     await page.close();
   });

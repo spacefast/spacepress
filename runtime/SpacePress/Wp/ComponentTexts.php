@@ -1427,7 +1427,7 @@ trait ComponentTexts {
 			);
 		}
 		if ( $hidden ) {
-			throw new HttpError( 403, 'component_text_hidden', 'This site has pending edits to text that no page shows this account. Run spacepress sync as an administrator.' );
+			throw new HttpError( 403, 'component_text_hidden', 'This site has pending edits to text that no page shows this account. Run ' . self::sync_command() . ' as an administrator.' );
 		}
 
 		return $record + array(

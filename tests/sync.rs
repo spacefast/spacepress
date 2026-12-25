@@ -5186,7 +5186,10 @@ fn editor_changes_to_tsx_pages_round_trip_without_overwriting_local_code() {
     let (status, problem) = site.call("GET", "/sync/pages/export?after=0", None);
     assert_eq!(status, 409, "{problem}");
     assert_eq!(problem["code"], "tsx_sync_required");
-    assert!(problem["detail"].as_str().unwrap().contains("spacepress sync"));
+    assert_eq!(
+        problem["detail"],
+        "This site has pending TSX page edits. Update the SpacePress CLI and run spacepress sync before pushing."
+    );
     assert_eq!(
         site.as_user(&site.author)
             .call("GET", "/sync/pages/export?tsx=1", None)

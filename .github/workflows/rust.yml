@@ -107,13 +107,11 @@ jobs:
           key: rust-ci-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.linker.outputs.tag }}-${{ hashFiles('rust-toolchain', 'Cargo.toml', 'Cargo.lock', 'crates/**') }}
           restore-keys: |
             rust-ci-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.linker.outputs.tag }}-
-      - name: Stabilize patched path crate timestamps
-        run: |
-          if [ "${{ steps.rust-cache.outputs.cache-hit }}" != "true" ]; then
-            rm -rf target/debug/deps/*browserslist* target/debug/.fingerprint/oxc-browserslist-* \
-              target/debug/deps/*icu_normalizer-* target/debug/.fingerprint/icu_normalizer-*
-          fi
-          find crates -type f -exec touch -d '2020-01-01T00:00:00Z' {} +
+      # Cargo compares dates, and a checkout is always newer than the cache. Only a cache with this key has
+      # tests built from the same crates.
+      - name: Take the crates from the cache
+        if: steps.rust-cache.outputs.cache-hit == 'true'
+        run: find crates -type f -exec touch -d '2020-01-01T00:00:00Z' {} +
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         if: github.event_name != 'pull_request'
         with:
@@ -168,6 +166,8 @@ jobs:
         if: steps.rust-cache.outputs.cache-hit != 'true'
         run: |
           rm -rf \
+            target/debug/build/spacepress \
+            target/debug/build/spacepress-migrate \
             target/debug/deps/spacepress-* \
             target/debug/deps/libspacepress-* \
             target/debug/deps/spacepress_image-* \

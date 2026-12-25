@@ -412,14 +412,14 @@ test('each island names its stylesheets in import order, and shares the compiler
   await file('sp/app/page.tsx', 'import { A } from "../components/A"; export default () => <A />;');
   process.env.SP_FRONTEND_REACT_APP = 'next';
   t.after(() => { delete process.env.SP_FRONTEND_REACT_APP; });
-  const options = { root, dir: 'sp', logLevel: 'silent', pages: [{ file: 'sp/app/page.tsx', layouts: [], pattern: '/' }], islands: [island('A'), island('B')], styles: { 'sp/components/list.module.css': { file: 'list-1.css', classes: { item: 'list_item' } } } };
+  const options = { root, dir: 'sp', logLevel: 'silent', pages: [{ file: 'sp/app/page.tsx', layouts: [], pattern: '/' }], islands: [island('A'), island('B')], styles: { 'sp/components/list.module.css': { file: 'list-1.css', classes: { item: 'list_item base_row' }, composed: ['base-1.css'] } } };
   const made = await buildReactIslands(options);
   const { A, B } = { A: made['order/A'], B: made['order/B'] };
   assert.equal(A.source, 'sp/components/A.tsx');
   const rules = async (list) => Promise.all(list.map(async (href) => href.startsWith('/') ? [...(await readFile(path.join(root, 'public', href), 'utf8')).matchAll(/\._?([a-z]+)[^{]*\{/g)].map(([, name]) => name).join() : href));
-  assert.deepEqual(await rules(A.styles), ['base,more', 'card', 'a', 'list-1.css']);
+  assert.deepEqual(await rules(A.styles), ['base,more', 'card', 'a', 'base-1.css', 'list-1.css']);
   assert.deepEqual(await rules(B.styles), ['base,more', 'b', 'card']);
-  assert.match(Object.values(await drawingsOf(root))[0].html[0], /class="_a_\w+ list_item"/);
+  assert.match(Object.values(await drawingsOf(root))[0].html[0], /class="_a_\w+ list_item base_row"/);
   assert.ok(![...A.links, ...B.links].some(({ rel }) => rel === 'stylesheet'));
   // A project written by hand links Vite's own files, with every rule in them.
   delete process.env.SP_FRONTEND_REACT_APP;

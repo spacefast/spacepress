@@ -433,4 +433,15 @@ if ( isset( $argv[2] ) ) {
 
 eq( '`export const revalidate` limits the shared window', $window( $get( '/short/' ) ), 20 );
 
+// Uninstalling the app, with the uninstall.php the build shipped, takes the kept answers with it.
+check( 'answers are kept before the uninstall', array() !== $names() );
+// An app named `static` has options that start the same way.
+$others = array( 'sp_static_runtime_schema', 'sp_static_tsx_' . hash( 'sha256', '1' ) );
+foreach ( $others as $other ) {
+	update_option( $other, 'theirs', false );
+}
+define( 'WP_UNINSTALL_PLUGIN', 'spacepress-app-revalidate' );
+( static fn () => require glob( WP_PLUGIN_DIR . '/spacepress-app-*/uninstall.php' )[0] )();
+eq( 'the uninstall removes them, and nothing of another app', $names(), $others );
+
 finish( 'Revalidate' );

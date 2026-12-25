@@ -133,7 +133,7 @@ pub(crate) fn exported_bindings(inner: &Stmt) -> Vec<(&str, Span)> {
 }
 
 /// The names a module explicitly exports. `export *` never overrides these.
-fn own_exports(body: &[Stmt]) -> HashSet<String> {
+pub(crate) fn own_exports(body: &[Stmt]) -> HashSet<String> {
     let mut out = HashSet::new();
     for stmt in body {
         match stmt {

@@ -11,6 +11,6 @@ export const wordpressFiles = [
   { path: "runtime/SpacePress/Db.php", label: "Database operations", find: "public function insert(", description: "Shared PHP runtime. Applies access rules, validation and hooks before dispatching database operations to the WordPress stores." },
   { path: "runtime/SpacePress/Wp/CompositeStore.php", label: "Storage routing", find: "private function for(", description: "Shared WordPress runtime. Routes each operation to native posts, WordPress users or custom tables using the generated schema." },
   { path: "runtime/SpacePress/Wp/Runtime.php", label: "WordPress boot", find: "public static function boot(", description: "Shared WordPress runtime. Boots the integration, registers activation and init hooks, and loads the generated app schema." },
-  { path: "runtime/wp-plugin/spacepress-app.php", label: "App plugin template", find: "register_activation_hook(", description: "App plugin bootstrap template. The CLI fills its {{placeholders}} when it assembles the WordPress plugin." },
+  { path: "src/app_plugin/bootstrap.php", label: "App plugin template", find: "register_activation_hook(", description: "App plugin bootstrap template. The CLI fills its {{placeholders}} when it assembles the WordPress plugin." },
   { path: "runtime/wp-plugin/spacepress-runtime.php", label: "Runtime plugin template", find: "Runtime::boot(", description: "Runtime plugin bootstrap template. Loads SpacePress and starts the WordPress integration. The CLI fills its {{placeholders}}." },
 ] as const;

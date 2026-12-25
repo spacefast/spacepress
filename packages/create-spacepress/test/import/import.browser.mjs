@@ -245,8 +245,8 @@ test('an imported app answers its rules, proxy and own files as Next.js does', a
   const different = {
     // Next.js compares this address with the proxy's text as it stands, then finds no page. SpacePress decodes it first, so the check runs.
     '/%6Dembers': () => moved('/open?next=%2Fmembers'),
-    // Next.js fails on text that isn't UTF-8.
-    '/beds/%FF': () => ({ ...ours['/nothing'] }),
+    // Next.js fails on text that isn't UTF-8. Here no address with rules is read that has no clear meaning.
+    '/beds/%FF': () => ({ status: 400, type: 'text/plain', body: 'Bad Request' }),
     // A redirect() in a page: Next.js sends the layout's HTML with it, and here nothing is sent.
     '/plots/old': (answer) => ({ status: 307, type: ours['/plots/old'].type, location: answer.location, frame: 'DENY', cookies: answer.cookies, links: [] }),
     // The proxy throws. Next.js's error page lacks the config's headers.

@@ -1165,7 +1165,8 @@ export default defineConfig({ name: "filters" });
 #[test]
 fn check_types_what_a_react_island_renders_without_a_jsx_comment() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
+    // As `check` and `sync` do: on a Mac the temporary folder is a link.
+    let root = &dir.path().canonicalize().unwrap();
     let types = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/host-types/node_modules");
     assert!(
         types.join("@types/react").is_dir(),
@@ -1245,6 +1246,136 @@ fn check_types_what_a_react_island_renders_without_a_jsx_comment() {
             "{stderr}"
         );
         write(root, "packages/ui/index.tsx", &linked);
+    }
+
+    // A file only React reaches is React's, also beside the pages: a `ref` callback gets the element.
+    write(
+        root,
+        "sp/lib/Focus.tsx",
+        "export function Focus() { return <input ref={(element) => { element?.focus(); }} />; }\n",
+    );
+    write(
+        root,
+        "sp/components/Focused.tsx",
+        "\"use client\";\nimport { Focus } from \"../lib/Focus\";\nexport const islandRuntime = \"react\";\nexport function Focused() { return <Focus />; }\n",
+    );
+    cli_ok(&["check", root.to_str().unwrap()]);
+
+    // A linked component that PHP renders keeps PHP's JSX when an island imports from its file too.
+    #[cfg(unix)]
+    {
+        write(
+            root,
+            "packages/ui/package.json",
+            "{ \"name\": \"@w/ui\", \"type\": \"module\", \"exports\": { \".\": \"./index.tsx\", \"./badge\": \"./components/Badge.tsx\" } }",
+        );
+        write(
+            root,
+            "packages/ui/components/Badge.tsx",
+            "export const label = \"new\";\nexport function Badge() { return <span class=\"badge\">{label}</span>; }\n",
+        );
+        write(
+            root,
+            "sp/components/Labelled.tsx",
+            "\"use client\";\nimport { Badge, label } from \"@w/ui/badge\";\nexport const islandRuntime = \"react\";\nexport function Labelled() { return <p title={label}><Badge /></p>; }\n",
+        );
+        write(
+            root,
+            "sp/app/badge/page.tsx",
+            "import { Badge } from \"@w/ui/badge\";\nimport { Labelled } from \"../../components/Labelled\";\nexport default function Page() { return <main><Badge /><Labelled /></main>; }\n",
+        );
+        cli_ok(&["check", root.to_str().unwrap()]);
+    }
+
+    // React can't render an async component or `<Link requireAuth>`. PHP can, so only the island is wrong.
+    let card = "import { Link } from \"spacepress/app\";\nexport const NAME = \"card\";\nexport async function Later() { return <b class=\"later\">later</b>; }\nexport function Members() { return <p><Link href=\"/\" requireAuth>in</Link></p>; }\n";
+    write(root, "sp/components/Server.tsx", card);
+    write(
+        root,
+        "sp/components/Outer.tsx",
+        "import { Later as Inner } from \"./Server\";\nexport function Outer() { return <div><Inner /></div>; }\n",
+    );
+    let island = |import: &str, body: &str| {
+        format!(
+            "\"use client\";\nimport {{ {import} }};\nexport const islandRuntime = \"react\";\nexport function Wrong() {{ return <section>{body}</section>; }}\n"
+        )
+    };
+    write(
+        root,
+        "sp/app/server/page.tsx",
+        "import { Later, Members } from \"../../components/Server\";\nimport { Wrong } from \"../../components/Wrong\";\nexport default function Page() { return <main><Later /><Members /><Wrong /></main>; }\n",
+    );
+    let name_only = island("NAME } from \"./Server\"; import { useState", "{NAME}")
+        .replace("useState }", "useState } from \"react\"");
+    write(root, "sp/components/Wrong.tsx", &name_only);
+    cli_ok(&["check", root.to_str().unwrap()]);
+    for (import, body, file, reason) in [
+        (
+            "Later } from \"./Server\"; import { useState",
+            "<Later />",
+            "sp/components/Wrong.tsx(",
+            "`Later` is async",
+        ),
+        (
+            "Outer } from \"./Outer\"; import { useState",
+            "<Outer />",
+            "sp/components/Outer.tsx(",
+            "`Inner` is async",
+        ),
+        (
+            "Members } from \"./Server\"; import { useState",
+            "<Members />",
+            "sp/components/Server.tsx(",
+            "requireAuth",
+        ),
+    ] {
+        let source = island(import, body).replace("useState }", "useState } from \"react\"");
+        write(root, "sp/components/Wrong.tsx", &source);
+        let out = cli(&["check", root.to_str().unwrap()]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && stderr.contains(file) && stderr.contains(reason),
+            "{body}: {stderr}"
+        );
+    }
+    write(root, "sp/components/Wrong.tsx", &name_only);
+
+    // Working code that only looks like it: a parameter with the name of an async component, one that is
+    // mentioned but not rendered, and a file whose types an island also imports.
+    write(
+        root,
+        "sp/app/_parts/Named.tsx",
+        "export interface NamedProps { label: string }\nexport function Named({ label }: NamedProps) { return <input title={label} ref={(element) => { element?.focus(); }} />; }\n",
+    );
+    write(
+        root,
+        "sp/components/Wrong.tsx",
+        "\"use client\";\nimport type { ComponentType } from \"react\";\nimport { Later } from \"./Server\";\nimport { Named } from \"../app/_parts/Named\";\nimport type { NamedProps } from \"../app/_parts/Named\";\nexport const islandRuntime = \"react\";\nconst names = new Map([[Later as unknown, \"later\"]]);\nconst props: NamedProps = { label: \"x\" };\nconst save = async () => { await fetch(\"/x\"); };\nexport const onSave = save;\nfunction Row({ Later }: { Later: ComponentType }) { return <Later />; }\nfunction Plain() { return <i>{names.size}</i>; }\nexport function Wrong() { return <section><Row Later={Plain} /><Named {...props} /></section>; }\n",
+    );
+    cli_ok(&["check", root.to_str().unwrap()]);
+
+    // PHP imports from the same file, so it has PHP's JSX, and the `ref` callback still needs no annotation.
+    write(
+        root,
+        "sp/app/named/page.tsx",
+        "import { LABEL } from \"../_parts/Named\";\nexport default function Page() { return <main>{LABEL}</main>; }\n",
+    );
+    let named = std::fs::read_to_string(root.join("sp/app/_parts/Named.tsx")).unwrap();
+    write(
+        root,
+        "sp/app/_parts/Named.tsx",
+        &format!("export const LABEL = \"x\";\n{named}"),
+    );
+    cli_ok(&["check", root.to_str().unwrap()]);
+
+    // `spacepress sync` checks an edit before it writes it: the text it passes counts, not the file's.
+    let built = compile_ok(root);
+    let edited = field.replace("className", "class");
+    let path = root.join("src/Field.tsx");
+    for (changed, errors) in [(vec![], 0), (vec![(path.as_path(), edited.as_str())], 1)] {
+        let report = spacepress::typecheck::check_with(root, &built, &changed, None).unwrap();
+        let said: Vec<_> = report.diagnostics.iter().map(ToString::to_string).collect();
+        assert_eq!(report.errors, errors, "{said:?}");
     }
 
     // React's own types apply outside the app folder: `class` is a mistake there.

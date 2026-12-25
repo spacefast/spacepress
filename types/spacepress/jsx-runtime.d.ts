@@ -45,6 +45,8 @@ export namespace JSX {
     [tag: string]: {
       // An editor reads a React island with these types too, so a handler's event needs no annotation.
       [handler: `on${Capital}${string}`]: ((event: any) => unknown) | null | undefined;
+      // Only a browser component can have one. The compiler refuses it in what PHP renders.
+      ref?: ((element: any) => unknown) | object | null;
       children?: Children;
       className?: string;
       style?: Record<string, string | number | undefined> | ReactStyle;

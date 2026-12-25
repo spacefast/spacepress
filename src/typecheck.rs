@@ -28,6 +28,7 @@ use tsrs_vfs::{Entries, FS, FileInfo, FileMode};
 use crate::pipeline::Built;
 
 mod jsx;
+mod react_tree;
 pub use jsx::BrowserRuntime;
 
 include!(concat!(env!("OUT_DIR"), "/editor_types.rs"));
@@ -83,21 +84,27 @@ pub fn check_with(
         overlay.files.insert(key, (*text).to_owned().into());
     }
     let roots = root_files(&project, &built.layout, &overlay);
-    let browser_files: BTreeMap<_, _> = built
-        .browser_files
+    let component_files: BTreeMap<_, _> = built
+        .component_files
         .iter()
         .map(|(file, runtime)| {
             let path = tspath::combine_paths(&project, &[&normalize_fs_path(file)]);
             (overlay.key(&path), *runtime)
         })
         .collect();
-    let has_react = browser_files
+    let has_react = component_files
         .values()
         .any(|runtime| matches!(runtime, BrowserRuntime::React | BrowserRuntime::PageEntry));
     let config = config(&built.layout, &roots, has_react);
-    let root = tspath::combine_paths(&project, &[built.layout.root()]);
-    let app = format!("{}/", overlay.key(&tspath::normalize_path(&root)).trim_end_matches('/'));
-    let browser_files = has_react.then_some((browser_files, app));
+    // The islands as written: a key can be in another case.
+    let islands = built
+        .component_files
+        .iter()
+        .filter(|(_, runtime)| *runtime == BrowserRuntime::React);
+    let islands: Vec<_> = islands
+        .map(|(file, _)| tspath::combine_paths(&project, &[&normalize_fs_path(file)]))
+        .collect();
+    let component_files = has_react.then_some((component_files, islands));
     // Type checking recurses deeply (tsrs's own command line runs on a 512 MB stack).
     let (done, report) = std::sync::mpsc::channel();
     std::thread::Builder::new()
@@ -105,7 +112,7 @@ pub fn check_with(
         .stack_size(512 << 20)
         .spawn(move || {
             // Nobody waits any more once the time is up.
-            let _ = done.send(run(project, overlay, &config, browser_files));
+            let _ = done.send(run(project, overlay, &config, component_files));
         })
         .expect("spawn the type checker");
     let late = std::sync::mpsc::RecvTimeoutError::Timeout;
@@ -292,7 +299,7 @@ fn run(
     project: String,
     overlay: Overlay,
     config: &serde_json::Value,
-    browser_files: Option<(BTreeMap<String, BrowserRuntime>, String)>,
+    component_files: Option<(BTreeMap<String, BrowserRuntime>, Vec<String>)>,
 ) -> Report {
     tsrs_compiler::worker_pool();
     let fs: Arc<dyn FS> = Arc::new(tsrs_vfs::bundled::wrap_fs(overlay));
@@ -315,8 +322,15 @@ fn run(
         None,
     );
     let mut options = tsrs_compiler::ProgramOptions::new(P::new(parsed), compiler_host);
-    if let Some((files, app)) = browser_files {
-        jsx::configure(&mut options, files, app, fs.use_case_sensitive_file_names());
+    let refused = Arc::default();
+    if let Some((files, islands)) = component_files {
+        jsx::configure(
+            &mut options,
+            files,
+            islands,
+            Arc::clone(&refused),
+            fs.use_case_sensitive_file_names(),
+        );
     }
     let ctx = tsrs_compiler::Context::default();
     let program = tsrs_compiler::new_program(&ctx, options).expect("the default context cannot be cancelled");
@@ -366,6 +380,23 @@ fn run(
             code: format!("{}{}", if d.source().is_empty() { "TS" } else { d.source() }, d.code()),
             severity,
             message: String::from_utf8_lossy(&message).trim_end().to_string(),
+        });
+    }
+    for refusal in refused.lock().expect("the resolver never panics").iter() {
+        let source = fs.read_file(&refusal.file).unwrap_or_default();
+        let before = source.get(..refusal.at as usize).unwrap_or_default();
+        let line = before.rsplit('\n').next().unwrap_or_default();
+        report.errors += 1;
+        report.diagnostics.push(TypeDiagnostic {
+            file: Some(
+                tspath::relative_path_from_path(&project, &refusal.file, case_sensitive)
+                    .unwrap_or_else(|| refusal.file.clone()),
+            ),
+            line: Some(before.matches('\n').count() + 1),
+            column: Some(line.encode_utf16().count() + 1),
+            code: "SP1001".into(),
+            severity: "error",
+            message: refusal.message.clone(),
         });
     }
     // One command can check the project many times, and a program stays in memory until it is freed.

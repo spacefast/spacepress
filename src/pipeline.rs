@@ -58,9 +58,9 @@ pub struct Built {
     pub theme_css: String,
     /// Resolved project directory layout (`defineConfig({ dir })`, default `"sp"`).
     pub layout: crate::layout::Layout,
-    /// The target chosen by the loader for each browser component the type checker reads.
+    /// The target chosen by the loader for each component the type checker reads: a browser runtime, or PHP.
     #[cfg(feature = "typecheck")]
-    pub browser_files: Vec<(std::path::PathBuf, crate::typecheck::BrowserRuntime)>,
+    pub component_files: Vec<(std::path::PathBuf, crate::typecheck::BrowserRuntime)>,
 }
 
 /// The schema ledger, committed with the project: `snapshot.json` and the numbered SQL that
@@ -798,21 +798,25 @@ pub(crate) fn build_with_options(
     } else {
         Emitted::default()
     };
+    #[cfg(feature = "typecheck")]
+    let php = crate::loader::php_modules(program);
     Ok(Built {
         theme_css,
         layout: program.layout.clone(),
         #[cfg(feature = "typecheck")]
-        browser_files: program
+        component_files: program
             .modules
             .iter()
-            .filter(|m| m.is_browser_component())
+            .filter(|m| m.is_browser_component() || m.jsx && php.contains(&m.id))
             .map(|m| {
                 // A workspace can hoist packages outside the project root.
                 let path = m.path.strip_prefix(&program.root).unwrap_or(&m.path);
                 let runtime = if m.react_island {
                     crate::typecheck::BrowserRuntime::React
-                } else {
+                } else if m.is_browser_component() {
                     crate::typecheck::BrowserRuntime::Interactivity
+                } else {
+                    crate::typecheck::BrowserRuntime::Php
                 };
                 (path.to_owned(), runtime)
             })

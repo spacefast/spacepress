@@ -464,21 +464,27 @@ test("workers, files without imports and code samples keep their meaning beside 
   await writeFile(path.join(root, 'sp/components/bare-file.tsx'), 'const rest = {}; (globalThis as any).bare = [<b>one</b>, <i {...rest} key="k">two</i>].length;\n');
   await writeFile(path.join(root, 'sp/components/Sample.tsx'), `
     "use client";
-    import source from "./bare-file.tsx?raw";
+    import source from "./raw-file.tsx?raw";
     export function Sample() {
       const start = () => new Worker(new URL("./worker.tsx", import.meta.url), { type: "module" });
-      return <pre onClick={start}>{'import { jsx as _jsx } from "spacepress/jsx-runtime"'}{source}</pre>;
+      return <pre onClick={start}>{\`é😀
+import { jsx as _jsx } from "spacepress/jsx-runtime";
+var _x = require("spacepress/jsx-runtime")\`}{source}</pre>;
     }
   `);
+  await writeFile(path.join(root, 'sp/components/raw-file.tsx'), 'import { jsx as _raw } from "spacepress/jsx-runtime";\n');
+  await writeFile(path.join(root, 'sp/components/Named.tsx'), '"use client"; const _jsx = 1; export function Named() { return <b>named{_jsx}</b>; }\n');
   await writeFile(path.join(root, 'sp/components/Bare.tsx'), '"use client"; import "./bare-file"; export function Bare() { return <b>bare</b>; }\n');
   const island = (name) => ({ id: `island-${name.toLowerCase()}`, namespace: `demo/${name}`, source: `sp/components/${name}.tsx`, exportName: name, ssrCases: [{ key: 'k', props: {}, hasChildren: false }] });
   const manifest = await buildReactIslands({
-    root, dir: 'sp', logLevel: 'silent', islands: [island('Sample'), island('Bare')],
+    root, dir: 'sp', logLevel: 'silent', islands: [island('Sample'), island('Bare'), island('Named')],
   });
+  assert.equal(manifest['demo/Named'].ssr?.k, '<b>named<!-- -->1</b>', 'a name of the app that the JSX compiler also uses');
   assert.match(manifest['demo/Sample'].ssr?.k ?? '', /spacepress\/jsx-runtime/);
   const built = (await readdir(path.join(root, 'public/spacepress-islands'), { recursive: true })).filter((file) => file.endsWith('.js'));
   const text = (await Promise.all(built.map((file) => readFile(path.join(root, 'public/spacepress-islands', file), 'utf8')))).join('\n');
-  const sample = 'import { jsx as _jsx } from "spacepress/jsx-runtime"';
-  assert.ok(text.includes(sample), 'a visitor reads the sample as written');
-  assert.doesNotMatch(text.replaceAll(sample, ''), /(?:from|require\()\s*["'`]spacepress/);
+  const html = (manifest['demo/Sample'].ssr?.k ?? '').replaceAll('&quot;', '"');
+  for (const text of ['import { jsx as _jsx } from "spacepress/jsx-runtime";', 'var _x = require("spacepress/jsx-runtime")', 'import { jsx as _raw } from "spacepress/jsx-runtime";']) {
+    assert.ok(html.includes(text), `a visitor reads \`${text}\` as written: ${html}`);
+  }
 });

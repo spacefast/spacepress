@@ -2621,6 +2621,35 @@ fn normalize_spacefast_modules(body: &mut [Stmt], commonjs: Option<&mut CommonJs
         *spec = canonical.to_owned();
     }
 }
+/// The modules PHP can run: what the site's own files import by value, not through a React island. An island's
+/// `import type` loads a file too, but only its types.
+#[cfg(feature = "typecheck")]
+pub(crate) fn php_modules(program: &Program) -> std::collections::HashSet<usize> {
+    let files = program
+        .components
+        .iter()
+        .chain(&program.app_files)
+        .chain(&program.emails);
+    let mut pending: Vec<usize> = files.map(|(_, id)| *id).collect();
+    pending.push(program.entry);
+    pending.extend(&program.app_modules);
+    pending.extend(program.wp_hooks.iter().map(|hook| hook.module));
+    let mut seen = std::collections::HashSet::new();
+    while let Some(id) = pending.pop() {
+        let module = &program.modules[id];
+        if module.react_island || !seen.insert(id) {
+            continue;
+        }
+        let imports = module.body.iter().filter_map(|s| import_source_with_kind(s, false));
+        pending.extend(
+            imports
+                .filter(|(_, _, type_only)| !type_only)
+                .filter_map(|(source, ..)| program.resolved.get(&(id, source)).copied()),
+        );
+    }
+    seen
+}
+
 fn import_source_with_kind(s: &Stmt, react_island: bool) -> Option<(String, Span, bool)> {
     match s {
         Stmt::Import {

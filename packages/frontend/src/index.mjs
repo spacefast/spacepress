@@ -1240,16 +1240,18 @@ function reactJsx() {
       },
     },
     transform: {
-      filter: { id: /\.[jt]sx(?:$|\?(?!(?:.*&)?(?:raw|url)\b))/, code: /["']spacepress(?:\/jsx-(?:dev-)?runtime)?["']/ },
-      // Only what the JSX compiler writes: `import { jsx as _jsx } from`, or `require` in a file without imports.
+      filter: { id: /\.[jt]sx(?:$|\?)/, code: /["']spacepress(?:\/jsx-(?:dev-)?runtime)?["']/ },
+      // Only the module's own imports, or `require` in a file without imports. Text a visitor reads stays as written.
       // JSX with a key after a spread takes createElement from the package itself.
-      handler: (code) => ({
-        code: code
-          .replace(/(^\s*import\s*\{[^{}]*\bas _(?:jsx|jsxs|jsxDEV|Fragment)\b[^{}]*\}\s*from\s*["'])spacepress(?=\/jsx-(?:dev-)?runtime["'])/gm, '$1react')
-          .replace(/(^\s*import\s*\{\s*createElement as _createElement\w*\s*\}\s*from\s*["'])spacepress(?=["'])/gm, '$1react')
-          .replace(/(^\s*(?:var|let|const)\s+_\w+\s*=\s*require\(["'])spacepress(?=(?:\/jsx-(?:dev-)?runtime)?["']\))/gm, '$1react'),
-        map: null,
-      }),
+      handler(code) {
+        const sources = this.parse(code).body.flatMap((item) => item.type === 'ImportDeclaration'
+          ? /^spacepress\/jsx-(?:dev-)?runtime$/.test(item.source.value) || item.source.value === 'spacepress' && item.specifiers.some((part) => part.imported?.name === 'createElement') ? [item.source] : []
+          : item.type === 'VariableDeclaration'
+            ? item.declarations.filter(({ init }) => init?.type === 'CallExpression' && init.callee.name === 'require' && /^spacepress(?:\/jsx-(?:dev-)?runtime)?$/.test(init.arguments[0]?.value)).map(({ init }) => init.arguments[0])
+            : []);
+        for (const { start, end, value } of sources.reverse()) code = code.slice(0, start) + JSON.stringify(value.replace('spacepress', 'react')) + code.slice(end);
+        return { code, map: null };
+      },
     },
   };
 }

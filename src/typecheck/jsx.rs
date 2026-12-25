@@ -4,8 +4,10 @@ use oxc_allocator::Allocator;
 use oxc_ast::ast::Expression;
 use oxc_parser::Parser;
 use oxc_span::SourceType;
-use std::collections::{BTreeMap, btree_map::Entry};
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::sync::{Arc, Mutex};
+
+use super::react_tree::{Refusal, refusals};
 use tsrs_core::{P, RESOLUTION_MODE_ESM, ResolutionMode, tspath};
 use tsrs_module::{
     DefaultResolver, DiagAndArgs, ResolutionData, ResolvedModule, ResolvedProjectReference,
@@ -17,19 +19,28 @@ pub enum BrowserRuntime {
     PageEntry,
     React,
     Interactivity,
+    /// PHP renders it. A React island can render it too.
+    Php,
 }
 
 pub(super) fn configure(
     options: &mut tsrs_compiler::ProgramOptions,
     files: BTreeMap<String, BrowserRuntime>,
-    app: String,
+    islands: Vec<String>,
+    refused: Arc<Mutex<BTreeSet<Refusal>>>,
     case_sensitive: bool,
 ) {
     options.create_module_resolver = Some(Arc::new(move |opts| {
         let fs = opts.host.fs();
         let base = tsrs_module::new_resolver(opts);
         let mut files = files.clone();
-        classify_dependencies(&mut files, &base, fs, &app, case_sensitive);
+        *refused.lock().expect("the resolver never panics") = refusals(
+            islands.clone(),
+            |name, file| project_file(&base, name, file),
+            |path| fs.read_file(path),
+            |path| files.get(&super::overlay_key(path, case_sensitive)) == Some(&BrowserRuntime::Php),
+        );
+        classify_dependencies(&mut files, &base, fs, case_sensitive);
         Box::new(JsxResolver {
             base,
             files,
@@ -38,21 +49,30 @@ pub(super) fn configure(
     }));
 }
 
+/// The file of the project's own code that `name` means in `file`. A linked workspace package resolves to its own
+/// folder, and is the project's code.
+fn project_file(resolver: &dyn Resolver, name: &str, file: &str) -> Option<String> {
+    let (target, _) = resolver
+        .resolve_module_name(name, file, RESOLUTION_MODE_ESM, None)
+        .ok()?;
+    let path = target.resolved_file_name;
+    let own = target.is_resolved() && !path.contains("/node_modules/") && !tspath::is_declaration_file_name(path);
+    own.then(|| path.to_string())
+}
+
 // Files inside the app are also independent TypeScript roots. Classify them
 // before parallel resolution can request their JSX runtime ahead of their importer.
-// PHP can't import a file outside the app folder, so there everything a React component
-// renders is React. Inside it such a file compiles for PHP too, and keeps PHP's JSX.
-// `app` is the app folder's key, ending in `/`.
+// What a React component imports is React too, unless PHP compiles that file: it then
+// keeps PHP's JSX, whose elements React accepts.
 fn classify_dependencies(
     files: &mut BTreeMap<String, BrowserRuntime>,
     resolver: &dyn Resolver,
     fs: &dyn tsrs_vfs::FS,
-    app: &str,
     case_sensitive: bool,
 ) {
     let mut pending: Vec<_> = files
         .iter()
-        .filter(|(_, target)| **target != BrowserRuntime::Interactivity)
+        .filter(|(_, target)| matches!(target, BrowserRuntime::PageEntry | BrowserRuntime::React))
         .map(|(path, target)| (path.clone(), *target == BrowserRuntime::PageEntry))
         .collect();
     // Page entries first: what they import is React wherever it is.
@@ -82,23 +102,21 @@ fn classify_dependencies(
             }
         });
         for name in imports.chain(lazy) {
-            let Ok((target, _)) = resolver.resolve_module_name(name, &file, RESOLUTION_MODE_ESM, None) else {
+            let Some(path) = project_file(resolver, name, &file) else {
                 continue;
             };
-            let path = target.resolved_file_name;
-            // A linked workspace package resolves to its own folder, and is the project's code.
-            if !target.is_resolved() || path.contains("/node_modules/") || tspath::is_declaration_file_name(path) {
-                continue;
+            let key = super::overlay_key(&path, case_sensitive);
+            // Keep the compiler's choice and visit each dependency only once, including cycles.
+            match files.entry(key) {
+                Entry::Vacant(vacant) => {
+                    vacant.insert(BrowserRuntime::React);
+                }
+                Entry::Occupied(mut found) if entry && *found.get() == BrowserRuntime::Php => {
+                    found.insert(BrowserRuntime::React);
+                }
+                Entry::Occupied(_) => continue,
             }
-            let key = super::overlay_key(path, case_sensitive);
-            if !entry && key.starts_with(app) {
-                continue;
-            }
-            // Keep explicit component runtimes and visit each dependency only once, including cycles.
-            if let Entry::Vacant(vacant) = files.entry(key) {
-                pending.push((path.to_string(), entry));
-                vacant.insert(BrowserRuntime::React);
-            }
+            pending.push((path, entry));
         }
     }
 }

@@ -196,6 +196,7 @@ function sp_admin_dev_bar() {
 		wp_send_json( array( 'login' => wp_login_url( home_url( $path ) ) ) );
 	}
 	$editing = Editing::describe( $path );
+	$viewer  = CoreAccess::viewer();
 	$record  = $editing['current'];
 	$links   = array();
 	if ( $editing['destinations'] ) {
@@ -208,6 +209,10 @@ function sp_admin_dev_bar() {
 	} elseif ( null !== $record ) {
 		$links['edit']    = sp_admin_url( sp_admin_record_route( $record ) );
 		$links['inplace'] = ! empty( $record['inplace'] );
+	} elseif ( current_user_can( 'edit_pages' ) && null !== $viewer && AppRouter::instance()?->edited_in_code( $path, $viewer ) ) {
+		$links['note'] = EditableTsx::could_open( (string) AppRouter::instance()->route_id( $path ) )
+			? __( 'This page is edited in code. To edit its text here, add “export const editable = true” to its page.tsx.' )
+			: __( 'This page is edited in code' );
 	}
 	wp_send_json( $links );
 }

@@ -93,8 +93,9 @@ class RequestCookies {
     this.all = new Map();
     this.toString = () => this.getAll().map(({ name, value }) => `${name}=${encodeURIComponent(value)}`).join("; ");
     for (const [name, value] of parts(text(headers.get("cookie")))) this.all.set(name, { name, value });
+    // SpacePress compiles no class method with this name.
+    this[Symbol.iterator] = () => this.all.entries();
   }
-  [Symbol.iterator]() { return this.all.entries(); }
   get size() { return this.all.size; }
   get(one) { return this.all.get(nameOf(one)); }
   getAll(...one) { const list = Array.from(this.all.values()); return one.length ? list.filter(({ name }) => name === nameOf(one[0])) : list; }

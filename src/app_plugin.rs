@@ -704,7 +704,7 @@ mod tests {
     fn build_app(config: &str) -> (String, Vec<(String, Vec<u8>)>) {
         let program = loader::load_from(memory_fs(config), Path::new("/app/spacepress.config.ts")).expect("load");
         let built = pipeline::build(Path::new("/app"), &program, || Ok(pipeline::Previous::none())).expect("build");
-        package(&built, Vec::new(), Vec::new())
+        package(&built, Vec::new(), Vec::new()).unwrap()
     }
 
     #[test]
@@ -807,7 +807,8 @@ mod tests {
                     b"export const count = 1;".to_vec(),
                 ),
             ],
-        );
+        )
+        .unwrap();
         let find = |path: &str| {
             files
                 .iter()

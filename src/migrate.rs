@@ -302,7 +302,8 @@ pub fn snapshot(schema: &Schema) -> Json {
 /// The snapshot with the columns that get an inferred index, as lists on each SQL table: `queried`,
 /// from the `(table, column)` pairs compiled `where`/`orderBy` name, and `refIndexed`, the columns
 /// that reference an item with no SQL table of its own (a WordPress post, user or term). MySQL indexes
-/// only the ones with a foreign key. Recorded, so a history without the list plans the index.
+/// only the ones with a foreign key. Recorded, so a history without the list plans the index. A column
+/// is left out when the table already uses the name.
 pub fn snapshot_with(schema: &Schema, queried: &std::collections::BTreeSet<(String, String)>) -> Json {
     let mut snapshot = declared_snapshot(schema, queried);
     let sql_tables = tables(&snapshot);
@@ -310,14 +311,17 @@ pub fn snapshot_with(schema: &Schema, queried: &std::collections::BTreeSet<(Stri
         if is_shadow(def) || adopted(def) {
             continue;
         }
-        let leading: Vec<String> = indexes(t, def)
-            .into_iter()
-            .filter_map(|(_, _, cols)| cols.into_iter().next())
+        let existing = indexes(t, def);
+        let leading: Vec<&String> = existing.iter().filter_map(|(_, _, cols)| cols.first()).collect();
+        let columns = || def["columns"].as_object().into_iter().flatten();
+        // MySQL adds an index for a foreign key whose column leads none. It compares names without case.
+        let mut names: std::collections::BTreeSet<String> = columns()
+            .filter(|(name, c)| fk_sql(t, name, c, &sql_tables).is_some() && !leading.contains(name))
+            .map(|(name, _)| fk_name(t, name))
+            .chain(existing.iter().map(|(name, _, _)| name.clone()))
+            .map(|name| name.to_lowercase())
             .collect();
-        let cols: Vec<&String> = def["columns"]
-            .as_object()
-            .into_iter()
-            .flatten()
+        let cols: Vec<&String> = columns()
             .filter(|(name, c)| {
                 c["references"]["table"]
                     .as_str()
@@ -325,6 +329,7 @@ pub fn snapshot_with(schema: &Schema, queried: &std::collections::BTreeSet<(Stri
                     && c["primaryKey"] != true
                     && indexable(c)
                     && !leading.contains(name)
+                    && names.insert(ref_index_name(name).to_lowercase())
             })
             .map(|(name, _)| name)
             .collect();
@@ -764,9 +769,14 @@ fn fk_name(t: &str, col: &str) -> String {
     n.chars().take(64).collect()
 }
 
-/// MySQL refuses a name longer than 64 characters, which a column's own name may already have.
+/// MySQL refuses a name longer than 64 characters: a cut one ends with a hash of the column's name.
 fn ref_index_name(col: &str) -> String {
-    format!("{col}_ref_idx").chars().take(64).collect()
+    let name = format!("{col}_ref_idx");
+    if name.chars().count() <= 64 {
+        return name;
+    }
+    let start: String = col.chars().take(51).collect();
+    format!("{start}_{}", crate::short_hash(col))
 }
 
 /// Every index the schema's SQL tables get, and why it exists, for `spacepress check --json`.
@@ -2962,16 +2972,71 @@ mod tests {
         columns.insert(long.clone(), col);
         let snap = snapshot_with(&schema, &Default::default());
         let (m1, _) = apply_step(&mut Vec::new(), &snap).unwrap().unwrap();
-        assert!(m1.sql.contains(&format!("KEY `{long}` (`{long}`)")), "{}", m1.sql);
+        let name = ref_index_name(&long);
+        assert_eq!(name.len(), 64);
+        assert!(m1.sql.contains(&format!("KEY `{name}` (`{long}`)")), "{}", m1.sql);
         let report = index_report(&snap);
         assert!(
             report
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|ix| ix["name"] == long.as_str() && ix["reason"] == format!("`{long}` references posts")),
+                .any(|ix| ix["name"] == name.as_str() && ix["reason"] == format!("`{long}` references posts")),
             "{report}"
         );
+    }
+
+    /// `comments` with a reference to posts for each name, and the names of the indexes its first migration creates.
+    fn reference_index_names(schema: &mut crate::schema::Schema, names: &[String]) -> Vec<String> {
+        let columns = &mut schema.collections.get_mut("comments").unwrap().columns;
+        for name in names {
+            let mut col = columns["postId"].clone();
+            col.name = name.clone();
+            columns.insert(name.clone(), col);
+        }
+        let (m1, _) = apply_step(&mut Vec::new(), &snapshot_with(schema, &Default::default()))
+            .unwrap()
+            .unwrap();
+        let table = m1
+            .sql
+            .split("CREATE TABLE")
+            .find(|sql| sql.contains("sp_comments`"))
+            .unwrap();
+        table
+            .lines()
+            .filter_map(|line| line.trim().trim_start_matches("UNIQUE ").strip_prefix("KEY `"))
+            .map(|rest| rest.split('`').next().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn reference_indexes_never_share_a_name() {
+        // Cut to 64 characters, these two would be the same.
+        let long = "p".repeat(60);
+        let mut schema = comments_schema();
+        let names = reference_index_names(&mut schema, &[long.clone(), format!("{long}_ref")]);
+        let unique: std::collections::BTreeSet<&String> = names.iter().collect();
+        assert_eq!(unique.len(), names.len(), "{names:?}");
+        assert_eq!(names.len(), 4, "{names:?}");
+        assert!(names.iter().all(|name| name.len() <= 64), "{names:?}");
+        // A name that fits stays as it is.
+        let fits = "p".repeat(56);
+        let names = reference_index_names(&mut comments_schema(), std::slice::from_ref(&fits));
+        assert!(names.contains(&format!("{fits}_ref_idx")), "{names:?}");
+
+        // The index declared on `a`, `ref` and `idx` has the name `IDX_a` would get: MySQL ignores the case.
+        let mut schema = comments_schema();
+        let comments = schema.collections.get_mut("comments").unwrap();
+        for name in ["a", "ref", "idx"] {
+            let col = crate::schema::Column::new(name, crate::schema::ColType::Integer);
+            comments.columns.insert(name.into(), col);
+        }
+        comments
+            .indexes
+            .push((vec!["a".into(), "ref".into(), "idx".into()], false));
+        let names = reference_index_names(&mut schema, &["IDX_a".into()]);
+        assert!(names.contains(&"idx_a_ref_idx".to_string()), "{names:?}");
+        assert!(!names.contains(&"IDX_a_ref_idx".to_string()), "{names:?}");
     }
 
     #[test]

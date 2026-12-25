@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { dirname, join } from "node:path";
 import { chromium } from "playwright-core";
-import { chromiumPath } from "./chromium.mjs";
+import { chromiumPath, signIn } from "./chromium.mjs";
 
 const [url] = process.argv.slice(2);
 const browser = await chromium.launch({ executablePath: chromiumPath() });
@@ -10,9 +10,7 @@ try {
   const viewport = { width: 1360, height: 910 };
   const login = await browser.newPage();
   await login.goto(url + "/wp-login.php");
-  await login.fill("#user_login", "admin");
-  await login.fill("#user_pass", "spacepress-test-admin");
-  await Promise.all([login.waitForURL(/wp-admin/, { waitUntil: "commit" }), login.click("#wp-submit")]);
+  await signIn(login);
   const storageState = await login.context().storageState();
   await login.close();
   const page = await browser.newPage({
@@ -37,6 +35,42 @@ try {
   assert.equal(await canvas.locator(".editor-visual-editor__post-title-wrapper").isVisible(), false);
   assert.equal(await editor.getByRole("button", { name: "Block Inserter" }).count(), 0);
   assert.equal(await heading.evaluate((el) => getComputedStyle(el).color), "rgb(34, 67, 180)");
+  assert.deepEqual(await editor.getByRole("tab").allTextContents(), ["Page", "Content"]);
+  assert.equal(await editor.getByRole("button", { name: "Document Overview" }).count(), 0);
+
+  // Editable text is marked until the editor turns that off in Options.
+  const marks = (field) => field.evaluate((element) => getComputedStyle(element).outlineStyle);
+  const toggle = async (name) => {
+    await editor.getByRole("button", { name: "Options", exact: true }).click();
+    await editor.getByRole("menuitem", { name: "Appearance", exact: true }).click();
+    await editor.getByRole("menuitemcheckbox", { name, exact: true }).click();
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    await editor.getByRole("menu").first().waitFor({ state: "detached" });
+  };
+  assert.equal(await marks(canvas.locator("li[data-sp-edit]").last()), "dashed");
+  await toggle("Mark editable text");
+  assert.equal(await marks(canvas.locator("li[data-sp-edit]").last()), "none");
+  await toggle("Mark editable text");
+  assert.equal(await marks(canvas.locator("li[data-sp-edit]").last()), "dashed");
+  // They don't depend on the page's own styles, and step aside for the section chosen in the sidebar.
+  await toggle("Use page styles");
+  assert.notEqual(await heading.evaluate((el) => getComputedStyle(el).color), "rgb(34, 67, 180)");
+  assert.equal(await marks(canvas.locator("li[data-sp-edit]").last()), "dashed");
+  await toggle("Use page styles");
+  assert.equal(await canvas.locator("li[data-sp-edit]").last().evaluate((el) => {
+    el.setAttribute("data-sp-revealed", "");
+    const style = getComputedStyle(el).outlineStyle;
+    el.removeAttribute("data-sp-revealed");
+    return style;
+  }), "solid");
+
+  // Text a component computes says so where it was clicked.
+  await canvas.locator("main small").click();
+  const note = editor.locator(".sp-inline-note");
+  assert.equal(await note.innerText(), "This text is set in the page’s code.");
+  await heading.click();
+  await note.waitFor({ state: "detached" });
 
   async function edit(field, value) {
     await field.click();
@@ -50,6 +84,16 @@ try {
     const result = await response;
     assert.equal(result.status(), status);
   }
+  // Undo works while the caret is still in the text.
+  await heading.click();
+  if (!(await heading.evaluate((n) => n.isContentEditable))) await heading.click();
+  await heading.press("End");
+  await heading.pressSequentially("s");
+  assert.equal(await heading.innerText(), "Open studios");
+  await heading.press("Control+z");
+  await canvas.locator("main h1", { hasText: /^Open studio$/ }).waitFor();
+  assert.equal(await heading.evaluate((el) => el === el.ownerDocument.activeElement), true);
+
   await edit(heading, "Saturday print club");
   await save(page, editor);
   const stale = await browser.newPage({ storageState, viewport });
@@ -74,8 +118,47 @@ try {
 
   await edit(heading, "Saturday print club");
   await edit(canvas.locator("li[data-sp-edit]").last(), "Bookbinding");
-  await editor.getByLabel("Link URL", { exact: true }).fill("/hours");
-  await canvas.locator('a[href="/hours"]').waitFor();
+  // A link's label and address are edited beside it, and other pages are found by name.
+  await canvas.locator("main a").click();
+  const link = editor.locator(".sp-inline-link");
+  await link.getByLabel("Text", { exact: true }).fill("Plan a visit");
+  await link.getByRole("button", { name: "Edit link", exact: true }).click();
+  await link.getByRole("combobox").fill("hours");
+  await link.getByRole("option", { name: /studio\/hours/ }).click();
+  await canvas.locator('a[href^="/studio/hours"]', { hasText: "Plan a visit" }).waitFor();
+  await link.getByRole("button", { name: "Edit link", exact: true }).click();
+  await link.getByRole("combobox").fill("/hours");
+  await link.getByRole("button", { name: "Apply", exact: true }).click();
+  await canvas.locator('a[href="/hours"]', { hasText: "Plan a visit" }).waitFor();
+  await heading.click();
+  await link.waitFor({ state: "detached" });
+  await heading.press("Enter");
+  // Enter on a link moves into its popover, and Escape comes back.
+  const visit = canvas.locator("main a");
+  await visit.press("Enter");
+  await link.locator("input:focus").waitFor();
+  assert.equal(await link.getByLabel("Text", { exact: true }).evaluate((el) => el === el.ownerDocument.activeElement), true);
+  await page.keyboard.press("Escape");
+  await link.waitFor({ state: "detached" });
+  assert.equal(await visit.evaluate((el) => el === el.ownerDocument.activeElement), true);
+  // A component can leave out a link without a label. Escape comes back to it once it is shown again.
+  let hidden = true;
+  await page.route(/block-renderer/, async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    if (hidden) json.rendered = json.rendered.replace(/<a[\s\S]*?<\/a>/, "");
+    await route.fulfill({ response, json });
+  });
+  await visit.press("Enter");
+  await link.locator("input:focus").waitFor();
+  await link.getByLabel("Text", { exact: true }).fill("");
+  await visit.waitFor({ state: "detached" });
+  hidden = false;
+  await link.getByLabel("Text", { exact: true }).fill("Plan a visit");
+  await page.keyboard.press("Escape");
+  await link.waitFor({ state: "detached" });
+  await canvas.locator("main a:focus").waitFor();
+  await page.unroute(/block-renderer/);
   if (process.env.SP_TSX_SHOT) {
     await heading.click();
     await page.screenshot({ path: process.env.SP_TSX_SHOT, animations: "disabled" });
@@ -86,8 +169,53 @@ try {
   assert.equal(await visitor.locator("main h1").innerText(), "Saturday print club");
   assert.deepEqual(await visitor.locator("main li").allTextContents(), ["Screen printing", "Bookbinding"]);
   assert.equal(await visitor.locator("main a").getAttribute("href"), "/hours");
+  assert.equal(await visitor.locator("main a").innerText(), "Plan a visit");
   assert.equal(await visitor.locator("[data-sp-edit]").count(), 0);
   await page.close();
+
+  // A phone's toolbar is one row that keeps Undo and Redo, and a link's popover stays on screen.
+  const phone = await browser.newPage({ storageState, viewport: { width: 390, height: 844 } });
+  await phone.goto(url + "/");
+  await phone.locator("sp-dev-bar [data-edit]").click();
+  const small = phone.frameLocator('iframe[title="Edit page"]');
+  const narrow = small.frameLocator('iframe[name="editor-canvas"]');
+  await narrow.locator("main h1[data-sp-edit]").waitFor();
+  const header = await small.locator(".editor-header").evaluate((element) => [element.offsetHeight, element.scrollWidth - element.clientWidth]);
+  assert.deepEqual(header, [56, 0]);
+  // Undo and Redo start disabled, so look at what a tap in their middle would reach.
+  const reachable = (name) => small.locator(".editor-header").getByRole("button", { name, exact: true }).evaluate((el) => {
+    const { left, right, top, bottom } = el.getBoundingClientRect();
+    return left >= 0 && right <= innerWidth && el.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2));
+  });
+  for (const name of ["Undo", "Redo", "Save", "Options"]) assert.equal(await reachable(name), true, name);
+  await narrow.locator("main a").click();
+  const popover = small.locator(".sp-inline-link");
+  await popover.getByRole("button", { name: "Edit link", exact: true }).waitFor();
+  const [left, right] = await popover.evaluate((element) => [element.getBoundingClientRect().left, element.getBoundingClientRect().right]);
+  assert.ok(left >= 0 && right <= 390, `${left} to ${right}`);
+  // Search results fill the space that is left, and the buttons after them can still be reached.
+  await popover.getByRole("button", { name: "Edit link", exact: true }).click();
+  await popover.getByRole("combobox").fill("hours");
+  await popover.getByRole("option", { name: /studio\/hours/ }).waitFor();
+  await popover.getByRole("button", { name: "Apply", exact: true }).click({ trial: true });
+  await popover.getByRole("button", { name: "Cancel", exact: true }).click();
+  // A revision is read-only: Undo would change the page behind it. Its styles can still be turned off.
+  await phone.keyboard.press("Escape");
+  await small.locator(".editor-header").getByRole("button", { name: "Settings", exact: true }).click();
+  await small.getByRole("tab", { name: "Page", exact: true }).click();
+  await small.getByRole("button", { name: /^Open revisions screen/ }).click();
+  await small.getByRole("button", { name: "Exit", exact: true }).waitFor();
+  assert.equal(await small.getByRole("button", { name: "Undo", exact: true }).count(), 0);
+  assert.equal(await small.getByRole("button", { name: "Use page styles", exact: true }).getAttribute("aria-pressed"), "true");
+  await phone.close();
+
+  // A page whose text is all in code says so instead of offering nothing.
+  const fixed = await browser.newPage({ storageState, viewport });
+  await fixed.goto(url + "/code/");
+  // It names the line that allows editing.
+  await fixed.getByText("add “export const editable = true” to its page.tsx", { exact: false }).waitFor();
+  assert.equal(await fixed.locator("sp-dev-bar [data-edit]").count(), 0);
+  await fixed.close();
 
   // An editor can create the first native Page even when the sidebar has no Pages list.
   const admin = await browser.newPage({ storageState, viewport });

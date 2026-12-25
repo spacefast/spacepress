@@ -297,7 +297,11 @@ window.addEventListener("popstate", (event) => {
   if (!window.navigation && event.state === null) window.history.replaceState({ wpInteractivityId }, "");
   if (window.navigation ? entry !== "traverse" : event.state === null) return;
   pops++;
-  if (event.state?.spShown === undefined || event.state.spShown !== shown || loading) return;
+  if (event.state?.spShown === undefined || event.state.spShown !== shown || loading) {
+    // Right after a page is drawn `navigating` is still true, so this one doesn't run the watch above.
+    if (core.state.navigating) was ??= states();
+    return;
+  }
   event.stopImmediatePropagation();
   document.dispatchEvent(new CustomEvent("sp:navigated", { detail: { href: window.location.href, back: true } }));
 }, { capture: true });

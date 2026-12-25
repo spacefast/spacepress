@@ -1124,14 +1124,18 @@ const CHECK_LIMIT: Duration = Duration::from_secs(120);
 /// How many checks that search may take. Each one keeps some memory.
 const CHECKS: usize = 30;
 
+/// How long `sync --watch` keeps what a check found, at first. Each repeat doubles it, for the memory.
+const KEPT: Duration = Duration::from_secs(300);
+const KEPT_AT_MOST: Duration = Duration::from_secs(3600);
+
 /// The type check reached one of its limits.
 struct Late;
 
 /// Tells whether the edits still fit the project's types. All of them are checked at once. Only if that
 /// adds an error, smaller parts are, to find the edits at fault.
 #[derive(Default)]
-struct Types {
-    /// What a read-only pass over the same records would write.
+pub(crate) struct Types {
+    /// What a read-only pass over the same records would write, one entry for each record.
     planned: Edits,
     accepted: Edits,
     /// The edits that are not written, and why.
@@ -1139,19 +1143,89 @@ struct Types {
     /// When the first check began.
     started: Option<Instant>,
     checks: usize,
+    /// The edits all of this is about, and the project's files then.
+    of: Option<(Edits, Sources)>,
+    /// Since when it holds, and for how long.
+    since: Option<Instant>,
+    kept: Duration,
     /// The project as it was before the first edit, or why it doesn't compile.
     built: Option<Result<crate::pipeline::Built, String>>,
     /// The errors it had then.
     known: Option<Vec<String>>,
     told: bool,
+    /// The files that a page imports. No edit of a text changes that.
+    imported: Option<std::collections::HashSet<PathBuf>>,
+}
+
+/// The size and time of the files that a type check can read.
+type Sources = Vec<(PathBuf, u64, Option<std::time::SystemTime>)>;
+
+fn sources(project: &Path) -> Sources {
+    let mut found = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    // A workspace has the packages of its projects in a folder above them.
+    let packages = project.ancestors().map(|dir| dir.join("node_modules"));
+    let mut folders: Vec<PathBuf> = packages.chain([project.to_owned()]).collect();
+    while let Some(folder) = folders.pop() {
+        if !seen.insert(folder.clone()) {
+            continue;
+        }
+        // A package manager replaces the folder of a package, so what is in one need not be read.
+        let packages =
+            folder.ends_with("node_modules") || folder.parent().is_some_and(|parent| parent.ends_with("node_modules"));
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let (path, name) = (entry.path(), entry.file_name());
+            // What sync writes itself.
+            if name == ".git" || name == ".sp" {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() && (!packages || name.to_string_lossy().starts_with('@')) {
+                folders.push(path);
+                continue;
+            }
+            // A package of the same workspace is a link to the folder that people work in.
+            if packages
+                && meta.is_symlink()
+                && let Ok(linked) = path.canonicalize()
+                && !linked.iter().any(|part| part == "node_modules")
+            {
+                folders.push(linked);
+            }
+            found.push((path, meta.len(), meta.modified().ok()));
+        }
+    }
+    found.sort();
+    found
 }
 
 impl Types {
-    fn plan(&mut self, path: &Path, source: &str) {
-        // A page can have a second record for the same file, which is patched after the first one.
-        if !self.planned.iter().any(|(planned, _)| planned == path) {
-            self.planned.push((path.to_owned(), source.to_owned()));
+    /// `sync --watch` reads the same edits every few seconds. What an earlier pass refused stays refused as
+    /// long as they and the project's files are the same. An accepted edit that is still there was not
+    /// written, and is checked again before it is.
+    fn begin(&mut self, project: &Path) {
+        if self.planned.is_empty() {
+            *self = Types::default();
+            return;
         }
+        let of = Some((self.planned.clone(), sources(project)));
+        let same = of == self.of && self.accepted.is_empty();
+        // A check can run out of time, and a file can change unseen.
+        if same && self.since.is_some_and(|since| since.elapsed() < self.kept) {
+            return;
+        }
+        *self = Types {
+            planned: std::mem::take(&mut self.planned),
+            of,
+            since: Some(Instant::now()),
+            imported: self.imported.take(),
+            kept: if same { (self.kept * 2).min(KEPT_AT_MOST) } else { KEPT },
+            ..Types::default()
+        };
+    }
+
+    fn plan(&mut self, path: &Path, source: &str) {
+        self.planned.push((path.to_owned(), source.to_owned()));
     }
 
     /// Why `source` can't be written as the text of `path`: the type error it adds, or no time to check it.
@@ -1164,9 +1238,13 @@ impl Types {
         };
         let known = |types: &Self| types.accepted.iter().any(|(file, text)| file == path && text == source);
         if refused(self).is_none() && !known(self) {
-            let mut edits = std::mem::take(&mut self.planned);
-            edits.retain(|(file, _)| file != path);
-            edits.push((path.to_owned(), source.to_owned()));
+            let mut edits = vec![(path.to_owned(), source.to_owned())];
+            for (file, text) in std::mem::take(&mut self.planned) {
+                // A page can have a second record for the same file, which is patched after the first one.
+                if !edits.iter().any(|(planned, _)| *planned == file) {
+                    edits.push((file, text));
+                }
+            }
             self.judge(project, edits);
         }
         refused(self)
@@ -1219,7 +1297,11 @@ impl Types {
             self.accepted
                 .retain(|(file, _)| !edits.iter().any(|(edited, _)| edited == file));
             self.accepted.extend(edits);
-            self.refused.extend(suspects);
+            if suspects.len() == 1 {
+                self.refused.extend(suspects);
+            } else {
+                self.judge_alone(project, suspects);
+            }
             return;
         };
         if edits.len() == 1 {
@@ -1230,9 +1312,24 @@ impl Types {
             self.judge(project, edits);
             self.judge(project, rest);
         }
-        // The edit of another file can have caused these.
-        for (path, text, _) in suspects {
-            self.judge(project, vec![(path, text)]);
+        self.judge_alone(project, suspects);
+    }
+
+    /// The edit of another file can have caused the error in one of these.
+    fn judge_alone(&mut self, project: &Path, suspects: Vec<(PathBuf, String, String)>) {
+        for (path, text, error) in suspects {
+            match self.added(project, &vec![(path.clone(), text.clone())]) {
+                Ok(errors) if errors.is_empty() => {
+                    self.accepted.retain(|(file, _)| *file != path);
+                    self.accepted.push((path, text));
+                }
+                Ok(errors) => {
+                    let own = errors.iter().find(|(file, _)| file.as_ref() == Some(&path));
+                    let error = misfit(&own.unwrap_or(&errors[0]).1);
+                    self.refused.push((path, text, error));
+                }
+                Err(Late) => self.refused.push((path, text, error)),
+            }
         }
     }
 
@@ -1409,7 +1506,9 @@ fn sync_page(
         let Some(source) = local.as_deref() else {
             return conflict("local TSX file is missing");
         };
-        if component && !components::imported_by_page(root, file) {
+        let imported = || components::imported_by_pages(root);
+        let mut imports = |path: PathBuf| types.imported.get_or_insert_with(imported).contains(&path);
+        if component && !root.canonicalize().is_ok_and(|root| imports(root.join(file))) {
             return conflict("no page of this checkout imports the file");
         }
         let patched = if component {
@@ -1475,7 +1574,14 @@ fn sync_page(
     Ok(())
 }
 
-fn sync_pages(project: &Path, client: &Client, schema: &Value, check: bool, report: &mut Report) -> Result<(), String> {
+fn sync_pages(
+    project: &Path,
+    client: &Client,
+    schema: &Value,
+    check: bool,
+    types: &mut Types,
+    report: &mut Report,
+) -> Result<(), String> {
     let site_id = schema["site"]["id"]
         .as_str()
         .filter(|id| !id.is_empty())
@@ -1511,16 +1617,18 @@ fn sync_pages(project: &Path, client: &Client, schema: &Value, check: bool, repo
             }
         }
     }
-    let mut types = Types::default();
+    types.imported = None;
     if !check {
         // Learn every edit before the first one is written, to check their types together.
+        types.planned.clear();
         let mut plan = Report::new(project);
         for record in &records {
-            sync_page(project, &root, site_id, record, true, &mut types, &mut plan)?;
+            sync_page(project, &root, site_id, record, true, types, &mut plan)?;
         }
+        types.begin(project);
     }
     for record in &records {
-        sync_page(project, &root, site_id, record, check, &mut types, report)?;
+        sync_page(project, &root, site_id, record, check, types, report)?;
     }
     Ok(())
 }
@@ -1546,9 +1654,10 @@ pub fn before_push(project: &Path, site: &str, client: &Client) -> Result<(), St
             },
             &mut report,
             &schema,
+            &mut Types::default(),
         )?;
     } else if schema["pageSync"] == true {
-        sync_pages(project, client, &schema, true, &mut report)?;
+        sync_pages(project, client, &schema, true, &mut Types::default(), &mut report)?;
     }
     if let Some(reason) = report
         .conflicts
@@ -1566,7 +1675,7 @@ pub fn before_push(project: &Path, site: &str, client: &Client) -> Result<(), St
 
 pub fn run(project: &Path, client: &Client, options: &Options, report: &mut Report) -> Result<(), String> {
     let schema = schema(client, report)?;
-    run_with_schema(project, client, options, report, &schema)
+    run_with_schema(project, client, options, report, &schema, &mut Types::default())
 }
 
 /// The site's schema (`GET /wp-json/spacepress/v1`), which every sync run starts from.
@@ -1576,19 +1685,20 @@ pub fn schema(client: &Client, report: &mut Report) -> Result<Value, String> {
         .map_err(|p| report.problem("could not read the site's schema", &p))
 }
 
-pub fn run_with_schema(
+pub(crate) fn run_with_schema(
     project: &Path,
     client: &Client,
     options: &Options,
     report: &mut Report,
     schema: &Value,
+    types: &mut Types,
 ) -> Result<(), String> {
     let site = schema["site"]["id"]
         .as_str()
         .ok_or("the site's schema has no site id; rebuild and deploy with this SpacePress version")?
         .to_string();
     if schema["pageSync"] == true && options.only.is_none() && !options.adopt {
-        sync_pages(project, client, schema, options.check, report)?;
+        sync_pages(project, client, schema, options.check, types, report)?;
     }
     let mut bases = Bases::load(project)?;
     let known = bases.knows_site(&site);
@@ -2765,6 +2875,34 @@ mod tests {
             .each_ref()
             .map(|(path, text)| types.error(project, path, text).is_some());
         assert_eq!(refused, [true, false], "{:?}", types.refused);
+        // Also when the other edit is at fault in its own file.
+        write(
+            "sp/lib/deal.ts",
+            "export const DEAL: { label: Capitalize<\"new\" | \"sale\"> } = { label: \"New\" };\n",
+        );
+        write(
+            "sp/lib/shop.ts",
+            "import { DEAL } from \"./deal\";\nconst label: \"New\" | \"Sale\" = DEAL.label;\nexport const SHOP = [label, \"Open\"];\n",
+        );
+        let (deal, shop) = (project.join("sp/lib/deal.ts"), project.join("sp/lib/shop.ts"));
+        let both = [
+            (
+                deal.clone(),
+                "export const DEAL = { label: \"Featured\" } satisfies { label: Capitalize<\"new\" | \"sale\"> };\n"
+                    .to_owned(),
+            ),
+            edit(&shop, "Open", "Closed"),
+        ];
+        let mut types = Types::default();
+        for (path, text) in &both {
+            types.plan(path, text);
+        }
+        let refused = both
+            .each_ref()
+            .map(|(path, text)| types.error(project, path, text).is_some());
+        assert_eq!(refused, [true, false], "{:?}", types.refused);
+        std::fs::remove_file(&deal).unwrap();
+        std::fs::remove_file(&shop).unwrap();
         let alone = Types::default().error(project, &edits[1].0, &edits[1].1);
         assert!(alone.is_some_and(|error| error.contains("same.ts")));
 
@@ -2818,6 +2956,110 @@ mod tests {
         let mut types = Types::default();
         assert_eq!(types.error(project, &kind, &edits[3].1), None);
         assert!(types.unchecked().is_some() && types.unchecked().is_none());
+    }
+
+    #[test]
+    fn the_same_edits_are_checked_again_only_after_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = &dir.path().canonicalize().unwrap();
+        let write = |file: &str, text: &str| {
+            let path = project.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        write(
+            "spacepress.config.ts",
+            "import { defineConfig } from \"spacepress\"; export default defineConfig({ name: \"again\" });",
+        );
+        write(
+            "sp/app/page.tsx",
+            "export default function Page() { return <main>Home</main>; }",
+        );
+        write("sp/lib/kinds.ts", "export type Kind = \"a\" | \"b\";\n");
+        let file = write(
+            "sp/lib/kind.ts",
+            "import type { Kind } from \"./kinds\";\nexport const KIND: Kind = \"a\";\n",
+        );
+        let edited = |to: &str| std::fs::read_to_string(&file).unwrap().replace("\"a\"", to);
+        // Answers whether the last of the edits is refused, and since when what the pass knew holds.
+        let pass = |types: &mut Types, texts: &[&str]| {
+            types.planned.clear();
+            for text in texts {
+                types.plan(&file, text);
+            }
+            types.begin(project);
+            let mut refused = Vec::new();
+            for text in texts {
+                refused.push(types.error(project, &file, text).is_some());
+            }
+            (refused.pop().unwrap(), types.since.unwrap())
+        };
+        let types = &mut Types::default();
+        let (bad, good) = (edited("\"c\""), edited("\"b\""));
+        let first = pass(types, &[&bad]);
+        assert!(first.0);
+        // Sync writes to `.sp` on every pass.
+        write(".sp/conflicts/page-1.json", "{}");
+        assert_eq!(pass(types, &[&bad]), first, "nothing changed");
+
+        // A second record of the same file is another edit, with a time limit of its own.
+        types.started = Instant::now().checked_sub(CHECK_LIMIT * 2);
+        let second = pass(types, &[&bad, &good]);
+        assert!(!second.0 && second.1 > first.1);
+        // It was accepted, but is still there: the write failed.
+        assert!(pass(types, &[&bad, &good]).1 > second.1);
+
+        // Something that no list of files shows, or a machine that was too slow.
+        let first = pass(types, &[&bad]);
+        types.since = Instant::now().checked_sub(KEPT);
+        types.checks = CHECKS;
+        assert!(pass(types, &[&bad]).1 > first.1 && types.checks < CHECKS);
+        assert_eq!(types.kept, KEPT * 2);
+
+        write("sp/lib/kinds.ts", "export type Kind = \"a\" | \"b\" | \"c\";\n");
+        assert!(!pass(types, &[&bad]).0, "another type");
+    }
+
+    #[test]
+    fn a_change_in_any_file_a_type_check_reads_is_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let project = root.join("apps/site");
+        let changed = |file: &str| {
+            let before = sources(&project);
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            std::fs::write(&path, text + "more").unwrap();
+            sources(&project) != before
+        };
+        for file in [
+            "apps/site/sp/lib/a.ts",
+            "apps/site/sp/lib/dist/a.ts",
+            "apps/site/node_modules/kinds/package.json",
+            "apps/site/node_modules/@acme/kinds/package.json",
+            "node_modules/hoisted/package.json",
+        ] {
+            assert!(changed(file), "{file}");
+        }
+        assert!(!changed("apps/site/.sp/conflicts/page-1.json"));
+        assert!(!changed("packages/linked/src/kinds.ts"));
+        #[cfg(unix)]
+        {
+            let link = root.join("node_modules/@acme/linked");
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink("../../packages/linked", link).unwrap();
+            // As a package of the workspace that uses the project itself.
+            let back = root.join("packages/linked/node_modules/site");
+            std::fs::create_dir_all(back.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&project, back).unwrap();
+            assert!(changed("packages/linked/src/kinds.ts"));
+            // The project's own packages can be in another folder too.
+            std::fs::rename(project.join("node_modules"), root.join("packages/installed")).unwrap();
+            std::os::unix::fs::symlink(root.join("packages/installed"), project.join("node_modules")).unwrap();
+            assert!(changed("packages/installed/other/package.json"));
+        }
     }
 
     #[test]

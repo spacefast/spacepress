@@ -817,14 +817,14 @@ fn names<'a>(files: impl Iterator<Item = &'a String>) -> Vec<String> {
         .collect()
 }
 
-/// Whether a page of this checkout imports `file`, as the compiler follows imports. A site can only
+/// The files that the pages of this checkout import, as the compiler follows imports. A site can only
 /// name such a file for `spacepress sync` to change.
-pub fn imported_by_page(root: &Path, file: &str) -> bool {
+pub fn imported_by_pages(root: &Path) -> HashSet<PathBuf> {
     let fs = crate::loader::Disk;
-    let Ok(root) = root.canonicalize() else { return false };
-    let target = root.join(file);
+    let mut seen = HashSet::new();
+    let Ok(root) = root.canonicalize() else { return seen };
     let Ok(table) = crate::app::discover(&fs, &root) else {
-        return false;
+        return seen;
     };
     let mut pending: Vec<PathBuf> = table
         .files
@@ -832,12 +832,8 @@ pub fn imported_by_page(root: &Path, file: &str) -> bool {
         .filter(|file| file.ends_with("/page.tsx"))
         .map(|file| root.join(file))
         .collect();
-    let mut seen = HashSet::new();
     while let Some(path) = pending.pop() {
-        if path == target {
-            return true;
-        }
-        if !seen.insert(path.clone()) || !path.starts_with(&root) {
+        if !path.starts_with(&root) || !seen.insert(path.clone()) {
             continue;
         }
         let Ok(source) = std::fs::read_to_string(&path) else {
@@ -860,7 +856,7 @@ pub fn imported_by_page(root: &Path, file: &str) -> bool {
             }
         }
     }
-    false
+    seen
 }
 
 #[cfg(test)]

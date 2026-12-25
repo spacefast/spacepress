@@ -200,6 +200,8 @@ Run `npx spacepress init --github` in your Git repository. Review and commit `.g
 
 The workflow runs `spacepress sync --pr` with GitHub's `GITHUB_TOKEN`. Allow it to write contents and pull requests. A push to the default branch that changes synced files sends those edits to WordPress. The hourly run also checks for site edits. Both runs use a fresh checkout of the default branch and update one pull request per site. When only the sync base changes and no sync PR is open, the command tries to push that update directly to the default branch.
 
+Sync fetches every pending edit that its credential can read, including text that a page shows only to staff. It writes each edit to its source file, or to `.sp/conflicts` if it can't, and `--pr` puts both on the branch. In a public repository, everyone can read them.
+
 Keep edits off the generated branch. For a record conflict, make the site and the file on the default branch agree, then run the workflow again. A manual commit on the sync branch stops automatic updates until the PR is merged or closed.
 
 To trigger a run when an editor saves a synced record, configure `SP_GITHUB_REPOSITORY` as `owner/name` and `SP_GITHUB_DISPATCH_TOKEN` on the WordPress host. Check the setup with `wp spacepress git-dispatch status`. Saves within the default 60-second window share one notification. The hourly workflow works without this setup.

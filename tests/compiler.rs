@@ -6263,6 +6263,43 @@ fn a_plugin_island_is_a_browser_entry_in_its_lock() {
     assert_eq!(code, Some(0), "{stderr}");
     assert_eq!(browser(), approved);
 
+    // The owner's empty host list stays when only an approved island's code changed.
+    let index = project.join("node_modules/spacepress-plugin-widget/src/index.ts");
+    let registration = std::fs::read_to_string(&index).unwrap();
+    std::fs::write(
+        &index,
+        "import { definePlugin, mutation } from \"spacepress\";
+export default () => definePlugin({ name: \"widget\", actions: {
+  lookup: mutation({ access: \"anyone\" }, async (_ctx, input: { url: string }) => (await fetch(input.url)).status),
+} });
+",
+    )
+    .unwrap();
+    let hosts = || -> serde_json::Value {
+        let lock: serde_json::Value = serde_json::from_slice(&std::fs::read(&lock).unwrap()).unwrap();
+        lock["plugins"]["widget"]["grant"]["http"].clone()
+    };
+    let (code, stderr) = build(&["build"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(hosts(), serde_json::json!(["*"]), "{stderr}");
+    let mut closed: serde_json::Value = serde_json::from_slice(&std::fs::read(&lock).unwrap()).unwrap();
+    closed["plugins"]["widget"]["grant"]["http"] = serde_json::json!([]);
+    std::fs::write(&lock, serde_json::to_string_pretty(&closed).unwrap()).unwrap();
+    std::fs::write(&theme, ".counter { color: blue; }\n").unwrap();
+    let (code, stderr) = build(&["build"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_ne!(browser(), approved);
+    assert_eq!(hosts(), serde_json::json!([]), "{stderr}");
+    assert!(
+        stderr.contains("http: URLs it builds at run time may reach no host"),
+        "{stderr}"
+    );
+    std::fs::write(&theme, ".counter { color: red; }\n").unwrap();
+    std::fs::write(&index, registration).unwrap();
+    let (code, stderr) = build(&["build"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(browser(), approved);
+
     // The owner removes the island from the grant; the unchanged package is refused, with or
     // without --frozen, at the island's file.
     let mut narrowed: serde_json::Value = serde_json::from_slice(&std::fs::read(&lock).unwrap()).unwrap();

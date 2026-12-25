@@ -27,6 +27,12 @@ after a failed initialization.
 `vendor.spacepress.json`, and `manifest.json`. On an update, pass the previous
 compiled tree as `previous-output`. Its snapshot supplies the migration baseline.
 
+Publish only the files of `public/` that the capture puts beside the bundle (`publicFiles`), and only those go into
+`<assets>`. When the app has `sp/app/proxy.ts`, a redirect or a `beforeFiles` rewrite, the other files are inside
+`app.spacepress.json`, which says `guarded: true`. Visitors may get them only from the app, so keep the bundle private
+and send requests for the paths in `pagePaths` to WordPress. `compile-sources` refuses such an app when one of these
+files lies in `<assets>`, and when the capture was made before SpacePress had these rules.
+
 Before capturing a project with React islands, [generate the browser bundle](/docs/core/pages-and-islands#publish-a-react-island-from-source) and include its manifest, scripts and styles in the same upload. Serve browser assets for the selected build through the loader. On WP Cloud, the optional [public nginx mirror](/docs/operations/deploy-wp-cloud#serve-prebuilt-pages-with-nginx) is separate from the private prebuild directory described below.
 
 ## Manifest

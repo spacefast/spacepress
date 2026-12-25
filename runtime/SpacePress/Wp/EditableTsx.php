@@ -74,9 +74,12 @@ final class EditableTsx {
 		add_filter( '_wp_post_revision_field_post_excerpt', array( $self, 'hide_revision_text' ), 10, 3 );
 		add_filter( 'get_the_excerpt', array( $self, 'hide_excerpt' ), PHP_INT_MAX, 2 );
 		add_filter( 'the_excerpt_export', static fn ( mixed $excerpt ): mixed => $self->hide_excerpt( $excerpt, get_post() ), PHP_INT_MAX );
+		add_filter( 'wxr_export_skip_postmeta', static fn ( mixed $skip, mixed $key = null ): mixed => self::COPIES === $key ? true : $skip, PHP_INT_MAX, 2 );
 		add_filter( 'xmlrpc_prepare_post', array( $self, 'hide_xmlrpc_text' ), PHP_INT_MAX, 2 );
 		add_filter( 'wp_insert_post_data', array( $self, 'protect_post' ), 10, 3 );
 		add_action( 'wp_after_insert_post', array( $self, 'on_save' ), 20, 2 );
+		add_action( 'deleted_post', static fn ( mixed $id, mixed $post = null ) => $self->drop_copy( $post ), 10, 2 );
+		add_action( 'post_updated', static fn ( mixed $id, mixed $post = null, mixed $before = null ) => $self->drop_copy( $before ), 10, 3 );
 		add_filter( 'block_editor_settings_all', array( $self, 'link_autosave' ), 10, 2 );
 	}
 
@@ -506,8 +509,11 @@ final class EditableTsx {
 
 		$self   = self::$instance;
 		$owners = array( $route );
-		foreach ( $self->own_files( $page ) as $file ) {
-			$owners[] = self::FILE . $file;
+		// Every visit asks this, so it must not read who keeps the text of a file.
+		foreach ( array_keys( $page['components'] ?? array() ) as $file ) {
+			if ( isset( $self->files[ $file ] ) && ! $self->files[ $file ]['shared'] ) {
+				$owners[] = self::FILE . $file;
+			}
 		}
 
 		return array_values( array_diff( $also, array_map( static fn ( string $owner ): string => 'option:' . $self->option( $owner ), $owners ) ) );
@@ -575,6 +581,7 @@ final class EditableTsx {
 	private function open( string $route ): ?int {
 		// Another editor may have created the post while we waited for the lease.
 		wp_cache_delete( 'alloptions', 'options' );
+		$this->require_readable( $this->option( $route ) );
 		$page  = $this->pages[ $route ];
 		$entry = $this->entry( $route );
 		$id    = $entry['post'] ?? 0;
@@ -623,6 +630,8 @@ final class EditableTsx {
 		if ( ! is_array( $attrs ) ) {
 			return null;
 		}
+		// A restored revision still has it.
+		unset( $attrs[ self::GONE ] );
 		if ( null !== $texts ) {
 			$own   = self::$instance->component_fields( $page, false );
 			$texts = array_intersect_key( $attrs, $own );
@@ -761,7 +770,7 @@ final class EditableTsx {
 		if ( 'edit' === $request['context'] && null !== $page && isset( $response->data['content']['raw'] ) ) {
 			$attrs = self::document( $page, $revision->post_content );
 			if ( null !== $attrs ) {
-				$attrs                           += $this->given_texts( $route, $revision->post_excerpt );
+				$attrs                           += $this->given_texts( $route, $revision ) + ( self::gone( $revision->post_excerpt, $revision->post_parent ) ? array( self::GONE => true ) : array() );
 				$response->data['content']['raw'] = get_comment_delimited_block_content( $page['block'], $attrs, '' );
 			}
 		}
@@ -854,6 +863,8 @@ final class EditableTsx {
 				}
 				$this->answering[ $prepared->ID ] = $given;
 			}
+			// The live text can be newer than the document's.
+			$prepared->post_excerpt = $this->own_texts( $this->pages[ $route ] );
 			return $prepared;
 		}
 		$page  = $this->pages[ $route ];
@@ -934,7 +945,19 @@ final class EditableTsx {
 		if ( ! is_array( $data ) || ! isset( $data['post_type'] ) ) {
 			return $data;
 		}
-		$sent = wp_parse_args( $sent );
+		$data = $this->protected_post( $data, $postarr, wp_parse_args( $sent ) );
+		$id   = (int) ( 'revision' === $data['post_type'] ? $data['post_parent'] ?? 0 : $postarr['ID'] ?? 0 );
+		$type = 'revision' === $data['post_type'] ? get_post_type( $id ) : $data['post_type'];
+		if ( self::POST_TYPE !== $type && self::TEXT_TYPE !== $type ) {
+			return $data;
+		}
+		$part = self::POST_TYPE === $type ? 'post_excerpt' : 'post_content';
+
+		// A new document has no meta yet, and this runtime writes none with text.
+		return $id > 0 && isset( $data[ $part ] ) ? array( $part => wp_slash( $this->put_away( wp_unslash( $data[ $part ] ), $id ) ) ) + $data : $data;
+	}
+
+	private function protected_post( array $data, array $postarr, array $sent ): array {
 		if ( self::TEXT_TYPE === $data['post_type'] ) {
 			return $this->protect_text( $data, $postarr, $sent );
 		}
@@ -1036,7 +1059,7 @@ final class EditableTsx {
 			}
 		}
 		foreach ( $this->own_files( $page ) as $file ) {
-			$texts = $this->stored_texts( $file, $post->post_excerpt );
+			$texts = $this->stored_texts( $file, $post->post_excerpt, $id );
 			if ( null !== $texts ) {
 				$this->store_texts( $file, $texts );
 			}
@@ -1181,7 +1204,14 @@ final class EditableTsx {
 
 	private static function pending( array $page, array $entry ): bool {
 		return ! empty( $entry['overrides'] ) && ! self::incorporated( $page, $entry )
-			&& get_post_meta( $entry['post'], '_sp_tsx_published', true ) !== $entry['save'];
+			&& self::$instance->published( (int) ( $entry['post'] ?? 0 ) ) !== $entry['save'];
+	}
+
+	/** The save that a build published. Visits ask this, and get_post_meta() would load every copy of the history with it. */
+	private function published( int $id ): ?string {
+		$wpdb = $this->plugin->connection()->wpdb();
+
+		return $wpdb->get_var( $wpdb->prepare( "SELECT meta_value FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = '_sp_tsx_published' ORDER BY meta_id LIMIT 1", $id ) );
 	}
 
 	/** Changes with every saved text, so `<Live>` knows an answer from before a save. */
@@ -1209,7 +1239,20 @@ final class EditableTsx {
 		$key = $this->option( $route );
 
 		// Explicit autoload means an unopened route is a cache miss, not a query per page.
-		return isset( wp_load_alloptions()[ $key ] ) ? get_option( $key ) : array();
+		$entry = isset( wp_load_alloptions()[ $key ] ) ? get_option( $key ) : array();
+
+		// A database export can mask the value. require_readable() keeps one that is only damaged.
+		return is_array( $entry ) ? $entry : array();
+	}
+
+	/** Saved edits that are only damaged are never replaced. */
+	private function require_readable( string $key ): void {
+		$raw = wp_load_alloptions()[ $key ] ?? null;
+		// WordPress does not call a value that was cut off serialized.
+		if ( is_string( $raw ) && 1 === preg_match( '/^[as]:\d/', $raw ) && ! is_array( get_option( $key ) ) ) {
+			error_log( "[spacepress] The option $key holds edits that cannot be read. Repair or delete it to edit this text again." );
+			throw new HttpError( 500, 'tsx_edits_unreadable', __( 'The saved edits of this text cannot be read, so they were not replaced. Ask an administrator to check the site log.' ) );
+		}
 	}
 
 	/** `$route` can also be a component file ({@see ComponentTexts}). */

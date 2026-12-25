@@ -121,6 +121,9 @@ export function showAnnotations(view, annotations, previousCount) {
   return annotations.length;
 }
 
-// The app's OpenAPI document from a compiler output, if it has one.
-export const openapiOf = (output) =>
-  Object.entries(output.appPlugin ?? {}).find(([file]) => file.endsWith("/sp/app/openapi.json"))?.[1];
+// The app's OpenAPI document from a compiler output, if it has one. The plugin's file is one line, so
+// it is indented here for reading and for line diffs.
+export const openapiOf = (output) => {
+  const text = Object.entries(output.appPlugin ?? {}).find(([file]) => file.endsWith("/sp/app/openapi.json"))?.[1];
+  return text && JSON.stringify(JSON.parse(text), null, 2);
+};

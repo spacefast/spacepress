@@ -209,6 +209,29 @@ try {
   assert.equal(await small.getByRole("button", { name: "Use page styles", exact: true }).getAttribute("aria-pressed"), "true");
   await phone.close();
 
+  // Without SpacePress Admin's own sidebar, WordPress's says too which saved edits wait for a sync.
+  const plain = await browser.newPage({ storageState, viewport });
+  await plain.addInitScript(() => {
+    let hooks;
+    const wp = (window.wp ??= {});
+    Object.defineProperty(wp, "hooks", { configurable: true, get: () => hooks, set: (value) => {
+      const { addFilter } = value;
+      hooks = { ...value, addFilter: (hook, ...rest) => { if (hook !== "spacepress.blockFields") addFilter(hook, ...rest); } };
+    } });
+  });
+  await plain.route(/\/sp-tsx-pages\/\d+/, async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    await route.fulfill({ response, json: json.tsxHeld ? { ...json, tsxHeld: ["Closing banner"] } : json });
+  });
+  await plain.goto(url + "/");
+  await plain.locator("sp-dev-bar [data-edit]").click();
+  const core = plain.frameLocator('iframe[title="Edit page"]');
+  await core.frameLocator('iframe[name="editor-canvas"]').locator("main h1[data-sp-edit]").click();
+  await core.getByText("Saved edits to Closing banner aren't shown", { exact: false }).waitFor();
+  assert.equal(await core.getByLabel("Heading", { exact: true }).first().inputValue(), "Saturday print club");
+  await plain.close();
+
   // A page whose text is all in code says so instead of offering nothing.
   const fixed = await browser.newPage({ storageState, viewport });
   await fixed.goto(url + "/code/");

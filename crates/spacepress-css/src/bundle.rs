@@ -100,7 +100,11 @@ pub fn bundle<H: Host>(host: &mut H, source: Source, module: bool) -> Result<Sty
         ..
     } = bundler;
     sheet.license_comments = notices;
-    let modules::Locals { classes, mut keyframes } = modules::locals(&mut sheet, module);
+    let modules::Locals {
+        classes,
+        mut keyframes,
+        animations,
+    } = modules::locals(&mut sheet, module);
     for css in keyframes.iter_mut().filter_map(|keyframes| keyframes.css.as_mut()) {
         *css = held.restore(css);
     }
@@ -110,12 +114,13 @@ pub fn bundle<H: Host>(host: &mut H, source: Source, module: bool) -> Result<Sty
     } else {
         Vec::new()
     };
-    let pinned = keyframes
+    let (pinned, defined): (Vec<_>, Vec<_>) = keyframes
         .iter()
-        .map(|keyframes| &keyframes.name)
-        .filter(|name| mentioned.contains(*name))
-        .cloned()
-        .collect();
+        .map(|keyframes| keyframes.name.clone())
+        .partition(|name| mentioned.contains(name));
+    let mut borrowed = mentioned;
+    borrowed.extend(animations);
+    borrowed.retain(|name| !pinned.contains(name) && !defined.contains(name));
     for composition in composes.iter().filter(|composition| composition.from == From::Module) {
         if let Some(name) = composition.names.iter().find(|name| !classes.contains(*name)) {
             return Err(H::refuse(Refusal {
@@ -131,6 +136,7 @@ pub fn bundle<H: Host>(host: &mut H, source: Source, module: bool) -> Result<Sty
         classes,
         keyframes,
         pinned,
+        borrowed,
         composes,
         font_faces,
         warnings,

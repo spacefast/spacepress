@@ -700,8 +700,9 @@ pub(crate) struct RenamedKeyframes {
 /// Two modules may give a class the same output name (`a/note.module.css` and `b/note.module.css`
 /// both define `.title`). The later one, in source-path order, takes a numbered name
 /// (`note_title2`). `@keyframes` keep the name they are written with, so an inline `style` can use
-/// it, unless another stylesheet has a different animation of that name and no custom property here
-/// mentions it. Returns the names that changed.
+/// it, unless another stylesheet has a different animation of that name. A module's keeps its name
+/// then too when a custom property here mentions it, or when a stylesheet uses the name and only
+/// modules define it. Returns the names that changed.
 pub(crate) fn finish(
     assets: &mut HashMap<usize, Asset>,
     budget: &mut spacepress_css::Budget,
@@ -728,6 +729,12 @@ pub(crate) fn finish(
         let shared = animations.entry(keyframes.name.clone()).or_insert(css);
         *shared = shared.filter(|shared| Some(*shared) == css);
     }
+    let borrowed: HashSet<&String> = order
+        .iter()
+        .filter_map(|id| assets[id].sheet.as_ref())
+        .flat_map(|sheet| &sheet.borrowed)
+        .filter(|name| !animations.contains_key(*name))
+        .collect();
     let mut renamed = Vec::new();
     let mut names: HashMap<usize, spacepress_css::Names> = HashMap::new();
     for id in &order {
@@ -752,7 +759,7 @@ pub(crate) fn finish(
                         .get(output)
                         .is_none_or(|other| css.is_some() && *other == css)
                 };
-                let output = if sheet.pinned.contains(name) || same(name) {
+                let output = if sheet.pinned.contains(name) || borrowed.contains(name) || same(name) {
                     name.clone()
                 } else {
                     let output = (2..)
@@ -1241,6 +1248,25 @@ mod tests {
             ),
         ]);
         assert_eq!(b.classes["spin"], "spin2");
+    }
+
+    /// `c` finds the animation of `b` by its name only.
+    #[test]
+    fn keyframes_another_stylesheet_uses_keep_their_name() {
+        let a = ("sp/app/a.module.css", "@keyframes pulse { to { top: 0 } }");
+        let b = ("sp/app/b.module.css", "@keyframes pulse { to { opacity: 0 } }");
+        for uses in [".x { animation: pulse 1s }", ".x { --enter: pulse 1s }"] {
+            let [_, b, c] = finished([a, b, ("sp/app/c.module.css", uses)]);
+            assert_eq!(b.classes["pulse"], "pulse", "{uses}");
+            assert!(css(&c).contains("pulse"), "{}", css(&c));
+        }
+        // Here it means the one that every page can use.
+        let [_, b, _] = finished([
+            ("sp/app/site.css", "@keyframes pulse { to { left: 0 } }"),
+            b,
+            ("sp/app/c.module.css", ".x { animation: pulse 1s }"),
+        ]);
+        assert_eq!(b.classes["pulse"], "pulse2");
     }
 
     fn composed(text: &str) -> Result<IndexMap<String, String>> {

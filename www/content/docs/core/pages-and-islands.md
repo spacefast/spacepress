@@ -331,7 +331,7 @@ declares in `search`, because a plugin may act on it, as WooCommerce does on
 `?add-to-cart=1`. An island that a page renders starts again on the next page, as it would after a page load. One that only
 layouts render keeps its state, and gets the next page's props. One that both render keeps its state
 only with the same props. An island with `islandRouter`, or with HTML from the build, starts again with other props in
-a layout too. A change of the query alone isn't a next page. Give an island a `key` to start it again when the
+a layout too, and the islands in its children with it. A change of the query alone isn't a next page: there, only an island with HTML from the build starts again when its props change. Give an island a `key` to start it again when the
 key changes.
 
 ### Render a nested document
@@ -794,8 +794,8 @@ JSX component. Put `/** @jsxImportSource react */` on the first line of that com
 If the component takes `children`, `check` can still refuse it.
 
 SpacePress manages the React root for each island. An island inside another island's `children` renders through the outer one, so it can read the contexts the outer one provides. When the WordPress router
-keeps the island's DOM element, React receives the new props and keeps local
-state. When the element goes away, SpacePress unmounts the root. Render
+keeps the island's DOM element, the island starts again or keeps its local state, as
+[Navigate with Link](#navigate-with-link) says. When the element goes away, SpacePress unmounts the root. Render
 server-provided `children` where they belong in the React tree, including
 inside a portal. SpacePress moves the server markup there. Avoid copying it
 or calling `createRoot` on an island yourself.

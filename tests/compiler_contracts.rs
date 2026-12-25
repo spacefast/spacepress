@@ -10157,3 +10157,69 @@ export default defineConfig({ name: 'literals' });"#,
         ])
     );
 }
+
+/// An app whose functions.php is split into chunks still has its TypeScript lines in `error.stack`,
+/// in a shared chunk and in one that only a route loads.
+#[test]
+fn error_stacks_name_typescript_lines_in_split_apps() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path();
+    for (path, source) in [
+        (
+            "spacepress.config.ts",
+            r#"import { defineConfig, query } from "spacepress";
+import { fail } from "./sp/fail";
+export const probe = query({ access: "anyone" }, async () => {
+  return fail("shared");
+});
+export default defineConfig({ name: "split", admin: false });
+"#,
+        ),
+        (
+            "sp/fail.ts",
+            r#"export function fail(message: string): string {
+  const error = new Error(message);
+  return error.stack ?? "";
+}
+"#,
+        ),
+        (
+            "sp/app/lost/route.ts",
+            r#"import { fail } from "../../fail";
+export const access = "anyone";
+
+export async function GET() {
+  const stack = fail("route");
+  return { body: stack };
+}
+"#,
+        ),
+    ] {
+        write_app(project.join(path), source).unwrap();
+    }
+    let out = first()
+        .env("SP_FORCE_CHUNK_SPLIT", "1")
+        .arg("build")
+        .arg(project)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let [runtime, app] = runtime_and_app(&project.join("sp/dist/wp-content"), "split");
+    let stacks = php(
+        r"require $argv[1];
+        $handler = (require $argv[2] . '/schema.php')['actions']['probe']['handler'];
+        $chunks  = (require $argv[2] . '/chunks/index.php')['functions'];
+        require $argv[2] . '/functions.php';
+        $route = array_key_first($chunks);
+        echo json_encode([$chunks[$route], ('\SpacePressApp\\' . $handler)(), \SpacePress\Js::dynamicGet(('\SpacePressApp\\' . $route)(), 'body')]);",
+        &[&runtime, &app],
+    );
+    let route = "Error: route\n    at fail (sp/fail.ts:2)\n    at app_lost_route__get (sp/app/lost/route.ts:5)";
+    let shared = "Error: shared\n    at fail (sp/fail.ts:2)\n    at action__probe (spacepress.config.ts:4)";
+    assert_eq!(stacks, json!(["chunks/route-0.php", shared, route]));
+    assert!(
+        !app.join("functions.map.php").exists(),
+        "the loader has no TypeScript lines"
+    );
+}

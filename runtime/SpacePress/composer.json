@@ -42,7 +42,11 @@
           "^wp-php-toolkit/data-liberation/Importer/(?!class-importutils\\.php$)",
           "^wp-php-toolkit/data-liberation/class-importentity\\.php$",
           "^wp-php-toolkit/data-liberation/DataFormatConsumer/class-markupprocessorconsumer\\.php$",
-          "^wp-php-toolkit/markdown/class-markdownimporter\\.php$"
+          "^wp-php-toolkit/markdown/class-markdownimporter\\.php$",
+          "^wp-php-toolkit/markdown/vendor-patched/(bin|composer|symfony/polyfill-[^/]+)/",
+          "^wp-php-toolkit/markdown/vendor-patched/autoload\\.php$",
+          "^scrivo/highlight\\.php/(HighlightUtilities|styles)/",
+          "^symfony/http-client-contracts/Test/"
         ]
       },
       "exclude_from_prefix": {

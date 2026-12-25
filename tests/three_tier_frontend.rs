@@ -693,7 +693,7 @@ export function Navigation(): ReactNode {
     let page = r#"import "./boot.client.tsx"; import { Navigation } from "../components/Navigation";
 import { Link } from "spacepress/app";
 import { Pulse } from "@acme/pulse";
-function NativeLink() { return <Link href="/" requireAuth>Home</Link>; }
+function NativeLink() { return <Link href="/" requireAuth aria-label="Home page">Home</Link>; }
 export default async function Home() { return <main><NativeLink /><Navigation /><Pulse /></main>; }"#;
     // A hoisted Interactivity component still needs the shim's zero-argument useRef.
     let package = tmp.path().join("node_modules/@acme/pulse");
@@ -797,9 +797,10 @@ export function Navigation() {
     write(
         root,
         "sp/app/page.tsx",
-        &page
+        &(page
             .replace("<NativeLink />", "")
-            .replace("href=\"/\"", "href=\"/\" onClick={() => 0}"),
+            .replace("href=\"/\"", "href=\"/\" onClick={() => 0}")
+            + "\nfunction NamedLink() { return <Link href=\"/\" aria-label={12}>Home</Link>; }"),
     );
     let invalid = check();
     assert_eq!(invalid.status.code(), Some(1));
@@ -820,12 +821,13 @@ export function Navigation() {
         locations,
         [
             ("sp/app/page.tsx", 4, 47, "TS2322"),
+            ("sp/app/page.tsx", 6, 32, "TS2322"),
             (component, 6, 24, "TS2322"),
             (component, 6, 75, "TS2339")
         ],
         "{errors:?}"
     );
-    assert!(errors[2]["message"].as_str().unwrap().contains("HTMLAnchorElement"));
+    assert!(errors[3]["message"].as_str().unwrap().contains("HTMLAnchorElement"));
 }
 
 #[test]
@@ -1856,7 +1858,7 @@ fn a_react_component_the_server_renders_as_nothing_gets_a_hint() {
 
     // No hint for one the server renders, or one only a React component's bundle needs, though the
     // file between them compiles for the server too.
-    let apple = "/** @jsxImportSource react */\nimport Zebra from \"./Zebra\";\nexport function Apple() { return <div><Zebra /></div>; }\n";
+    let apple = "import Zebra from \"./Zebra\";\nexport function Apple() { return <div><Zebra /></div>; }\n";
     let stage = |import: &str, child: &str| {
         format!(
             "\"use client\";\nimport React from \"react\";\n{import}\nexport function Stage() {{ return <section>{child}</section>; }}\n"

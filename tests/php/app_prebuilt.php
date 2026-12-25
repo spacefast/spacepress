@@ -27,6 +27,29 @@ if ( isset( $_SERVER['HTTP_X_TEST_FAILED_PREBUILD'] ) ) {
 	add_filter( 'pre_http_request', static fn () => new WP_Error( 'offline', 'Loopback unavailable' ) );
 	add_action( 'wp_loaded', static fn () => ActionScheduler_QueueRunner::instance()->run( 'SpacePress tests' ) );
 }
+add_filter( 'sp_private_dir', static fn (): string => dirname( WP_CONTENT_DIR ) . '/private' );
+// Batcache's opt-out, marked on the response.
+function batcache_cancel(): void {
+	headers_sent() || header( 'X-Test-Batcache: cancel' );
+}
+add_action( 'template_redirect', static fn () => 'sign in' === ( $_SERVER['HTTP_X_TEST_FEED'] ?? '' ) && wp_set_current_user( 1 ) );
+add_shortcode(
+	'paper',
+	static function (): string {
+		$test = $_SERVER['HTTP_X_TEST_FEED'] ?? '';
+		'cookie before' === $test && setcookie( 'visitor', '1' );
+		'policy before' === $test && header( 'Cache-Control: public, max-age=86400' );
+		$link = '<a href="' . esc_url( \SpacePress\Media\Files::getOrNull( 'papers', 1 )->p['url'] ) . '">Paper</a>';
+		'cookie after' === $test && setcookie( 'visitor', '1' );
+		'policy after' === $test && header( 'Cache-Control: public, max-age=86400' );
+		'error' === $test && status_header( 500 );
+		if ( 'exit' === $test ) {
+			echo $link;
+			exit;
+		}
+		return $link;
+	}
+);
 PHP,
 		),
 	)
@@ -49,9 +72,16 @@ $hello = \SpacePress\db()->insert(
 		'status' => 'draft',
 	)
 );
-$site->actAs( null );
+$post = get_permalink( wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Letter', 'post_name' => 'a-letter', 'post_content' => '[paper]' ) ) );
+foreach ( array( 'letters' => '[paper]', 'plain' => 'Nothing private.' ) as $tag => $content ) {
+	wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'publish', 'post_title' => $tag, 'post_content' => $content, 'tags_input' => array( $tag ) ) );
+}
 $site->startServer();
-$url = $site->url();
+$url  = $site->url();
+$file = tempnam( sys_get_temp_dir(), 'paper' );
+file_put_contents( $file, 'A private paper.' );
+\SpacePress\Media\Files::upload( 'papers', $file, 'paper.txt', new \SpacePress\Viewer( array( 'id' => 1, 'role' => 'admin' ) ) );
+$site->actAs( null );
 
 // The end of the request that wrote: WordPress post writes outside a transaction announce what they
 // changed at shutdown (SpacePress\Wp\Purges), which this long-running test process never reaches.
@@ -111,6 +141,26 @@ $twin            = fetch( "$url/about.md" );
 $out['about.md'] = array( $twin['status'], $twin['prebuilt'], $twin['type'], $twin['body'] );
 $out['note']     = array( fetch( "$url/notes/hello/" )['prebuilt'], $text( fetch( "$url/notes/hello/" ), 'note' ) );
 $out['tag']      = array( fetch( "$url/tags/lab%20notes/" )['prebuilt'], $text( fetch( "$url/tags/lab%20notes/" ), 'tag' ) );
+// A private file's link works for five minutes: no file holds one, and shared copies go well before that.
+$signed = static function ( string $address ): array {
+	$r = wpHttp( $address );
+	preg_match( '#https?://[^\s"()<>]+/files/papers/1/download[^\s"()<>]+#', $r['body'], $link );
+	// The time left counts from when the link was signed, so a slow render has less of it.
+	$short = preg_match( '/^public, max-age=0, s-maxage=(\d+), must-revalidate$/', $r['headers']['cache-control'][0] ?? '', $window ) === 1 && $window[1] <= 60;
+	return array( $r['status'], isset( $r['headers']['x-spacepress-prebuilt'] ), wpHttp( html_entity_decode( $link[0] ?? $address ) )['body'], $short, $r['headers']['a8c-edge-cache'][0] ?? null );
+};
+$out['signed links'] = array_map( $signed, array( "$url/paper/", "$url/paper.md", "$url/letter/", "$url/letter.md", $post, rtrim( $post, '/' ) . '.md' ) );
+// A WordPress feed with such a link is not shared, whatever else its code does. One without it keeps WordPress's own headers.
+$feed = static function ( string $address, string $test = '' ): array {
+	$r = wpHttp( $address, headers: array( "X-Test-Feed: $test" ) );
+	preg_match( '#https?://[^\s"()<>]+/files/papers/1/download[^\s"()<>]+#', $r['body'], $link );
+	return array( $r['status'], isset( $link[0] ) ? wpHttp( html_entity_decode( $link[0] ) )['body'] : str_contains( $r['body'], 'Nothing private.' ), $r['headers']['cache-control'] ?? null, $r['headers']['a8c-edge-cache'] ?? null, isset( $r['headers']['x-test-batcache'] ) );
+};
+$out['signed feeds'] = array( 'tag' => $feed( "$url/tag/letters/feed/" ) );
+foreach ( array( '', 'cookie before', 'cookie after', 'sign in', 'policy before', 'policy after', 'exit', 'error' ) as $test ) {
+	$out['signed feeds'][ $test ] = $feed( "$url/feed/", $test );
+}
+$out['plain feed'] = $feed( "$url/tag/plain/feed/" );
 // Not prebuilt: per request, as before.
 $out['home'] = fetch( "$url/" )['prebuilt'];
 $out['live'] = fetch( "$url/live/" )['prebuilt'];
@@ -120,7 +170,7 @@ $out['draft'] = array( fetch( "$url/notes/secret/" )['status'], fetch( "$url/not
 $out['signed in'] = fetch( "$url/about/", array( $cookie( 'chief' ) ) )['prebuilt'];
 $out['query']     = fetch( "$url/about/?utm=x" )['prebuilt'];
 // A link's tracking tags alone (`utm_*`, `fbclid`) are the page itself: its file answers.
-$out['tagged'] = array( fetch( "$url/about/?utm_source=x&fbclid=1" )['prebuilt'], fetch( "$url/about.md?utm_source=x" )['prebuilt'] );
+$out['tagged'] = array( fetch( "$url/about/?utm_source=x&fbclid=1" )['prebuilt'], fetch( "$url/about.md?utm_source=x" )['prebuilt'], fetch( "$url/about/?gad_source=1&gclid=a" )['prebuilt'] );
 // A prerender header that isn't this site's is an ordinary request.
 $out['forged'] = fetch( "$url/notes/hello/", array( 'X-SpacePress-Prerender: ' . str_repeat( '0', 64 ), $cookie( 'chief' ) ) )['prebuilt'];
 
@@ -421,6 +471,10 @@ $rows = array();
 for ( $i = 1; $i <= \SpacePress\Render\Prebuilt::BATCH; ++$i ) {
 	$rows[] = array( 'title' => "Page $i", 'slug' => "page-$i", 'status' => 'published' );
 }
+// Together these addresses are longer than Action Scheduler lets one action's arguments be.
+for ( $i = 1; $i <= \SpacePress\Render\Prebuilt::BATCH; ++$i ) {
+	$rows[] = array( 'title' => "Long $i", 'slug' => str_repeat( 'long-', 32 ) . $i, 'status' => 'published' );
+}
 $added = \SpacePress\db()->insert( 'notes', $rows, true );
 \SpacePress\Wp\Purges::flush();
 $site->actAs( null );
@@ -435,7 +489,7 @@ $drain();
 $out['revoked batch'] = is_link( "$cold/c" );
 \SpacePress\Render\Prebuilt::build();
 // Withdraw an article already staged in the first batch, before the next one activates it.
-$staged = glob( "$cold/v/*/notes/page-*/index.html" );
+$staged = glob( "$cold/v/*/notes/long-*/index.html" );
 $slug   = basename( dirname( $staged[1] ) );
 $ids    = array_column( $added, 'id', 'slug' );
 wp_set_current_user( 1 );
@@ -443,7 +497,15 @@ wp_set_current_user( 1 );
 $site->actAs( null );
 \SpacePress\Render\Prebuilt::stale( array( "/notes/$slug/" ) );
 $out['staged withdrawal'] = array( is_file( $staged[1] ), is_file( $staged[1] . '.gz' ) );
+// A page that a later batch would build is dropped meanwhile, and nothing announces it. Its files are
+// from an earlier build.
+$field = \SpacePress\Render\Prebuilt::dir() . '/tags/field';
+wp_mkdir_p( dirname( $field ) );
+file_put_contents( "$field.html", 'Built before.' );
+file_put_contents( "$field.md", 'Built before.' );
+update_option( 'prebuilt_drop', 'field, lab notes' );
 $drain();
+$out['dropped between batches'] = array( is_file( "$field.html" ), is_file( "$field.md" ) );
 $out['withdrawn after activation'] = array( is_file( "$cold/c/notes/$slug/index.html" ), is_file( "$cold/c/notes/$slug/index.html.gz" ) );
 $out['after last batch'] = array(
 	is_file( "$cold/c/notes/page-1/index.html" ),

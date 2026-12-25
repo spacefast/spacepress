@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
@@ -435,7 +436,7 @@ test('the build runs an imported app\'s pages and draws each island as its page 
   await file('sp/app/a/[slug]/addresses.ts', 'export default async () => [{ slug: "one" }, { slug: "two" }];');
   await file('sp/app/hi/[name]/page.tsx', 'import { Note } from "../../../components/Note"; export default function P({ params }) { return <Note text={"Hi " + params.name} />; }');
   await file('sp/app/page.tsx', 'import { Bad } from "../components/Bad"; import { Clock } from "../components/Clock"; export default function P() { return <><Bad /><Clock /></>; }');
-  await file('sp/app/live/page.tsx', 'import { Note } from "../../components/Note"; export default async function P() { const text = await fetch("https://visitor.example").then((r) => r.text(), (error) => { globalThis.caught = String(error.stack); throw error; }); return <Note text={text} />; }');
+  await file('sp/app/live/page.tsx', 'import { Note } from "../../components/Note"; export default async function P() { const text = await fetch("https://visitor.example").then((r) => r.text(), (error) => { console.error(error.stack); throw error; }); return <Note text={text} />; }');
   const page = (name, pattern, more) => ({ file: `sp/app/${name}page.tsx`, layouts: ['sp/app/layout.tsx'], pattern, ...more });
   const islands = ['Note', 'Path', 'Menu', 'Clock', 'Bad'].map((name) => ({ id: `island-${name.toLowerCase()}`, namespace: `draw/${name}`, source: `sp/components/${name}.tsx`, exportName: name, ssrCases: [] }));
   const pages = [page('a/[slug]/', '/a/:slug', { addresses: 'sp/app/a/[slug]/addresses.ts' }), page('hi/[name]/', '/hi/:name'), page('', '/'), page('live/', '/live')];
@@ -446,16 +447,14 @@ test('the build runs an imported app\'s pages and draws each island as its page 
   const html = (name) => Object.values(made[`draw/${name}`].ssr ?? {});
   assert.deepEqual(html('Note').sort(), ['<p>One</p>', '<p>Two</p>'], 'nothing made of a visitor\'s own address or a request');
   const paths = Object.entries(made['draw/Path'].ssr).map(([key, text]) => [key.split('@')[1], text.replace(/<sp-slot[^]*sp-slot>/, '')]);
-  assert.deepEqual(paths.sort(), [['/', '<nav title="/"></nav>'], ['/a/:slug', '<nav title="/a/%%sp-param:slug%%"></nav>'], ['/a/one', '<nav title="/a/one"></nav>'], ['/a/two', '<nav title="/a/two"></nav>'], ['/hi/:name', '<nav title="/hi/%%sp-param:name%%"></nav>'], ['/live', '<nav title="/live"></nav>']]);
+  assert.deepEqual(paths.sort(), [['/', '<nav title="/"></nav>'], ['/a/one', '<nav title="/a/one"></nav>'], ['/a/two', '<nav title="/a/two"></nav>'], ['/live', '<nav title="/live"></nav>']]);
   assert.deepEqual(html('Menu').sort(), ['<i>3</i>', '<i>one</i>']);
   assert.equal(html('Clock').length, 1);
-  assert.equal(globalThis.caught, 'Error: the build draws pages without the network', 'an app prints what it catches');
-  delete globalThis.caught;
   assert.deepEqual(made['draw/Clock'].redraw, Object.keys(made['draw/Clock'].ssr));
   assert.equal(made['draw/Bad'].ssr, undefined);
   assert.deepEqual(said, ['sp/components/Bad.tsx: Bad isn\'t in the page\'s first HTML on /, because it can\'t be drawn during the build (The shed is locked). The browser draws it.',
-    '/hi/:name: some browser components aren\'t in the first HTML, because the build found no address of it in generateStaticParams, a link or the sitemap. The browser draws them.',
-    '/live: some browser components aren\'t in the first HTML, because it loads data over the network for each request. The browser draws them.']);
+    '/live: some browser components aren\'t in the first HTML, because it loads data over the network for each request. The browser draws them.',
+    '/hi/:name: some browser components aren\'t in the first HTML, because the build found no address of it in generateStaticParams, a link or the sitemap. The browser draws them.']);
   process.env.SP_REQUIRE_HTML = '1';
   t.after(() => { delete process.env.SP_REQUIRE_HTML; });
   await assert.rejects(buildReactIslands(options), /missing from the first HTML/);
@@ -499,106 +498,107 @@ test('pages without browser components lead to more pages too', async (t) => {
   assert.deepEqual(Object.values(made['live/Post'].ssr), ['<b>I am one</b>']);
 });
 
-test('a page whose data has another value when a request fails says that it waits', async (t) => {
+test('a page that loads data is drawn as it is without it, and says that it waits', async (t) => {
   const { made, said } = await imported(t, {
     'sp/components/Card.tsx': '/** @jsxImportSource react */\n"use client"; export function Card({ json }) { return <b>{JSON.parse(json).text}</b>; }',
     'sp/app/page.tsx': 'import { Card } from "../components/Card"; export default async () => { let text = "offline"; try { text = await (await fetch("https://api.example")).text(); } catch {} return <Card json={JSON.stringify({ text })} />; };',
   }, ['Card'], [{ file: 'sp/app/page.tsx', layouts: [], pattern: '/' }]);
-  // Only for a visitor whose own page says the same.
-  assert.deepEqual([Object.values(made['live/Card'].ssr), made['live/Card'].live], [['<b>offline</b>'], undefined]);
-  assert.equal(said.length, 1);
-  assert.match(said[0], /^\/: some browser components aren't in the first HTML, because Card gets data after a request/);
+  // Under the key of exactly these props, so only for a visitor whose own page says the same.
+  const key = createHash('sha256').update(`0:${JSON.stringify({ json: '{"text":"offline"}' })}`).digest('hex').slice(0, 16);
+  assert.deepEqual(made['live/Card'].ssr, { [key]: '<b>offline</b>' });
+  assert.deepEqual(said, ['/: some browser components aren\'t in the first HTML, because it loads data over the network for each request. The browser draws them.']);
 });
 
-test('a value made by chance or from the clock is left out too, also one made when a file loads', async (t) => {
-  const { made, said } = await imported(t, {
-    'sp/lib/picks.ts': 'export const pick = Math.random();',
-    'sp/components/Card.tsx': '/** @jsxImportSource react */\n"use client"; const Card0 = ({ name, pick, at }) => <main><h1>{name}</h1><i>{pick}</i>{at > 5 && <b>late</b>}</main>; export function Card({ json }) { return <Card0 {...JSON.parse(json)} />; }',
-    'sp/app/page.tsx': 'import { Card } from "../components/Card"; import { pick } from "../lib/picks"; export default () => <Card json={JSON.stringify({ name: "Ada", pick, at: Date.now() })} />;',
-  }, ['Card'], [{ file: 'sp/app/page.tsx', layouts: [], pattern: '/' }]);
-  const { ssr, live } = made['live/Card'];
-  assert.deepEqual(live, [['at', 'pick']]);
-  assert.ok(Object.values(ssr).includes('<main><h1>Ada</h1><i></i></main>'), JSON.stringify(ssr));
+test('a drawing sees nothing that a page or another drawing left behind', async (t) => {
+  const keeps = { Module: ['import { store } from "../lib/store";', 'store'], Global: ['const all = globalThis;', '(all.kept ??= {})'], Package: ['import { store } from "keeper";', 'store'], Common: ['import keeper from "common-keeper";', 'keeper'], Node: ['const { env } = globalThis.process ?? { env: {} };', 'env'] };
+  const files = {
+    'node_modules/keeper/package.json': '{"name":"keeper","type":"module","main":"index.js"}',
+    'node_modules/keeper/index.js': 'export const store = {};',
+    'node_modules/common-keeper/package.json': '{"name":"common-keeper","main":"index.js"}',
+    'node_modules/common-keeper/index.js': 'module.exports = {};',
+    'sp/lib/store.ts': 'export const store = {};',
+  };
+  const names = Object.keys(keeps);
+  for (const [name, [head, at]] of Object.entries(keeps)) {
+    files[`sp/components/Tell${name}.tsx`] = `/** @jsxImportSource react */\n"use client"; ${head} export function Tell${name}({ text }) { ${at}.title = text; return <h1>{text}</h1>; }`;
+    files[`sp/components/Read${name}.tsx`] = `/** @jsxImportSource react */\n"use client"; ${head} export function Read${name}({ n }) { return <i>{${at}.title ?? "nothing"}{n}</i>; }`;
+  }
+  const use = (kind) => names.map((name) => `<${kind}${name} ${kind === 'Tell' ? 'text="SECRET"' : 'n="1"'} />`).join('');
+  const imports = (kind) => names.map((name) => `import { ${kind}${name} } from "../../components/${kind}${name}";`).join(' ');
+  // On one page and on another, before and after. The page's own code writes there too.
+  files['sp/app/members/page.tsx'] = `${imports('Tell')} ${imports('Read')} import { store } from "../../lib/store"; export default () => { store.title = globalThis.kept = "SECRET"; return <>${use('Tell')}${use('Read')}</>; };`;
+  files['sp/app/open/page.tsx'] = `${imports('Read')} export default () => <>${use('Read').replaceAll('n="1"', 'n="2"')}</>;`;
+  const page = (name) => ({ file: `sp/app/${name}/page.tsx`, layouts: [], pattern: `/${name}` });
+  const { made, said } = await imported(t, files, names.flatMap((name) => [`Tell${name}`, `Read${name}`]), [page('members'), page('open')]);
+  for (const name of names) {
+    assert.deepEqual(Object.values(made[`live/Tell${name}`].ssr), ['<h1>SECRET</h1>'], name);
+    assert.deepEqual(Object.values(made[`live/Read${name}`].ssr).map((html) => html.replaceAll('<!-- -->', '')).sort(), ['<i>nothing1</i>', '<i>nothing2</i>'], name);
+  }
   assert.deepEqual(said, []);
 });
 
-test('a part known only per request is left out of the first HTML, with all that could depend on it', async (t) => {
+test('a hand-written project\'s islands are drawn apart, without the network, and nothing but a file is waited for', async (t) => {
+  let asked = 0;
+  const server = createServer((_request, response) => { asked += 1; response.setHeader('access-control-allow-origin', '*'); response.end('{"name":"BUILD-MACHINE"}'); });
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  t.after(() => server.close());
+  const { port } = server.address();
+  const at = `127.0.0.1:${port}`;
+  const root = await mkdtemp(fileURLToPath(new URL('../test/.apart-', import.meta.url)));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const wait = (work) => `let p; const get = () => p ??= ${work}; function In() { return <b>{String(use(get()))}</b>; }`;
   const views = {
-    // What doesn't depend on it stays.
-    Plain: ['({ data }) => <main><h1>Title</h1>{data ? <p>Count {data.n}</p> : <p>No count</p>}<footer>Foot</footer></main>', '<main><h1>Title</h1><footer>Foot</footer></main>'],
-    Attribute: ['({ data }) => <main><p className={data?.kind}>secret</p><p hidden={!data}>secret</p><i>ok</i></main>', '<main><i>ok</i></main>'],
-    And: ['({ data }) => <main>{!data && <b>secret</b>}{data?.open || <b>secret</b>}{data ?? "secret"}<i>ok</i></main>', '<main><i>ok</i></main>'],
-    Listed: ['({ data }) => <ul>{(data?.items ?? []).map((one) => <li key={one}>secret {one}</li>)}<li>ok</li></ul>', '<ul><li>ok</li></ul>'],
-    Kept: ['({ data }) => { const [on] = useState(data); const n = useMemo(() => (on ? 1 : 2), [on]); return <main>{n === 2 && "secret"}{`secret ${n}`}<i>ok</i></main>; }', '<main><i>ok</i></main>'],
-    Below: ['({ data }) => <main><Gate open={data}><b>secret</b></Gate><i>ok</i></main>', '<main><i>ok</i></main>'],
-    Shared: ['({ data }) => <Data.Provider value={data}><Reader /><i>ok</i></Data.Provider>', '<i>ok</i>'],
-    Drawn: ['({ data }) => { const text = Label(data); return <main>{text === null && "secret"}<i>ok</i></main>; }', undefined],
-    // Handlers and effects don't run while the page is drawn.
-    Handled: ['({ data }) => { const count = useRef(0); const go = () => { count.current += 1; document.title = "x"; }; useEffect(go, []); return <main>{data && <Press onPress={go} />}<Press onPress={go} /></main>; }', '<main><button>ok</button></main>'],
-    Clicked: ['({ data }) => { const go = Opens(() => {}); return <main>{data && <Press onPress={go} />}<Press onPress={go} /></main>; }', '<main><button>ok</button></main>'],
-    Loaded: ['({ data }) => <main>{data && <b>secret</b>}{table.a.length}{keyed ? "secret" : "ok"}</main>', '<main>2<!-- -->ok</main>'],
-    Lazy: ['({ data }) => <main>{data && <Later />}<i>ok</i></main>', '<main><i>ok</i></main>'],
-    Joined: ['({ data }) => <main>{data && <b className={cn("secret", data.kind)} />}<i className={cn("a", "b")}>ok</i></main>', '<main><i class="a b">ok</i></main>'],
-    Sorted: ['({ data }) => <main>{data && <b>secret</b>}{Object.values({ a: 2, b: 1 }).sort().map((n) => <i key={n}>{n}</i>)}</main>', '<main><i>1</i><i>2</i></main>'],
-    // Code that leaves early leaves the whole component out.
-    Early: ['({ data }) => { if (!data) return <b>secret</b>; return <i>secret</i>; }', undefined],
-    Written: ['({ data }) => { let hide = false; data && (hide = true); return <main>{hide ? null : "secret"}</main>; }', undefined],
-    Changed: ['({ data }) => { const seen = { hide: false }; [data].forEach((one) => { if (one) seen.hide = true; }); return <main>{seen.hide ? null : "secret"}</main>; }', undefined],
-    Caught: ['({ data }) => { let hide = true; try { for (const _ of data.items) hide = true; } catch { hide = false; } return <main>{hide ? null : "secret"}</main>; }', undefined],
-    Switched: ['({ data }) => { switch (data) { case undefined: return <b>secret</b>; default: return null; } }', undefined],
-    Packaged: ['({ data }) => <main>{hide({ data }) ? null : "secret"}<i>ok</i></main>', undefined],
-    Asked: ['({ data }) => <main>{ask(() => data) ? null : "secret"}<i>ok</i></main>', undefined],
-    // With other data the page could end, so nothing of it may be shown.
-    Ends: ['({ data }) => { if (data?.gone) throw new Error("gone"); return <main>secret</main>; }', undefined],
-    Swallowed: ['({ data }) => { const hide = (() => { try { for (const _ of data) return true; } finally { return false; } })(); return <main>{hide ? null : "secret"}</main>; }', undefined],
-    Foreign: ['({ data }) => <main><Theirs value={data}><Theirs.Read><b>secret</b></Theirs.Read></Theirs><i>ok</i></main>', undefined],
-    PackageBeside: ['({ data }) => <main>{data && <b>secret</b>}<i>{told() ?? "ok"}</i></main>', '<main><i>ok</i></main>'],
-    PackageGiven: ['({ data }) => <main><Gate open={data}><Kept to={1} /></Gate><i>{told() ?? "secret"}</i></main>', undefined],
-    PackageLazy: ['({ data }) => <main>{data && <Away />}<i>{told() ?? "secret"}</i></main>', undefined],
-    Told: ['({ data }) => { tell(data); return <main>{told() ? null : "secret"}</main>; }', undefined],
-    EndsShared: ['({ data }) => { if (data) seen = true; return <main>{seen ? null : "secret"}</main>; }', undefined],
-    // A part that is left out could have called these.
-    EndsList: ['({ data }) => { const list = []; const add = () => { list.push(1); return null; }; return <main>{data && <Runs run={add} />}<Runs run={() => list.length ? null : <u>secret</u>} /></main>; }', undefined],
-    EndsCalled: ['({ data }) => { const list = useRef([]); return <main>{data && <Calls onDraw={() => { list.current.push(1); }} />}<Runs run={() => list.current.length ? null : <u>secret</u>} /></main>; }', undefined],
-    Referred: ['({ data }) => { const flag = useRef(false); return <main>{data && <Runs run={() => { flag.current = true; return null; }} />}<Runs run={() => flag.current ? null : <u>secret</u>} /></main>; }', undefined],
-    EndsMaybe: ['({ data }) => { const go = Maybe(() => {}); return <main>{data && <Runs run={go} />}secret</main>; }', undefined],
-    EndsRenamed: ['({ data }) => <main>{data && <Renames onDraw={() => { throw 1; }} />}secret</main>', undefined],
-    EndsLazy: ['({ data }) => <main>{data && <Later />}<i>secret</i></main>', undefined],
-    PackageInside: ['({ data }) => <main>{data && <Kept to={tell} />}{told() ? null : "secret"}</main>', undefined],
-    EndsHoisted: ['({ data }) => <main>{data && <Runs run={() => { later(); try { document.title = "x"; } catch {} function later() { hoisted = true; } return null; }} />}<Runs run={() => hoisted ? null : <u>secret</u>} /></main>', undefined],
-    EndsNamed: ['({ data }) => <main>{data && <Dials onDraw={() => { throw 1; }} />}secret</main>', undefined],
-    ReferredByText: ['({ data }) => { const flag = useRef(false); return <main>{data && <Runs run={() => { flag["current"] = true; return null; }} />}<Runs run={() => flag["current"] ? null : <u>secret</u>} /></main>; }', undefined],
-    EndsMarked: ['({ data }) => <main>{data && <Marks />}<Marked /></main>', undefined],
-    EndsBelow: ['({ data }) => <main>secret{data?.gone && <Bomb />}</main>', undefined],
+    Tell: 'import { store } from "../lib/store"; export function Tell() { store.title = "SECRET"; return <h1>SECRET</h1>; }',
+    Read: 'import { store } from "../lib/store"; export function Read() { return <i>{store.title ?? "nothing"}</i>; }',
+    Fetch: wait(`fetch("http://${at}/").then((r) => r.json()).then((it) => it.name, () => "FAILED")`),
+    Http: `import http from "node:http"; ${wait(`new Promise((done) => http.get("http://${at}/", () => done("ANSWERED")).on("error", () => done("FAILED")))`)}`,
+    Https: `import { get as ask } from "node:https"; ${wait(`new Promise((done) => ask("https://${at}/", () => done("ANSWERED")).on("error", () => done("FAILED")))`)}`,
+    Net: `import { connect } from "node:net"; ${wait(`new Promise((done) => connect(${port}, "127.0.0.1", () => done("CONNECTED")).on("error", () => done("FAILED")))`)}`,
+    Socket: wait(`new Promise((done) => { const s = new WebSocket("ws://${at}"); s.onopen = s.onerror = () => done("ANSWERED"); })`),
+    Never: wait('new Promise(() => {})'),
+    Timer: wait('new Promise((done) => setTimeout(done, 5, "LATE"))'),
+    Part: 'const Later = lazy(() => import("./part")); const In = () => <Later />;',
   };
-  const files = {
-    'node_modules/asks/package.json': '{"name":"asks","type":"module","main":"index.js"}',
-    'node_modules/asks/index.js': 'import { createContext, useContext } from "react"; export const hide = (it) => Boolean(it.data); export const ask = (get) => { try { return Boolean(get()); } catch { return false; } }; let last; export const Theirs = createContext(null); Theirs.Read = ({ children }) => useContext(Theirs) ? children : null; export const tell = (it) => { last = it; }; export const told = () => last;',
-    'src/spacepress/dynamic.tsx': await readFile(new URL('../../create-spacepress/lib/import/files/dynamic.tsx', import.meta.url), 'utf8'),
-    'node_modules/classnames/package.json': '{"name":"classnames","main":"index.js"}',
-    'node_modules/classnames/index.js': 'module.exports = (...all) => all.filter(Boolean).join(" ");',
-    'sp/components/away.tsx': '/** @jsxImportSource react */\nimport { tell } from "asks"; export function Away() { tell(1); return null; }',
-    'sp/components/bomb.tsx': '/** @jsxImportSource react */\nexport function Bomb() { throw new Error("gone"); }',
-  };
-  const pages = [];
-  for (const [name, [view]] of Object.entries(views)) {
-    const used = ['import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";', /hide\(\{|ask\(|tell\(|told\(|Theirs|<Kept/.test(view) ? 'import { ask, hide, Theirs, tell, told } from "asks";' : '', /Away/.test(view) ? 'import { Away } from "./away";' : '', view.includes('cn(') ? 'import cn from "classnames";' : '', /Later/.test(view) ? `import dynamic from "../../src/spacepress/dynamic"; const Later = dynamic(() => import("./bomb").then((all) => all.Bomb)${name === 'Lazy' ? ', { ssr: false }' : ''});` : '', view.includes('Bomb') ? 'import { Bomb } from "./bomb";' : ''].join(' ');
-    files[`sp/components/${name}.tsx`] = `/** @jsxImportSource react */\n"use client"; ${used} const Data = createContext(null); function Reader() { return useContext(Data) ? <u>secret</u> : <s>secret</s>; } function Gate({ open, children }) { return open ? children : null; } function Press({ onPress }) { return <button onClick={onPress}>ok</button>; } function Runs({ run }) { return run(); } ${/Opens/.test(view) ? 'function Opens(onOpen) { return () => { if (document.body.id) return; onOpen(); }; }' : ''} ${/Maybe/.test(view) ? 'function Maybe(onOpen) { return () => { if (typeof document === "object" && document.body.id) return null; onOpen(); return null; }; }' : ''} ${/table/.test(view) ? 'const table = [1, 2].reduce((all, one) => { all.a.push(one); return all; }, { a: [] }); let keyed = false; function press() { keyed = true; } if (typeof window === "object") window.addEventListener("keydown", press);' : ''} ${/hoisted/.test(view) ? 'let hoisted = false;' : ''} ${/<Kept/.test(view) ? 'function Kept({ to }) { tell(1); return null; }' : ''} ${/<Dials/.test(view) ? 'function Dials(props) { props["onDraw"](); return null; }' : ''} ${/<Renames/.test(view) ? 'function Renames({ onDraw: draw }) { draw(); return null; }' : ''} ${/<Calls/.test(view) ? 'function Calls({ onDraw }) { onDraw(); return null; }' : ''} function Label(it) { if (it) return it.name; return null; } let seen = false; ${/seen|Mark/.test(view) ? 'const list = []; function Marks() { list.push(1); return null; } function Marked() { return list.length ? null : <u>secret</u>; }' : ''} const View = ${view}; export function ${name}({ json }) { return <View {...JSON.parse(json)} />; }`;
-    files[`sp/app/${name}/page.tsx`] = `import { ${name} } from "../../components/${name}"; const load = async () => { try { return await (await fetch("https://api.example")).json(); } catch { return undefined; } }; export default async () => <${name} json={JSON.stringify({ data: await load(), fixed: "x" })} />;`;
-    pages.push({ file: `sp/app/${name}/page.tsx`, layouts: [], pattern: `/${name}` });
-  }
-  const { made, said } = await imported(t, files, Object.keys(views), pages);
-  for (const [name, [, expected]] of Object.entries(views)) {
-    const entry = made[`live/${name}`];
-    // Drawn as the app shows it without its data, and only for a page that then has none.
-    const key = createHash('sha256').update(`0:${JSON.stringify({ json: { data: '\0sp-unknown', fixed: 'x' } })}`).digest('hex').slice(0, 16);
-    const found = entry.ssr?.[key] || undefined;
-    assert.equal(found?.includes('secret') ?? false, false, `${name}: ${found}`);
-    assert.equal(found, expected, `${name}: ${said.filter((line) => line.startsWith(`/${name}:`)).join()}`);
-    if (found) { assert.deepEqual(entry.live, [['data']], name); assert.ok(entry.redraw.includes(key), name); }
-    else if (!/^Ends/.test(name)) assert.ok(said.some((line) => line.startsWith(`/${name}: `)), `${name} says nothing: ${said.join('\n')}`);
-    else assert.ok(said.some((line) => line.startsWith(`/${name}: `) && / can (end the page|change what other components read|call a handler while it draws|use asks)/.test(line)), `${name}: ${said.join('\n')}`);
-  }
+  const names = Object.keys(views);
+  await mkdir(path.join(root, 'sp/components'), { recursive: true });
+  await mkdir(path.join(root, 'sp/lib'), { recursive: true });
+  await writeFile(path.join(root, 'package.json'), '{"name":"apart","private":true,"type":"module"}');
+  await writeFile(path.join(root, 'sp/lib/store.ts'), 'export const store: { title?: string } = {};');
+  await writeFile(path.join(root, 'sp/components/part.tsx'), 'export default function Part() { return <b>part</b>; }');
+  for (const [name, code] of Object.entries(views)) await writeFile(path.join(root, `sp/components/${name}.tsx`), `"use client"; import { lazy, Suspense, use } from "react"; ${code}${code.includes('export') ? '' : ` export function ${name}() { return <Suspense fallback={<i>wait</i>}><In /></Suspense>; }`}`);
+  const started = Date.now();
+  const made = await buildReactIslands({ root, dir: 'sp', logLevel: 'silent', islands: names.map((name) => ({ id: `island-${name.toLowerCase()}`, namespace: `demo/${name}`, source: `sp/components/${name}.tsx`, exportName: name, ssrCases: [{ key: 'k', props: {}, hasChildren: false }] })) });
+  const html = Object.fromEntries(names.map((name) => [name, made[`demo/${name}`].ssr?.k]));
+  const waits = '<!--$!--><template></template><i>wait</i><!--/$-->';
+  assert.deepEqual(html, { Tell: '<h1>SECRET</h1>', Read: '<i>nothing</i>', Fetch: waits, Http: waits, Https: waits, Net: waits, Socket: waits, Never: waits, Timer: waits, Part: '<!--$--><b>part</b><!--/$-->' });
+  assert.equal(asked, 0);
+  assert.ok(Date.now() - started < 60_000, 'far less than a time limit for each of them');
+});
+
+test('an address the build doesn\'t know, or can\'t draw, gets nothing made for another one', async (t) => {
+  const at = 'const at = () => { const a = globalThis[Symbol.for("spacepress.address")]; if (a) a.read = true; return a?.path ?? "/"; };';
+  const { made, said } = await imported(t, {
+    'sp/components/Lock.tsx': `/** @jsxImportSource react */\n"use client"; ${at} export function Lock() { return <b>{["minutes"].includes(at().split("/").pop()) ? "Members only" : "Free"}</b>; }`,
+    'sp/components/Fails.tsx': `/** @jsxImportSource react */\n"use client"; ${at} export function Fails() { if (at() === "/docs/one") throw new Error("not here"); return <b>Shown</b>; }`,
+    'sp/app/docs/[slug]/page.tsx': 'import { Lock } from "../../../components/Lock"; import { Fails } from "../../../components/Fails"; export default () => <><Lock /><Fails /></>;',
+    'sp/app/docs/[slug]/addresses.ts': 'export default async () => [{ slug: "one" }, { slug: "two" }];',
+    'sp/app/not-found.tsx': 'import { Lock } from "../components/Lock"; export default () => <Lock />;',
+  }, ['Lock', 'Fails'], [{ file: 'sp/app/docs/[slug]/page.tsx', layouts: [], pattern: '/docs/:slug', addresses: 'sp/app/docs/[slug]/addresses.ts' }, { file: 'sp/app/not-found.tsx', layouts: [], pattern: '*', missing: true }]);
+  const drawn = (name) => Object.entries(made[`live/${name}`].ssr).map(([key, html]) => [key.split('@')[1], html]).sort();
+  assert.deepEqual(drawn('Lock'), [['/docs/one', '<b>Free</b>'], ['/docs/two', '<b>Free</b>']]);
+  assert.deepEqual(drawn('Fails'), [['/docs/two', '<b>Shown</b>']]);
+  assert.deepEqual(said, ['sp/components/Fails.tsx: Fails isn\'t in the page\'s first HTML on /docs/one, because it can\'t be drawn during the build (not here). The browser draws it.']);
+});
+
+test('an error beside a drawing never ends the build, and one that stops it names the file', async (t) => {
+  const { made, said } = await imported(t, {
+    'sp/components/Loose.tsx': '/** @jsxImportSource react */\n"use client"; import { useState } from "react"; Promise.reject(new Error("at load")); export function Loose({ json }) { const { data } = JSON.parse(json); useState(() => { setTimeout(() => { throw new Error("later"); }); return (async () => data.rows)(); }); return <h1>Orders</h1>; }',
+    'sp/components/Quits.tsx': '/** @jsxImportSource react */\n"use client"; export function Quits() { process.exit(3); return <b />; }',
+    'sp/app/page.tsx': 'import { Loose } from "../components/Loose"; import { Quits } from "../components/Quits"; export default () => { Promise.reject(new Error("beside the page")); return <><Loose json="{}" /><Quits /></>; };',
+  }, ['Loose', 'Quits'], [{ file: 'sp/app/page.tsx', layouts: [], pattern: '/' }]);
+  assert.deepEqual(Object.values(made['live/Loose'].ssr), ['<h1>Orders</h1>']);
+  assert.equal(made['live/Quits'].ssr, undefined);
+  assert.deepEqual(said, ['sp/components/Quits.tsx: Quits isn\'t in the page\'s first HTML on /, because it can\'t be drawn during the build (it ends the process). The browser draws it.']);
 });
 
 test('an app from Next.js names Sass files from its own folder and its baseUrl', async (t) => {

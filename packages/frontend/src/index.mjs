@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import tailwind from '@tailwindcss/vite';
-import { drawIslands, pageModules } from './draw.mjs';
+import { drawIslands, pageModules, startChild } from './draw.mjs';
 import { commonjsPackages, loadedFiles, projectAlias, projectNames, reactApp, reactTypes, sassFolders } from './project-names.mjs';
 import { reactFields } from './react-fields.mjs';
 import { build, createFilter, createServer, normalizePath, transformWithOxc } from 'vite';
@@ -613,6 +613,8 @@ const roots = new WeakMap();
 const waiting = new Set();
 // Islands that came with a navigation rather than with the document.
 const arrived = new WeakSet();
+// Islands that came with the document. React can move them, and then they arrive a second time.
+const original = new WeakSet();
 const selector = "[data-sp-react-island]";
 
 const none = [];
@@ -668,7 +670,8 @@ function Emptied({ guest }) {
     guest.taken = true;
     guest.typed = readFields(guest.el, document.activeElement === document.body ? guest.active : document.activeElement);
     guest.active = null;
-    guest.focus = quietFocus(guest.el);
+    // One that came with a navigation takes the focus, as if there had been no HTML.
+    guest.focus = original.has(guest.el) ? quietFocus(guest.el) : () => {};
     guest.el.replaceChildren();
   }, [guest]);
   return null;
@@ -933,6 +936,7 @@ function update(el) {
       return;
     }
     roots.delete(el);
+    original.delete(el);
     current.cancel?.();
     current.root?.unmount();
     delete el.dataset.spScheduled;
@@ -987,7 +991,12 @@ export function register(namespace, component, loading) {
     document.addEventListener("DOMContentLoaded", () => register(namespace, component, loading), { once: true });
     return;
   }
-  if (components.size === 0) { observe(); whenRead(); }
+  if (components.size === 0) {
+    // Without islands in the first document, this script came with a navigation too.
+    if (!settled) for (const el of document.querySelectorAll(selector)) original.add(el);
+    observe();
+    whenRead();
+  }
   components.set(namespace, { component, loading });
   for (const el of document.querySelectorAll(selector)) {
     if (el.dataset.spReactIsland === namespace) update(el);
@@ -1157,25 +1166,22 @@ function builtAssets(root, manifest, assets) {
 const propsKey = (props, hasChildren) => createHash('sha256').update(`${hasChildren ? '1' : '0'}:${JSON.stringify(props)}`).digest('hex').slice(0, 16);
 
 async function renderStaticSsr(root, islands, { appDir, manifest, assets, shared, pages, sitemaps, logLevel }) {
-  const none = { html: new Map(), redraw: new Map(), query: new Map(), live: new Map(), modules: new Set() };
+  const none = { html: new Map(), redraw: new Map(), query: new Map(), modules: new Set() };
   // Only an imported app's pages are run: its framework ran them during its own build too.
   const run = reactApp() ? pages ?? [] : [];
   if (!run.length && !islands.some((island) => island.ssrCases?.length)) return none;
   const req = projectRequire(root);
-  let React;
-  let renderer;
   try {
-    React = req('react');
-    renderer = req('react-dom/server');
+    for (const name of ['react', 'react-dom/server']) req.resolve(name);
   } catch {
     return none;
   }
-  if (typeof React?.createElement !== 'function' || typeof renderer?.renderToPipeableStream !== 'function') return none;
   const resolve = frontendResolve(root, { react: false });
   const ownApp = resolve.alias.find(({ find }) => find.test('spacepress/app'));
   const linkModule = run.length ? ownApp?.replacement ?? req.resolve('spacepress/app') : undefined;
   const modules = new Set();
-  const serve = (...more) => createServer({
+  let packages;
+  const server = await createServer({
     root,
     configFile: false,
     logLevel: 'silent',
@@ -1194,13 +1200,12 @@ async function renderStaticSsr(root, islands, { appDir, manifest, assets, shared
       noExternal: ['spacepress'],
     },
     plugins: [
-      ...more,
       tailwind(),
       projectNames(root, appDir),
       builtAssets(root, manifest, assets),
       ...(run.length ? [pageModules(linkModule)] : []),
       // This server reads a file only to run it, so these are the parts whose HTML was drawn.
-      { name: 'spacepress:drawn-modules', transform(_code, id) { if (!more.length) modules.add(id); } },
+      { name: 'spacepress:drawn-modules', transform(_code, id) { modules.add(id); } },
       {
         name: 'spacepress:ssr-external-react',
         enforce: 'pre',
@@ -1215,38 +1220,26 @@ async function renderStaticSsr(root, islands, { appDir, manifest, assets, shared
           return null;
         },
       },
-      commonjsPackages(),
+      commonjsPackages((url) => (packages ??= startChild({ root, env: drawingEnv() })).call('exportsOf', url)),
     ],
     server: { middlewareMode: true, hmr: false, watch: null },
   });
-  const server = await serve();
-  // Vite has read the .env files by now, with the shell's own values filled in.
-  const wanted = process.env.SP_REQUIRE_HTML === '1';
-  let restore = hidePrivateVariables();
-  // Another server reads the settings and .env files as the first one did.
-  const again = async (...more) => { restore(); try { return await serve(...more); } finally { restore = hidePrivateVariables(); } };
   try {
-    const drawn = await drawIslands({ server, serve: again, root, islands, pages: run, sitemaps, keyOf: propsKey, React, renderer, runtime: req('react/jsx-runtime'), unreadable, warn: (text, broken) => { if (broken || logLevel !== 'silent') console.warn(text); } });
-    if (drawn.failed && wanted) throw new Error('Some components are missing from the first HTML, and SP_REQUIRE_HTML=1 asks for all of them. The messages above name each one.');
+    const drawn = await drawIslands({ server, root, env: drawingEnv(), islands, pages: run, sitemaps, keyOf: propsKey, unreadable, warn: (text, broken) => { if (broken || logLevel !== 'silent') console.warn(text); } });
+    if (drawn.failed && process.env.SP_REQUIRE_HTML === '1') throw new Error('Some components are missing from the first HTML, and SP_REQUIRE_HTML=1 asks for all of them. The messages above name each one.');
     return { ...drawn, modules };
   } finally {
-    restore();
+    packages?.stop();
     await server.close();
   }
 }
-
-let islandBuilds = Promise.resolve();
 
 // Visitors get the HTML of a drawn island, so one that reads a private variable must find it empty, as
 // it does in the browser. What stays is public or belongs to the system.
 const drawable = /^(PUBLIC_.*|NODE_ENV|LC_.*|LANG|TZ)$/;
 // Windows writes these in any case, such as Path.
 const system = new RegExp('^(PATH|HOME|USERPROFILE|TMPDIR|TMP|TEMP|SYSTEMROOT|WINDIR)$', process.platform === 'win32' ? 'i' : '');
-function hidePrivateVariables() {
-  const hidden = Object.entries(process.env).filter(([name]) => !drawable.test(name) && !system.test(name));
-  for (const [name] of hidden) delete process.env[name];
-  return () => { for (const [name, value] of hidden) process.env[name] ??= value; };
-}
+const drawingEnv = () => Object.fromEntries(Object.entries(process.env).filter(([name]) => drawable.test(name) || system.test(name)));
 
 // Creates public/ and <dir>/_generated/ and holds the build lock for public/<directory> while `use` runs.
 async function withGeneratedLock(root, appDir, directory, use) {
@@ -1440,16 +1433,10 @@ export async function buildReactIslands({ root = process.cwd(), dir, islands = [
 
       const result = {};
       if (!inputs.length) return { result, immutableFiles: [] };
-      // Drawing takes private variables out of process.env, which a bundle build may need. So the two
-      // take turns, and so do builds that run at once.
       const assets = new Map();
       const order = styleOrder(root, shared);
-      const turn = islandBuilds.then(async () => {
-        const built = await viteBuild({ root, output, inputs, plugins: [projectNames(root, appDir), reactFields(), bundledAssets(root, assets), order.plugin], appDir, shared, groups: order.name, logLevel });
-        return [built, await renderStaticSsr(root, islands, { appDir, manifest: built, assets, shared, pages, sitemaps, logLevel })];
-      });
-      islandBuilds = turn.catch(() => {});
-      const [manifest, drawn] = await turn;
+      const manifest = await viteBuild({ root, output, inputs, plugins: [projectNames(root, appDir), reactFields(), bundledAssets(root, assets), order.plugin], appDir, shared, groups: order.name, logLevel });
+      const drawn = await renderStaticSsr(root, islands, { appDir, manifest, assets, shared, pages, sitemaps, logLevel });
       await mkdir(path.join(output, 'entrypoints'));
       const metadata = await Promise.all(islands.map((island) => {
         const info = islandEntries.get(island.namespace);
@@ -1479,8 +1466,6 @@ export async function buildReactIslands({ root = process.cwd(), dir, islands = [
         if (ssr) entry.ssr = ssr;
         const redraw = drawn.redraw.get(island.namespace);
         if (redraw) entry.redraw = redraw;
-        const live = drawn.live.get(island.namespace);
-        if (live) entry.live = [...live].map((names) => names.split('\n'));
         const query = drawn.query.get(island.namespace);
         if (query) entry.query = query;
         if (island.loading) entry.loading = island.loading;

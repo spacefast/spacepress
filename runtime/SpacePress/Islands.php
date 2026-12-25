@@ -150,50 +150,16 @@ final class Islands {
 	}
 
 	/**
-	 * The build's HTML for these props: for any address, for this one, or for every address of this route, with the
-	 * parts of the address filled in.
+	 * The build's HTML for these props, for any address or for this one.
 	 *
 	 * @param array<string, string> $drawings
 	 * @return array{0: string, 1: ?string} its key, and the HTML
 	 */
 	private static function drawn( array $drawings, string $key ): array {
-		if ( isset( $drawings[ $key ] ) ) {
-			return array( $key, self::drawing( $drawings[ $key ] ) );
+		if ( ! isset( $drawings[ $key ] ) ) {
+			$key .= '@' . ( Wp\AppRouter::current() ?? '' );
 		}
-		[$path, $pattern, $parts] = Wp\AppRouter::current();
-		$here                     = $key . '@' . $path;
-		if ( null === $path || isset( $drawings[ $here ] ) ) {
-			return array( $here, isset( $drawings[ $here ] ) ? self::drawing( $drawings[ $here ] ) : null );
-		}
-		$there = $key . '@' . $pattern;
-		// React checks a value where it is used, such as an address in a link. A part that could mean anything there,
-		// like `javascript:`, is left to the browser.
-		if ( ! isset( $drawings[ $there ] ) || 1 !== preg_match( '#^[\w.~%/-]*$#D', $path ) ) {
-			return array( $there, null );
-		}
-		$fill = array( '%%sp-path%%' => $path );
-		foreach ( $parts as $name => $value ) {
-			$fill[ "%%sp-param:$name%%" ] = $value;
-		}
-		$html = self::drawing( $drawings[ $there ] );
-		return array( $there, null === $html ? null : strtr( $html, $fill ) );
-	}
-
-	/**
-	 * The key of the HTML that is the same whatever these names hold. Everything else in the island's JSON is in it.
-	 *
-	 * @param array<string, mixed> $props
-	 * @param list<string>         $names
-	 */
-	private static function live_key( array $props, array $names, bool $has_children ): ?string {
-		$data = array( 'json' ) === array_keys( $props ) && is_string( $props['json'] ) ? json_decode( $props['json'] ) : null;
-		if ( ! $data instanceof \stdClass ) {
-			return null;
-		}
-		foreach ( $names as $name ) {
-			$data->$name = "\0sp-unknown";
-		}
-		return self::reactSsrKey( array( 'json' => $data ), $has_children );
+		return array( $key, isset( $drawings[ $key ] ) ? self::drawing( $drawings[ $key ] ) : null );
 	}
 
 	/** A long drawing is a file of its own, since schema.php is read for every request. */
@@ -246,13 +212,6 @@ final class Islands {
 		if ( null === $ssr_html && is_array( $spec ) && is_array( $spec['ssr'] ?? null ) ) {
 			$key      = self::reactSsrKey( $data_props, $has_children );
 			[$found, $ssr_html] = self::drawn( $spec['ssr'], $key );
-			foreach ( null === $ssr_html ? $spec['live'] ?? array() : array() as $names ) {
-				$key                = self::live_key( $data_props, $names, $has_children );
-				[$found, $ssr_html] = null === $key ? array( '', null ) : self::drawn( $spec['ssr'], $key );
-				if ( null !== $ssr_html ) {
-					break;
-				}
-			}
 			$redraw = in_array( $found, $spec['redraw'] ?? array(), true );
 			if ( in_array( $found, $spec['query'] ?? array(), true ) && Wp\AppRouter::queried() ) {
 				$ssr_html = null;

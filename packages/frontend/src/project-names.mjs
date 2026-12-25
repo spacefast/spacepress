@@ -1,9 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { types } from 'node:util';
 import { normalizePath, parseSync } from 'vite';
 import { ResolverFactory, TsconfigCache, resolveTsconfig } from 'rolldown/experimental';
 
@@ -125,11 +123,11 @@ function isModule(file) {
 
 /**
  * CommonJS packages, for the server that draws the HTML, with the exports the bundle gives them. Node finds only the
- * names it can read from the code, and always takes the whole object as the default export.
+ * names it can read from the code, and always takes the whole object as the default export. `exportsOf` runs a package
+ * and says what it exports.
  */
-export function commonjsPackages() {
+export function commonjsPackages(exportsOf) {
   const mark = 'spacepress:commonjs:';
-  const require = createRequire(import.meta.url);
   const resolver = new ResolverFactory({ mainFields: ['main'], extensions: ['.js', '.cjs', '.json'], conditionNames: ['node', 'import', 'module-sync', 'default'] });
   return {
     name: 'spacepress:commonjs-packages',
@@ -146,14 +144,14 @@ export function commonjsPackages() {
       });
     },
     resolveId: (id) => id.startsWith(mark) ? `\0${id}` : null,
-    load(id) {
+    async load(id) {
       if (!id.startsWith(`\0${mark}`)) return null;
       const [, kind, url] = /^(\w+):(.*)$/s.exec(id.slice(mark.length + 1));
       let all;
       // Importing it says what is wrong, as it would without this.
-      try { all = require(fileURLToPath(url)); } catch { return `import ${JSON.stringify(url)};`; }
-      const names = all && ['object', 'function'].includes(typeof all) ? Object.keys(all).filter((name) => /^[A-Za-z_$][\w$]*$/.test(name) && name !== 'default') : [];
-      const inside = types.isModuleNamespaceObject(all) || (kind === 'web' && all?.__esModule);
+      try { all = await exportsOf(url); } catch { return `import ${JSON.stringify(url)};`; }
+      const names = all.names.filter((name) => /^[A-Za-z_$][\w$]*$/.test(name) && name !== 'default');
+      const inside = all.namespace || (kind === 'web' && all.marked);
       return [
         'import { createRequire } from "node:module";',
         `const all = createRequire(${JSON.stringify(url)})(${JSON.stringify(fileURLToPath(url))});`,

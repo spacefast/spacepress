@@ -21,7 +21,7 @@ const PACKAGE: &[(&str, &str)] = &[
     ),
     ("src/index.mjs", include_str!("../packages/frontend/src/index.mjs")),
     ("src/draw.mjs", include_str!("../packages/frontend/src/draw.mjs")),
-    ("src/unknown.mjs", include_str!("../packages/frontend/src/unknown.mjs")),
+    ("src/draw-child.mjs", include_str!("../packages/frontend/src/draw-child.mjs")),
     (
         "src/react-fields.mjs",
         include_str!("../packages/frontend/src/react-fields.mjs"),

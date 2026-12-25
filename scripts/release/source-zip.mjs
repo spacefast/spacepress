@@ -34,7 +34,7 @@ export function includeSourcePath(name) {
       'packages/frontend/package-lock.json',
       'packages/frontend/src/index.mjs',
       'packages/frontend/src/draw.mjs',
-      'packages/frontend/src/unknown.mjs',
+      'packages/frontend/src/draw-child.mjs',
       'packages/frontend/src/react-fields.mjs',
       'packages/frontend/src/project-names.mjs',
       'packages/frontend/src/index.d.ts',

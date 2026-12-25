@@ -185,21 +185,17 @@ final class AppRouter {
 
 	// ------------------------------------------------------------------ matching
 
-	/** @var ?array{0: string, 1: array{0: ?string, 1: string, 2: array<string, string>}} the last address asked about, and the answer */
+	/** @var ?array{0: string, 1: ?string} the last address asked about, and the answer */
 	private static ?array $here = null;
 
-	/**
-	 * Where this request is, as the browser's `location.pathname` has it: the path below the home URL without a last
-	 * slash, the pattern of its route (`*` when there is none), and what `useParams()` gives for each of its names:
-	 * every part encoded, as `x%3Ay` for `x:y`.
-	 *
-	 * @return array{0: ?string, 1: string, 2: array<string, string>}
-	 */
-	public static function current(): array {
+	/** This request's path below the home URL as the browser's `location.pathname` has it, without a last slash. */
+	public static function current(): ?string {
 		// One request can also render another page, such as a Markdown copy, under that page's own address.
 		$uri = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
 		if ( ( self::$here[0] ?? null ) !== $uri ) {
-			self::$here = array( $uri, self::locate() );
+			$path = self::$instance?->path();
+			// In a site below a folder, the browser's path has that folder too.
+			self::$here = array( $uri, null === $path || '' !== self::homePath() ? null : '/' . trim( $path, '/' ) );
 		}
 		return self::$here[1];
 	}
@@ -207,26 +203,6 @@ final class AppRouter {
 	/** Whether the address has a query. {@see untag()} has taken a shared link's tags out by the time a page renders. */
 	public static function queried(): bool {
 		return str_contains( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), '?' );
-	}
-
-	/** @return array{0: ?string, 1: string, 2: array<string, string>} */
-	private static function locate(): array {
-		$path = self::$instance?->path();
-		// In a site below a folder, the browser's path has that folder too.
-		if ( null === $path || '' !== self::homePath() ) {
-			return array( null, '*', array() );
-		}
-		$path    = '/' . trim( $path, '/' );
-		$pattern = (string) ( self::$instance->match_path( $path )['route']['pattern'] ?? '*' );
-		$given   = explode( '/', trim( $path, '/' ) );
-		$parts   = array();
-		foreach ( explode( '/', trim( $pattern, '/' ) ) as $i => $segment ) {
-			if ( 1 === preg_match( '/^(\*{1,2}|:)(.+)$/', $segment, $name ) ) {
-				$own               = array_slice( $given, $i, ':' === $name[1] ? 1 : null );
-				$parts[ $name[2] ] = implode( '/', array_map( static fn ( string $part ): string => \SpacePress\Js::encodeURIComponent( rawurldecode( $part ) ), $own ) );
-			}
-		}
-		return array( $path, $pattern, $parts );
 	}
 
 	private function match_path( string $path ): ?array {

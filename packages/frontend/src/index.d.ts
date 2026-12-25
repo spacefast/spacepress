@@ -53,8 +53,6 @@ export interface ReactIslandEntry {
   redraw?: string[];
   /** Keys of `ssr` whose HTML holds only for an address without a query. */
   query?: string[];
-  /** Names in the island's JSON whose values `ssr` has a key for without knowing them. */
-  live?: string[][];
   loading?: string;
 }
 

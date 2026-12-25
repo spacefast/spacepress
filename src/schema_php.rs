@@ -735,14 +735,6 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
             if !island.query.is_empty() {
                 extra.push_str(&format!(", 'query' => [{}]", php_strs(&island.query)));
             }
-            if !island.live.is_empty() {
-                let live: Vec<String> = island
-                    .live
-                    .iter()
-                    .map(|names| format!("[{}]", php_strs(names)))
-                    .collect();
-                extra.push_str(&format!(", 'live' => [{}]", live.join(", ")));
-            }
             if !island.styles.is_empty() {
                 extra.push_str(&format!(", 'styles' => [{}]", php_strs(&island.styles)));
             }

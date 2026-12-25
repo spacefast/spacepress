@@ -1702,9 +1702,6 @@ pub struct ReactIsland {
     /// Keys of `ssr` whose HTML holds only for an address without a query.
     #[serde(default)]
     pub query: Vec<String>,
-    /// Names in the island's JSON whose values `ssr` has a key for without knowing them.
-    #[serde(default)]
-    pub live: Vec<Vec<String>>,
     /// Optional loading policy (`"eager"`, `"visible"`, `"idle"`, or `"media:<query>"`).
     #[serde(default)]
     pub loading: Option<String>,

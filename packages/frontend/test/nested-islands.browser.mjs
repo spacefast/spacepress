@@ -26,13 +26,14 @@ test('an island inside another one\'s children reads its context and keeps its s
     'sp/components/Search.tsx': '"use client"; import { useEffect, useState } from "react"; export function Search() { const [n, set] = useState(0); const [open, show] = useState(false); const [late, add] = useState(0); useEffect(() => { document.body.dataset.ready = "1"; }, []); return <><input id="search" autoFocus onFocus={() => set((x) => x + 1)} /><b id="focused">{n}</b><button id="show" onClick={() => show(true)}>show</button>{open && <input id="late" autoFocus onFocus={() => add((x) => x + 1)} />}<i id="told">{late}</i></>; }',
     'sp/components/Theme.tsx': '"use client"; import { useEffect } from "react"; export function Theme({ children }: any) { useEffect(() => { document.body.className += " outer"; }, []); return <section>{children}</section>; }',
     'sp/components/Plain.tsx': '"use client"; import { useEffect } from "react"; export function Plain() { useEffect(() => { document.body.className += " inner"; }, []); return <i id="plain">plain</i>; }',
+    'sp/components/Dialog.tsx': '"use client"; import { useLayoutEffect, useRef } from "react"; export function Dialog() { const at = useRef(null); useLayoutEffect(() => { at.current.focus(); }, []); return <button id="ok" ref={at}>ok</button>; }',
     'sp/components/part.tsx': 'export default function Part() { return <i id="part">part</i>; }',
     'sp/components/Lazy.tsx': '"use client"; import { useEffect } from "react"; import dynamic from "../../src/spacepress/dynamic"; const Part = dynamic(() => import("./part")); const Own = dynamic(() => import("./part"), { ssr: false, loading: () => <u id="loading">wait</u> }); export function Lazy() { useEffect(() => { document.body.dataset.ready = "1"; }, []); return <main><Part /><p id="own"><Own /></p></main>; }',
     'sp/components/Inner.tsx': '"use client"; import { useContext, useState } from "react"; import { Store } from "./store"; export function Inner({ name }: any) { const { n, add } = useContext(Store); const [own, set] = useState(0); return <button id={name} onClick={() => { add(); set(own + 1); }}>{name} {n} {own}</button>; }',
   });
   await cp(fileURLToPath(new URL('../../create-spacepress/lib/import/files/dynamic.tsx', import.meta.url)), path.join(root, 'src/spacepress/dynamic.tsx'));
   const island = (name, loading) => ({ id: `island-${name.toLowerCase()}`, namespace: `demo/${name}`, source: `sp/components/${name}.tsx`, exportName: name, loading, ssrCases: [{ key: 'k', props: name === 'Inner' ? { name: 'a' } : name === 'Outer' ? { label: 'x' } : {}, hasChildren: ['Outer', 'Theme'].includes(name) }] });
-  const manifest = await buildReactIslands({ root, dir: 'sp', logLevel: 'silent', islands: ['Outer', 'Inner', 'Bad', 'Field', 'Pick', 'Slow', 'Twice', 'Moody', 'Search', 'Lazy', 'Theme', 'Plain'].map((name) => island(name)) });
+  const manifest = await buildReactIslands({ root, dir: 'sp', logLevel: 'silent', islands: ['Outer', 'Inner', 'Bad', 'Field', 'Pick', 'Slow', 'Twice', 'Moody', 'Search', 'Dialog', 'Lazy', 'Theme', 'Plain'].map((name) => island(name)) });
   const html = Object.fromEntries(Object.entries(manifest).map(([name, entry]) => [name, entry.ssr.k]));
   const inner = (name) => `<div data-sp-react-island="demo/Inner" data-sp-props='{"name":"${name}"}' ${name === 'a' ? `data-sp-ssr="1">${html['demo/Inner']}` : '>'}</div>`;
   const slot = `<p>server text</p>${inner('a')}${inner('c')}`;
@@ -59,6 +60,7 @@ test('an island inside another one\'s children reads its context and keeps its s
   pages.alone = plain('Lazy') + script('Lazy');
   const themed = `<div data-sp-react-island="demo/Theme" data-sp-props='{}' data-sp-has-children="1" data-sp-ssr="1">${html['demo/Theme'].replace(/<sp-slot[^>]*><\/sp-slot>/, `<sp-slot style="display:contents">${plain('Plain')}</sp-slot>`)}</div>`;
   pages.order = wrap(themed) + ['Outer', 'Theme', 'Plain'].map(script).join('');
+  pages.menu = `<a id="menu" href="#m">menu</a><main></main>${['Outer', 'Search', 'Dialog'].map(script).join('')}`;
   pages.home = `<main></main>${inner('b')}${script('Inner')}`;
   const held = [];
   const server = createServer(async (request, response) => {
@@ -215,6 +217,20 @@ test('an island inside another one\'s children reads its context and keeps its s
     assert.equal(await page.evaluate(() => Boolean(window.gone)), false, 'the part was never missing');
     assert.deepEqual(said, []);
     await page.close();
+  });
+  await t.test('after a navigation, an island inside another one takes the focus', async () => {
+    const empty = plain('Search').replace(/ data-sp-ssr="1">.*<\/div>$/s, '></div>');
+    for (const [field, inside] of [['search', plain('Search')], ['search', empty], ['ok', plain('Dialog')]]) {
+      const page = await open('menu');
+      await page.waitForLoadState('load');
+      await page.focus('#menu');
+      await page.evaluate((next) => { document.querySelector('main').innerHTML = next; }, wrap(inside));
+      await page.waitForFunction((id) => document.activeElement?.id === id, field, { timeout: 5000 });
+      await page.waitForTimeout(100);
+      assert.equal(await page.evaluate(() => document.activeElement.id), field);
+      if (field === 'search') assert.equal(await page.textContent('#focused'), '1');
+      await page.close();
+    }
   });
   await t.test('after a navigation, one inside waits for the outer script', async () => {
     const page = await open('home');

@@ -2,8 +2,56 @@ import { useLayoutEffect, useState } from 'react';
 import { Button, DropdownMenu, MenuGroup, MenuItem } from '@wordpress/components';
 import { __ } from '@wordpress/i18n';
 import { brush, chevronDown, play, typography } from '@wordpress/icons';
+import { dispatch, useSelect } from '@wordpress/data';
+import { store as preferencesStore } from '@wordpress/preferences';
 
 type Mode = 'content' | 'design' | 'interact';
+
+// Both are in Options, under Appearance.
+export const CANVAS_PREFERENCES = 'spacepress-admin';
+dispatch( preferencesStore ).setDefaults( CANVAS_PREFERENCES, { markFields: true, pageStyles: true } );
+
+// What can be edited, with or without the page's own styles.
+const FIELDS = '.is-root-container:not(.is-preview-mode) :is(.sp-inline-preview, .sp-react-island-canvas)';
+// A link is marked by its text or picture, or itself when neither can be edited.
+const BARE_LINK = '[data-sp-edit-url]:not(:has([data-sp-edit], [data-sp-edit-media]))';
+// Twice, to be as specific as the rule for a bare link.
+const SHARED = '[data-sp-shared][data-sp-shared]';
+const RESTING = ':not(:focus-visible, :hover, [data-sp-revealed])';
+const FIELD_STYLES = `
+	${ FIELDS } [data-sp-edit] { cursor: text }
+	${ FIELDS } :is([data-sp-edit], [data-sp-edit-media], ${ BARE_LINK }):is(:focus-visible, :hover) {
+		outline: 2px solid AccentColor;
+		outline-offset: 3px;
+		border-radius: 3px;
+	}
+	/* An outline takes no room, so marked text stays where visitors see it. The gray marks gradient text, whose own color is transparent. */
+	body[data-sp-mark-fields] ${ FIELDS } :is([data-sp-edit], [data-sp-edit-media])${ RESTING },
+	body[data-sp-mark-fields] ${ FIELDS } ${ BARE_LINK }${ RESTING } {
+		outline: 1px dashed color-mix(in srgb, currentColor 35%, rgb(128 128 128 / 0.8));
+		outline-offset: 3px;
+	}
+	/* The pieces of one sentence sit side by side, where wider marks would cross. */
+	body[data-sp-mark-fields] ${ FIELDS } :is(sp-text, span, a, b, strong, em, i, code)[data-sp-edit]${ RESTING } {
+		outline-offset: 0;
+	}
+	/* A text that other pages show too has the color Gutenberg gives synced patterns. */
+	${ FIELDS } ${ SHARED }:is(:focus-visible, :hover) {
+		outline-color: var(--wp-block-synced-color);
+	}
+	body[data-sp-mark-fields] ${ FIELDS } ${ SHARED }${ RESTING } {
+		outline-color: color-mix(in srgb, var(--wp-block-synced-color) 75%, currentColor);
+	}
+	.is-root-container [data-sp-revealed] {
+		outline: 2px solid AccentColor;
+		outline-offset: 4px;
+		border-radius: 3px;
+	}
+`;
+
+export function useCanvasPreference( name: 'markFields' | 'pageStyles' ) {
+	return useSelect( ( select ) => !! select( preferencesStore ).get( CANVAS_PREFERENCES, name ), [ name ] );
+}
 
 export function useCanvasMode( body: HTMLElement | null, postType: string, postId: string, preview: boolean ) {
 	const [ editing, setEditing ] = useState< 'content' | 'design' >( 'design' );
@@ -29,6 +77,10 @@ export function useCanvasMode( body: HTMLElement | null, postType: string, postI
 		if ( style ) {
 			style.textContent = `
 				.editor-visual-editor__post-title-wrapper { display: none !important; }
+				/* Gutenberg's room to scroll past the last block. A component's page ends at its footer. */
+				body.editor-styles-wrapper::after { height: revert-layer; }
+				/* The page is one block, so a frame around the selected block says nothing. */
+				.is-root-container > .sp-inline-block::after { display: none !important; }
 				body.editor-styles-wrapper .is-root-container,
 				body.editor-styles-wrapper .is-root-container > .sp-inline-block {
 					max-width: none !important;
@@ -43,6 +95,20 @@ export function useCanvasMode( body: HTMLElement | null, postType: string, postI
 			delete body.dataset.spEditorMode;
 		};
 	}, [ body, preview, mode, fixed ] );
+
+	useLayoutEffect( () => {
+		if ( ! body || preview ) return;
+		const style = body.ownerDocument.createElement( 'style' );
+		style.textContent = FIELD_STYLES;
+		body.ownerDocument.head.append( style );
+		return () => style.remove();
+	}, [ body, preview ] );
+
+	// Only typing shows which text a field holds, so it is marked until the editor turns that off.
+	const marked = useCanvasPreference( 'markFields' );
+	useLayoutEffect( () => {
+		if ( body && ! preview ) body.toggleAttribute( 'data-sp-mark-fields', marked && mode === 'content' );
+	}, [ body, preview, marked, mode ] );
 
 	return { mode, fixed, choose, exit: () => setInteracting( false ) };
 }

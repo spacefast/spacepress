@@ -1,6 +1,8 @@
 import { db } from "spacepress/server";
 import { Live } from "spacepress/app";
 
+export const editable = true;
+
 export default async function Home() {
   const all = await db.notes.list({ orderBy: { id: "asc" } });
   return (

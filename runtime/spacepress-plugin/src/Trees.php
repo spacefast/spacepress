@@ -100,7 +100,8 @@ final class Trees {
 	 */
 	public static function mirror( string $root, string $public, string $kind, string $id, ?array $inventory = null ): void { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.publicFound -- Preserve the existing PHP parameter name.
 		$target = "$public/$kind/$id";
-		if ( is_dir( $target ) ) {
+		$hidden = is_file( "$target/" . self::HIDDEN );
+		if ( is_dir( $target ) && ! $hidden ) {
 			return;
 		}
 		$from  = "$root/$kind/$id" . ( 'app' === $kind ? '/plugins' : '' );
@@ -165,9 +166,59 @@ final class Trees {
 			}
 		}
 		wp_mkdir_p( "$public/$kind" );
+		if ( $hidden ) {
+			// The build goes live again: what {@see hide()} took comes back.
+			foreach ( $files as $relative ) {
+				if ( is_file( "$to/$relative" ) && ! is_file( "$target/plugins/$relative" ) ) {
+					wp_mkdir_p( dirname( "$target/plugins/$relative" ) );
+					rename( "$to/$relative", "$target/plugins/$relative" );
+				}
+			}
+			self::remove( "$target/" . self::HIDDEN );
+		}
 		if ( is_dir( $target ) || ! rename( $staged, $target ) ) {
 			self::remove( $staged );
 		}
+	}
+
+	/** Says that {@see hide()} took files from a mirrored tree. */
+	private const HIDDEN = '.hidden';
+
+	/**
+	 * The live build's rules run before its files. Earlier builds' copies of files that pages don't load are open at
+	 * the addresses of those builds, so they go. Only a copy whose original is in the store is taken, and
+	 * {@see mirror()} puts it back when its build goes live again.
+	 *
+	 * @param list<string> $open the file types that stay
+	 * @return int how many files
+	 */
+	public static function hide( string $root, string $public, string $name, array $open ): int { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.publicFound -- As in mirror().
+		$count = 0;
+		foreach ( glob( "$public/app/*", GLOB_ONLYDIR ) ?: array() as $tree ) { // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- glob() can fail.
+			$id  = basename( $tree );
+			$top = "plugins/spacepress-app-$name/public";
+			if ( ! Site::validId( $id ) || ! is_dir( "$tree/$top" ) ) {
+				continue;
+			}
+			$files = array();
+			self::walk( "$tree/$top", '', $files );
+			foreach ( $files as $relative ) {
+				$type = strtolower( pathinfo( $relative, PATHINFO_EXTENSION ) );
+				$from = "$root/app/$id/$top/$relative";
+				if ( in_array( $type, $open, true ) || 'wasm' === $type || ! is_file( $from ) || hash_file( 'sha256', $from ) !== hash_file( 'sha256', "$tree/$top/$relative" ) ) {
+					continue;
+				}
+				// The mark first: a file taken without it would never come back.
+				if ( ! is_file( "$tree/" . self::HIDDEN ) && file_put_contents( "$tree/" . self::HIDDEN, '' ) === false ) {
+					throw new \RuntimeException( "Cannot write in $tree" );
+				}
+				if ( ! unlink( "$tree/$top/$relative" ) ) {
+					throw new \RuntimeException( "Cannot remove $tree/$top/$relative, which is open past the app's rules" );
+				}
+				++$count;
+			}
+		}
+		return $count;
 	}
 
 	/**

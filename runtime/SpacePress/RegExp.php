@@ -117,30 +117,42 @@ final class RegExp implements \Stringable {
 	}
 
 	/**
-	 * The last text matched with `i`, its capitals, and where a character has another number of bytes in the two: the
-	 * byte after it in each.
+	 * The last texts matched with `i`, by themselves: the capitals, and where a character has another number of bytes
+	 * in the two, the byte after it in each. Many, since a loop can test several texts in turn.
 	 *
-	 * @var ?array{string, string, list<int>, list<int>}
+	 * @var array<array-key, array{string, list<int>, list<int>}>
 	 */
-	private static ?array $folded = null;
+	private static array $folded = array();
 
-	/** @return array{string, string, list<int>, list<int>} */
+	/** About how many bytes they take, and how many they may take. */
+	private static int $folded_bytes = 0;
+
+	private const FOLDED_BYTES = 4_000_000;
+
+	/** @return array{string, list<int>, list<int>} */
 	private static function folded( string $s ): array {
-		if ( null === self::$folded || self::$folded[0] !== $s ) {
-			$capitals = self::capitals( $s );
-			$here     = array();
-			$there    = array();
-			if ( $capitals !== $s && preg_match_all( RegExpCase::resized(), $s, $found, PREG_OFFSET_CAPTURE ) > 0 ) {
-				$shift = 0;
-				foreach ( $found[0] as [$char, $byte] ) {
-					$shift  += strlen( RegExpCase::map()[ $char ] ) - strlen( $char );
-					$here[]  = $byte + strlen( $char );
-					$there[] = $byte + strlen( $char ) + $shift;
-				}
-			}
-			self::$folded = array( $s, $capitals, $here, $there );
+		if ( isset( self::$folded[ $s ] ) ) {
+			return self::$folded[ $s ];
 		}
-		return self::$folded;
+		$capitals = self::capitals( $s );
+		$here     = array();
+		$there    = array();
+		if ( $capitals !== $s && preg_match_all( RegExpCase::resized(), $s, $found, PREG_OFFSET_CAPTURE ) > 0 ) {
+			$shift = 0;
+			foreach ( $found[0] as [$char, $byte] ) {
+				$shift  += strlen( RegExpCase::map()[ $char ] ) - strlen( $char );
+				$here[]  = $byte + strlen( $char );
+				$there[] = $byte + strlen( $char ) + $shift;
+			}
+		}
+		$size = 2 * strlen( $s ) + 32 * count( $here ) + 500;
+		if ( self::$folded_bytes + $size > self::FOLDED_BYTES ) {
+			self::$folded       = array();
+			self::$folded_bytes = 0;
+		}
+		self::$folded_bytes += $size;
+		self::$folded[ $s ]  = array( $capitals, $here, $there );
+		return self::$folded[ $s ];
 	}
 
 	/**
@@ -323,8 +335,8 @@ final class RegExp implements \Stringable {
 		if ( ! $this->folds ) {
 			return $this->run( $s, $offset, $anchored );
 		}
-		[, $text, $here, $there] = self::folded( $s );
-		$found                   = $this->run( $text, self::same_place( $offset, $here, $there ), $anchored, true );
+		[$text, $here, $there] = self::folded( $s );
+		$found                 = $this->run( $text, self::same_place( $offset, $here, $there ), $anchored, true );
 		if ( null === $found ) {
 			return null;
 		}

@@ -894,6 +894,9 @@ pub struct Schema {
     pub wordpress_urls: bool,
     /// `defineConfig({ headers, redirects, rewrites, trailingSlash })`, compiled (`crate::request_rules`).
     pub requests: Option<Json>,
+    /// The app has `app/proxy.ts`, or a redirect or `beforeFiles` rewrite, so an address may not lead to the file of
+    /// its name. What these do is known per request only, so nothing is told from their patterns or conditions.
+    pub guarded: bool,
     /// `defineConfig({ trailingSlash })`: how the one address of a page ends. `None` is WordPress's way, with a slash.
     pub trailing_slash: Option<bool>,
     /// `defineConfig({ sealed: true })`: the slugs of the config's `plugins`, which run as plugins with
@@ -999,6 +1002,7 @@ impl Default for Schema {
             pings: true,
             wordpress_urls: true,
             requests: None,
+            guarded: false,
             trailing_slash: None,
             sealed: None,
             runtime_schema: None,

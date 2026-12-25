@@ -238,7 +238,7 @@ type Files = Vec<(String, Vec<u8>)>;
 
 /// Whether the app has rules that can keep a visitor from an address. Without pages or handlers nothing runs them.
 pub(crate) fn guarded(schema: &schema::Schema) -> bool {
-    schema.app.is_some() && schema.requests.as_ref().is_some_and(crate::request_rules::guards)
+    schema.app.is_some() && schema.guarded
 }
 
 /// Why an app with such rules can't import `file` for its address.
@@ -248,14 +248,17 @@ pub(crate) fn outside_the_rules(file: &str) -> String {
     )
 }
 
+/// Whether a file below `public/` stays with the web server in a guarded app. A host's capture goes by it too.
+pub(crate) fn stays_open(path: &str) -> bool {
+    let made = path
+        .split_once('/')
+        .is_some_and(|(dir, _)| crate::assets::GENERATED_PUBLIC_DIRS.contains(&dir));
+    crate::assets::for_pages(path, made) || (made && path.ends_with(crate::assets::IMMUTABLE_RECORD))
+}
+
 /// The files PHP sends and those the web server has, for an app with rules that guard addresses.
 fn split_public(public: Files) -> Result<(Files, Files), String> {
-    let (open, private): (Files, Files) = public.into_iter().partition(|(path, _)| {
-        let made = path
-            .split_once('/')
-            .is_some_and(|(dir, _)| crate::assets::GENERATED_PUBLIC_DIRS.contains(&dir));
-        crate::assets::for_pages(path, made) || (made && path.ends_with(crate::assets::IMMUTABLE_RECORD))
-    });
+    let (open, private): (Files, Files) = public.into_iter().partition(|(path, _)| stays_open(path));
     let shipped: Files = private
         .into_iter()
         .filter(|(path, _)| crate::assets::shippable_public_path(path))
@@ -272,6 +275,8 @@ fn split_public(public: Files) -> Result<(Files, Files), String> {
 /// Where the app plugin keeps the files only PHP sends, and what each starts with
 /// (`SpacePress\Wp\PublicFiles::PRIVATE_HEAD`): opened by its own address, it prints nothing.
 pub(crate) const PRIVATE_DIR: &str = "sp/app/files";
+/// Their paths below `public/`, which a page's rules can hide as well as the files.
+pub(crate) const PRIVATE_MAP: &str = "sp/app/private-files.php";
 const PRIVATE_HEAD: &[u8] = b"<?php __halt_compiler();";
 
 /// The app plugin's files. `migrations` are the ledger's files by name (only `.sql` ones go in);
@@ -331,14 +336,15 @@ fn build_files(
         "hasWellKnown": has_well_known,
         "files": manifest,
     }));
-    if !private.is_empty() {
+    // Also when it names nothing: a copy of the plugin without this file came from its ZIP.
+    if guarded(schema) {
         let mut map = serde_json::Map::new();
         for (path, bytes) in private {
             let hash = crate::sha256_hex(bytes);
             map.insert(path.clone(), serde_json::json!([hash, bytes.len()]));
             files.push((at(&format!("{PRIVATE_DIR}/{hash}.php")), [PRIVATE_HEAD, bytes].concat()));
         }
-        files.push((at("sp/app/private-files.php"), php_return(&map.into())));
+        files.push((at(PRIVATE_MAP), php_return(&map.into())));
     }
     files.push((at("sp/app/public-files.json"), public_manifest_json));
     files.push((at("sp/app/public-files.php"), public_manifest_php));
@@ -542,11 +548,12 @@ fn build_files(
         php_return(&serde_json::Value::Object(immutable_map)),
     ));
 
-    if !shippable_public.is_empty() {
-        files.push((
-            at("public/.htaccess"),
-            crate::assets::PUBLIC_HTACCESS.as_bytes().to_vec(),
-        ));
+    if !shippable_public.is_empty() || guarded(schema) {
+        let mut rules = crate::assets::PUBLIC_HTACCESS.to_string();
+        if guarded(schema) {
+            rules += &crate::assets::guarded_htaccess();
+        }
+        files.push((at("public/.htaccess"), rules.into_bytes()));
         let mut immutable_by_dir: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
             std::collections::BTreeMap::new();
         for rel in &immutable_public {

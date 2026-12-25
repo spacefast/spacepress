@@ -9588,6 +9588,9 @@ fn request_rules_answer_as_nextjs_does() {
         ("/Old/Bean", "", 308, "/blog/Bean", "", "/blog/Bean"),
         ("/OLD/bean?q=a%20b", "", 308, "/blog/bean?q=a%20b", "", ""),
         ("/%4Fld/bean", "", 308, "/blog/bean", "", ""),
+        ("/ad?gclid=1", "", 308, "/fixed?gclid=1", "", ""),
+        ("/?utm_source=old", "", 308, "/fixed?utm_source=old", "", ""),
+        ("/?utm_source=new", "", 200, "", "", "home <a href=\"/fixed\""),
         ("/ext", "", 307, "https://garden.example/", "", ""),
         ("/ext?a=1", "", 307, "https://garden.example/?a=1", "", ""),
         ("/deep/a/b", "", 307, "/docs/a/b?from=deep", "", ""),
@@ -9661,7 +9664,7 @@ fn request_rules_answer_as_nextjs_does() {
         home.contains("](http://127.0.0.1:") && home.contains("/fixed)"),
         "{home}"
     );
-    // A page whose rules read a header or a cookie is one visitor's. Others stay shared.
+    // A page whose rules read a header, a cookie or a tracking tag is one visitor's. Others stay shared.
     let cache = |path: &str| {
         seen[path]["headers"]["cache-control"]
             .as_str()
@@ -9671,8 +9674,15 @@ fn request_rules_answer_as_nextjs_does() {
             .unwrap()
     };
     assert_eq!(
-        [cache("/fixed"), cache("/blog/x"), cache("/")],
-        ["private", "private", "public"]
+        [
+            cache("/fixed"),
+            cache("/blog/x"),
+            cache("/"),
+            cache("/tea.txt?z=1"),
+            cache("/ad?gclid=1"),
+            cache("/?utm_source=old")
+        ],
+        ["private", "private", "private", "private", "private", "private"]
     );
     assert_eq!(seen["/fixed"]["canonical"], "/fixed");
     let listed: String = lists.iter().map(|path| seen[path]["body"].as_str().unwrap()).collect();
@@ -9801,6 +9811,9 @@ fn a_proxy_runs_for_every_way_a_page_leaves() {
         ("/members/My%20plan.pdf", ""),
         ("/%6dembers/My%20plan.pdf", ""),
         ("/members/index.html", ""),
+        ("/wp-content/uploads/c/members/plan.pdf", ""),
+        ("/wp-content/uploads/sp/c/members/plan.pdf", ""),
+        ("/members/plan.pdf", "X-Middleware-Next: 1"),
         ("/wp-content/plugins/spacepress-app-gate/public/members/plan.pdf", ""),
         ("/?pagename=members", ""),
         ("/?page_id={id}", ""),
@@ -10003,7 +10016,7 @@ fn a_proxy_runs_for_every_way_a_page_leaves() {
             value,
             "{path} {name}: {got}"
         );
-        // What the proxy answers depends on the visitor.
+        // What the proxy answers depends on the visitor, whatever it says itself.
         let shared = got["headers"]["cache-control"]
             .as_str()
             .is_some_and(|cache| cache.starts_with("public"));
@@ -10066,7 +10079,11 @@ fn a_proxy_runs_for_every_way_a_page_leaves() {
     for i in 0..archive.len() {
         let mut text = Vec::new();
         std::io::Read::read_to_end(&mut archive.by_index(i).unwrap(), &mut text).unwrap();
-        assert!(!text.windows(8).any(|part| part == b"on paper"), "entry {i} of the ZIP");
+        let name = archive.by_index(i).unwrap().name().unwrap().to_string();
+        assert!(
+            !text.windows(8).any(|part| part == b"on paper") && !name.ends_with("private-files.php"),
+            "{name} of the ZIP"
+        );
     }
 
     // An import would give such a file an address of its own.
@@ -10082,9 +10099,154 @@ fn a_proxy_runs_for_every_way_a_page_leaves() {
         !out.status.success() && errors.contains("sp/app/open/paper.pdf") && errors.contains("Put the file in public/"),
         "{errors}"
     );
+    std::fs::remove_file(project.join("sp/app/open/paper.pdf")).unwrap();
+    std::fs::copy(
+        root().join("tests/fixtures/proxy/sp/app/open/page.tsx"),
+        project.join("sp/app/open/page.tsx"),
+    )
+    .unwrap();
+    // A redirect or a rewrite before the files is enough, and a config without them leaves the web server its files.
     std::fs::remove_file(project.join("sp/app/proxy.ts")).unwrap();
+    let config = |rules: &str| {
+        std::fs::write(
+            project.join("spacepress.config.ts"),
+            format!(r#"import {{ defineConfig }} from "spacepress"; export default defineConfig({{ name: "gate", {rules} }});"#),
+        )
+        .unwrap();
+        build(&project);
+        let private = app.join("sp/app/files").exists();
+        assert_ne!(private, app.join("public/members/plan.pdf").is_file(), "{rules}");
+        private
+    };
+    assert!(config(
+        r#"redirects: [{ source: "/members/:path*", destination: "/open", permanent: false }]"#
+    ));
+    let seen = ask(
+        &project,
+        &serde_json::json!([["/members/plan.pdf", "", "GET"], ["/files/open.pdf", "", "GET"]]),
+    );
+    assert_eq!(seen["/members/plan.pdf"]["status"], 307);
+    assert_eq!(seen["/files/open.pdf"]["text"], "open paper");
+    // A folder's address isn't its index.html's: a rule about the file's own name wouldn't see it. Without rules it is.
+    std::fs::create_dir(project.join("public/papers")).unwrap();
+    std::fs::write(project.join("public/papers/index.html"), "secret papers").unwrap();
+    let papers = |guarded: bool| {
+        let seen = ask(
+            &project,
+            &serde_json::json!([["/papers/", "", "GET"], ["/papers/index.html", "", "GET"]]),
+        );
+        let answer = |path: &str| {
+            (
+                seen[path]["status"].as_u64().unwrap(),
+                seen[path]["body"].as_str().unwrap().contains("secret"),
+            )
+        };
+        assert_eq!(
+            answer("/papers/index.html"),
+            if guarded { (307, false) } else { (200, true) }
+        );
+        answer("/papers/")
+    };
+    for slash in ["", ", trailingSlash: true"] {
+        let rule = r#"redirects: [{ source: "/papers/:file.html", destination: "/open", permanent: false }]"#;
+        assert!(config(&format!("{rule}{slash}")));
+        assert_eq!(papers(true), (404, false), "{slash}");
+    }
+    assert!(!config("trailingSlash: true"));
+    assert_eq!(papers(false), (200, true));
+    assert!(config(
+        r#"rewrites: { beforeFiles: [{ source: "/m", destination: "/members" }] }"#
+    ));
+    assert!(!config(
+        r#"rewrites: { afterFiles: [{ source: "/m", destination: "/members" }] }, trailingSlash: false"#
+    ));
+    let _ = std::fs::remove_dir_all(&project);
+}
+
+/// A page that the proxy leads somewhere else gets no file: its address would answer everyone with that. Nor does
+/// a visitor with the cookie get what others see.
+#[test]
+fn a_rewrite_never_ends_up_in_a_prebuilt_file() {
+    let project = fixture("proxy", "prebuilt");
+    let proxy = project.join("sp/app/proxy.ts");
+    let code = std::fs::read_to_string(&proxy).unwrap().replace(
+        r#"  if (request.path === "/alias")"#,
+        r#"  if (request.path === "/saved" && !cookies.includes("pass=yes")) return { rewrite: "/open" };
+  if (request.path === "/saved" || request.path === "/kept") return null;
+  if (request.path === "/alias")"#,
+    );
+    std::fs::write(&proxy, code).unwrap();
+    std::fs::create_dir(project.join("sp/app/kept")).unwrap();
+    std::fs::write(
+        project.join("sp/app/kept/page.tsx"),
+        "export const prerender = true; export default function Page() { return <p>kept</p>; }",
+    )
+    .unwrap();
     build(&project);
-    assert!(app.join("public/members/plan.pdf").is_file() && !app.join("sp/app/files").exists());
+    let out = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/ruled_pages.php"))
+        .arg(project.join("sp/dist/wp-content"))
+        .env("SP_WP_THEMES", "1")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let seen: serde_json::Value =
+        serde_json::from_str(&text).unwrap_or_else(|_| panic!("{text}{}", String::from_utf8_lossy(&out.stderr)));
+    assert_eq!(seen["files"], serde_json::json!(["kept.html", "kept.md"]));
+    let answer = |text: &str, file: bool| serde_json::json!([text, "private, no-store, max-age=0", file]);
+    for query in ["", "?gclid=1"] {
+        assert_eq!(seen[format!("/saved{query}")], answer("open", false), "{query}");
+        assert_eq!(
+            seen[format!("/saved{query} pass=yes")],
+            answer("saved", false),
+            "{query}"
+        );
+    }
+    assert_eq!(seen["/kept"], answer("kept", true));
+    assert_eq!(seen["/kept pass=yes"], answer("kept", true));
+    let _ = std::fs::remove_dir_all(&project);
+}
+
+/// The links to the last build's files go on the first request that reaches PHP, whoever answers it. What lies in a plugin folder that
+/// was copied over stays, as nobody can tell whose it is, so the build and the guide say to replace the folder.
+#[test]
+fn a_build_with_rules_closes_the_files_of_the_one_before() {
+    let project = fixture("proxy", "upgrade");
+    // Beside no page, so the web server gets a link to it while the app has no rules.
+    std::fs::create_dir(project.join("public/papers")).unwrap();
+    std::fs::write(project.join("public/papers/plan.pdf"), "a plan on paper").unwrap();
+    std::fs::write(project.join("public/papers/moved.pdf"), "a plan that moved").unwrap();
+    std::fs::write(
+        project.join("sp/lib/closed.ts"),
+        r"export const isClosed = (path: string) => /^\/(members|papers)(\/|$)/i.test(path);",
+    )
+    .unwrap();
+    build(&project);
+    let after = project.join("after");
+    std::fs::rename(project.join("sp/dist"), &after).unwrap();
+    std::fs::remove_file(project.join("sp/app/proxy.ts")).unwrap();
+    std::fs::write(
+        project.join("spacepress.config.ts"),
+        r#"import { defineConfig } from "spacepress"; export default defineConfig({ name: "gate" });"#,
+    )
+    .unwrap();
+    build(&project);
+    let out = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/guarded_upgrade.php"))
+        .args([project.join("sp/dist/wp-content"), after.join("wp-content")])
+        .env("SP_WP_THEMES", "1")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let seen: serde_json::Value =
+        serde_json::from_str(&text).unwrap_or_else(|_| panic!("{text}{}", String::from_utf8_lossy(&out.stderr)));
+    let look = |file: u16, link: bool, folder: u16| serde_json::json!({"file": file, "link": link, "folder": folder, "theirs": true, "logo": 200});
+    assert_eq!(seen["before"], look(200, true, 200));
+    assert_eq!(seen["first answer"], 418);
+    assert_eq!(seen["copied over"], look(307, false, 200));
+    assert_eq!(seen["replaced"], look(307, false, 404));
     let _ = std::fs::remove_dir_all(&project);
 }
 

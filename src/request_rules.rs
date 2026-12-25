@@ -365,21 +365,11 @@ fn checked(regex: &str) -> Result<(), String> {
         .map_err(|d| format!("has a pattern PHP can't run the same way: {}", d.message))
 }
 
-/// Whether the rules can keep a visitor from an address: a proxy, or a redirect or rewrite that depends on what
-/// the visitor sends. What they decide is only known per request, so no code or pattern is judged here.
-pub fn guards(requests: &Json) -> bool {
-    requests.get("proxy").is_some()
-        || ["redirects", "beforeFiles"]
-            .iter()
-            .filter_map(|group| requests.get(group)?.as_array())
-            .flatten()
-            .flat_map(|rule| {
-                ["has", "missing"]
-                    .into_iter()
-                    .filter_map(|kind| rule.get(kind)?.as_array())
-            })
-            .flatten()
-            .any(|condition| condition[0] != "host")
+/// Whether the config has rules that run before a file is looked up. `trailingSlash` makes redirects of its own,
+/// which only lead from one spelling of an address to the other.
+pub fn guards(redirects: Option<&Json>, rewrites: Option<&Json>) -> bool {
+    let any = |list: Option<&Json>| list.and_then(Json::as_array).is_some_and(|list| !list.is_empty());
+    any(redirects) || any(rewrites.and_then(|groups| groups.get("beforeFiles")))
 }
 
 /// The expression of a proxy's `matcher`, which Next.js compiles with its own defaults: a last `/` is
@@ -822,32 +812,18 @@ mod tests {
         );
     }
 
-    /// Only the visitor's own part of a request can make a rule keep someone out. A host is the same for everyone.
+    /// No rule is judged by its pattern or its conditions.
     #[test]
-    fn rules_guard_files_when_they_ask_about_the_visitor() {
-        let guarded = |redirects: Json, rewrites: Json| {
-            super::guards(&compile(None, Some(&redirects), Some(&rewrites), None).unwrap().unwrap())
-        };
-        let to = |kind: &str, conditions: Json| json!({ "source": "/a", "destination": "/b", kind: conditions });
-        let moved = |kind: &str, conditions: Json| {
-            let mut rule = to(kind, conditions);
-            rule["permanent"] = false.into();
-            json!([rule])
-        };
-        let cookie = json!([{ "type": "cookie", "key": "pass" }]);
-        let host = json!([{ "type": "host", "value": "a.test" }]);
-        assert!(!guarded(
-            json!([{ "source": "/a", "destination": "/b", "permanent": false }]),
-            json!([])
-        ));
-        assert!(!guarded(moved("has", host), json!([])));
-        assert!(guarded(moved("missing", cookie.clone()), json!([])));
-        assert!(guarded(
-            json!([]),
-            json!({ "beforeFiles": [to("has", cookie.clone())] })
-        ));
+    fn any_rule_before_the_files_guards_them() {
+        let rule = json!([{ "source": "/a", "destination": "/b", "permanent": true }]);
+        assert!(guards(Some(&rule), None));
+        assert!(guards(None, Some(&json!({ "beforeFiles": rule }))));
         // A file at that address wins over these.
-        assert!(!guarded(json!([]), json!({ "afterFiles": [to("has", cookie)] })));
-        assert!(super::guards(&json!({ "proxy": { "run": "", "matcher": null } })));
+        assert!(!guards(None, Some(&rule)));
+        assert!(!guards(
+            Some(&json!([])),
+            Some(&json!({ "afterFiles": rule, "fallback": rule }))
+        ));
+        assert!(!guards(None, None));
     }
 }

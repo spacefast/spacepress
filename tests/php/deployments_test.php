@@ -375,6 +375,29 @@ $write_builds = static function ( string $root, string $assets, string $seed, bo
 	return $builds;
 };
 $gc_builds = $write_builds( $gc_root, $gc_assets, '', true );
+// A build whose rules run before its files closes earlier builds' copies of them, and a rollback opens them again.
+$hidden_build = $gc_builds[2]['app'];
+$hidden_top   = 'plugins/spacepress-app-example/public';
+foreach ( array( 'plan.pdf' => 'paper', 'deep/data.json' => '{}', 'logo.svg' => '<svg/>', 'own.pdf' => 'the build\'s' ) as $file => $text ) {
+	foreach ( array( $gc_root, $gc_assets ) as $where ) {
+		wp_mkdir_p( dirname( "$where/app/$hidden_build/$hidden_top/$file" ) );
+		file_put_contents( "$where/app/$hidden_build/$hidden_top/$file", $text );
+	}
+}
+// Files that aren't what the build has: someone else's.
+file_put_contents( "$gc_assets/app/$hidden_build/$hidden_top/own.pdf", 'another text' );
+file_put_contents( "$gc_assets/app/$hidden_build/$hidden_top/new.pdf", 'only here' );
+$mirrored = static function () use ( $gc_assets, $hidden_build, $hidden_top ): array {
+	$files = array();
+	foreach ( array( 'plan.pdf', 'deep/data.json', 'logo.svg', 'own.pdf', 'new.pdf' ) as $file ) {
+		$files[ $file ] = is_file( "$gc_assets/app/$hidden_build/$hidden_top/$file" );
+	}
+	return array_keys( array_filter( $files ) );
+};
+eq( 'Trees::hide() takes its own copies of files only', array( \SpacePressPlugin\Trees::hide( $gc_root, $gc_assets, 'example', array( 'svg', 'css' ) ), $mirrored() ), array( 2, array( 'logo.svg', 'own.pdf', 'new.pdf' ) ) );
+eq( 'and finds nothing the second time', \SpacePressPlugin\Trees::hide( $gc_root, $gc_assets, 'example', array( 'svg', 'css' ) ), 0 );
+\SpacePressPlugin\Trees::mirror( $gc_root, $gc_assets, 'app', $hidden_build );
+eq( 'Trees::mirror() puts them back for a rollback', array( $mirrored(), file_get_contents( "$gc_assets/app/$hidden_build/$hidden_top/own.pdf" ) ), array( array( 'plan.pdf', 'deep/data.json', 'logo.svg', 'own.pdf', 'new.pdf' ), 'another text' ) );
 $legacy_manifest = json_encode(
 	array(
 		'format'   => \SpacePressPlugin\Legacy::BUILD_FORMAT,

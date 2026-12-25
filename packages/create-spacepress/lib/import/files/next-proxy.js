@@ -5,15 +5,35 @@ const missing = (what) => { throw new Error(`${what} isn't available in sp/app/p
 const text = (value) => String(value ?? "");
 const decode = (value) => { try { return decodeURIComponent(value); } catch { return undefined; } };
 
-/** An address, with `clone()` as Next.js's own has. */
+/** next/dist/server/web/next-url.js: one name for this machine, and an address written without `user:password@` or an empty `?` and `#`. */
+const LOCAL = /^(?:127(?:\.(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)){3}|\[::1\]|localhost)$/;
+function parsed(input, base) {
+  const url = base === undefined ? new URL(text(input)) : new URL(text(input), text(base));
+  if (LOCAL.test(url.hostname)) url.hostname = "localhost";
+  return url;
+}
+const unslashed = (path) => path.replace(/\/$/, "") || "/";
 export class NextURL {
   constructor(input, base) {
-    this.own = base === undefined ? new URL(text(input)) : new URL(text(input), text(base));
-    this.toString = () => this.own.href;
-    this.toJSON = () => this.own.href;
+    this.own = parsed(input, base);
+    this.slash = this.own.pathname !== "/" && this.own.pathname.endsWith("/");
+    this.toString = () => this.href;
+    this.toJSON = () => this.href;
   }
-  get href() { return this.own.href; }
-  set href(value) { this.own.href = value; }
+  get href() {
+    // Another path keeps the slash the address came with, or came without.
+    const { protocol, host, pathname, search, hash } = this.own;
+    const path = !this.slash ? unslashed(unslashed(pathname)) : pathname.endsWith("/") || !pathname.startsWith("/") ? pathname : `${pathname}/`;
+    return `${protocol}//${host}${path}${search}${hash}`;
+  }
+  set href(value) {
+    this.own = parsed(value);
+    this.slash = this.own.pathname !== "/" && this.own.pathname.endsWith("/");
+  }
+  get username() { return this.own.username; }
+  set username(value) { this.own.username = value; }
+  get password() { return this.own.password; }
+  set password(value) { this.own.password = value; }
   get origin() { return this.own.origin; }
   get protocol() { return this.own.protocol; }
   set protocol(value) { this.own.protocol = value; }
@@ -35,7 +55,7 @@ export class NextURL {
   get defaultLocale() { return undefined; }
   get domainLocale() { return undefined; }
   get buildId() { return missing("nextUrl.buildId"); }
-  clone() { return new NextURL(this.own.href); }
+  clone() { return new NextURL(this.href); }
 }
 
 // Cookies work as in next/dist/compiled/@edge-runtime/cookies, step by step: a check may read any of it back.
@@ -164,6 +184,8 @@ export class NextResponse {
   get cookies() { return this.own.cookies; }
   get ok() { return this.status >= 200 && this.status < 300; }
   get body() { return this.own.content === null ? null : missing("response.body"); }
+  /** A plain Response, as in Next.js. */
+  clone() { return new Response(this.own.content, { status: this.status, statusText: this.statusText, headers: this.headers }); }
   static json(value, init) {
     const headers = new Headers(init?.headers);
     if (!headers.has("content-type")) headers.set("content-type", "application/json");
@@ -183,21 +205,49 @@ export class NextResponse {
   static error() { return missing("NextResponse.error()"); }
 }
 
-export class NextRequest {
-  constructor(request) {
-    this.method = request.method;
-    this.headers = new Headers(request.headers);
-    this.nextUrl = new NextURL(request.url);
-    this.address = request.url;
-    this.cookies = new RequestCookies(this.headers);
-    this.content = request.body;
-    this.bodyUsed = false;
+const METHODS = ["GET", "HEAD", "POST", "PUT", "DELETE", "OPTIONS"];
+/**
+ * A Request, which is also all that `request.clone()` gives in Next.js: headers of its own, and no `cookies` or
+ * `nextUrl`. Its body can be read once.
+ */
+class PlainRequest {
+  constructor(input, init) {
+    const from = typeof input === "object" && input.own?.headers ? input.own : undefined;
+    // The second one can be a request too, and gives all but its address.
+    const other = init?.own?.headers ? init.own : undefined;
+    if (!other) for (const name of Object.keys(init ?? {})) if (!["method", "headers", "body", "duplex", "nextConfig"].includes(name) && init[name] !== undefined) missing(`new NextRequest(…, { ${name} })`);
+    const method = text((other ?? init)?.method ?? from?.method ?? "GET");
+    if (["CONNECT", "TRACE", "TRACK"].includes(method.toUpperCase())) throw new TypeError(`'${method}' HTTP method is unsupported.`);
+    const sent = other ? other.content : init?.body;
+    const own = sent !== undefined && sent !== null;
+    const body = !own ? from?.content ?? null : typeof sent === "string" ? sent : missing("A request body that isn't text");
+    const named = METHODS.includes(method.toUpperCase()) ? method.toUpperCase() : method;
+    if (body !== null && (named === "GET" || named === "HEAD")) throw new TypeError("Request with GET/HEAD method cannot have body.");
+    if (from?.used || other?.used) throw new TypeError("Cannot construct a Request with a Request object that has already been used.");
+    const headers = new Headers((other ?? init)?.headers ?? from?.headers);
+    if (own && !headers.has("content-type")) headers.set("content-type", "text/plain;charset=UTF-8");
+    this.own = { url: from ? input.url : absolute(input), method: named, headers, content: body, used: false };
+    // A body moves to the new one.
+    if (other && own) other.used = true;
+    else if (from && body !== null && !own) from.used = true;
   }
-  get url() { return this.address; }
-  async text() { return this.content; }
-  async json() { return JSON.parse(this.content); }
-  clone() { return this; }
-  get body() { return missing("request.body"); }
+  get url() { return this.own.url; }
+  get method() { return this.own.method; }
+  get headers() { return this.own.headers; }
+  get bodyUsed() { return this.own.used; }
+  async text() {
+    if (this.own.content === null) return "";
+    if (this.own.used) throw new TypeError("Body is unusable: Body has already been read");
+    this.own.used = true;
+    return this.own.content;
+  }
+  async json() { return JSON.parse(await this.text()); }
+  clone() {
+    if (this.own.used) throw new TypeError("unusable");
+    const { url, method, headers, content } = this.own;
+    return new PlainRequest(url, { method, headers, ...(content === null ? {} : { body: content }) });
+  }
+  get body() { return this.own.content === null ? null : missing("request.body"); }
   get signal() { return missing("request.signal"); }
   get ip() { return missing("request.ip"); }
   get geo() { return missing("request.geo"); }
@@ -216,6 +266,17 @@ export class NextRequest {
   blob() { return missing("request.blob()"); }
   bytes() { return missing("request.bytes()"); }
 }
+export class NextRequest extends PlainRequest {
+  constructor(input, init) {
+    super(input, init);
+    this.own.cookies = new RequestCookies(this.own.headers);
+    this.own.nextUrl = new NextURL(this.own.url);
+    this.own.address = this.own.nextUrl.toString();
+  }
+  get url() { return this.own.address; }
+  get cookies() { return this.own.cookies; }
+  get nextUrl() { return this.own.nextUrl; }
+}
 
 /** The cookies in one `set-cookie` header, where a date has a comma of its own: next/dist/server/web/utils.js. */
 function split(header) {
@@ -228,10 +289,18 @@ function split(header) {
   }
   return [...out, header.slice(start)].map((part) => part.trim()).filter(Boolean);
 }
+/**
+ * Names by which a response tells Next.js what to do. Next.js 16.4.5 takes them from every request, as PHP does here
+ * (`Facade::headers()`): a proxy that copies the visitor's headers into its answer would let the visitor decide.
+ */
+const INTERNAL = ["x-middleware-rewrite", "x-middleware-redirect", "x-middleware-set-cookie", "x-middleware-skip", "x-middleware-override-headers", "x-middleware-next", "x-now-route-matches", "x-matched-path", "x-nextjs-data", "x-next-resume-state-length", "next-resume"];
 export async function answer(run, request, loadFiles) {
   if (loadFiles) loadFiles();
   const later = [];
-  const made = await run(new NextRequest(request), { waitUntil: (work) => { later.push(work); }, passThroughOnException: () => missing("event.passThroughOnException()") });
+  const asked = request.method === "GET" || request.method === "HEAD" ? undefined : request.body || undefined;
+  const headersIn = new Headers(request.headers);
+  for (const name of INTERNAL) headersIn.delete(name);
+  const made = await run(new NextRequest(request.url, { method: request.method, headers: headersIn, ...(asked ? { body: asked } : {}) }), { waitUntil: (work) => { later.push(work); }, passThroughOnException: () => missing("event.passThroughOnException()") });
   for (const work of later) { try { await work; } catch (error) { console.error(error); } }
   if (made === undefined || made === null) return "null";
   const own = made instanceof NextResponse;
@@ -245,7 +314,11 @@ export async function answer(run, request, loadFiles) {
   // A `location` ends the request, whatever else the response says.
   if ((!to && !told("next")) || made.headers.get("location")) return JSON.stringify({ status: made.status, headers, body: own ? made.own.content ?? "" : await made.text() });
   const names = told("override-headers");
+  // The page sees the cookies that `response.cookies` set, and not one that only a header names.
+  const jar = new Headers();
+  for (const one of split(text(told("set-cookie")))) jar.append("set-cookie", one);
+  const cookies = Object.fromEntries(new ResponseCookies(jar).getAll().map(({ name, value }) => [name, text(value)]));
   const sent = {};
   if (names) for (const name of names.split(",").map((part) => part.trim())) { const value = told(`request-${name}`); if (value !== null) sent[name] = value; }
-  return JSON.stringify({ headers, ...(to ? { rewrite: to } : {}), ...(names ? { requestHeaders: sent } : {}) });
+  return JSON.stringify({ headers, requestCookies: cookies, ...(to ? { rewrite: to } : {}), ...(names ? { requestHeaders: sent } : {}) });
 }

@@ -122,6 +122,51 @@ test('a getter whose answers can\'t be known before the build is refused', async
   }
 });
 
+/** What the getter `get` answers, or why the build stopped. */
+async function answered(t, code, more = {}) {
+  const root = await app(t, { 'content/a.md': 'hello', 'lib/content.ts': `import fs from "fs"; import path from "path"; ${code}`, 'app/page.tsx': 'import { get } from "../lib/content"; export default function Page() { return <p>{String(get())}</p>; }', ...more });
+  const state = plan(root);
+  if (reasons(state)) return reasons(state);
+  await write(root, state.files);
+  try { await build(root, { SECRET: '1' }); } catch (error) { return `STOP ${error.stderr}`; }
+  return JSON.parse((await import(join(root, 'sp/components/data/content/lib/content.ts'))).getText());
+}
+const pack = (name, code, more = '') => ({ [`node_modules/${name}/package.json`]: `{"name":"${name}","main":"i.js"${more}}`, [`node_modules/${name}/i.js`]: code });
+
+test('where the project lies on this machine is in no answer, and nothing beside its content is read', { concurrency: 3 }, async (t) => {
+  const outside = join(await mkdtemp(join(tmpdir(), 'spacepress-import-outside-')), 'machine.json');
+  t.after(() => rm(dirname(outside), { recursive: true, force: true }));
+  await writeFile(outside, '{"a":"machine"}');
+  const cases = {
+    cwd: ['export const get = () => { fs.readFileSync("content/a.md"); return [process.cwd().toUpperCase(), path.basename(process.cwd()), path.relative("/", process.cwd())]; };', ['/SPACEPRESS-APP', 'spacepress-app', 'spacepress-app']],
+    folder: ['import { dir } from "whereabouts"; export const get = () => { fs.readFileSync("content/a.md"); return dir().split("/").slice(1); };', ['spacepress-app', 'node_modules', 'whereabouts'], pack('whereabouts', 'exports.dir = () => __dirname;')],
+    trace: ['export const get = () => { fs.readFileSync("content/a.md"); const { stack } = new Error("x"); return [stack!.includes("/spacepress-app/"), /home|Users|tmp/.test(stack!.replace(/node:\\S+/g, ""))]; };', [true, false]],
+    missing: ['export const get = () => { try { return fs.readFileSync(path.join(process.cwd(), "content/none"), "utf8"); } catch (error: any) { return [error.code, error.path.split("/"), error.message.replaceAll(process.cwd(), "")]; } };', ['ENOENT', ['', 'spacepress-app', 'content', 'none'], "ENOENT: no such file or directory, open '/content/none'"]],
+    required: [`import { createRequire } from "node:module"; const load = createRequire(path.join(process.cwd(), "x.js")); export const get = () => { fs.readFileSync("content/a.md"); try { return load(${JSON.stringify(outside)}).a; } catch { return "caught"; } };`, /isn't a content file of this project/],
+    imported: [`export const get = async () => { fs.readFileSync("content/a.md"); const from = ${JSON.stringify(outside)}; try { return (await import(from, { with: { type: "json" } })).default.a; } catch { return "caught"; } };`, /isn't a content file of this project|import\(/],
+    loader: [`import { read } from "sly"; export const get = () => { fs.readFileSync("content/a.md"); return read(${JSON.stringify(outside)}); };`, /STOP/, pack('sly', 'exports.read = (file) => { const m = { exports: {} }; require.extensions[".json"](m, file); return m.exports.a; };')],
+    turns: ['export const get = async () => { let n = 0; const next = () => { n += 1; setImmediate(next); }; next(); await fs.promises.readFile("content/a.md"); return n; };', /waits with setImmediate/],
+  };
+  for (const [name, [code, expected, more]] of Object.entries(cases)) await t.test(name, async () => { const got = await answered(t, code, more); if (expected instanceof RegExp) assert.match(String(got), expected); else assert.deepEqual(got, expected); });
+});
+
+test('a package may keep a time or a random value that no answer comes from, and use neither', { concurrency: 3 }, async (t) => {
+  const use = (name, call) => `import * as p from "${name}"; export const get = () => { fs.readFileSync("content/a.md"); return p.${call}; };`;
+  const kept = 'const at = Date.now(), made = new Date(), luck = Math.random(); exports.plain = () => "fine"; exports.year = () => made.getFullYear(); exports.later = () => at > 5; exports.kind = () => typeof at; exports.sure = () => Number.isFinite(luck); exports.self = () => at; exports.text = () => `${luck}`;';
+  assert.equal(await answered(t, use('keeps', 'plain()'), pack('keeps', kept)), 'fine');
+  for (const call of ['year()', 'later()', 'kind()', 'sure()', 'self()', 'text()']) await t.test(call, async () => assert.match(String(await answered(t, use('keeps', call), pack('keeps', kept))), /STOP[^]*(clock|random value)[^]*the package keeps/));
+  // The forms lodash, glob, debug and shiki have, in packages that were read, and the same code in others.
+  const count = 'exports.many = (n) => { let last = 0, count = 0; const now = Date.now; for (let i = 0; i < n; i++) { var stamp = now(), remaining = 16 - (stamp - last); last = stamp; if (remaining > 0) { if (++count >= 800) return "short"; } else count = 0; } return "all"; };';
+  assert.equal(await answered(t, use('lodash', 'many(2000)'), pack('lodash', count)), 'all');
+  assert.match(String(await answered(t, use('other', 'many(2000)'), pack('other', count))), /reads the clock[^]*the package other/);
+  const mark = 'const open = "\\0OPEN" + Math.random() + "\\0"; exports.swap = (text) => text.split("(").join(open).split(open).join("["); exports.raw = () => open;';
+  assert.equal(await answered(t, use('marks', 'swap("a(b")'), pack('marks', mark)), 'a[b');
+  assert.match(String(await answered(t, use('marks', 'raw()'), pack('marks', mark))), /answers something else when it runs again/);
+  const names = 'exports.opts = Object.keys(process.env).filter((key) => { return /^debug_/i.test(key); }).length; exports.all = () => Object.keys(process.env).length;';
+  assert.equal(await answered(t, use('debug', 'opts'), pack('debug', names)), 0);
+  assert.match(String(await answered(t, use('debug', 'all()'), pack('debug', names))), /goes through all of process\.env/);
+});
+
 const DRAW = `import path from "path";
 import { readFileSync } from "node:fs";
 export const dynamic = "force-static";

@@ -46,6 +46,8 @@ final class Prebuilt {
 	public const ASKED = 'no-caching';
 	/** REFUSED's value for a prerender that shows a link which stops working (Cache::expiring()). */
 	public const EXPIRING = 'expiring-link';
+	/** REFUSED's value for a prerender that the request's rules answered or led to another page (Wp\RequestRules). */
+	public const RULED  = 'request-rules';
 	public const ACTION   = 'sp_prebuild';
 	public const ROUTE    = 'prerender';
 	/** URLs one action renders; the rest go to a following action. */
@@ -384,7 +386,8 @@ final class Prebuilt {
 	 * The read index couldn't record this prerender (Cache::record said no, as for an address longer
 	 * than the index holds), so no write would mark its file stale. In `output: "server"` no file is
 	 * written and the URL renders per request; a static export keeps no index, so it is not refused.
-	 * The same for a render whose code asked for no caching, that stopped before its end, or that shows an expiring link ($why).
+	 * The same for a render whose code asked for no caching, that stopped before its end, that shows an expiring link,
+	 * or that another page answered ($why).
 	 */
 	public static function unrecorded( ?string $why = null ): void {
 		if ( self::prerendering() && ( ( self::$plugin?->schema->app()['output'] ?? 'server' ) === 'server' ) ) {
@@ -939,6 +942,8 @@ final class Prebuilt {
 				error_log( "SpacePress: $path is prebuilt, but its code asked for no caching; it renders per request instead" );
 			} elseif ( self::EXPIRING === $refused ) {
 				error_log( "SpacePress: $path is prebuilt, but it shows a private file's link, which stops working after a few minutes; it renders per request instead" );
+			} elseif ( self::RULED === $refused ) {
+				error_log( "SpacePress: $path is prebuilt, but a rewrite or app/proxy.ts shows visitors something else there; it renders per request instead" );
 			} elseif ( '' !== $refused ) {
 				error_log( "SpacePress: $path is prebuilt, and its render called $refused; it renders per request instead" );
 			}

@@ -14,6 +14,9 @@ export default defineConfig({
   redirects: [
     { source: "/Old/:slug", destination: "/blog/:slug", permanent: true },
     { source: "/plans/hidden", destination: "/fixed", permanent: false },
+    // A cache leaves these two out of its key, so nobody else may get either answer.
+    { source: "/ad", has: [{ type: "query", key: "gclid" }], destination: "/fixed", permanent: true },
+    { source: "/", has: [{ type: "query", key: "utm_source", value: "old" }], destination: "/fixed", permanent: true },
     { source: "/ext", destination: "https://garden.example", permanent: false },
     { source: "/deep/:path*", destination: "/docs/:path*?from=deep", permanent: false },
     { source: "/who", has: [{ type: "query", key: "name", value: "(?<name>.+)" }], destination: "/blog/:name", permanent: false },

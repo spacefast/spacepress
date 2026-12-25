@@ -26,12 +26,22 @@ runs. The import used to read the proxy's code and matcher to tell whether it co
 refused such files. Two reviews found proxies it misread: an answer kept in a variable, a matcher with a space or an
 umlaut, a proxy that fails when a cookie is missing. So nothing judges the proxy any more.
 
-When an app has `sp/app/proxy.ts`, or a redirect or `beforeFiles` rewrite with a `has` or `missing` condition on a
-header, cookie or query, only the files that pages load stay in `public/`: styles, scripts, source maps, pictures,
+When an app has `sp/app/proxy.ts`, any redirect or any `beforeFiles` rewrite, only the files that pages load stay in
+`public/`: styles, scripts, source maps, pictures,
 fonts and web manifests. The compiler writes every other file to `sp/app/files/<sha256>.php`, behind
 `<?php __halt_compiler();`, so opening that address prints nothing. PHP sends the file at its own address, after the
 rules ran, for exactly the path they let through. It answers `HEAD`, ranges and conditional requests, and reads the file
 in pieces. A request that the rules leave to WordPress, such as one with `?rest_route=`, gets no such file.
+
+For a while only rules with a condition on a header, cookie or query counted. A redirect from `/internal/:path*` for
+every host but one closes files as well, and so does one without any condition. No example, page of the docs site or
+test app but the ones about these rules has such a rule beside a file that pages don't load, so nothing is told from a
+rule's pattern or conditions any more. `trailingSlash`, `afterFiles`, `fallback` and `headers` don't count: none of
+them answers at a file's address before the file does.
+
+Such a file has one address, its own name. `/docs/` doesn't open `docs/index.html`, and neither do an address under
+`/wp-content/`, one behind `/index.php` or one with `?rest_route=`. A rule sees the address, so a second one is a way
+around it. Apps without such rules keep these addresses.
 
 This holds for apps written by hand as well as imported ones. What changes for them:
 
@@ -45,6 +55,59 @@ This holds for apps written by hand as well as imported ones. What changes for t
 
 Pictures, scripts and the other files for pages keep their address under `/wp-content/`, because every page would wait
 for PHP otherwise. The import says how many there are, whatever the matcher says. Private pictures don't belong there.
+
+### On a host that publishes files by itself
+
+Spacefast publishes every file that the capture lists in `publicFiles`, and serves it before SpacePress runs. The list
+now has only the files that stay with the web server, by the function that splits `public/` in a normal build. The
+others travel inside `app.spacepress.json`, which a host keeps, and the compiled site names their addresses in
+`pagePaths`, so the host passes them on to the app.
+
+The capture says `guarded: true`. A compiler from before these rules stops there ("unknown field `guarded`") instead of
+building a site without them, and this compiler refuses a capture that has such rules and doesn't say so, or that has a
+closed file beside it. An app without such rules has the capture it always had.
+
+### A build after one without such rules
+
+- The document root's links to such files go on the first request that reaches PHP, before a rule answers it. Until then
+  the web server follows them. Only links that SpacePress recorded and that still lead into a build's `public/` go.
+- A site that takes builds over HTTP removes the copies earlier builds have under `spacepress-assets/`, when the store
+  still has the same file, and puts them back when such a build goes live again. A network shares that folder, so there
+  it only writes to the log.
+- A plugin folder that was copied over the old one still has the old files. Nobody can tell them from files the owner
+  added, so they stay. The build and the deploy guide say to replace the folder, `public/.htaccess` closes them on
+  Apache, and Site Health and the log name them.
+
+## What a visitor's headers can say
+
+Next.js passes a proxy's decision along in headers such as `x-middleware-next`, and takes those names from every
+request first. The import's proxy didn't. One that answers with the request's own headers
+(`new Response(null, { status: 401, headers: request.headers })`) then let in any visitor who sent
+`x-middleware-next: 1`. SpacePress takes the same eleven names of Next.js 16.4.5 from a request where PHP reads its
+headers, and the stand-in for `next/server` does it again. An app may still write them itself, as in Next.js.
+
+PHP also leaves out names that a web server acts on in an answer, such as `X-Accel-Redirect` and `X-Sendfile`, since the
+same copying would let a visitor choose a file. Next.js's router headers (`rsc`, `next-router-*`) aren't shown to a proxy
+or to `headers()`, and `x-forwarded-*` is filled in when no server in front has set it, both as there.
+
+`request.clone()` returned the request itself, so what a proxy did to the copy showed in the original. It now gives a
+copy with its own headers and a body that can be read once per copy. As in Next.js, it is a plain `Request`, without
+`cookies` and `nextUrl`. 600 generated proxies were asked with random headers here and in Next.js 16.4.5, and no visitor
+got a closed file or page here that Next.js kept from them.
+
+## What a cache may keep
+
+An answer of the proxy, and a page it ran for, is `private, no-store`, also when the proxy itself says `public`. The
+same holds for a page or redirect whose rules asked for a header or a cookie. Caches leave tracking parameters such as
+`gclid` and `utm_source` out of their key, so a rule that asks for one makes the answer private too, whether the
+parameter was there or not.
+
+A prebuilt file is only looked up after the rules have run, and it answers for its own page. When a rule or the proxy
+leads a visitor without cookies to another page, the build stores no file for that address. It used to store what that
+visitor saw, and show it to those the proxy let through as well.
+
+`nextUrl` writes an address as Next.js does: `127.0.0.1` and `[::1]` are `localhost`, a user name and an empty `?` or
+`#` are left out, and another path keeps the slash at the end that the request had or lacked.
 
 ## A proxy's cookies
 
@@ -70,12 +133,29 @@ and names the file. Something new in Node lands in the third group.
   loads.
 - Text without a named locale is formatted as `en-US` in UTC, as on a server.
 - Each getter runs twice, with other seeds for hashes and chance inside Node. Answers that differ stop the build.
+- The project lies at `/spacepress-app` for the getters, wherever it really is: in `process.cwd()`, `import.meta`,
+  `__dirname`, `createRequire`, errors and folder listings. Nothing outside the project can be read by any of these
+  ways but installed packages, which get an invented place too.
 
-A package that reads the clock when it loads can't be used by a getter, even when the answer doesn't depend on it. Giving it a
-false time was tried: two fixed times can agree on an answer, such as whether a day is in the past, that today's
-wouldn't.
+Many packages ask for the time or chance while they load and never use it in an answer. Two fixed times aren't enough to
+prove that, since both can agree that a day is in the past. So a package's code gets a value in the first run that
+throws whenever something is done with it, and an ordinary one in the second. If the first run ends, nothing used it. The
+message names the package that asked. The app's own code is refused at once, as before.
+
+A few packages do use such a value, without it reaching an answer: lodash's guard against calls in quick succession, the
+time limit of vscode-textmate, the marks some packages make of `Math.random()`, the number of threads fast-glob takes,
+and debug's list of variables. Each is allowed at exactly that call. This is a list of code that was read, so another
+version that asks elsewhere is refused.
 
 This needs Node 22.15. Handlers with `force-static` still run with the build's own variables, as in `next build`.
+
+## A check in a layout
+
+A layout may only become part of the page when it shows its children to everyone, since the import can't carry over one
+that doesn't. The rule is that the children are always shown, without a condition. A name in the markup is followed to
+what it is in its scope, so a local `Suspense` isn't React's. Refused as well: a loop that may not end, code that can
+throw for some requests, and `hidden`, `popover` or a `style` with a value that isn't constant. A class name made from the
+request is allowed. It can hide something on the screen, but the text was sent either way, in Next.js too.
 
 ## Built-in methods PHP lacks
 
@@ -89,7 +169,8 @@ exception is what Node 22 lacks as well: `Map.getOrInsert`, `Map.getOrInsertComp
 
 `i` without `u` compares single UTF-16 units by their capital, and PCRE's `i` doesn't. The pattern and a copy of the
 text are now put in capitals and compared exactly, by a list made from Node (`RegExpCase`). A test asks Node about
-every unit. It costs one more pass over the text for such patterns.
+every unit. It costs one more pass over the text for such patterns. The capitals of recent texts are kept, up to 4 MB, so
+that testing the same texts in turn makes that pass once for each.
 
 ## Addresses WordPress owns
 

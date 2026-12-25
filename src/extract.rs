@@ -595,13 +595,15 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
         Some(value) => plain_json(value, span_of(ev, config, key, config_span), key).map(Some),
     });
     let [headers, redirects, rewrites] = rules;
+    let (headers, redirects, rewrites) = (headers?, redirects?, rewrites?);
     out.schema.requests = crate::request_rules::compile(
-        headers?.as_ref(),
-        redirects?.as_ref(),
-        rewrites?.as_ref(),
+        headers.as_ref(),
+        redirects.as_ref(),
+        rewrites.as_ref(),
         out.schema.trailing_slash,
     )
     .map_err(|(key, message)| Diag::new(span_of(ev, config, key, config_span), message))?;
+    out.schema.guarded = crate::request_rules::guards(redirects.as_ref(), rewrites.as_ref());
     out.schema.retention = extract_retention(
         cfg_map.get("retention"),
         ev,

@@ -1685,6 +1685,19 @@ final class Facade {
 		return array( $status, array( 'Content-Type' => 'application/json; charset=utf-8' ) + self::PRIVATE, (string) Js::jsonStringify( $body ) );
 	}
 
+	/**
+	 * Names that Next.js and the stand-in for `next/server` give a meaning of their own, such as "this proxy lets the
+	 * request through". Next.js 16.4.5 takes the same list from every request (`filterInternalHeaders` in
+	 * next/dist/server/lib/server-ipc/utils.js), or a proxy that copies the request's headers into its answer would
+	 * let the visitor decide.
+	 */
+	private const INTERNAL_HEADERS = array( 'x-middleware-rewrite', 'x-middleware-redirect', 'x-middleware-set-cookie', 'x-middleware-skip', 'x-middleware-override-headers', 'x-middleware-next', 'x-now-route-matches', 'x-matched-path', 'x-nextjs-data', 'x-next-resume-state-length', 'next-resume' );
+	/**
+	 * Names by which an answer tells the web server or a cache in front of it what to do: send this file, keep this
+	 * for everyone, use this status. An app may answer with them, and never with a visitor's.
+	 */
+	private const SERVER_HEADERS = '/\A(?:status|x-sendfile|x-lighttpd-send-file|surrogate-control|cdn-cache-control|(?:x-accel|x-litespeed|a8c)-.*)\z/';
+
 	/** @return array<string, string> lower-cased request headers, as SpacePress's handlers read them */
 	public static function headers(): array {
 		$headers = array();
@@ -1702,6 +1715,7 @@ final class Facade {
 			}
 		}
 
-		return $headers;
+		$headers = array_diff_key( $headers, array_flip( self::INTERNAL_HEADERS ) );
+		return array_filter( $headers, static fn ( string $name ): bool => 1 !== preg_match( self::SERVER_HEADERS, $name ), ARRAY_FILTER_USE_KEY );
 	}
 }

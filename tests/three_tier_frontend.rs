@@ -1540,6 +1540,54 @@ Inline <Example text="As prose" />.
     assert_eq!(pricing.fields["plans"]["item"]["fields"]["image"]["kind"], "media");
 }
 
+/// The browser starts a page's island again on the next page and keeps a layout's, so the build says who renders
+/// each one, also through a server component in between.
+#[test]
+fn an_island_knows_whether_pages_or_layouts_render_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(
+        root,
+        "spacepress.config.ts",
+        r#"import { defineConfig } from "spacepress"; export default defineConfig({ name: "used" });"#,
+    );
+    let block = "export const blocks = [\"Note\"];";
+    for (name, blocks) in [("Bar", ""), ("Both", ""), ("Card", ""), ("Note", block)] {
+        write(
+            root,
+            &format!("sp/components/{name}.tsx"),
+            &format!(
+                "\"use client\";\nexport const islandRuntime = \"react\";\n{blocks}\nexport function {name}() {{ return <p>{name}</p>; }}\n"
+            ),
+        );
+    }
+    write(
+        root,
+        "sp/components/Header.tsx",
+        r#"import { Bar } from "./Bar"; import { Both } from "./Both"; import { Note } from "./Note"; export function Header() { return <header><Bar /><Both /><Note /></header>; }"#,
+    );
+    write(
+        root,
+        "sp/app/layout.tsx",
+        r#"import type { ReactNode } from "spacepress/app"; import { Header } from "../components/Header";
+export default function Layout({ children }: { children: ReactNode }) { return <div><Header />{children}</div>; }"#,
+    );
+    write(
+        root,
+        "sp/app/page.tsx",
+        r#"import { Both } from "../components/Both"; import { Card } from "../components/Card";
+export default function Page() { return <main><Both /><Card /></main>; }"#,
+    );
+    let inputs = loader::react_island_inputs(root).unwrap();
+    let used_by = |name: &str| inputs.iter().find(|i| i.export_name == name).unwrap().used_by;
+    assert_eq!(
+        (used_by("Bar"), used_by("Both"), used_by("Card")),
+        ("layouts", "both", "pages")
+    );
+    // An editor can put a block on any page.
+    assert_eq!(used_by("Note"), "both");
+}
+
 #[test]
 fn explicit_block_lists_win_and_ambiguous_page_components_need_an_owner() {
     let tmp = tempfile::tempdir().unwrap();

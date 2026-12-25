@@ -23,7 +23,8 @@
 //!
 //! Response: `{ "check": <spacepress-diagnostics envelope>, "output": null }` on a diagnostic, otherwise
 //! `output` carries `schemaPhp`, `functionsPhp`, `migrations` (`[relativePath, text]` pairs), `snapshot`,
-//! `client` (`types.ts` and `schema.ts`), `genTs`, `warnings`, `unsupportedPlugins`, `hints`,
+//! `client` (`types.ts` and `schema.ts`), `genTs`, `warnings`, `unsupportedPlugins`, `styleWarnings`,
+//! `hints`,
 //! `appPlugin` (every file of the `spacepress-app-<name>` plugin `spacepress build` writes, by path below the
 //! plugins directory: the migration folders under `sp/_generated/migrations/` in `files` and this
 //! compile's new ones; its `sp/app/openapi.json` is the document `spacepress build` also writes,
@@ -63,6 +64,7 @@ struct Output {
     gen_ts: String,
     warnings: Vec<String>,
     unsupported_plugins: Vec<String>,
+    style_warnings: Vec<String>,
     hints: Vec<String>,
     /// The app plugin `spacepress build` writes, file by file, by path below the plugins directory.
     app_plugin: BTreeMap<String, String>,
@@ -417,6 +419,7 @@ fn compile_request(request: Request) -> String {
                 gen_ts: built.gen_ts,
                 warnings: built.warnings,
                 unsupported_plugins: built.unsupported_plugins,
+                style_warnings: built.style_warnings,
                 hints: built.hints,
             };
             (Vec::new(), Some(output))
@@ -1408,6 +1411,14 @@ export const posts = collection({ title: f.text(), sku: f.text().max(40).unique(
         let request = serde_json::json!({"project":"/example", "files":mixed, "planFrontend":true});
         let plan: serde_json::Value = serde_json::from_str(&operation("sources", &request.to_string())).unwrap();
         assert_eq!(plan["pageImports"]["configured"], true);
+        let mut islands = files.clone();
+        islands["sp/components/Bar.tsx"] =
+            "\"use client\"; export const islandRuntime = \"react\"; export function Bar() { return <p>Bar</p>; }"
+                .into();
+        islands["sp/app/layout.tsx"] = r#"import type { ReactNode } from "spacepress/app"; import { Bar } from "../components/Bar"; export default function Layout({ children }: { children: ReactNode }) { return <div><Bar />{children}</div>; }"#.into();
+        let request = serde_json::json!({"project":"/example", "files":islands, "planFrontend":true});
+        let layout: serde_json::Value = serde_json::from_str(&operation("sources", &request.to_string())).unwrap();
+        assert_eq!(layout["pageImports"]["islands"][0]["usedBy"], "layouts", "{layout}");
         assert_eq!(
             plan["pageImports"]["entries"],
             serde_json::json!({"main":"browser/index.ts", (name):source})

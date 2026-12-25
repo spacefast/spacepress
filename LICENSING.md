@@ -107,7 +107,12 @@ Third-party code keeps its own license and is not relicensed by this file:
 | `tests/fixtures/openapi-3.1.schema.json` | the OpenAPI Initiative's JSON Schema for OpenAPI 3.1 documents (Apache-2.0), unmodified; a test validates the generated `openapi.json` with it and no build ships it |
 
 Each vendored runtime directory carries a `THIRD-PARTY-LICENSES.txt` listing
-every package and its license. Rust dependencies are under their own
-permissive licenses, recorded in each crate's metadata and license files
-(`Cargo.lock` names the crates and versions); every compiler release archive
-retains them under `licenses/rust/`.
+every package and its license. Rust dependencies are under their own licenses,
+recorded in each crate's metadata and license files (`Cargo.lock` names the
+crates and versions); every compiler release archive retains them under
+`licenses/rust/`. These licenses are permissive, except that Lightning CSS
+(`lightningcss`, `lightningcss-derive`, `parcel_selectors`, `static-self`,
+`static-self-derive`) and the CSS crates `cssparser`, `cssparser-color`,
+`cssparser-macros`, `dtoa-short` and `selectors` are under the
+[MPL-2.0](https://www.mozilla.org/MPL/2.0/), used unmodified. Their source is on
+[crates.io](https://crates.io).

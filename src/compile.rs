@@ -787,6 +787,8 @@ pub struct Compiler<'a, 'p> {
     warned_packages: HashSet<String>,
     /// Every name the program could give a function of its own ([`native_methods`]).
     own_names: Option<HashSet<String>>,
+    /// The calls that run whenever their page or action does ([`native_methods::sure_calls`]).
+    sure_calls: HashSet<Span>,
     /// `(table, column)` pairs a compiled `where` or `orderBy` names: candidates for an index (spec §2.9).
     pub queried: std::collections::BTreeSet<(String, String)>,
     /// The plugin whose root is compiling, and its name; `None` for the app's own code.
@@ -1036,6 +1038,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             warnings: Vec::new(),
             warned_packages: HashSet::new(),
             own_names: None,
+            sure_calls: HashSet::new(),
             queried: std::collections::BTreeSet::new(),
             client: None,
             form_scope: None,
@@ -1562,6 +1565,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         // Solve all roots together before emitting shared helper signatures.
         self.effects = effects::Effects::analyze(roots, self.schema, self.ev_program(), precision);
         self.route_columns = projection::analyze_roots(roots, self.ev_program());
+        self.sure_calls = native_methods::sure_calls(roots);
         let mut out = Vec::new();
         let mut errors = Vec::new();
         for i in 0..self.plugin_names.len() {
@@ -10755,7 +10759,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 obj, prop, optional, ..
             } if !prop.starts_with('#') && !matches!(&obj.kind, ExprKind::Ident(n) if n == "super") => {
                 let recv = self.value(obj)?;
-                self.missing_method_call(prop, callee.span, true)?;
+                self.missing_method_call(prop, callee.span);
                 let name = php_str(prop);
                 if *optional {
                     let r = self.tmp_var();
@@ -12078,7 +12082,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         if !self.in_javascript() {
             return crate::builtins::check(surface, name, args.len(), crate::builtins::Phase::Emitter, span);
         }
-        if self.missing_in_package(surface, name, span) {
+        if self.missing_in_package(surface, name, span) || self.missing_known_call(surface, name, span)? {
             return Ok(());
         }
         crate::builtins::check(surface, name, args.len(), crate::builtins::Phase::Runtime, span)
@@ -13281,7 +13285,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             && (matches!(m, "call" | "apply") || m == "bind" && self.in_javascript());
         if recv.ty == Ty::Dynamic || javascript_instance || function_receiver {
             if family.is_none() {
-                self.missing_method_call(m, m_span, false)?;
+                self.missing_method_call(m, m_span);
             }
             if recv.ty == Ty::Dynamic || javascript_instance {
                 self.mark_job_suspends();

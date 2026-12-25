@@ -806,6 +806,9 @@ pub(crate) fn check(project: &Path, frozen: bool, types: bool) -> (serde_json::V
     }
     let mut envelope = serde_json::to_value(envelope).expect("diagnostic envelope serializes");
     if let Ok(built) = &built {
+        if !built.code_warnings.is_empty() {
+            envelope["warnings"] = serde_json::json!(built.code_warnings);
+        }
         // Each plugin's package, source integrity, locked and inferred grant, and read→send flows.
         if built.plugin_report.as_array().is_some_and(|p| !p.is_empty()) {
             envelope["plugins"] = built.plugin_report.clone();

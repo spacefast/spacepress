@@ -119,7 +119,13 @@ $header-height: variables.$header-height;
 
 		@media (max-width: 450px) {
 			.editor-header__center { display: none; }
-			.spacepress-page-navigation { gap: 0; }
+			.spacepress-page-navigation {
+				flex-wrap: wrap;
+				justify-content: center;
+				gap: 0;
+				width: auto;
+				padding-inline: 0;
+			}
 			.spacepress-section-focus { padding: 0; }
 		}
 	}
@@ -197,4 +203,186 @@ $header-height: variables.$header-height;
 		grid-template-rows: 1fr 1fr;
 		height: 70dvh;
 	}
+}
+
+.spacepress-unsaved-dot {
+	flex: none;
+	display: inline-block;
+	width: 8px;
+	height: 8px;
+	margin-inline-start: 6px;
+	border-radius: 50%;
+	background: var( --wp-admin-theme-color );
+}
+
+.spacepress-page-switcher__list {
+	min-width: 260px;
+	max-height: min( 60vh, 420px );
+	overflow-y: auto;
+}
+
+// The editor's own element is one cell of this grid, so it never remounts.
+// Its other class gives the region a column of its own.
+.interface-interface-skeleton__content.spacepress-pages-canvas {
+	--sp-canvas-gap: 48px;
+	display: grid;
+	grid-template-columns: var( --sp-canvas-columns );
+	align-content: start;
+	justify-content: safe center;
+	column-gap: var( --sp-canvas-gap );
+	padding: 8px var( --sp-canvas-gap ) 96px;
+	overflow: auto;
+	background: var( --sp-muted );
+
+	> .editor-visual-editor {
+		flex: none;
+		max-height: none;
+		transform-origin: 0 0;
+		z-index: 1;
+		box-shadow: 0 0 0 2px var( --wp-admin-theme-color );
+
+		&:dir(rtl) { transform-origin: 100% 0; }
+	}
+
+	> .editor-notices, > .components-editor-notices__pinned, > .components-editor-notices__dismissible { grid-column: 1 / -1; }
+}
+
+.spacepress-pages-canvas__pages { display: contents; }
+
+.spacepress-pages-canvas__more { grid-column: 1 / -1; justify-self: center; margin-block-start: 32px; }
+
+.spacepress-pages-canvas__size {
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+	visibility: hidden;
+}
+
+.spacepress-pages-canvas__label {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+	padding-block: 16px 8px;
+	font-size: 13px;
+	color: var( --sp-fg );
+	white-space: nowrap;
+
+	strong { font-weight: 600; }
+	span:not(.spacepress-unsaved-dot) {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		color: var( --sp-muted-fg );
+	}
+	.spacepress-unsaved-dot { margin: 0; }
+}
+
+.spacepress-pages-canvas__frame {
+	position: relative;
+
+	&[data-active] { z-index: 2; pointer-events: none; }
+
+	button {
+		position: absolute;
+		inset: 0;
+		padding: 0;
+		border: 0;
+		background: transparent;
+		cursor: pointer;
+		pointer-events: auto;
+
+		span {
+			padding: 8px 12px;
+			color: var( --sp-bg );
+			background: var( --sp-fg );
+			border-radius: var( --sp-radius-md );
+		}
+
+		&:hover { box-shadow: 0 0 0 2px var( --sp-border ); }
+		&:focus-visible { outline: 2px solid var( --wp-admin-theme-color ); outline-offset: 2px; }
+	}
+}
+
+.spacepress-artboard {
+	overflow: hidden;
+	background: #fff;
+
+	iframe {
+		display: block;
+		border: 0;
+		transform-origin: 0 0;
+	}
+}
+
+.spacepress-pages-canvas__zoom {
+	position: fixed;
+	inset-block-end: 40px;
+	inset-inline-start: 24px;
+	z-index: 3;
+	display: flex;
+	padding: 4px;
+	background: var( --sp-bg );
+	border: 1px solid var( --sp-border );
+	border-radius: var( --sp-radius-md );
+	font-variant-numeric: tabular-nums;
+}
+
+// Without margins to float in, the zoom controls get a row below the pages.
+@media (max-width: 781px) {
+	.interface-interface-skeleton__content.spacepress-pages-canvas {
+		margin-block-end: 49px;
+		padding-block-end: 32px;
+	}
+	.spacepress-pages-canvas__zoom {
+		inset-block-end: 0;
+		inset-inline: 0;
+		justify-content: center;
+		padding: 8px;
+		border-width: 1px 0 0;
+		border-radius: 0;
+	}
+}
+
+.spacepress-page-preview {
+	position: absolute;
+	inset: 0;
+	// Over the editor's sidebar on a phone, and under popovers.
+	z-index: 100001;
+	display: flex;
+	flex-direction: column;
+	background: var( --sp-muted );
+
+	header {
+		display: flex;
+		align-items: center;
+		gap: 16px;
+		padding: 8px 12px;
+		background: var( --sp-bg );
+		border-block-end: 1px solid var( --sp-border );
+
+		p { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+		p span { color: var( --sp-muted-fg ); }
+		div { display: flex; margin-inline-start: auto; }
+	}
+
+	> p { margin: 0; padding: 8px 12px; background: var( --sp-bg ); border-block-end: 1px solid var( --sp-border ); }
+
+	iframe {
+		flex: 1;
+		width: 100%;
+		border: 0;
+		background: #fff;
+
+		&.is-phone { width: 390px; max-width: 100%; margin-inline: auto; }
+	}
+}
+
+.spacepress-share-review {
+	display: grid;
+	gap: 16px;
+	max-width: 420px;
+
+	p, ul { margin: 0; }
+	ul { padding-inline-start: 20px; }
+	.components-button { justify-self: end; }
 }

@@ -753,8 +753,10 @@
 		return function PageEdit(props) {
 			const { _rev } = props.attributes;
 			useEffect(() => {
-				if (_rev) shown.set(Number(select('core/editor').getCurrentPostId()), _rev);
-			}, [_rev]);
+				// The editor names its next page after this block has mounted. The context already does.
+				const id = props.context?.postId ?? select('core/editor').getCurrentPostId();
+				if (_rev) shown.set(Number(id), _rev);
+			}, [_rev, props.context?.postId]);
 			return el(Edit, { ...props, ...window.spComponentText.useComponentText(spec, props.attributes, props.setAttributes) });
 		};
 	}
@@ -835,6 +837,7 @@
 			__experimentalLabel: blockLabel,
 			category: 'design',
 			attributes,
+			...(spec.editableTsx ? { usesContext: ['postId'] } : {}),
 			supports: spec.supports || { html: false },
 			edit: spec.reactIsland ? reactEdit(name, spec) : spec.editableTsx ? pageEdit(name, spec) : edit(name, spec),
 			deprecated: spec.reactIsland ? [{ attributes, save: saveContent }] : [],

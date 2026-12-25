@@ -899,6 +899,44 @@ A Markdown page writes a list or object prop as JSON:
 <Pricing heading="Plans" tiers={[{"name":"Free","price":0},{"name":"Pro","price":9}]} />
 ```
 
+### Sections people can move and restyle
+
+A section written into `page.tsx` stays where the code puts it. To let people move, copy, restyle or remove
+a section, put the page in `page.md` and make each section a component. Use a union of text literals for a
+choice of style, and `children` for text that can grow:
+
+```tsx
+// sp/components/note.tsx
+import type { ReactNode } from "spacepress/app";
+
+export function Note({ tone = "marsh", children }: { tone?: "marsh" | "reed"; children: ReactNode }) {
+  return <section className={"note " + tone}>{children}</section>;
+}
+```
+
+```md
+<Note tone="marsh">
+
+### Getting to the island
+
+The ferry leaves on the hour.
+
+</Note>
+```
+
+The component owns the styles. Gutenberg owns the order and the blocks inside. `tone` is a choice in the
+toolbar and the sidebar, and the heading and paragraph are ordinary blocks.
+
+### Edit several pages together
+
+In SpacePress Admin, open a page and choose **Pages** to switch to another one. Unsaved changes, Undo and
+Save cover every page you opened. **Show all pages** puts them side by side. **View**, then **Preview
+changes** shows all of them with your unsaved text.
+
+**View**, then **Share for review** keeps the text and layout changes in a review instead of saving them.
+Anyone who can edit all of its pages can preview the review and publish it. Every change is published or
+none is. If someone has saved one of the pages since, or a new build is live, nothing is published.
+
 ## Components from npm packages
 
 An installed package can ship `.tsx` components, both server components and

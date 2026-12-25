@@ -712,7 +712,7 @@ final class ContentPages {
 			_set_preview( $post );
 		}
 
-		return $post;
+		return PageReviews::shown( $post );
 	}
 
 	/** Whether the render's viewer may edit the Page, so may see it in any status. */

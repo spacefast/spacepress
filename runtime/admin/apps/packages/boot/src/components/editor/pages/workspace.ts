@@ -1,0 +1,131 @@
+import { useSyncExternalStore } from 'react';
+
+/** A document the page switcher can open. A React page has no post until someone opens it. */
+export type Page = {
+	key: string;
+	postType: string;
+	id: string | null;
+	title: string;
+	/** The page's address without the site's own path, and null while it has none. */
+	path: string | null;
+	link: string;
+	status: string;
+	/** Changes when the saved page does. */
+	saved: string;
+};
+
+/** A record with edits, and what they were when last looked at. */
+export type EditedRecord = { name: string; id: number | string };
+/** `base` names the saved copy that its edits were made to. */
+export type SeenRecord = { record: EditedRecord; edits: Record< string, unknown >; saved: unknown; base?: string };
+
+export type OpenPage = { postType: string; postId: string };
+
+export const pageKey = ( postType: string, id: string | number ) => `${ postType }/${ id }`;
+
+// Gutenberg remounts when the editor moves between a WordPress page and a React page,
+// so what belongs to the session lives outside the components.
+type Session = { canvas: boolean; zoom: number | null };
+let session: Session = { canvas: false, zoom: null };
+const listeners = new Set< () => void >();
+
+function subscribe( listener: () => void ) {
+	listeners.add( listener );
+	return () => listeners.delete( listener );
+}
+
+export function useSession() {
+	return useSyncExternalStore( subscribe, () => session );
+}
+
+export function updateSession( next: Partial< Session > ) {
+	session = { ...session, ...next };
+	for ( const notify of listeners ) notify();
+}
+
+// Pages opened from the switcher share core-data's edits and its undo history, and the
+// save panel lists them together. Moving between them is not leaving.
+const routes = new Set< string >();
+let beforeSwitch: ( () => void ) | undefined;
+
+export function joinWorkspace( ...pathnames: string[] ) {
+	for ( const pathname of pathnames ) routes.add( pathname );
+}
+
+/** Whether the switcher has opened another page, so the previous history entry is a page too. */
+export const inPages = () => routes.size > 1;
+
+export const inWorkspace = ( pathname: string ) => routes.has( pathname );
+
+/** Whether a navigation, Back and Forward too, keeps the edits in the same editor. */
+export function isPageSwitch( current: string, next: string ) {
+	if ( ! routes.has( current ) || ! routes.has( next ) ) return false;
+	beforeSwitch?.();
+	return true;
+}
+
+/** Runs while the page being left is still on the canvas. */
+export function onPageSwitch( callback: () => void ) {
+	beforeSwitch = callback;
+	return () => {
+		if ( beforeSwitch === callback ) beforeSwitch = undefined;
+	};
+}
+
+/** Every record edited in this session, also after it was saved: Undo can still reach it. */
+export const seenRecords = new Map< string, SeenRecord >();
+
+export function leaveWorkspace() {
+	routes.clear();
+	seenRecords.clear();
+	snapshots.clear();
+	updateSession( { canvas: false, zoom: null } );
+}
+
+/** The canvas of each page with pending edits, as it was when the editor moved on. */
+const snapshots = new Map< string, { html: string; edits: unknown } >();
+
+export const snapshotOf = ( key: string ) => snapshots.get( key )?.html;
+
+/** The canvas is still loading. An earlier copy is right only while the edits are the ones it shows. */
+export function keepSnapshot( key: string, edits: unknown ) {
+	if ( snapshots.get( key )?.edits !== edits ) snapshots.delete( key );
+}
+
+// Selection and the editor's own controls are not part of the page.
+const CONTROLS = 'script, .block-list-appender, .block-editor-block-list__insertion-point, .components-placeholder, .components-spinner, [data-rich-text-placeholder]';
+const STATES = [ 'is-selected', 'has-child-selected', 'is-highlighted', 'is-hovered', 'is-focused', 'is-typing' ];
+
+/** A copy without scripts. `urlOf` answers for a block that shows its link as plain text while it is edited. */
+export function takeSnapshot( key: string, body: HTMLElement, edits: unknown, urlOf: ( clientId: string ) => string | undefined ) {
+	const doc = body.ownerDocument;
+	const root = doc.documentElement.cloneNode( true ) as HTMLElement;
+	for ( const node of root.querySelectorAll( CONTROLS ) ) node.remove();
+	for ( const name of STATES ) for ( const node of root.querySelectorAll( '.' + name ) ) node.classList.remove( name );
+	for ( const node of root.querySelectorAll( '[data-block]' ) ) {
+		const url = urlOf( node.getAttribute( 'data-block' ) ?? '' );
+		const label = url && node.querySelector( '.wp-block-button__link' );
+		if ( ! label ) continue;
+		const link = doc.createElement( 'a' );
+		for ( const { name, value } of Array.from( label.attributes ) ) link.setAttribute( name, value );
+		link.setAttribute( 'href', url );
+		link.append( ...Array.from( label.childNodes ) );
+		label.replaceWith( link );
+	}
+	for ( const node of root.querySelectorAll( 'a[data-sp-href]' ) ) node.setAttribute( 'href', node.getAttribute( 'data-sp-href' ) ?? '' );
+	// The editor names its fields for a screen reader. A visitor hears their text.
+	for ( const node of root.querySelectorAll( '[data-sp-edit], [data-sp-edit-url], [data-sp-edit-media], [contenteditable]' ) ) {
+		for ( const name of [ 'aria-label', 'aria-multiline', 'aria-haspopup', 'aria-readonly' ] ) node.removeAttribute( name );
+	}
+	for ( const node of root.querySelectorAll( '*' ) ) {
+		for ( const { name } of Array.from( node.attributes ) ) {
+			if ( name === 'contenteditable' || name === 'inert' || name === 'draggable' || name === 'tabindex' || name === 'role' && node.getAttribute( name ) === 'textbox' ||
+				name.startsWith( 'data-sp-edit' ) || name.startsWith( 'on' ) ) node.removeAttribute( name );
+		}
+	}
+	root.querySelector( 'body' )?.removeAttribute( 'data-sp-mark-fields' );
+	const style = doc.createElement( 'style' );
+	style.textContent = '[data-sp-wrapper] { pointer-events: auto !important } body.editor-styles-wrapper::after { content: none !important }';
+	root.querySelector( 'head' )?.append( style );
+	snapshots.set( key, { html: '<!doctype html>' + root.outerHTML, edits } );
+}

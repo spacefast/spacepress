@@ -19,6 +19,7 @@ import { error as errorIcon } from '@wordpress/icons';
 import { store as noticesStore } from '@wordpress/notices';
 import { useEffect, useRef, useState } from 'react';
 import { useUnsavedChanges } from '../../use-unsaved-changes';
+import { inWorkspace, isPageSwitch, leaveWorkspace } from '../editor/pages/workspace';
 
 const SAVE_ERROR_NOTICE = {
 	type: 'snackbar',
@@ -53,10 +54,14 @@ export default function UnsavedChangesModal() {
 	const recordsToClearRef = useRef< DirtyEntityRecord[] >( entityRecords );
 	const changesRef = useRef(hasUnsavedChanges);
 	changesRef.current = hasUnsavedChanges;
+	// Only core-data keeps edits while another page is open. Invalid fields and plain documents live in their form.
+	const keptRef = useRef( false );
+	keptRef.current = isEntityValid && ! documentChanges?.dirty;
 	const isSaveInFlight = isPendingSave || isSaving || Boolean(documentChanges?.saving);
 	const blocker = useBlocker( {
 		shouldBlockFn: ( { current, next } ) =>
-			changesRef.current && current.pathname !== next.pathname,
+			changesRef.current && current.pathname !== next.pathname &&
+			! ( keptRef.current && isPageSwitch( current.pathname, next.pathname ) ),
 		withResolver: true,
 		enableBeforeUnload: hasUnsavedChanges,
 	} ) ?? {
@@ -65,7 +70,8 @@ export default function UnsavedChangesModal() {
 	};
 
 	useEffect( () => {
-		return router.subscribe( 'onResolved', () => {
+		return router.subscribe( 'onResolved', ( { toLocation }: { toLocation: { pathname: string } } ) => {
+			if ( ! inWorkspace( toLocation.pathname ) ) leaveWorkspace();
 			if ( ! shouldClearOnNavigationRef.current ) {
 				return;
 			}

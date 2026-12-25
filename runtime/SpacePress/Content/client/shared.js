@@ -15,14 +15,16 @@
 	 * the one each save left. Undo and redo bring edits back without edit(), and another page can have
 	 * read a colleague's text since, which a save of those edits must not replace. After an edit of that
 	 * newer text, `old` is the copy before it, and `known` has every value edited since: another value
-	 * comes from further back.
+	 * comes from further back. `page` is the page they were made on, which the server checks them
+	 * against. Another page can be open by the time they are saved.
 	 */
 	const bases = new Map();
 
 	// The server gives a record's text only as a page shows it, and saves only the copy that was read.
 	wp.apiFetch.use((options, next) => {
 		const match = PATH.exec(options.path ?? '');
-		const page = match && select('core/editor')?.getCurrentPostId();
+		if (!match) return next(options);
+		const page = pageOf(Number(match[1]));
 		if (!page) return next(options);
 		const method = (options.method ?? 'GET').toUpperCase();
 		if (method === 'GET') return next({ ...options, path: wp.url.addQueryArgs(options.path, { sp_page: page }) });
@@ -33,6 +35,12 @@
 			return saved;
 		});
 	});
+
+	const openPage = () => select('core/editor')?.getCurrentPostId();
+
+	function pageOf(id) {
+		return (bases.has(id) && select('core').hasEditsForEntityRecord('postType', TYPE, id) && bases.get(id).page) || openPage();
+	}
 
 	function started(id) {
 		const { _rev } = select('core').getEntityRecord('postType', TYPE, id) ?? {};
@@ -51,7 +59,7 @@
 	function edit(record, values, options) {
 		const rev = started(record);
 		const base = bases.get(record);
-		if (!base || base.rev !== rev) bases.set(record, { rev, old: base && (base.old ?? base.rev), known: new Set() });
+		if (!base || base.rev !== rev) bases.set(record, { rev, old: base && (base.old ?? base.rev), known: new Set(), page: openPage() });
 		const now = select('core').getEditedEntityRecord('postType', TYPE, record);
 		for (const [key, value] of Object.entries(values)) for (const known of [now[key], value]) bases.get(record).known.add(JSON.stringify([key, known]));
 		dispatch('core').editEntityRecord('postType', TYPE, record, values, options);
@@ -148,5 +156,5 @@
 		return { spec: merged.spec, attributes: { ...attributes, ...merged.values }, setAttributes: change };
 	}
 
-	window.spComponentText = { useComponentText, edit };
+	window.spComponentText = { useComponentText, edit, page: (id) => bases.get(id)?.page };
 })(window.wp);

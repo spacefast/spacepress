@@ -7,6 +7,8 @@ import { CANVAS_PREFERENCES, ModePicker, useCanvasPreference, type useCanvasMode
 import { ComponentLibrary } from './component-library';
 import { RevisionVersions } from './revision-versions';
 import { NewFromPage } from './new-from-page';
+import { PageSwitcherControls } from './pages/page-switcher';
+import type { PageSwitcher } from './pages/use-page-switcher';
 import { IconButton } from '@wordpress/ui';
 import { arrowLeft, styles } from '@wordpress/icons';
 import { EditorHistoryRedo, EditorHistoryUndo, PostLastRevision, store as editorStore, privateApis as editorPrivateApis } from '@wordpress/editor';
@@ -198,7 +200,9 @@ export function usePageCanvas( postType: string, postId: string, preview: boolea
 	return { page, site, pageStyles, images, body, setBody, deck: presentation === page, styleRef, focusRef, revisionsRef };
 }
 
-export function PageNavigation( { page, site, pageStyles, body, deck, canvas, children }: {
+export function PageNavigation( { page, site, pageStyles, body, deck, canvas, switcher, preview, children }: {
+	switcher: PageSwitcher;
+	preview: () => void;
 	canvas: ReturnType< typeof useCanvasMode >;
 	body: HTMLElement | null;
 	deck: boolean;
@@ -232,6 +236,7 @@ export function PageNavigation( { page, site, pageStyles, body, deck, canvas, ch
 				<IconButton variant="minimal" tone="neutral" icon={ arrowLeft }
 					label={ __( 'Back to page', 'spacepress-admin' ) } onClick={ leave } />
 			) : children }
+			{ body && ! revisions && switcher.enabled && <PageSwitcherControls switcher={ switcher } preview={ preview } /> }
 			{ body && ! canvas.fixed && <ModePicker { ...canvas } /> }
 			{ ! roomy && ! revisions && <><EditorHistoryUndo size="compact" /><EditorHistoryRedo size="compact" /></> }
 			<ViewMoreMenuGroup>

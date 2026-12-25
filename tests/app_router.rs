@@ -12624,6 +12624,27 @@ fn component_text_is_edited_only_where_it_is_shown() {
 }
 
 #[test]
+fn a_page_review_is_published_whole_or_not_at_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path();
+    common::copy_tree(&root().join("tests/fixtures/component-text"), project, &[]);
+    build(project);
+    let out = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/page_reviews.php"))
+        .arg(project.join("sp/dist/wp-content"))
+        .env("SP_WP_THEMES", "1")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
 fn managed_cards_follow_the_page_and_track_card_only_reads() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path();

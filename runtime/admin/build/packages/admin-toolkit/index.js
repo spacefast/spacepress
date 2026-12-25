@@ -303,7 +303,7 @@ var th=Object.create;var bs=Object.defineProperty;var oh=Object.getOwnPropertyDe
   outline: var(--wpds-border-width-focus) solid var(--wpds-color-stroke-focus);
   outline-offset: calc(-1 * var(--wpds-border-width-focus));
 }
-`)),document.head.appendChild(e)}var ps=p(k(),1),{useCanGoBack:Vv,useRouter:Hv}=Bv(Fv);function Wv({to:e,isBackButton:t,...o}){let n=Hv(),r=Vv();return(0,ps.jsx)(Lv,{to:e,"aria-label":o["aria-label"],className:"spacepress-admin-site-icon-link","data-back":t||void 0,onClick:i=>{r&&t&&i.button===0&&!i.metaKey&&!i.ctrlKey&&!i.shiftKey&&!i.altKey&&(i.preventDefault(),n.history.back())},children:t?(0,ps.jsx)(gt,{icon:Ha,size:22,"aria-hidden":!0}):(0,ps.jsx)(ol,{})})}var nl=Wv;var Hg=p(tt(),1);if(!document.head.querySelector("style[data-wp-hash='e4baecc1e6']")){let e=document.createElement("style");e.setAttribute("data-wp-hash","e4baecc1e6"),e.appendChild(document.createTextNode(`.spacepress-admin-site-icon-link[data-back] {
+`)),document.head.appendChild(e)}var ps=p(k(),1),{useCanGoBack:Vv,useRouter:Hv}=Bv(Fv);function Wv({to:e,isBackButton:t,canRestore:o,...n}){let r=Hv(),i=Vv();return(0,ps.jsx)(Lv,{to:e,"aria-label":n["aria-label"],className:"spacepress-admin-site-icon-link","data-back":t||void 0,onClick:s=>{i&&t&&o?.()!==!1&&s.button===0&&!s.metaKey&&!s.ctrlKey&&!s.shiftKey&&!s.altKey&&(s.preventDefault(),r.history.back())},children:t?(0,ps.jsx)(gt,{icon:Ha,size:22,"aria-hidden":!0}):(0,ps.jsx)(ol,{})})}var nl=Wv;var Hg=p(tt(),1);if(!document.head.querySelector("style[data-wp-hash='e4baecc1e6']")){let e=document.createElement("style");e.setAttribute("data-wp-hash","e4baecc1e6"),e.appendChild(document.createTextNode(`.spacepress-admin-site-icon-link[data-back] {
   border-radius: 50%;
   width: 36px;
   height: 36px;
@@ -317,7 +317,7 @@ var th=Object.create;var bs=Object.defineProperty;var oh=Object.getOwnPropertyDe
 .spacepress-admin-site-icon-link[data-back]:dir(rtl) svg {
   transform: scaleX(-1);
 }
-`)),document.head.appendChild(e)}var Ug=p(k(),1);function Wg({to:e}){return(0,Ug.jsx)(nl,{to:e,isBackButton:!0,"aria-label":(0,Hg.__)("Go back","spacepress-admin")})}var jg=p(C(),1);var zg=p(k(),1);import{privateApis as Uv}from"@wordpress/route";import{unlock as jv}from"@spacepress-admin/private-apis";var{createLink:zv}=jv(Uv),$v=zv((0,jg.forwardRef)(function(t,o){return(0,zg.jsx)(Gn,{ref:o,...t})}));var $g=p(Ce(),1),ho=p(tt(),1);if(!document.head.querySelector("style[data-wp-hash='f31db8187e']")){let e=document.createElement("style");e.setAttribute("data-wp-hash","f31db8187e"),e.appendChild(document.createTextNode(`._5MgLlq-heading {
+`)),document.head.appendChild(e)}var Ug=p(k(),1);function Wg({to:e,canRestore:t}){return(0,Ug.jsx)(nl,{to:e,isBackButton:!0,canRestore:t,"aria-label":(0,Hg.__)("Go back","spacepress-admin")})}var jg=p(C(),1);var zg=p(k(),1);import{privateApis as Uv}from"@wordpress/route";import{unlock as jv}from"@spacepress-admin/private-apis";var{createLink:zv}=jv(Uv),$v=zv((0,jg.forwardRef)(function(t,o){return(0,zg.jsx)(Gn,{ref:o,...t})}));var $g=p(Ce(),1),ho=p(tt(),1);if(!document.head.querySelector("style[data-wp-hash='f31db8187e']")){let e=document.createElement("style");e.setAttribute("data-wp-hash","f31db8187e"),e.appendChild(document.createTextNode(`._5MgLlq-heading {
   font-size: var(--wpds-typography-font-size-xl);
   font-weight: 590;
   line-height: var(--wpds-typography-line-height-xl);

@@ -14,7 +14,11 @@ type SharedRevision = Revision & { [ text: `c_${ string }` ]: unknown };
 
 declare global {
 	interface Window {
-		spComponentText?: { edit: ( record: number, texts: Record< string, unknown > ) => void };
+		spComponentText?: {
+			edit: ( record: number, texts: Record< string, unknown > ) => void;
+			/** The page on which a shared text was last changed. */
+			page?: ( record: number ) => number | undefined;
+		};
 	}
 }
 

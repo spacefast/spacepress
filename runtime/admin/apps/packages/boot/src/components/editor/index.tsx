@@ -2,7 +2,7 @@ import clsx from 'clsx';
 import { IconButton } from '@wordpress/ui';
 import { arrowLeft, external, search } from '@wordpress/icons';
 import { reportEditor, requestNavigation, useNavigationHost } from '../../host-navigation';
-import { lazy, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useLinkProps } from '@wordpress/route';
 import { unlock, SiteIconBackButton } from '@spacepress-admin/admin-toolkit';
 import { store as coreStore } from '@wordpress/core-data';
@@ -17,6 +17,10 @@ import './block-fields';
 import { LayoutImage } from './layout-images';
 import { PageNavigation, usePageCanvas } from './page-canvas';
 import { InteractExit, useCanvasMode } from './canvas-mode';
+import { PagePreview } from './pages/page-preview';
+import { PagesCanvas } from './pages/pages-canvas';
+import { usePageSwitcher } from './pages/use-page-switcher';
+import { inPages, useSession } from './pages/workspace';
 import './style.scss';
 import { useNavigateToEntity } from './use-navigate-to-entity';
 import useIconLabelsPreference from './use-icon-labels-preference';
@@ -70,7 +74,7 @@ function EditorNavigation( { to }: { to: string } ) {
 	if ( ! host?.compact ) {
 		return (
 			<>
-				{ ! host && <SiteIconBackButton to={ to } /> }
+				{ ! host && <SiteIconBackButton to={ to } canRestore={ () => ! inPages() } /> }
 				{ showPublishedLink && <PublishedLink /> }
 			</>
 		);
@@ -134,6 +138,9 @@ function SiteEditor( {
 	);
 	const { page, site, pageStyles, images, body, setBody, deck, styleRef, focusRef, revisionsRef } = usePageCanvas( postType, postId, isPreview );
 	const canvas = useCanvasMode( body, postType, postId, isPreview );
+	const switcher = usePageSwitcher( { postType, postId }, body, !! site?.layout, isPreview, entityEditorPath );
+	const { canvas: showsPages } = useSession();
+	const [ previewing, setPreviewing ] = useState( false );
 	const contentRef = useMergeRefs( [
 		styleRef,
 		focusRef,
@@ -205,7 +212,8 @@ function SiteEditor( {
 			>
 				{ ! isPreview && (
 					<BackButton>
-						<PageNavigation canvas={ canvas } page={ page } site={ site } pageStyles={ pageStyles } body={ body } deck={ deck }>
+						<PageNavigation canvas={ canvas } page={ page } site={ site } pageStyles={ pageStyles } body={ body } deck={ deck }
+							switcher={ switcher } preview={ () => { switcher.capture(); setPreviewing( true ); } }>
 							<EditorNavigation to={ backPath( postType, postId, editLink ) } />
 						</PageNavigation>
 					</BackButton>
@@ -216,6 +224,9 @@ function SiteEditor( {
 				) ) }
 				<PreferencesModal />
 			</Editor>
+			{ showsPages && body && switcher.enabled && switcher.pages.length > 1 && canvas.mode !== 'interact' &&
+				<PagesCanvas switcher={ switcher } body={ body } /> }
+			{ previewing && <PagePreview switcher={ switcher } exit={ () => setPreviewing( false ) } /> }
 			{ canvas.mode === 'interact' && <InteractExit body={ body } exit={ canvas.exit } /> }
 			<FullscreenMode isActive={ ! isPreview } />
 			{ isPreview && requestedEditLink !== null && (

@@ -1048,6 +1048,65 @@ trait ComponentTexts {
 		return array_values( array_filter( array_keys( $this->visible( $route )['values'] ), static fn ( string $name ): bool => ( $fields[ $name ][0] ?? null ) === $file ) );
 	}
 
+	/**
+	 * The shared content that a page shows this viewer, by name: its document, and a reader of the texts
+	 * they may see in one of its revisions.
+	 *
+	 * @return array<string, array{\WP_Post, callable(\WP_Post): list<string>}>
+	 */
+	public static function shared_documents( int $page_id ): array {
+		$self  = self::$instance;
+		$route = get_post_meta( $page_id, self::ROUTE_META, true );
+		$found = array();
+		if ( null === $self || ! is_string( $route ) || self::post_id( $route ) !== $page_id ) {
+			return $found;
+		}
+		foreach ( array_unique( array_column( $self->component_fields( $self->pages[ $route ], true ), 0 ) ) as $file ) {
+			$names = $self->shown_of( $file, $route );
+			$post  = get_post( $self->entry( self::FILE . $file )['post'] ?? 0 );
+			if ( array() === $names || ! $post instanceof \WP_Post || ! $self->is_record( $file, $post->ID ) ) {
+				continue;
+			}
+			$found[ $self->files[ $file ]['name'] ] = array(
+				$post,
+				static function ( \WP_Post $revision ) use ( $self, $file, $names ): array {
+					$stored = $self->stored_texts( $file, $revision->post_content );
+
+					return null === $stored ? array() : self::flat( $self->named_texts( $file, $stored, $names ) );
+				},
+			);
+		}
+
+		return $found;
+	}
+
+	/** The text a revision of a page holds for components only that page shows, as this viewer may see it. */
+	public static function component_words( int $page_id, \WP_Post $revision ): array {
+		$route = get_post_meta( $page_id, self::ROUTE_META, true );
+
+		return null === self::$instance || ! is_string( $route ) || self::post_id( $route ) !== $page_id ? array()
+			: self::flat( self::$instance->given_texts( $route, $revision->post_excerpt ) );
+	}
+
+	/** What people call a piece of shared content: the name of its file. */
+	public static function shared_name( int $id ): ?string {
+		$file = get_post_meta( $id, self::FILE_META, true );
+
+		return null !== self::$instance && self::$instance->is_record( $file, $id ) ? self::$instance->files[ $file ]['name'] : null;
+	}
+
+	private static function flat( array $values ): array {
+		$texts = array();
+		array_walk_recursive(
+			$values,
+			static function ( mixed $value ) use ( &$texts ): void {
+				$texts[] = (string) $value;
+			}
+		);
+
+		return $texts;
+	}
+
 	public function note_request( mixed $response, array $handler, \WP_REST_Request $request ): mixed {
 		// A page can make requests of its own while it is rendered for this one.
 		if ( null === self::$preview ) {

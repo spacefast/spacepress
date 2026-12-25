@@ -49,7 +49,7 @@ Markdown page export requires a signed-in user with `edit_pages` and permission 
 
 If a pending edit meets a missing or independently changed local file, `--check` reports a conflict. Running `sync --no-commit` leaves your source alone. An edit whose value no longer fits its field, such as a list whose items have a new property, is a conflict of that file too. If your local change caused it, follow the steps for React below. If no version of the file accepts the value, correct it on the site.
 
-For React, review the changed fields in `.sp/conflicts/page-<hash>.json`. Save your local work separately, restore the TSX file from the published commit or your last pull, then rerun sync. Review and publish the result before reapplying your local changes. If a different source version is already running, it serves its own defaults and holds the pending edits for review.
+For React, review the changed fields in `.sp/conflicts/page-<hash>.json`. Save your local work separately, restore the TSX file, and any file whose types you changed, from the published commit or your last pull, then rerun sync. Review and publish the result before reapplying your local changes. If a different source version is already running, it serves its own defaults and holds the pending edits for review.
 
 For Markdown, sync writes the editor version to `.sp/conflicts/page-<hash>.md`.
 

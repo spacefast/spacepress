@@ -1187,7 +1187,7 @@ fn sources(project: &Path, root: &Path) -> Sources {
             }
             // Code of the app can be a link, and a package of the same workspace is one to the folder that
             // people work in. Another link to a folder, such as one to an archive, can hold anything, and so can
-            // one among the public files, which have no types.
+            // one among the public or built files, which no type check reads.
             if meta.is_symlink()
                 && name != "node_modules"
                 && let Ok(linked) = path.canonicalize()
@@ -1195,7 +1195,8 @@ fn sources(project: &Path, root: &Path) -> Sources {
                 && let Ok(meta) = linked.metadata()
             {
                 if meta.is_dir() {
-                    if packages || (path.starts_with(root) && !path.starts_with(root.join("public"))) {
+                    let unread = [project.join("public"), root.join("dist")];
+                    if packages || (path.starts_with(root) && !unread.iter().any(|dir| path.starts_with(dir))) {
                         folders.push(linked);
                     }
                 } else {
@@ -3046,7 +3047,15 @@ mod tests {
             std::os::unix::fs::symlink(root.join("words.ts"), project.join("sp/words.ts")).unwrap();
             assert!(changed("shared/a.ts") && changed("words.ts"));
             std::os::unix::fs::symlink(root.join("archive"), project.join("archive")).unwrap();
+            std::os::unix::fs::symlink(root.join("archive"), project.join("sp/dist")).unwrap();
             assert!(!changed("archive/a.ts"));
+            // With `dir: "."`, the public files are below the source root.
+            std::fs::create_dir_all(project.join("public")).unwrap();
+            std::os::unix::fs::symlink(root.join("media"), project.join("public/media")).unwrap();
+            std::fs::create_dir_all(root.join("media")).unwrap();
+            let before = sources(&project, &project);
+            std::fs::write(root.join("media/a.ts"), "").unwrap();
+            assert!(sources(&project, &project) == before);
             // The project's own packages can be in another folder too.
             std::fs::rename(project.join("node_modules"), root.join("packages/installed")).unwrap();
             std::os::unix::fs::symlink(root.join("packages/installed"), project.join("node_modules")).unwrap();

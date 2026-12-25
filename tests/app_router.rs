@@ -10042,6 +10042,33 @@ fn a_proxy_runs_for_every_way_a_page_leaves() {
     );
     assert_eq!(seen["/members/plan.pdf"]["status"], 307);
     assert_eq!(seen["/files/open.pdf"]["text"], "open paper");
+    // A folder's address isn't its index.html's: a rule about the file's own name wouldn't see it. Without rules it is.
+    std::fs::create_dir(project.join("public/papers")).unwrap();
+    std::fs::write(project.join("public/papers/index.html"), "secret papers").unwrap();
+    let papers = |guarded: bool| {
+        let seen = ask(
+            &project,
+            &serde_json::json!([["/papers/", "", "GET"], ["/papers/index.html", "", "GET"]]),
+        );
+        let answer = |path: &str| {
+            (
+                seen[path]["status"].as_u64().unwrap(),
+                seen[path]["body"].as_str().unwrap().contains("secret"),
+            )
+        };
+        assert_eq!(
+            answer("/papers/index.html"),
+            if guarded { (307, false) } else { (200, true) }
+        );
+        answer("/papers/")
+    };
+    for slash in ["", ", trailingSlash: true"] {
+        let rule = r#"redirects: [{ source: "/papers/:file.html", destination: "/open", permanent: false }]"#;
+        assert!(config(&format!("{rule}{slash}")));
+        assert_eq!(papers(true), (404, false), "{slash}");
+    }
+    assert!(!config("trailingSlash: true"));
+    assert_eq!(papers(false), (200, true));
     assert!(config(
         r#"rewrites: { beforeFiles: [{ source: "/m", destination: "/members" }] }"#
     ));

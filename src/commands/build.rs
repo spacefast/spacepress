@@ -246,14 +246,15 @@ pub(super) fn emit_project(project: &Path, built: &Built) -> std::io::Result<()>
     if built.plugin_lock.is_some() {
         // An owner can take a grant away while a build runs. Writing the build's own lock would give it back.
         let now = match std::fs::read(&lock) {
-            Ok(text) => serde_json::from_slice(&text).ok(),
+            // One that can't be read is not a missing one.
+            Ok(text) => Some(serde_json::from_slice(&text).unwrap_or(serde_json::Value::Null)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(e),
         };
         if now != built.plugin_lock_read {
             return Err(std::io::Error::other(format!(
-                "{} changed while this build ran. Run it again",
-                crate::plugins::LOCK_PATH
+                "{} changed while this build ran, so nothing was written. Build again; `spacepress dev` does when a source file changes",
+                layout.plugins_lock()
             )));
         }
     }
@@ -1091,8 +1092,11 @@ mod tests {
         // The first build has no lock to read. One that appears meanwhile stays too.
         let first = build();
         fs::create_dir_all(lock.parent().unwrap()).unwrap();
-        fs::write(&lock, r#"{ "version": 1, "plugins": {} }"#).unwrap();
-        assert!(super::emit_project(project, &first).is_err());
+        for text in [r#"{ "version": 1, "plugins": {} }"#, r#"{ "version": 1, "plug"#, ""] {
+            fs::write(&lock, text).unwrap();
+            assert!(super::emit_project(project, &first).is_err(), "{text}");
+            assert_eq!(fs::read_to_string(&lock).unwrap(), text);
+        }
         fs::remove_file(&lock).unwrap();
         super::emit_project(project, &first).unwrap();
 
@@ -1102,9 +1106,9 @@ mod tests {
             .replace(r#""*""#, r#""api.example.com""#);
         fs::write(&lock, &narrowed).unwrap();
         let error = super::emit_project(project, &second).unwrap_err().to_string();
-        assert_eq!(
-            error,
-            "sp/_generated/plugins.lock.json changed while this build ran. Run it again"
+        assert!(
+            error.starts_with("sp/_generated/plugins.lock.json changed while this build ran"),
+            "{error}"
         );
         assert_eq!(fs::read_to_string(&lock).unwrap(), narrowed);
 

@@ -716,7 +716,14 @@ fn animation_names_are_found_wherever_a_value_can_hold_one() {
         ],
         false,
     );
-    assert!(sheet.unwrap().borrowed.contains("fade2"));
+    let sheet = sheet.unwrap();
+    assert!(sheet.emitted.contains("fade2") && !sheet.borrowed.contains("fade2"));
+    // A layer isn't an animation.
+    let (_, sheet) = read(
+        &[("a.css", "@layer reset, fade; @keyframes fade { to { opacity: 0 } }")],
+        true,
+    );
+    assert!(sheet.unwrap().pinned.is_empty());
 }
 
 #[test]

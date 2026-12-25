@@ -1269,8 +1269,10 @@ impl<'i> Writer<'_, 'i> {
                     return Err(Refusal { at, message, help });
                 }
                 if self.reads(css, place) {
-                    // Such as `@function`, whose result can hold an animation.
-                    self.mention(whole.clone());
+                    // Such as `@function`, whose result can hold an animation. `@layer a, b;` can't.
+                    if block.is_some() {
+                        self.mention(whole.clone());
+                    }
                     self.copy(whole);
                 } else {
                     self.unknown_rule(whole, place);

@@ -79,6 +79,7 @@ pub fn bundle<H: Host>(host: &mut H, source: Source, module: bool) -> Result<Sty
         notices: Vec::new(),
         held: Held::default(),
         mentioned: HashSet::new(),
+        emitted: HashSet::new(),
         warnings: Vec::new(),
         free: 0,
         known: HashMap::new(),
@@ -96,6 +97,7 @@ pub fn bundle<H: Host>(host: &mut H, source: Source, module: bool) -> Result<Sty
         notices,
         held,
         mentioned,
+        emitted,
         warnings,
         ..
     } = bundler;
@@ -144,6 +146,7 @@ pub fn bundle<H: Host>(host: &mut H, source: Source, module: bool) -> Result<Sty
         keyframes,
         pinned,
         borrowed,
+        emitted,
         composes,
         font_faces,
         warnings,
@@ -163,8 +166,10 @@ struct Bundler<'h, H> {
     notices: Vec<CowArcStr<'static>>,
     held: Held,
     /// Every name in a custom property or an at-rule kept as tokens, and every animation a file that isn't inlined
-    /// defines or uses.
+    /// uses.
     mentioned: HashSet<String>,
+    /// The animations such a file defines.
+    emitted: HashSet<String>,
     warnings: Vec<Warning>,
     /// What it may print before that counts as growth: twice what it read.
     free: usize,
@@ -325,7 +330,7 @@ impl<H: Host> Bundler<'_, H> {
                             }));
                         }
                         self.mentioned.extend(animations);
-                        self.mentioned
+                        self.emitted
                             .extend(keyframes.into_iter().map(|keyframes| keyframes.name));
                         self.count(&sheet)?;
                         rule.url = self.host.emit(&source, crate::print(sheet, &self.held))?.into();

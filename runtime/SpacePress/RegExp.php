@@ -16,6 +16,10 @@ namespace SpacePress;
  * and its text are matched in a form where each half is a character of its own: the unit
  * 0xD83D is U+10D83D there. Offsets are offsets into subject(), and text() turns a part
  * of it back into a string.
+ *
+ * With `i` and no u flag, JavaScript compares two units by the single unit each becomes in capitals
+ * (Canonicalize), and PCRE's own `i` follows other rules. So the pattern and a copy of the text have every unit
+ * replaced by that one, and PCRE compares exactly.
  */
 final class RegExp implements \Stringable {
 
@@ -43,6 +47,8 @@ final class RegExp implements \Stringable {
 	private bool $multiline;
 	private bool $unicode;
 	private bool $ignore_case;
+	/** Whether the pattern is matched against capitals(). */
+	private bool $folds;
 
 	public function __construct( string $source, string $flags = '' ) {
 		$chars = str_split( $flags );
@@ -70,11 +76,13 @@ final class RegExp implements \Stringable {
 		$this->unicode     = in_array( 'u', $chars, true );
 		$this->ignore_case = in_array( 'i', $chars, true );
 
+		$this->folds       = $this->ignore_case && ! $this->unicode;
+
 		$this->check_capture_contract( $source );
 		$this->src             = $this->subject( $source );
 		$this->pos             = 0;
 		$body                  = $this->translate();
-		$this->pattern         = '/' . $body . '/u' . ( ! $this->ignore_case ? '' : ( $this->unicode || ! self::restricts() ? 'i' : 'ir' ) );
+		$this->pattern         = '/' . $body . '/u' . ( $this->ignore_case && $this->unicode ? 'i' : '' );
 		$this->anchoredPattern = $this->pattern . 'A'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 
 		set_error_handler( static fn () => true );
@@ -102,13 +110,57 @@ final class RegExp implements \Stringable {
 		$this->lastIndex = $data['lastIndex']; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 	}
 
+	/** Text with each unit as `i` compares it without the u flag. The number of characters stays. */
+	private static function capitals( string $text ): string {
+		$text = strtoupper( $text );
+		return 1 === preg_match( '/[\x80-\xff]/', $text ) ? strtr( $text, RegExpCase::map() ) : $text;
+	}
+
 	/**
-	 * Whether PCRE can keep ASCII letters apart from others (`r`, PCRE2 10.43). Without the u flag, `/[a-z]/i` fits
-	 * neither `ſ` nor the Kelvin sign in JavaScript.
+	 * The last text matched with `i`, its capitals, and where a character has another number of bytes in the two: the
+	 * byte after it in each.
+	 *
+	 * @var ?array{string, string, list<int>, list<int>}
 	 */
-	private static function restricts(): bool {
-		static $can   = null;
-		return $can ??= version_compare( explode( ' ', PCRE_VERSION )[0], '10.43', '>=' );
+	private static ?array $folded = null;
+
+	/** @return array{string, string, list<int>, list<int>} */
+	private static function folded( string $s ): array {
+		if ( null === self::$folded || self::$folded[0] !== $s ) {
+			$capitals = self::capitals( $s );
+			$here     = array();
+			$there    = array();
+			if ( $capitals !== $s && preg_match_all( RegExpCase::resized(), $s, $found, PREG_OFFSET_CAPTURE ) > 0 ) {
+				$shift = 0;
+				foreach ( $found[0] as [$char, $byte] ) {
+					$shift  += strlen( RegExpCase::map()[ $char ] ) - strlen( $char );
+					$here[]  = $byte + strlen( $char );
+					$there[] = $byte + strlen( $char ) + $shift;
+				}
+			}
+			self::$folded = array( $s, $capitals, $here, $there );
+		}
+		return self::$folded;
+	}
+
+	/**
+	 * The byte in one text of the character at `$byte` in the other.
+	 *
+	 * @param list<int> $from
+	 * @param list<int> $to
+	 */
+	private static function same_place( int $byte, array $from, array $to ): int {
+		$low  = 0;
+		$high = count( $from );
+		while ( $low < $high ) {
+			$middle = intdiv( $low + $high, 2 );
+			if ( $from[ $middle ] <= $byte ) {
+				$low = $middle + 1;
+			} else {
+				$high = $middle;
+			}
+		}
+		return 0 === $low ? $byte : $byte + $to[ $low - 1 ] - $from[ $low - 1 ];
 	}
 
 	private static function escape_source( string $source ): string {
@@ -268,6 +320,21 @@ final class RegExp implements \Stringable {
 	 * @return ?array{int, int, list<?string>, array<string, ?string>} [start, end, groups, named groups]
 	 */
 	public function matchAt( string $s, int $offset, bool $anchored = false ): ?array {
+		if ( ! $this->folds ) {
+			return $this->run( $s, $offset, $anchored );
+		}
+		[, $text, $here, $there] = self::folded( $s );
+		$found                   = $this->run( $text, self::same_place( $offset, $here, $there ), $anchored, true );
+		if ( null === $found ) {
+			return null;
+		}
+		$place = static fn ( int $byte ): int => self::same_place( $byte, $there, $here );
+		$part  = static fn ( ?array $at ): ?string => null === $at ? null : substr( $s, $place( $at[1] ), $place( $at[1] + strlen( $at[0] ) ) - $place( $at[1] ) );
+		return array( $place( $found[0] ), $place( $found[1] ), array_map( $part, $found[2] ), array_map( $part, $found[3] ) );
+	}
+
+	/** The match in the text PCRE gets. With `$places`, a group is its text and byte. */
+	private function run( string $s, int $offset, bool $anchored, bool $places = false ): ?array {
 		$r = preg_match( $anchored ? $this->anchoredPattern : $this->pattern, $s, $m, PREG_OFFSET_CAPTURE | PREG_UNMATCHED_AS_NULL, $offset ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		if ( false === $r ) {
 			throw new JsError( 'RegExp execution failed: ' . preg_last_error_msg() );
@@ -277,7 +344,8 @@ final class RegExp implements \Stringable {
 		}
 		$groups = array();
 		$named  = array();
-		foreach ( $m as $k => [$text] ) {
+		foreach ( $m as $k => $at ) {
+			$text = ! $places ? $at[0] : ( null === $at[0] ? null : $at );
 			if ( is_int( $k ) && $k > 0 ) {
 				$groups[] = $text;
 			} elseif ( is_string( $k ) ) {
@@ -454,7 +522,8 @@ final class RegExp implements \Stringable {
 		while ( $this->pos < $len ) {
 			$c    = $this->src[ $this->pos++ ];
 			$out .= match ( $c ) {
-				'\\' => $this->escape( false ),
+				'\\' => $this->capital( $this->escape( false ) ),
+				'(' => $this->group_open(),
 				'[' => $this->char_class(),
 				'.' => $this->dotAll ? '(?s:.)' : '[^' . self::LINE_TERMINATORS . ']', // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 				'^' => $this->multiline ? '(?<![^' . self::LINE_TERMINATORS . '])' : '^',
@@ -463,11 +532,38 @@ final class RegExp implements \Stringable {
 				'{' => $this->quantifier_open(),
 				'}' => $this->unicode ? throw new JsError( 'Unmatched regular expression brace', 'SyntaxError' ) : '\\}',
 				']' => $this->unicode ? throw new JsError( 'Unmatched regular expression bracket', 'SyntaxError' ) : '\\]',
-				default => $c,
+				default => $this->folds ? $this->literal( $c ) : $c,
 			};
 		}
 
 		return $out;
+	}
+
+	/** A bracket, with the name of a group as it is written. */
+	private function group_open(): string {
+		$name       = 1 === preg_match( '/\G\?<[^=!>][^>]*>/A', $this->src, $match, 0, $this->pos ) ? $match[0] : '';
+		$this->pos += strlen( $name );
+		return '(' . $name;
+	}
+
+	private function literal( string $c ): string {
+		if ( ord( $c ) >= 0x80 ) {
+			$length     = Js::charLenAt( $this->src, $this->pos - 1 );
+			$c          = substr( $this->src, $this->pos - 1, $length );
+			$this->pos += $length - 1;
+		}
+		return self::capitals( $c );
+	}
+
+	/** One translated character as `i` compares it. Anything longer, such as `\w`, has both cases already. */
+	private function capital( string $part ): string {
+		if ( ! $this->folds ) {
+			return $part;
+		}
+		if ( 1 === preg_match( '/^\\\\x\{([0-9A-Fa-f]+)\}$/D', $part, $m ) ) {
+			return sprintf( '\x{%x}', mb_ord( self::capitals( mb_chr( (int) hexdec( $m[1] ), 'UTF-8' ) ), 'UTF-8' ) );
+		}
+		return 1 === mb_strlen( $part, 'UTF-8' ) ? self::capitals( $part ) : $part;
 	}
 
 	private function quantifier_open(): string {
@@ -930,6 +1026,7 @@ final class RegExp implements \Stringable {
 					throw new JsError( 'Character-class escapes adjacent to hyphens are not supported; escape literal hyphens', 'SyntaxError' );
 				}
 				$body    = substr( $body, 0, -strlen( $from ) ) . $this->class_range( $from, $member );
+				$body   .= $this->folds ? RegExpCase::of_range( $this->unit( $from ), $this->unit( $member ) ) : '';
 				$from    = null;
 				$pending = false;
 				continue;
@@ -944,7 +1041,8 @@ final class RegExp implements \Stringable {
 				)[ $member[1] ];
 				continue;
 			}
-			$body .= $member;
+			// A range that starts here replaces the member at the end, so its capital comes first.
+			$body .= $set || ! $this->folds ? $member : $this->capital( $member ) . $member;
 		}
 		if ( $this->pos >= $len ) {
 			throw new JsError( "Invalid regular expression: /{$this->src}/: Unterminated character class", 'SyntaxError' );

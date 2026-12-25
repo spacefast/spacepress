@@ -35,6 +35,7 @@ run_suite() {
   local status=0
   case "$s" in
     js) run_php -d zend.assertions=1 js_parity.php || status=1
+        run_php regexp_case.php || status=1
         run_php -d zend.assertions=1 wasm_async_test.php || status=1 ;;
     env) run_php -d zend.assertions=1 bootstrap_test.php || status=1
          run_php -d zend.assertions=1 env_test.php || status=1

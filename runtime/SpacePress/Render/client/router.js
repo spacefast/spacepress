@@ -15,7 +15,7 @@
 // Once a post may have reached the server, it is never sent again: a failure after that shows a
 // message in the form. Only when the router module can't load (nothing was sent) does the browser
 // post the form itself.
-import { store, watch, withSyncEvent, getElement, getConfig } from "@wordpress/interactivity";
+import { store, watch, withSyncEvent, getElement, getConfig, getServerState } from "@wordpress/interactivity";
 
 const MARKER = "_flash";
 const PENDING = "data-sp-pending";
@@ -227,8 +227,9 @@ const settleScroll = (href) => {
 
 // WordPress's router turns off every stylesheet the next page's HTML doesn't name, also the ones scripts
 // added (CSS-in-JS, a lazy component's CSS), and turns on every one it knew the page with. So each one a
-// script added gets back the state it had when the navigation started, until a page is shown: from then on
-// it is the script's again, also while an overtaken navigation still loads. The router's own arrive as `preload`.
+// script added gets back the state it had before, each time the router has drawn a page. The router can draw
+// for as long as it says `navigating`, also once more in the frame after a page is in (Back, a new fragment, a
+// `<Live>` swap), so the record is kept until then. The router's own stylesheets arrive as `preload`.
 const added = new Set();
 let was = null;
 const states = () => {
@@ -243,10 +244,16 @@ new MutationObserver((changes) => {
     was?.set(node, node.sheet?.disabled ?? false);
   }
 }).observe(document.head, { childList: true });
-const restoreStyles = (done) => {
+const core = store("core/router");
+watch(() => {
+  if (core.state.navigating) was ??= states();
+  else was = null;
+});
+watch(() => {
+  // It changes with every page the router draws, and with nothing else.
+  getServerState("core/router");
   for (const [{ sheet, isConnected }, disabled] of was ?? []) if (sheet && isConnected) sheet.disabled = disabled;
-  if (done) was = null;
-};
+});
 // Navigations WordPress's router is loading: it has to see Back to give them up.
 let loading = 0;
 const show = async (actions, href, options) => {
@@ -256,24 +263,17 @@ const show = async (actions, href, options) => {
     await actions.navigate(href, options);
   } finally {
     loading--;
-    restoreStyles(!core.state.navigating);
   }
 };
 // The address of the page WordPress's router shows. It has no page for an address an island added with
 // `pushState({ ...history.state, spShown })` for the page it is on, and would reload on Back to it.
 let shown = pagePath(window.location.href);
-const core = store("core/router");
-watch(() => {
-  if (core.state.navigating) was ??= states();
-  else restoreStyles(true);
-});
 let moved = false;
 watch(() => {
   const { url } = core.state;
   // The first value is the server's own spelling of this page's address.
   if (moved && url) shown = pagePath(url);
   moved = true;
-  restoreStyles(true);
 });
 // A new fragment (`location.hash = "a"`) also fires `popstate`, and isn't Back or Forward.
 let entry = null;
@@ -284,14 +284,12 @@ window.navigation?.addEventListener("currententrychange", (event) => {
 const { wpInteractivityId } = window.history.state ?? {};
 let pops = 0;
 window.addEventListener("popstate", (event) => {
+  // The router may draw again without a new `navigating`. What a script changed since it last did stays.
+  if (was) was = states();
   if (!window.navigation && event.state === null) window.history.replaceState({ wpInteractivityId }, "");
   if (window.navigation ? entry !== "traverse" : event.state === null) return;
   pops++;
-  if (event.state?.spShown === undefined || event.state.spShown !== shown || loading) {
-    // Right after a page is drawn `navigating` is still true, so this one doesn't run the watch above.
-    if (core.state.navigating) was ??= states();
-    return;
-  }
+  if (event.state?.spShown === undefined || event.state.spShown !== shown || loading) return;
   event.stopImmediatePropagation();
   document.dispatchEvent(new CustomEvent("sp:navigated", { detail: { href: window.location.href, back: true } }));
 }, { capture: true });

@@ -888,6 +888,11 @@ final class Prebuilt {
 		if ( ! $all || self::forgotten() >= $began ) {
 			return;
 		}
+		if ( '' !== $after ) {
+			// A page dropped since the first batch, which nothing announced, keeps no file from before. Listed
+			// again, so a page added during this batch keeps its file.
+			self::prune( array_column( self::list_urls( $plugin )['urls'], 'path' ) );
+		}
 		if ( \SpacePress\Wp\NginxStatic::activateBuild( self::build_id(), $fence, $plugin ) ) {
 			\SpacePress\Wp\NginxStatic::publishAssetPool( $plugin );
 		}

@@ -245,6 +245,22 @@ pub(super) fn replace_and_refresh(
 /// Persist new migrations and plugin grants alongside the reproducible outputs.
 pub(super) fn emit_project(project: &Path, built: &Built) -> std::io::Result<()> {
     let layout = &built.layout;
+    let lock = project.join(layout.plugins_lock());
+    if built.plugin_lock.is_some() {
+        // An owner can take a grant away while a build runs. Writing the build's own lock would give it back.
+        let now = match std::fs::read(&lock) {
+            // One that can't be read is not a missing one.
+            Ok(text) => Some(serde_json::from_slice(&text).unwrap_or(serde_json::Value::Null)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        if now != built.plugin_lock_read {
+            return Err(std::io::Error::other(format!(
+                "{} changed while this build ran, so it was left as it is and the site was not updated. Build again; `spacepress dev` does when a source file changes",
+                layout.plugins_lock()
+            )));
+        }
+    }
     let migrations = migrations_dir(project, layout);
     for entry in &built.migrations {
         let folder = migrations.join(&entry.id);
@@ -271,8 +287,8 @@ pub(super) fn emit_project(project: &Path, built: &Built) -> std::io::Result<()>
             return Err(e);
         }
     }
-    if let Some(lock) = &built.plugin_lock {
-        write(&project.join(layout.plugins_lock()), super::pretty_json(lock))?;
+    if let Some(settled) = &built.plugin_lock {
+        write(&lock, super::pretty_json(settled))?;
     }
     emit_generated(project, built)
 }
@@ -1061,6 +1077,71 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::read_previous;
+
+    #[test]
+    fn a_plugin_lock_edited_while_a_build_runs_is_not_overwritten() {
+        use std::fs;
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path();
+        for (file, text) in [
+            (
+                "spacepress.config.ts",
+                r#"import { collection, defineConfig, f } from "spacepress";
+                import ping from "spacepress-plugin-ping";
+                export const posts = collection({ title: f.text() }, { title: "title" });
+                export default defineConfig({ name: "ping", use: [ping()] });"#,
+            ),
+            (
+                "node_modules/spacepress-plugin-ping/package.json",
+                r#"{ "name": "spacepress-plugin-ping", "version": "1.0.0", "exports": { ".": "./index.ts" } }"#,
+            ),
+            (
+                "node_modules/spacepress-plugin-ping/index.ts",
+                r#"import { definePlugin, mutation } from "spacepress";
+                export default () => definePlugin({ name: "ping", actions: {
+                    send: mutation({ access: "anyone" }, async (_ctx, input: { url: string }) => (await fetch(input.url)).status),
+                } });"#,
+            ),
+        ] {
+            let path = project.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let build =
+            || super::build(project, false).unwrap_or_else(|ds| panic!("{}", crate::diag::render(&ds[0], project)));
+        let lock = project.join("sp/_generated/plugins.lock.json");
+
+        // The first build has no lock to read. One that appears meanwhile stays too.
+        let first = build();
+        fs::create_dir_all(lock.parent().unwrap()).unwrap();
+        for text in [r#"{ "version": 1, "plugins": {} }"#, r#"{ "version": 1, "plug"#, ""] {
+            fs::write(&lock, text).unwrap();
+            assert!(super::emit_project(project, &first).is_err(), "{text}");
+            assert_eq!(fs::read_to_string(&lock).unwrap(), text);
+        }
+        fs::remove_file(&lock).unwrap();
+        super::emit_project(project, &first).unwrap();
+
+        let second = build();
+        let narrowed = fs::read_to_string(&lock)
+            .unwrap()
+            .replace(r#""*""#, r#""api.example.com""#);
+        fs::write(&lock, &narrowed).unwrap();
+        let error = super::emit_project(project, &second).unwrap_err().to_string();
+        assert!(
+            error.starts_with("sp/_generated/plugins.lock.json changed while this build ran"),
+            "{error}"
+        );
+        assert_eq!(fs::read_to_string(&lock).unwrap(), narrowed);
+
+        // Run again, the build keeps the owner's host.
+        super::emit_project(project, &build()).unwrap();
+        let kept: serde_json::Value = serde_json::from_slice(&fs::read(&lock).unwrap()).unwrap();
+        assert_eq!(
+            kept["plugins"]["ping"]["grant"]["http"],
+            serde_json::json!(["api.example.com"])
+        );
+    }
 
     #[test]
     fn islands_bundle_with_the_new_client_and_publish_the_new_manifest() {

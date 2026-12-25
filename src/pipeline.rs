@@ -49,6 +49,8 @@ pub struct Built {
     pub(crate) style_span: Span,
     /// `sp/_generated/plugins.lock.json` as this build settled it (None without plugins or a lock).
     pub plugin_lock: Option<serde_json::Value>,
+    /// The same file as this build read it.
+    pub(crate) plugin_lock_read: Option<serde_json::Value>,
     /// What changed in the lock, one line each, for the command line.
     pub plugin_changes: Vec<String>,
     /// Each plugin's locked and inferred grant and read→send flows, for `spacepress check --json`.
@@ -869,6 +871,7 @@ pub(crate) fn build_with_options(
         hints: ext.hints,
         style_span: ext.style_span,
         plugin_lock: settled.lock,
+        plugin_lock_read: plugin_lock,
         plugin_changes: settled.changes,
         plugin_report: settled.report,
         wordpress_uses,

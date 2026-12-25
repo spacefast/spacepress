@@ -25,6 +25,11 @@ eq( 'a relative address with a base', JsUrl::construct( '../x?y', $url )->toStri
 eq( 'canParse with a base', array( JsUrl::canParse( '/x', 'https://h.test' ), JsUrl::parse( 'mailto:a@b.test' )?->get( 'origin' ) ), array( true, 'null' ) );
 eq( 'reading ordinary addresses loads no bundled parser', $loaded(), array() );
 eq( 'an invalid address with a base, or with an invalid base', array( JsUrl::canParse( 'http://[::1', 'https://h.test' ), JsUrl::parse( '/x', 'nope' ) ), array( false, null ) );
+eq(
+	'a blob address has the origin of the address after it, and none when it has a host or a folder',
+	array_map( static fn ( string $rest ): string => JsUrl::construct( "blob:$rest" )->get( 'origin' ), array( 'https://a.test:8443/id', 'http://a.test/id', 'ftp://a.test/id', 'file:///x', 'x', '', '//a.test', '//a.test/x', '/https:a.test', '//h/https:a.test' ) ),
+	array( 'https://a.test:8443', 'http://a.test', 'null', 'null', 'null', 'null', 'null', 'null', 'null', 'null' )
+);
 
 $params = $url->get( 'searchParams' );
 check( 'searchParams keeps its identity', $url->get( 'searchParams' ) === $params );

@@ -287,6 +287,13 @@ const turns = async () => {
       return saved(page, page.locator(form));
     });
   }
+  await scenario("a form with a field named elements", async (page) => {
+    for (const [name, rows] of [["D", 4], ["E", 5]]) {
+      await write({ op: "add", name });
+      await count(page, rows);
+    }
+    return page.locator(".odd [name=id]").inputValue().then(async (id) => id === await page.locator(".newest [name=id]").inputValue());
+  });
   await scenario("a component's own hidden field, after an update", async (page) => {
     await page.locator(".rated [type=button]").click();
     await page.waitForFunction(() => document.querySelector(".rated [name=name]").value === "4 stars");
@@ -326,7 +333,7 @@ const react = async () => {
     return [kept, (await write({ op: "list" })).join()];
   });
   await scenario("a server's form in a component", async (page, [a, b]) => {
-    await page.waitForFunction(() => document.querySelectorAll(".box[data-ready]").length === 2);
+    await page.waitForFunction(() => document.querySelectorAll(".box[data-ready]").length === 3);
     await page.locator(".box .count").first().click();
     const removes = () => page.$$eval(".box form:not(.inside)", (all) => all.map((f) => `${f.querySelector("button").textContent} ${f.elements.id.value}`));
     await rename(b, "B2");
@@ -371,13 +378,49 @@ const react = async () => {
     return [renamed, kept, newest, await sent(page, ".labelled")];
   });
   await scenario("a region in a component", async (page) => {
-    await page.waitForFunction(() => document.querySelectorAll(".box[data-ready]").length === 2);
+    await page.waitForFunction(() => document.querySelectorAll(".box[data-ready]").length === 3);
     await page.locator(".inside textarea").pressSequentially("mine");
     await write({ op: "add", name: "D" });
     await settled(page, "A,B,C,D");
     await page.waitForTimeout(300);
     await page.keyboard.type(", still");
     return [await page.inputValue(".inside textarea"), await sent(page, ".inside")];
+  });
+  await scenario("a form a dialog shows elsewhere", async (page) => {
+    await page.waitForSelector("body > [role=dialog] textarea");
+    await page.locator(".dialog textarea").pressSequentially("mine");
+    await write({ op: "add", name: "D" });
+    await settled(page, "A,B,C,D");
+    await page.waitForTimeout(300);
+    await page.keyboard.type(", still");
+    const kept = await page.inputValue(".dialog textarea");
+    const first = await sent(page, ".dialog");
+    // Sent, the form is about the newest record.
+    await page.waitForFunction(() => !document.querySelector(".dialog textarea").value && !document.querySelector("[data-sp-pending]"));
+    await page.waitForFunction(() => document.querySelector(".dialog [name=id]").value === document.querySelector(".inside [name=id]").value);
+    await page.fill(".dialog textarea", "next");
+    return [kept, first, await sent(page, ".dialog")];
+  });
+  await scenario("typed in a component of another region", async (page) => {
+    await page.waitForSelector(".target textarea");
+    await page.fill(".inside textarea", "one");
+    await page.fill(".target textarea", "two");
+    for (const [name, names] of [["D", "A,B,C,D"], ["E", "A,B,C,D,E"]]) {
+      await write({ op: "add", name });
+      await settled(page, names);
+      await page.waitForTimeout(200);
+    }
+    return [await page.inputValue(".inside textarea"), await sent(page, ".target")];
+  });
+  await scenario("a component that names the record", async (page) => {
+    await page.waitForSelector(".target [name=id]", { state: "attached" });
+    for (const [name, names] of [["D", "A,B,C,D"], ["E", "A,B,C,D,E"]]) {
+      await write({ op: "add", name });
+      await settled(page, names);
+      await page.waitForTimeout(200);
+    }
+    await page.fill(".target textarea", "for E");
+    return sent(page, ".target");
   });
 };
 

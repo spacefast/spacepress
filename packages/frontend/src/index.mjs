@@ -712,16 +712,19 @@ function ServerSlot({ html, slot, host }) {
     if (!host.owner) { host.owner = me; for (const run of [...host.listeners]) run(); }
   }, [host, me, owner]);
   useEffect(() => () => { if (host.owner === me) { host.owner = null; for (const run of [...host.listeners]) run(); } }, [host, me]);
-  return createElement(Fragment, null, createElement(SlotContent, { html, slot }),
+  return createElement(Fragment, null, createElement(SlotContent, { html, slot, host }),
     owner === me ? guests.map(({ guest, tree }) => createElement(Guest, { key: guest.key, guest, tree })) : null);
 }
 
-function SlotContent({ html, slot }) {
+function SlotContent({ html, slot, host }) {
   const ref = useRef(null);
   // React writes the HTML again for each new object, which would replace the islands in it.
   const [first] = useState({ __html: html });
   useLayoutEffect(() => {
     if (slot && ref.current && slot.parentNode !== ref.current) ref.current.replaceChildren(slot);
+    // A dialog shows them elsewhere on the page. The runtime's live-region.js finds them with these.
+    const shown = slot ?? ref.current;
+    if (shown) { host.el.spSlot = shown; shown.spIsland = host.el; }
   });
   // Moving the server's children drops the focus a visitor already put in them.
   const [focused] = useState(() => slot?.contains(document.activeElement) ? document.activeElement : null);
@@ -877,7 +880,7 @@ function update(el) {
   }
   if (!island) return;
   const listeners = new Set();
-  const state = { island, policy, guests: none, owner: null, listeners, subscribe: (run) => { listeners.add(run); return () => listeners.delete(run); } };
+  const state = { el, island, policy, guests: none, owner: null, listeners, subscribe: (run) => { listeners.add(run); return () => listeners.delete(run); } };
   roots.set(el, state);
   el.dataset.spScheduled = "1";
   state.cancel = scheduleNode(el, policy, () => {

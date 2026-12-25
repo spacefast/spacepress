@@ -78,6 +78,13 @@ export default async function Turns() {
           <button type="submit">Rate</button>
         </form>
       </Live>
+      <Live id="odd">
+        <form action={rename} className="odd">
+          <input type="hidden" name="id" value={all.at(-1)?.id ?? 0} />
+          <input name="elements" />
+          <button type="submit">Save</button>
+        </form>
+      </Live>
       <Live id="apart">
         <form action={rename} className="apart">
           <input type="hidden" name="id" value={all.at(-1)?.id ?? 0} />

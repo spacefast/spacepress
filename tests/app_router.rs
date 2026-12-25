@@ -6013,6 +6013,7 @@ fn live_forms_save_to_the_record_they_were_typed_for() {
             "a kept form after two quick clicks and Back": "A,B,C,for D",
             "a kept form that is emptied": "A,B,C,for D",
             "a kept form that is cleared": "A,B,C,for D",
+            "a form with a field named elements": true,
             "a component's own hidden field, after an update": "4 stars,B,C,D,E",
             "a component's own hidden field, sent twice": "4 stars,B,C",
         })
@@ -6073,15 +6074,42 @@ export function Editor({ label }: { label: string }) {
 "#,
     )
     .unwrap();
+    std::fs::write(
+        project.join("sp/components/Target.tsx"),
+        r#""use client";
+export const islandRuntime = "react";
+export function Target({ to }: { to: number }) {
+  return <input type="hidden" name="id" value={to} />;
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("sp/components/Dialog.tsx"),
+        r#""use client";
+import { useEffect, useState } from "react";
+import type { ReactNode } from "react";
+import { createPortal } from "react-dom";
+export const islandRuntime = "react";
+export function Dialog({ children }: { children: ReactNode }) {
+  const [at, setAt] = useState<HTMLElement | null>(null);
+  useEffect(() => setAt(document.body), []);
+  return at && createPortal(<div role="dialog">{children}</div>, at);
+}
+"#,
+    )
+    .unwrap();
     std::fs::create_dir_all(project.join("sp/app/react")).unwrap();
     std::fs::write(
         project.join("sp/app/react/page.tsx"),
         r#"import { db } from "spacepress/server";
-import { Live } from "spacepress/app";
+import { Link, Live } from "spacepress/app";
 import { remove, rename } from "../../actions";
 import { Box } from "../../components/Box";
+import { Dialog } from "../../components/Dialog";
 import { Editor } from "../../components/Editor";
 import { Stars } from "../../components/Stars";
+import { Target } from "../../components/Target";
 export default async function Page() {
   const all = await db.signatures.list({ orderBy: { id: "asc" } });
   return (
@@ -6106,6 +6134,23 @@ export default async function Page() {
           <Editor label={`Reply to ${all.at(-1)?.name}`} />
           <button type="submit">Reply</button>
         </form>
+        <Dialog>
+          <form action={rename} className="dialog">
+            <input type="hidden" name="id" value={all.at(-1)?.id ?? 0} />
+            <textarea name="name" />
+            <button type="submit">Reply</button>
+          </form>
+        </Dialog>
+      </Live>
+      <Live id="linked">
+        <p>{all.map((s) => <Link key={s.id} href={`/panels/${s.id}`}>{s.name}</Link>)}</p>
+        <Box>
+          <form action={rename} className="target">
+            <Target to={all.at(-1)?.id ?? 0} />
+            <textarea name="name" />
+            <button type="submit">Reply</button>
+          </form>
+        </Box>
       </Live>
       <Box>
         <Live id="inside">
@@ -6147,6 +6192,9 @@ export default async function Page() {
             "a server's form in a component": [true, "used 1", "C"],
             "a component whose props change": ["Reply to C2", "Reply to C2", "Reply to D", "A,B,C2,for D"],
             "a region in a component": ["mine, still", "A,B,mine, still,D"],
+            "a form a dialog shows elsewhere": ["mine, still", "A,B,mine, still,D", "A,B,mine, still,next"],
+            "typed in a component of another region": ["one", "A,B,two,D,E"],
+            "a component that names the record": "A,B,C,D,for E",
         })
     );
 }

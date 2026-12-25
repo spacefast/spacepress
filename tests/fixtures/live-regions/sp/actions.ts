@@ -2,7 +2,7 @@ import { mutation } from "spacepress";
 import { HttpError } from "spacepress/server";
 
 // One form per row on /queue: the row's hidden id names what it changes.
-export const rename = mutation({ access: "anyone" }, async ({ db }, { id, name }: { id: number; name: string; note?: string; was?: string }) => {
+export const rename = mutation({ access: "anyone" }, async ({ db }, { id, name }: { id: number; name: string; note?: string; was?: string; elements?: string }) => {
   await db.system.signatures.update(id, { name });
   return id;
 });

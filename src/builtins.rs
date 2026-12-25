@@ -493,6 +493,7 @@ pub const CONTRACTS: &[(&str, &[&str], Contract)] = &[
     ("array", &["copyWithin"], overload("target: number, start?: number, end?: number (checked JavaScript only)", None, None, arity(0, VARIADIC))),
     ("set", &["difference", "intersection", "isSubsetOf", "isSupersetOf", "isDisjointFrom", "symmetricDifference", "union"], overload("other: Set | Map | { size, has, keys } (checked JavaScript only)", None, None, arity(1, VARIADIC))),
     ("iterator", &["map", "filter", "flatMap", "take", "drop", "toArray", "reduce", "forEach", "some", "every", "find"], overload("as Iterator.prototype has it (checked JavaScript only)", None, None, arity(0, VARIADIC))),
+    ("iterator", &["return"], overload("as an iterator helper has it (checked JavaScript only)", None, None, arity(0, VARIADIC))),
     ("Object", &["groupBy"], overload("items: iterable, callback: function (checked JavaScript only)", None, None, arity(2, VARIADIC))),
     ("Map", &["groupBy"], overload("items: iterable, callback: function (checked JavaScript only)", None, None, arity(2, VARIADIC))),
     ("Object", &["getOwnPropertyNames", "getOwnPropertySymbols", "isFrozen"], overload("value: unknown (checked JavaScript only)", None, None, arity(1, VARIADIC))),

@@ -47,7 +47,7 @@ final class Prebuilt {
 	/** REFUSED's value for a prerender that shows a link which stops working (Cache::expiring()). */
 	public const EXPIRING = 'expiring-link';
 	/** REFUSED's value for a prerender that the request's rules answered or led to another page (Wp\RequestRules). */
-	public const RULED = 'request-rules';
+	public const RULED    = 'request-rules';
 	public const ACTION   = 'sp_prebuild';
 	public const ROUTE    = 'prerender';
 	/** URLs one action renders; the rest go to a following action. */

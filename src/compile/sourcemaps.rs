@@ -3,10 +3,10 @@
 //! During compilation, `Compiler` emits line-only marker comments (`// @sp:<file_id>:<ts_line>`)
 //! before each statement and expression-body return. After `php_layout::format` reflows arrays
 //! and calls, `extract()` strips those markers, records the exact post-strip 1-based PHP line
-//! numbers (plus function boundaries so lookups never bleed across functions), re-runs
-//! `php_layout::format` for assignment alignment (which never changes line counts), and renders
-//! a compact PHP array in `sp/app/functions.map.php`. When `functions.php` is split, `chunks`
-//! renders one per chunk instead (`chunks/<name>.map.php`).
+//! numbers (plus function boundaries so lookups never bleed across functions), and re-runs
+//! `php_layout::format` for assignment alignment (which never changes line counts).
+//! `LineMap::render` writes them as a compact PHP array: `sp/app/functions.map.php`, or one per
+//! chunk (`chunks/<name>.map.php`) when `functions.php` is split.
 
 use crate::diag::Span;
 use indexmap::IndexSet;

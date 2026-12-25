@@ -52,6 +52,9 @@ $hello = \SpacePress\db()->insert(
 	)
 );
 $post = get_permalink( wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => 'Letter', 'post_name' => 'a-letter', 'post_content' => '[paper]' ) ) );
+foreach ( array( 'letters' => '[paper]', 'plain' => 'Nothing private.' ) as $tag => $content ) {
+	wp_insert_post( array( 'post_type' => 'post', 'post_status' => 'publish', 'post_title' => $tag, 'post_content' => $content, 'tags_input' => array( $tag ) ) );
+}
 $site->startServer();
 $url  = $site->url();
 $file = tempnam( sys_get_temp_dir(), 'paper' );
@@ -126,6 +129,10 @@ $signed = static function ( string $address ): array {
 	return array( $r['status'], isset( $r['headers']['x-spacepress-prebuilt'] ), wpHttp( html_entity_decode( $link[0] ?? $address ) )['body'], $short, $r['headers']['a8c-edge-cache'][0] ?? null );
 };
 $out['signed links'] = array_map( $signed, array( "$url/paper/", "$url/paper.md", "$url/letter/", "$url/letter.md", $post, rtrim( $post, '/' ) . '.md' ) );
+// So does a WordPress feed with such a link. One without it keeps WordPress's own headers.
+$out['signed feeds'] = array_map( $signed, array( "$url/feed/", "$url/tag/letters/feed/" ) );
+$plain               = wpHttp( "$url/tag/plain/feed/" );
+$out['plain feed']   = array( $plain['status'], str_contains( $plain['body'], 'Nothing private.' ), $plain['headers']['cache-control'] ?? null, $plain['headers']['a8c-edge-cache'] ?? null );
 // Not prebuilt: per request, as before.
 $out['home'] = fetch( "$url/" )['prebuilt'];
 $out['live'] = fetch( "$url/live/" )['prebuilt'];

@@ -2465,7 +2465,10 @@ fn prebuilt_pages_serve_before_wordpress_and_rebuild_after_writes() {
     assert_eq!(seen["tag"], json!([true, "lab notes"]));
     // A page with a private file's link, its twin, and WordPress's own page with one.
     let signed = json!([200, false, "A private paper.", true, "no-cache"]);
-    assert_eq!(seen["signed links"], json!(vec![signed; 6]));
+    assert_eq!(seen["signed links"], json!(vec![signed.clone(); 6]));
+    // WordPress's feeds with one, and a feed without one.
+    assert_eq!(seen["signed feeds"], json!(vec![signed; 2]));
+    assert_eq!(seen["plain feed"], json!([200, true, null, null]));
     // Pages that don't say prerender render per request; a draft stays a 404.
     assert_eq!((&seen["home"], &seen["live"]), (&json!(false), &json!(false)));
     assert_eq!(seen["draft"], json!([404, false]));

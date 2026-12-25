@@ -728,9 +728,9 @@ final class Files {
 		return null === $row || $row['bucket'] !== $name ? null : $row;
 	}
 
-	/** The public row: no storage path, a signed url valid for TTL seconds. A page that shows it is not shared for that long. */
+	/** The public row: no storage path, a signed url valid for TTL seconds. A page or feed that shows it is not shared for that long. */
 	public static function present( array $row ): array {
-		if ( \SpacePress\Render\Reads::recording() ) {
+		if ( \SpacePress\Render\Reads::recording() || \SpacePress\Render\Cache::feeding() ) {
 			\SpacePress\Render\Cache::expiring();
 		}
 		$exp   = intdiv( Js::now(), 1000 ) + self::TTL;

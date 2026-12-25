@@ -914,19 +914,36 @@ impl<'a> RenderedIslands<'a> {
         if !self.read.insert((id, true)) {
             return;
         }
-        let module = &self.program.modules[id];
-        for name in crate::eval::own_exports(&module.body) {
+        for name in self.export_names(id, &mut Default::default()) {
             self.export(id, &name);
         }
-        for stmt in &module.body {
+    }
+
+    /// What a namespace import of the module has. `export *` passes on no default export.
+    fn export_names(
+        &self,
+        id: usize,
+        seen: &mut std::collections::HashSet<usize>,
+    ) -> std::collections::HashSet<String> {
+        if !seen.insert(id) {
+            return Default::default();
+        }
+        let body = &self.program.modules[id].body;
+        let mut names: std::collections::HashSet<String> = crate::eval::own_exports(body).into_iter().collect();
+        for stmt in body {
             if let Stmt::ExportAll {
                 from, exported: None, ..
             } = stmt
                 && let Some(target) = self.target(id, from)
             {
-                self.every_export(target);
+                names.extend(
+                    self.export_names(target, seen)
+                        .into_iter()
+                        .filter(|name| name != "default"),
+                );
             }
         }
+        names
     }
 
     /// Follows one export to the module that declares it, so a file that only passes components on doesn't
@@ -951,6 +968,21 @@ impl<'a> RenderedIslands<'a> {
         found
     }
 
+    /// What a name in the module stands for: an import, or code of the module itself.
+    fn local(&mut self, id: usize, body: &[Stmt], name: &str) {
+        let imported = body.iter().find_map(|stmt| match stmt {
+            Stmt::Import { source, specs, .. } => {
+                let spec = specs.iter().find(|spec| spec.local == name)?;
+                Some((source, &spec.imported))
+            }
+            _ => None,
+        });
+        match imported {
+            Some((source, imported)) => self.import(id, source, imported),
+            None => self.code(id),
+        }
+    }
+
     fn passed_on(&mut self, id: usize, body: &[Stmt], name: &str) -> bool {
         for stmt in body {
             match stmt {
@@ -958,25 +990,20 @@ impl<'a> RenderedIslands<'a> {
                     self.code(id);
                     return true;
                 }
-                Stmt::ExportDefault(_) if name == "default" => {
-                    self.code(id);
+                Stmt::ExportDefault(value) if name == "default" => {
+                    match &value.kind {
+                        ExprKind::Ident(local) => self.local(id, body, local),
+                        _ => self.code(id),
+                    }
                     return true;
                 }
                 Stmt::ExportNames { names, from, .. } => {
                     let Some((local, _)) = names.iter().find(|(_, exported)| exported == name) else {
                         continue;
                     };
-                    let imported = body.iter().find_map(|stmt| match stmt {
-                        Stmt::Import { source, specs, .. } => {
-                            let spec = specs.iter().find(|spec| spec.local == *local)?;
-                            Some((source, &spec.imported))
-                        }
-                        _ => None,
-                    });
-                    match (from, imported) {
-                        (Some(source), _) => self.import(id, source, &ImportName::Named(local.clone())),
-                        (None, Some((source, imported))) => self.import(id, source, imported),
-                        (None, None) => self.code(id),
+                    match from {
+                        Some(source) => self.import(id, source, &ImportName::Named(local.clone())),
+                        None => self.local(id, body, local),
                     }
                     return true;
                 }
@@ -1022,6 +1049,9 @@ fn island_inputs(program: &Program, project: &Path) -> std::result::Result<Vec<R
     let in_layouts = RenderedIslands::of(program, layouts.into_iter().map(|(_, id)| *id));
     let in_pages = RenderedIslands::of(program, pages.into_iter().map(|(_, id)| *id));
     let mut inputs = Vec::new();
+    // Whether layouts and pages render a namespace. The browser has one component for each, also when a file
+    // exports it by name and as its default.
+    let mut users: HashMap<String, (bool, bool)> = HashMap::new();
     let mut targets: HashMap<(usize, String), String> = HashMap::new();
     let mut seen_ids = std::collections::HashSet::new();
 
@@ -1140,11 +1170,9 @@ fn island_inputs(program: &Program, project: &Path) -> std::result::Result<Vec<R
                 targets.insert((module.id, export_key.clone()), namespace.clone());
             }
             let export = (module.id, export_key.clone());
-            let used_by = match (in_layouts.contains(&export), is_block || in_pages.contains(&export)) {
-                (true, true) => "both",
-                (true, false) => "layouts",
-                _ => "pages",
-            };
+            let (layouts, pages) = users.entry(namespace.clone()).or_default();
+            *layouts |= in_layouts.contains(&export);
+            *pages |= is_block || in_pages.contains(&export);
             inputs.push(ReactIslandInput {
                 id,
                 namespace,
@@ -1155,7 +1183,7 @@ fn island_inputs(program: &Program, project: &Path) -> std::result::Result<Vec<R
                 is_block,
                 block_name,
                 ssr_cases: Vec::new(),
-                used_by,
+                used_by: "pages",
             });
         }
     }
@@ -1166,6 +1194,11 @@ fn island_inputs(program: &Program, project: &Path) -> std::result::Result<Vec<R
         if let Some(cases) = static_calls.remove(&input.namespace) {
             input.ssr_cases = cases;
         }
+        input.used_by = match users[&input.namespace] {
+            (true, true) => "both",
+            (true, false) => "layouts",
+            _ => "pages",
+        };
     }
 
     Ok(inputs)

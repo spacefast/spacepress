@@ -742,11 +742,23 @@ function SlotContent({ html, slot, host }) {
   });
 }
 
+// The server's slot of each island. The router writes to it also while the island doesn't show it, and an island in
+// the children of another one gets a new state when that one starts again.
+const slots = new WeakMap();
+
 function findOwnSlot(el) {
   for (const candidate of el.querySelectorAll("sp-slot")) {
     if (!copies.has(candidate) && candidate.closest("[data-sp-react-island]") === el) return candidate;
   }
   return null;
+}
+
+// Remembers a new slot of this island, or answers the one it had.
+function keepSlot(el, slot) {
+  const name = el.dataset.spReactIsland;
+  if (slot) slots.set(el, { name, slot });
+  const kept = slots.get(el);
+  return kept?.name === name ? kept.slot : null;
 }
 
 // The nearest island whose server children hold this one.
@@ -834,8 +846,7 @@ function render(el, state) {
   const { spProps, spHasChildren, spSsr } = el.dataset;
   const again = Boolean(state.root) && startsAgain(el, state);
   if (again) {
-    // The router writes to the server's own slot, also while the island doesn't show it.
-    if (spSsr === "1") state.server = findOwnSlot(el) ?? state.server;
+    if (spSsr === "1") keepSlot(el, findOwnSlot(el));
     // The islands in the server children go first, so none runs once more with the last page's props.
     for (const { guest } of state.guests) update(guest.el);
     leave(el, state);
@@ -858,13 +869,13 @@ function render(el, state) {
   if (spHasChildren === "1") {
     if (incoming) {
       if (state.root) incoming.remove();
-      state.slot = createElement(ServerSlot, { slot: incoming, host: state });
+      state.slot = createElement(ServerSlot, { slot: keepSlot(el, incoming), host: state });
     } else if (spSsr === "1") {
-      const slot = state.server = findOwnSlot(el) ?? state.server;
+      const slot = state.server = keepSlot(el, findOwnSlot(el));
       if (slot || !state.slot) state.slot = createElement(ServerSlot, !adopt && slot ? { slot, host: state } : { html: slot?.innerHTML ?? "", host: state });
     } else if (!state.slot) {
       // A closed drawer or a portal might not have a slot under this host.
-      state.slot = createElement(ServerSlot, { slot: document.createElement("sp-slot"), host: state });
+      state.slot = createElement(ServerSlot, { slot: keepSlot(el) ?? document.createElement("sp-slot"), host: state });
     }
     props.children = state.slot;
   } else {

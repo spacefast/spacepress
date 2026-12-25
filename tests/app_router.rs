@@ -7784,6 +7784,30 @@ export default defineConfig({ name: "relation-purges" });
 }
 
 #[test]
+fn check_distinguishes_editing_owners_and_special_screens() {
+    let project = fixture("app-router", "editing-owners");
+    let output = first().args(["check", "--json"]).arg(&project).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let routes = report["routePlan"].as_array().expect("routePlan");
+    for (pattern, file, owner) in [
+        ("/account/terms", "sp/app/account/terms/page.md", "page"),
+        ("/notes/:slug", "sp/app/notes/[slug]/page.tsx", "item"),
+        ("/about", "sp/app/(site)/about/page.tsx", "tsx"),
+        ("/account", "sp/app/account/page.tsx", "code"),
+    ] {
+        let page = routes.iter().find(|r| r["file"] == file).expect(file);
+        assert_eq!(page["pattern"], pattern);
+        assert_eq!(page["type"], "page");
+        assert_eq!(page["editing"], owner);
+        assert!(page.get("special").is_none());
+    }
+    let missing = routes.iter().find(|r| r["file"] == "sp/app/not-found.tsx").unwrap();
+    assert_eq!(missing["special"], "not-found");
+    std::fs::remove_dir_all(&project).unwrap();
+}
+
+#[test]
 fn check_reports_page_cache_plans_from_compiled_calls() {
     let project = fixture("page-caching", "check");
     let output = first().args(["check", "--json"]).arg(&project).output().unwrap();

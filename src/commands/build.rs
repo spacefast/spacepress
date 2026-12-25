@@ -844,13 +844,19 @@ pub(crate) fn check(project: &Path, frozen: bool, types: bool) -> (serde_json::V
             envelope["routePlan"] = serde_json::Value::Array(
                 app.routes
                     .iter()
-                    .chain(app.not_found.iter())
-                    .chain(app.login.iter())
-                    .filter_map(|route| {
+                    .map(|route| (route, None))
+                    .chain(app.not_found.iter().map(|route| (route, Some("not-found"))))
+                    .chain(app.login.iter().map(|route| (route, Some("login"))))
+                    .filter_map(|(route, special)| {
                         route.plan.as_ref().map(|plan| {
-                            serde_json::json!({
-                                "id": route.id, "pattern": route.pattern, "prerender": route.prerender, "plan": plan,
-                            })
+                            let mut entry = super::describe::route_summary(route, &built.layout);
+                            if let Some(special) = special {
+                                entry["special"] = special.into();
+                            }
+                            entry["id"] = serde_json::json!(route.id);
+                            entry["prerender"] = route.prerender.into();
+                            entry["plan"] = serde_json::json!(plan);
+                            entry
                         })
                     })
                     .collect(),

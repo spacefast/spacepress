@@ -1,3 +1,4 @@
+import type { ContentField } from '@spacepress/admin-ui';
 import { useMemo, useState } from 'react';
 import { BlockPreview, store as blockStore } from '@wordpress/block-editor';
 import { getBlockLabel, __experimentalGetBlockLabel, cloneSanitizedBlock, createBlock, getBlockType, hasBlockSupport, type Block } from '@wordpress/blocks';
@@ -15,6 +16,11 @@ declare global {
 	interface Window {
 		spContentBlocks?: Record< string, Component >;
 		spInline?: {
+			get: ( value: unknown, path: string ) => unknown;
+			field: ( fields: Record< string, ContentField >, path: string ) => ContentField | undefined;
+			add: ( items: unknown[], value: unknown, index?: number ) => unknown[];
+			move: ( items: unknown[], index: number, by: number ) => unknown[];
+			remove: ( items: unknown[], index: number ) => unknown[];
 			empty: ( field: { kind: 'object' } & Component ) => Record< string, unknown >;
 			/** The field with the description of the picture at a path. */
 			alt?: ( fields: Record< string, unknown >, path: string ) => string | null;

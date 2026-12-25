@@ -2034,6 +2034,24 @@ test('TanStack\'s built server may be started only when nothing else can have wr
   await refuses(t, { ...files, ...gate, 'package.json': tanstack({ serve: 'node -r ./guard.js .output/server/index.mjs' }) }, /the "serve" script/);
 });
 
+test('import reports compiled page owners without guessing from source or including HTTP handlers', async (t) => {
+  const directory = await app(t, { 'app/page.tsx': page });
+  const bin = join(directory, 'node_modules/compiler');
+  const dry = async (routePlan) => {
+    await writeFile(bin, `#!/bin/sh\necho '${JSON.stringify({ routePlan })}'\n`, { mode: 0o755 });
+    const answer = await exec(process.execPath, [command, '--import', directory, '--dry-run', '--json'], { env: { ...process.env, SP_BIN: bin } });
+    return JSON.parse(answer.stdout);
+  };
+  const entry = { type: 'page', pattern: '/', file: 'sp/app/page.tsx' };
+  const api = { type: 'route', pattern: '/api', file: 'sp/app/api/route.ts', editing: 'code' };
+  for (const owner of ['tsx', 'code']) {
+    const report = await dry([{ ...entry, editing: owner }, api, { ...entry, special: 'not-found', editing: 'code' }]);
+    assert.deepEqual(report.pages, ['/']);
+    assert.deepEqual(report.editing, [{ pattern: '/', file: entry.file, owner }]);
+  }
+  assert.equal((await dry([{ pattern: '/' }])).editing, undefined);
+});
+
 test('what guards the site outside the app\'s code is left to the notice every import ends with', async (t) => {
   const outside = {
     Dockerfile: 'FROM node\nCOPY gate.js ./server.js\nCMD ["node", "-r", "./guard.js", "server.js"]', 'compose.yml': 'services:\n  web:\n    command:\n      - sh\n      - -c\n      - node gate.js\n    environment:\n      AUTH_SECRET: x\n', 'k8s/web.yaml': 'spec:\n  containers:\n    - command: ["node", "gate.js"]\n',

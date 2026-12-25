@@ -275,6 +275,33 @@ published (the runtime archive includes the revision, so a different revision pr
 checksum).
 See [Installation & Setup](www/content/docs/getting-started/installation.md) for installation details.
 
+## Editing a page or an app
+
+Start with `spacepress check --json`. Each `routePlan` entry uses the same
+`AppRoute::editing_owner()` as the PHP runtime and MCP `schema`. Use the
+compiled pattern and file together. Login and not-found screens carry
+`special` and can share a pattern with a normal page. The importer
+(`create-spacepress --import <directory> --dry-run --json`) reports ordinary
+pages in `editing[]` after compilation. A refusal or an older compiler can
+omit that list. Ownership says where content lives. The runtime still checks
+the viewer and record before offering an edit.
+
+| Owner | Where to extend editing |
+|---|---|
+| `page` | A stored Markdown page. For imported HTML and React blocks, start with `packages/blocks/src/compiler/import-page.ts` and `src/content_blocks.rs`. |
+| `item` | A collection route. Open the current record through `runtime/SpacePress/Wp/Editing.php` and use the collection’s fields and access rules. |
+| `tsx` | An opted-in server page. Use `src/editable_tsx/` for extraction and writeback. Native sync and Wasm share these operations. |
+| `code` | Change the source. Keep browser state, guards and event handlers in the app. A successful framework import alone grants no content edits. |
+
+The editor starts at `runtime/SpacePress/Content/Blocks.php`. Its
+`client/blocks.js` uses `client/inline.js` for dotted paths, field defaults,
+immutable list edits and clearing required values. The `spacepress.blockFields`
+filter connects `@spacepress/admin-ui` SectionFields and Studio’s focused
+panel to that same update function. Add a field rule there before adding
+another control. Run `spacepress check tests/fixtures/app-router --json`
+to see all four owners, and use `tests/wp/admin/react-editing.test.mjs`
+for the import, edit and sync journey.
+
 ## Layout
 
 | Path | What |

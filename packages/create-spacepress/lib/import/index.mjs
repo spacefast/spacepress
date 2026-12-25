@@ -508,6 +508,12 @@ async function check(root, bin, scratch, version) {
     for (const item of untyped) problems.splice(problems.indexOf(item), 1);
     if (untyped.length) { const own = [...new Set(untyped.map((item) => state.origins.get(item.file) ?? item.file))]; state.notes.push({ at: own[0], reason: `spacepress check reports ${untyped.length} type error${untyped.length === 1 ? '' : 's'} in ${own.length} server file${own.length === 1 ? '' : 's'} (${own.slice(0, 4).join(', ')}${own.length > 4 ? ', …' : ''}). The build isn't affected, but a script that runs spacepress check fails until you fix them` }); }
     if (loose.size) state.notes.push({ at: [...loose][0], reason: `${loose.size} server file${loose.size === 1 ? '' : 's'} (${[...loose].slice(0, 4).join(', ')}${loose.size > 4 ? ', …' : ''}) start${loose.size === 1 ? 's' : ''} with "use javascript", because the types there don't say enough to compile by. Values are checked when the code runs, as in Node` });
+    // Keep compiler patterns (including :param and *rest) and output files together.
+    // Earlier compilers don't report ownership. Never guess from a file extension.
+    if (result.routePlan?.length && result.routePlan.every((entry) => entry.type && entry.editing)) {
+      state.editing = result.routePlan.filter((entry) => entry.type === 'page' && !entry.special)
+        .map(({ pattern, file, editing }) => ({ pattern, file, owner: editing }));
+    }
     state.stage = stage;
     if (!problems.length && (state.islands.size || state.tailwind)) {
       const failed = await loaders(state, stage) ?? await bundles(bin, stage, state);
@@ -633,6 +639,7 @@ export async function importApp(args, version) {
       say(`\nThis ${state.framework} app can't be imported yet. Nothing was changed.\n\n${state.blocks.map(({ at, reason }) => `  ${at}\n    ${reason}\n`).join('')}\nFix ${state.blocks.length === 1 ? 'this' : 'these'} and run the command again, or give this list to your coding agent.\n${notice}`);
       return 2;
     }
+    if (state.editing) report.editing = state.editing;
     if (!flags.has('--dry-run')) {
       settle();
       report.backup = (await apply(state, root)) ? BACKUP : undefined;
@@ -640,7 +647,9 @@ export async function importApp(args, version) {
     }
     if (flags.has('--json')) process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
     const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-    say(`\n${flags.has('--dry-run') ? 'This app can be imported' : `Your ${state.framework} app is now a SpacePress app`}: ${count(report.pages.length, 'page')}, ${count(report.browserComponents.length, 'browser component')}.\n${state.notes.length ? `\nCheck these:\n${state.notes.map(({ at, reason }) => `  ${at}\n    ${reason}\n`).join('')}` : ''}${flags.has('--dry-run') ? '\nNothing was changed.\n' : `\nNext: ${report.next}\nReview the change with git diff.${report.backup ? ` The files it replaced, with any Git ignores, are in ${BACKUP}. Delete that folder when you're done.` : ''}\nTo undo it, run npx create-spacepress@latest --undo-import here.\n`}${notice}`);
+    const code = report.editing?.filter(({ owner }) => owner === 'code').length;
+    const ownership = code ? `\nEdit ${count(code, 'page route')} in source. See --json for each route’s file and editing owner.` : '';
+    say(`\n${flags.has('--dry-run') ? 'This app can be imported' : `Your ${state.framework} app is now a SpacePress app`}: ${count(report.pages.length, 'page')}, ${count(report.browserComponents.length, 'browser component')}.${ownership}\n${state.notes.length ? `\nCheck these:\n${state.notes.map(({ at, reason }) => `  ${at}\n    ${reason}\n`).join('')}` : ''}${flags.has('--dry-run') ? '\nNothing was changed.\n' : `\nNext: ${report.next}\nReview the change with git diff.${report.backup ? ` The files it replaced, with any Git ignores, are in ${BACKUP}. Delete that folder when you're done.` : ''}\nTo undo it, run npx create-spacepress@latest --undo-import here.\n`}${notice}`);
     // Last, so a failed install can't hide the report.
     if (!flags.has('--dry-run') && !flags.has('--no-install')) {
       const manager = packageManager(root);

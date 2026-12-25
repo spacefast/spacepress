@@ -110,6 +110,13 @@ function ListField({ path, field, value, ...shared }: { path: string; field: Con
   );
 }
 
+/** A cleared number must reach the host as unset. The host supplies required defaults. */
+export function numberFieldValue(text: string) {
+  if (!text.trim()) return undefined;
+  const value = Number(text);
+  return Number.isFinite(value) ? value : undefined;
+}
+
 function Control({ path, field, value, required, hideLabel = false, ...shared }: {
   path: string; field: ContentField; value: unknown; required?: boolean; hideLabel?: boolean;
 } & Host) {
@@ -145,7 +152,7 @@ function Control({ path, field, value, required, hideLabel = false, ...shared }:
         </div>
       );
     case "number":
-      return <InputControl {...base} type="number" value={string(value)} onValueChange={(next) => onChange(path, next === "" ? undefined : Number(next))} />;
+      return <InputControl {...base} type="number" value={string(value)} onValueChange={(next) => onChange(path, numberFieldValue(next))} />;
     case "url":
       return <InputControl {...base} type="text" inputMode="url" spellCheck={false} autoCapitalize="none" value={string(value)} onValueChange={(next) => onChange(path, next)} />;
     default:

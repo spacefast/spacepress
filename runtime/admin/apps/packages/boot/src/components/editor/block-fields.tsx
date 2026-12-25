@@ -36,6 +36,6 @@ addFilter( 'i18n.gettext_default', 'spacepress/editor', ( translation: string, t
 function Fields( props: BlockFields ) {
 	const { on, body } = useStudio();
 	const all = { ...props, renderMedia, renderShared };
-	return on ? <ComponentPanel { ...all } body={ body } /> : <SectionFields { ...all } />;
+	return on && window.spInline ? <ComponentPanel { ...all } inline={ window.spInline } body={ body } /> : <SectionFields { ...all } />;
 }
 addFilter( 'spacepress.blockFields', 'spacepress/editor', ( _fallback: unknown, props: BlockFields ) => <Fields { ...props } /> );

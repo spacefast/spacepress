@@ -784,18 +784,6 @@ function Started({ run, children }) {
   useEffect(() => { queueMicrotask(run); }, [run]);
   return children;
 }
-const leaving = new WeakMap();
-function stop(el, state) {
-  if (state.starting && !el.isConnected && !state.left) {
-    // It can be put back at once. If not, none of its effects may run: they could move the page the visitor is on now.
-    state.left = true;
-    leaving.set(el, state);
-    setTimeout(() => { if (leaving.get(el) === state) stop(el, state); });
-    return;
-  }
-  leaving.delete(el);
-  state.root?.unmount();
-}
 
 function render(el, state) {
   if (state.starting) return;
@@ -904,23 +892,13 @@ function update(el) {
     }
     roots.delete(el);
     current.cancel?.();
-    stop(el, current);
+    // Now, before React starts it: none of its effects may run once the visitor is on another page.
+    current.left = !el.isConnected;
+    current.root?.unmount();
     delete el.dataset.spScheduled;
     delete el.dataset.spHydrated;
   }
   if (!island) return;
-  const before = leaving.get(el);
-  if (before) {
-    // It is back in the page before React had started it.
-    leaving.delete(el);
-    if (before.island === island) {
-      before.left = false;
-      roots.set(el, before);
-      el.dataset.spScheduled = el.dataset.spHydrated = "1";
-      return;
-    }
-    before.root.unmount();
-  }
   const listeners = new Set();
   const state = { island, policy, guests: none, owner: null, listeners, subscribe: (run) => { listeners.add(run); return () => listeners.delete(run); } };
   roots.set(el, state);

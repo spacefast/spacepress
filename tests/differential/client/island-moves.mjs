@@ -276,13 +276,11 @@ cases.propsAtStart = async (page) => {
   await page.waitForFunction(() => document.querySelector("#count").textContent === "new 0");
   return page.evaluate(() => window.button.isConnected);
 };
-// It is taken out of the page and put back.
-cases.movedAtStart = async (page) => {
-  await atStart(page, "/alone", "#count", "const { parentNode, nextSibling } = island; island.remove(); queueMicrotask(() => parentNode.insertBefore(island, nextSibling))");
-  await settledFrames(page);
-  await page.click("#count");
-  await page.waitForFunction(() => document.querySelector("#count").textContent === "first 1");
-  return page.evaluate(() => window.button.isConnected);
+// It is taken out, and what it would do at its start doesn't happen any more.
+cases.removedAtStart = async (page) => {
+  await atStart(page, "/waits?now=1", "#waits", "island.remove()");
+  await settled(page);
+  return page.evaluate(() => [location.pathname, location.search, window.mark]);
 };
 // It throws, and gets another try with new props.
 cases.throwsAtStart = async (page) => {

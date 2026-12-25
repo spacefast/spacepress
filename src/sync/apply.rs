@@ -1126,6 +1126,7 @@ const CHECKS: usize = 30;
 
 /// How long `sync --watch` keeps what a check found, at first. Each repeat doubles it, for the memory.
 const KEPT: Duration = Duration::from_secs(300);
+const KEPT_AT_MOST: Duration = Duration::from_secs(3600);
 
 /// The type check reached one of its limits.
 struct Late;
@@ -1152,6 +1153,8 @@ pub(crate) struct Types {
     /// The errors it had then.
     known: Option<Vec<String>>,
     told: bool,
+    /// The files that a page imports. No edit of a text changes that.
+    imported: Option<std::collections::HashSet<PathBuf>>,
 }
 
 /// The size and time of the files that a type check can read.
@@ -1161,8 +1164,8 @@ fn sources(project: &Path) -> Sources {
     let mut found = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     // A workspace has the packages of its projects in a folder above them.
-    let above = project.ancestors().skip(1).map(|dir| dir.join("node_modules"));
-    let mut folders: Vec<PathBuf> = above.chain([project.to_owned()]).collect();
+    let packages = project.ancestors().map(|dir| dir.join("node_modules"));
+    let mut folders: Vec<PathBuf> = packages.chain([project.to_owned()]).collect();
     while let Some(folder) = folders.pop() {
         if !seen.insert(folder.clone()) {
             continue;
@@ -1215,7 +1218,8 @@ impl Types {
             planned: std::mem::take(&mut self.planned),
             of,
             since: Some(Instant::now()),
-            kept: if same { self.kept * 2 } else { KEPT },
+            imported: self.imported.take(),
+            kept: if same { (self.kept * 2).min(KEPT_AT_MOST) } else { KEPT },
             ..Types::default()
         };
     }
@@ -1293,7 +1297,11 @@ impl Types {
             self.accepted
                 .retain(|(file, _)| !edits.iter().any(|(edited, _)| edited == file));
             self.accepted.extend(edits);
-            self.refused.extend(suspects);
+            if suspects.len() == 1 {
+                self.refused.extend(suspects);
+            } else {
+                self.judge_alone(project, suspects);
+            }
             return;
         };
         if edits.len() == 1 {
@@ -1304,9 +1312,24 @@ impl Types {
             self.judge(project, edits);
             self.judge(project, rest);
         }
-        // The edit of another file can have caused these.
-        for (path, text, _) in suspects {
-            self.judge(project, vec![(path, text)]);
+        self.judge_alone(project, suspects);
+    }
+
+    /// The edit of another file can have caused the error in one of these.
+    fn judge_alone(&mut self, project: &Path, suspects: Vec<(PathBuf, String, String)>) {
+        for (path, text, error) in suspects {
+            match self.added(project, &vec![(path.clone(), text.clone())]) {
+                Ok(errors) if errors.is_empty() => {
+                    self.accepted.retain(|(file, _)| *file != path);
+                    self.accepted.push((path, text));
+                }
+                Ok(errors) => {
+                    let own = errors.iter().find(|(file, _)| file.as_ref() == Some(&path));
+                    let error = misfit(&own.unwrap_or(&errors[0]).1);
+                    self.refused.push((path, text, error));
+                }
+                Err(Late) => self.refused.push((path, text, error)),
+            }
         }
     }
 
@@ -1483,7 +1506,9 @@ fn sync_page(
         let Some(source) = local.as_deref() else {
             return conflict("local TSX file is missing");
         };
-        if component && !components::imported_by_page(root, file) {
+        let imported = || components::imported_by_pages(root);
+        let mut imports = |path: PathBuf| types.imported.get_or_insert_with(imported).contains(&path);
+        if component && !root.canonicalize().is_ok_and(|root| imports(root.join(file))) {
             return conflict("no page of this checkout imports the file");
         }
         let patched = if component {
@@ -1592,6 +1617,7 @@ fn sync_pages(
             }
         }
     }
+    types.imported = None;
     if !check {
         // Learn every edit before the first one is written, to check their types together.
         types.planned.clear();
@@ -2849,6 +2875,34 @@ mod tests {
             .each_ref()
             .map(|(path, text)| types.error(project, path, text).is_some());
         assert_eq!(refused, [true, false], "{:?}", types.refused);
+        // Also when the other edit is at fault in its own file.
+        write(
+            "sp/lib/deal.ts",
+            "export const DEAL: { label: Capitalize<\"new\" | \"sale\"> } = { label: \"New\" };\n",
+        );
+        write(
+            "sp/lib/shop.ts",
+            "import { DEAL } from \"./deal\";\nconst label: \"New\" | \"Sale\" = DEAL.label;\nexport const SHOP = [label, \"Open\"];\n",
+        );
+        let (deal, shop) = (project.join("sp/lib/deal.ts"), project.join("sp/lib/shop.ts"));
+        let both = [
+            (
+                deal.clone(),
+                "export const DEAL = { label: \"Featured\" } satisfies { label: Capitalize<\"new\" | \"sale\"> };\n"
+                    .to_owned(),
+            ),
+            edit(&shop, "Open", "Closed"),
+        ];
+        let mut types = Types::default();
+        for (path, text) in &both {
+            types.plan(path, text);
+        }
+        let refused = both
+            .each_ref()
+            .map(|(path, text)| types.error(project, path, text).is_some());
+        assert_eq!(refused, [true, false], "{:?}", types.refused);
+        std::fs::remove_file(&deal).unwrap();
+        std::fs::remove_file(&shop).unwrap();
         let alone = Types::default().error(project, &edits[1].0, &edits[1].1);
         assert!(alone.is_some_and(|error| error.contains("same.ts")));
 
@@ -3001,6 +3055,10 @@ mod tests {
             std::fs::create_dir_all(back.parent().unwrap()).unwrap();
             std::os::unix::fs::symlink(&project, back).unwrap();
             assert!(changed("packages/linked/src/kinds.ts"));
+            // The project's own packages can be in another folder too.
+            std::fs::rename(project.join("node_modules"), root.join("packages/installed")).unwrap();
+            std::os::unix::fs::symlink(root.join("packages/installed"), project.join("node_modules")).unwrap();
+            assert!(changed("packages/installed/other/package.json"));
         }
     }
 

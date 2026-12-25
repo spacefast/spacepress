@@ -568,21 +568,27 @@ pub fn operation(operation: &str, request: &str) -> String {
 
 /// A site's edits of one file, brought into its `source` as `spacepress sync` does. `file` is below
 /// `root`, the app's source root. `component` says that the edits are of component text, not of a page's own.
+/// The host still has to compare the file with the one the edits were made on, and to check types.
 fn write_back(
     fs: &dyn Fs,
     project: &Path,
     request: &serde_json::Value,
 ) -> std::result::Result<serde_json::Value, String> {
-    use crate::editable_tsx::{WritebackResult, apply_overrides, components};
+    use crate::editable_tsx::{WritebackResult, apply_overrides, components, is_page_path};
     let text = |name: &str| request[name].as_str().ok_or_else(|| format!("{name} must be a string"));
     let (root, file, source) = (text("root")?, text("file")?, text("source")?);
     let overrides = request["overrides"].as_object().ok_or("overrides must be an object")?;
-    let result = if request["component"] == true {
+    let component = request["component"]
+        .as_bool()
+        .ok_or("component must be true or false")?;
+    let result = if component {
         let layout = crate::layout::Layout::new(root).map_err(|d| d.message)?;
         let imported = components::imported_by_pages(fs, &layout.root_path(project));
         components::write_back(&imported, file, source, overrides)
-    } else {
+    } else if is_page_path(file, true) {
         apply_overrides(source, overrides)
+    } else {
+        Err("invalid app page path".into())
     };
     Ok(match result {
         Ok(WritebackResult::Unchanged) => serde_json::json!({ "status": "unchanged" }),
@@ -753,6 +759,9 @@ mod tests {
         let heading = serde_json::json!({ "heading_1": "Welcome" });
         let own = run("app/page.tsx", page, false, heading.clone());
         assert_eq!(own["source"], page.replace("Home", "Welcome"));
+        for file in ["../app/page.tsx", "app/[slug]/page.tsx", "components/a.tsx"] {
+            assert_eq!(run(file, page, false, heading.clone())["status"], "invalid", "{file}");
+        }
         // The page's own text is no component text.
         assert_eq!(run("app/page.tsx", page, true, heading)["status"], "conflict");
     }

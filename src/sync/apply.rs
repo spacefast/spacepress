@@ -1184,13 +1184,18 @@ fn sources(project: &Path) -> Sources {
                 folders.push(path);
                 continue;
             }
-            // A package of the same workspace is a link to the folder that people work in.
-            if packages
-                && meta.is_symlink()
+            // Code of the project can be a link, and a package of the same workspace is one to the folder
+            // that people work in.
+            if meta.is_symlink()
                 && let Ok(linked) = path.canonicalize()
                 && !linked.iter().any(|part| part == "node_modules")
+                && let Ok(meta) = linked.metadata()
             {
-                folders.push(linked);
+                if meta.is_dir() {
+                    folders.push(linked);
+                } else {
+                    found.push((linked, meta.len(), meta.modified().ok()));
+                }
             }
             found.push((path, meta.len(), meta.modified().ok()));
         }
@@ -1300,7 +1305,7 @@ impl Types {
             if suspects.len() == 1 {
                 self.refused.extend(suspects);
             } else {
-                self.judge_alone(project, suspects);
+                self.judge_each(project, suspects);
             }
             return;
         };
@@ -1312,24 +1317,13 @@ impl Types {
             self.judge(project, edits);
             self.judge(project, rest);
         }
-        self.judge_alone(project, suspects);
+        self.judge_each(project, suspects);
     }
 
     /// The edit of another file can have caused the error in one of these.
-    fn judge_alone(&mut self, project: &Path, suspects: Vec<(PathBuf, String, String)>) {
-        for (path, text, error) in suspects {
-            match self.added(project, &vec![(path.clone(), text.clone())]) {
-                Ok(errors) if errors.is_empty() => {
-                    self.accepted.retain(|(file, _)| *file != path);
-                    self.accepted.push((path, text));
-                }
-                Ok(errors) => {
-                    let own = errors.iter().find(|(file, _)| file.as_ref() == Some(&path));
-                    let error = misfit(&own.unwrap_or(&errors[0]).1);
-                    self.refused.push((path, text, error));
-                }
-                Err(Late) => self.refused.push((path, text, error)),
-            }
+    fn judge_each(&mut self, project: &Path, suspects: Vec<(PathBuf, String, String)>) {
+        for (path, text, _) in suspects {
+            self.judge(project, vec![(path, text)]);
         }
     }
 
@@ -1421,8 +1415,7 @@ fn sync_page(
     types: &mut Types,
     report: &mut Report,
 ) -> Result<(), String> {
-    use crate::app::{Segment, parse_segment};
-    use crate::editable_tsx::{WritebackResult, apply_overrides, components, source_hash};
+    use crate::editable_tsx::{WritebackResult, apply_overrides, components, is_page_path, source_hash};
 
     let component = record["kind"] == "tsx-file";
     let tsx = component || record["kind"] == "tsx";
@@ -1431,17 +1424,7 @@ fn sync_page(
         if !components::is_component_path(file) {
             return Err("invalid component path in content page export".into());
         }
-    } else if !file.starts_with("app/")
-        || !file.ends_with(if tsx { "/page.tsx" } else { "/page.md" })
-        || file.split('/').any(|p| {
-            p.is_empty()
-                || p.starts_with('.')
-                || p == "node_modules"
-                || p.contains(['\\', ':'])
-                || (tsx && !matches!(parse_segment(p), Ok(None | Some(Segment::Literal(_)))))
-                || p.chars().any(char::is_control)
-        })
-    {
+    } else if !is_page_path(file, tsx) {
         return Err("invalid app page path in content page export".into());
     }
     let path = root.join(file);
@@ -1506,6 +1489,7 @@ fn sync_page(
         let Some(source) = local.as_deref() else {
             return conflict("local TSX file is missing");
         };
+        // A value that no longer fits its field stops this file only.
         let patched = if component {
             let find = || components::imported_by_pages(&crate::loader::Disk, root);
             let imported = types.imported.get_or_insert_with(find);
@@ -1513,7 +1497,7 @@ fn sync_page(
         } else {
             apply_overrides(source, overrides)
         };
-        updated = match patched? {
+        updated = match patched.unwrap_or_else(WritebackResult::Conflict) {
             // A fresh checkout may already contain the edits. Do not mark unrelated
             // local code as a trusted base for a subsequent pull.
             WritebackResult::Unchanged => return Ok(()),
@@ -3019,7 +3003,7 @@ mod tests {
     }
 
     #[test]
-    fn a_change_in_any_file_a_type_check_reads_is_seen() {
+    fn a_change_in_the_project_or_a_linked_package_is_seen() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let project = root.join("apps/site");
@@ -3052,11 +3036,44 @@ mod tests {
             std::fs::create_dir_all(back.parent().unwrap()).unwrap();
             std::os::unix::fs::symlink(&project, back).unwrap();
             assert!(changed("packages/linked/src/kinds.ts"));
+            assert!(!changed("shared/a.ts") && !changed("words.ts"));
+            std::os::unix::fs::symlink(root.join("shared"), project.join("sp/shared")).unwrap();
+            std::os::unix::fs::symlink(root.join("words.ts"), project.join("sp/words.ts")).unwrap();
+            assert!(changed("shared/a.ts") && changed("words.ts"));
             // The project's own packages can be in another folder too.
             std::fs::rename(project.join("node_modules"), root.join("packages/installed")).unwrap();
             std::os::unix::fs::symlink(root.join("packages/installed"), project.join("node_modules")).unwrap();
             assert!(changed("packages/installed/other/package.json"));
         }
+    }
+
+    #[test]
+    fn an_edit_that_no_longer_fits_its_field_is_a_conflict_of_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path();
+        let page = "export const editable = true;\nexport default () => <a href=\"/a\">Read</a>;\n";
+        std::fs::create_dir_all(project.join("sp/app")).unwrap();
+        std::fs::write(project.join("sp/app/page.tsx"), page).unwrap();
+        // The checkout no longer has the heading, and the address can't be written.
+        let record = json!({ "kind": "tsx", "file": "app/page.tsx", "base": "c".repeat(64),
+            "overrides": { "heading_1": "Gone", "link_url_1": "javascript:alert(1)" } });
+        let mut report = Report::new(project);
+        let mut types = Types::default();
+        sync_page(
+            project,
+            &project.join("sp"),
+            "site",
+            &record,
+            false,
+            &mut types,
+            &mut report,
+        )
+        .unwrap();
+        assert_eq!(report.conflicts.len(), 1);
+        assert!(report.conflicts[0].contains("sp/app/page.tsx: field `link_url_1` rejected an unsafe URL"));
+        let kept = std::fs::read_dir(project.join(".sp/conflicts")).unwrap().count();
+        assert_eq!(kept, 1);
+        assert_eq!(std::fs::read_to_string(project.join("sp/app/page.tsx")).unwrap(), page);
     }
 
     #[test]

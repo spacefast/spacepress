@@ -14,6 +14,7 @@ import { createInterface } from 'node:readline';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { answers } from './garden.ask.mjs';
 
 const exec = promisify(execFile);
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -197,6 +198,53 @@ add_filter( 'http_request_args', static fn ( $args, $url ) => str_contains( $url
   for (const path of ['/docs/c', '/docs/constructor', '/docs/__proto__']) assert.equal((await fetch(url + path)).status, 404, path);
   assert.ok(seen.every((line) => line.endsWith('Bearer a-secret')));
   for (const path of ['/', '/posts/later']) assert.doesNotMatch(await html(path), /a-secret|CMS_KEY/);
+  assert.deepEqual(errors, []);
+});
+
+// garden.next.json holds Next.js's answers for the same app. `different` lists what the import answers otherwise, on purpose.
+test('an imported app answers its rules, proxy and own files as Next.js does', async () => {
+  const { project, url, page, errors, open } = await imported('garden');
+  const host = new URL(url).host;
+  const missing = { title: '404: This page could not be found.' };
+  const moved = (location) => ({ status: 307, type: '', location, frame: 'DENY', body: location });
+  const different = {
+    // Next.js compares this address with the proxy's text as it stands, then finds no page. SpacePress decodes it first, so the check runs.
+    '/%6Dembers': () => moved('/open?next=%2Fmembers'),
+    // Next.js fails on text that isn't UTF-8.
+    '/beds/%FF': () => ({ ...ours['/nothing'] }),
+    // A redirect() in a page: Next.js sends the layout's HTML with it, and here nothing is sent.
+    '/plots/old': (answer) => ({ status: 307, type: ours['/plots/old'].type, location: answer.location, frame: 'DENY', cookies: answer.cookies, links: [] }),
+    // The proxy throws. Next.js's error page lacks the config's headers.
+    '/seen {"cookie":"seed=broken"}': (answer) => ({ ...answer, frame: 'DENY' }),
+    // Not in generateStaticParams, and its props hold the parameter: the browser draws the component.
+    '/beds/x%3Ay': ({ text: _, ...answer }) => answer,
+  };
+  const next = JSON.parse(await readFile(join(here, 'garden.next.json'), 'utf8'));
+  const ours = await answers(host);
+  const wrong = {};
+  for (const [name, wanted] of Object.entries(next)) {
+    const want = different[name]?.(wanted) ?? { ...wanted, ...(wanted.status === 404 && wanted.title ? missing : {}) };
+    for (const key of new Set([...Object.keys(want), ...Object.keys(ours[name])])) if (JSON.stringify(want[key]) !== JSON.stringify(ours[name][key])) (wrong[name] ??= {})[key] = { next: want[key], ours: ours[name][key] };
+  }
+  assert.deepEqual(wrong, {});
+
+  // What the build drew for an address goes out only with that address's own answer.
+  const raw = async (path, headers = {}) => { const answer = await fetch(url + path, { headers, redirect: 'manual' }); return `${answer.status} ${await answer.text()}`; };
+  assert.match(await raw('/beds/north'), /secret-north/);
+  assert.match(await raw('/beds/members-bed', { cookie: 'pass=yes' }), /secret-members-bed/);
+  const drawn = (await readdir(join(project, 'sp/dist'), { recursive: true })).filter((file) => /(^|\/)drawn\/[^/]+$/.test(file)).map((file) => `/${file.slice(file.indexOf('wp-content/'))}`);
+  // `/beds/closed-bed.md` is a bed of that name, as in Next.js.
+  const kept = ['/beds/closed-bed', '/beds/members-bed'].flatMap((path) => [path, `${path}/`, `${path}.md`, `${path}?a=1`, `${path}/feed`, `${path}/embed`, path.toUpperCase()]);
+  const lists = ['/wp-json/', '/wp-json/wp/v2/pages', '/wp-json/wp/v2/search?search=bed', '/?rest_route=/wp/v2/pages', '/sitemap.xml', '/llms.txt'];
+  for (const headers of [{}, { accept: 'text/markdown' }, { 'x-sp-navigate': '1' }]) for (const path of [...kept, ...lists, ...drawn]) {
+    // This proxy lets a request for Markdown past its check, here and in Next.js (the table has it).
+    if (headers.accept && path.includes('members-bed')) continue;
+    assert.doesNotMatch(await raw(path, headers), /secret-(closed|members)-bed(?!\.md)/, `${path} ${JSON.stringify(headers)}`);
+  }
+
+  await open('/beds/north');
+  await page.click('button');
+  assert.match(await page.textContent('main p'), /bed north at \/beds\/north secret-north open/);
   assert.deepEqual(errors, []);
 });
 });

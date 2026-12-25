@@ -84,7 +84,7 @@ export function island(plan, target, name, { provider = false, error = false } =
   const body = provider ? '<RouteData value={JSON.parse(json)}><Component /></RouteData>'
     : error ? '<Component {...JSON.parse(json)} reset={() => window.location.reload()} />' : '<Component {...JSON.parse(json)}>{children as Rendered}</Component>';
   const children = !provider && !error;
-  plan.files.set(file, `"use client";\n${children ? 'import type { ReactNode as Rendered } from "react";\nimport type { ReactNode } from "spacepress/app";\n' : ''}import ${name === 'default' ? 'Component' : `{ ${name} as Component }`} from ${JSON.stringify(from)};\n${provider ? `import { RouteData } from ${JSON.stringify(shim)};\n` : ''}\nexport const islandRuntime = "react";\n\nexport function ${id}({ json${children ? ', children' : ''} }: { json: string${children ? '; children?: ReactNode' : ''} }) {\n  return ${body};\n}\n`);
+  plan.files.set(file, `/** @jsxImportSource react */\n"use client";\n${children ? 'import type { ReactNode as Rendered } from "react";\nimport type { ReactNode } from "spacepress/app";\n' : ''}import ${name === 'default' ? 'Component' : `{ ${name} as Component }`} from ${JSON.stringify(from)};\n${provider ? `import { RouteData } from ${JSON.stringify(shim)};\n` : ''}\nexport const islandRuntime = "react";\n\nexport function ${id}({ json${children ? ', children' : ''} }: { json: string${children ? '; children?: ReactNode' : ''} }) {\n  return ${body};\n}\n`);
   const result = { id, file, target, name, local, body: error ? undefined : body };
   plan.islands.set(key, result);
   return result;

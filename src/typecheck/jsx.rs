@@ -17,8 +17,6 @@ pub enum BrowserRuntime {
     PageEntry,
     React,
     Interactivity,
-    /// PHP renders it. A React island can render it too.
-    Php,
 }
 
 pub(super) fn configure(
@@ -39,25 +37,8 @@ pub(super) fn configure(
     }));
 }
 
-fn project_file(resolver: &dyn Resolver, name: &str, file: &str) -> Option<String> {
-    let (target, _) = resolver
-        .resolve_module_name(name, file, RESOLUTION_MODE_ESM, None)
-        .ok()?;
-    own_file(target)
-}
-
-/// The file an import leads to, when it is the project's own code. A linked workspace package resolves to its own
-/// folder, and is the project's code.
-pub(super) fn own_file(target: P<ResolvedModule>) -> Option<String> {
-    let path = target.resolved_file_name;
-    let own = target.is_resolved() && !path.contains("/node_modules/") && !tspath::is_declaration_file_name(path);
-    own.then(|| path.to_string())
-}
-
 // Files inside the app are also independent TypeScript roots. Classify them
 // before parallel resolution can request their JSX runtime ahead of their importer.
-// What a React component imports is React too, unless PHP compiles that file: it then
-// keeps PHP's JSX, whose elements React accepts.
 fn classify_dependencies(
     files: &mut BTreeMap<String, BrowserRuntime>,
     resolver: &dyn Resolver,
@@ -66,12 +47,10 @@ fn classify_dependencies(
 ) {
     let mut pending: Vec<_> = files
         .iter()
-        .filter(|(_, target)| matches!(target, BrowserRuntime::PageEntry | BrowserRuntime::React))
-        .map(|(path, target)| (path.clone(), *target == BrowserRuntime::PageEntry))
+        .filter(|(_, target)| **target == BrowserRuntime::PageEntry)
+        .map(|(path, _)| path.clone())
         .collect();
-    // Page entries first: what they import is React wherever it is.
-    pending.sort_by_key(|(_, entry)| *entry);
-    while let Some((file, entry)) = pending.pop() {
+    while let Some(file) = pending.pop() {
         let Ok(kind) = SourceType::from_path(&file) else {
             continue;
         };
@@ -95,22 +74,19 @@ fn classify_dependencies(
                 _ => None,
             }
         });
-        for name in imports.chain(lazy) {
-            let Some(path) = project_file(resolver, name, &file) else {
+        for name in imports.chain(lazy).filter(|name| tspath::path_is_relative(name)) {
+            let Ok((target, _)) = resolver.resolve_module_name(name, &file, RESOLUTION_MODE_ESM, None) else {
                 continue;
             };
-            let key = super::overlay_key(&path, case_sensitive);
-            // Keep the compiler's choice and visit each dependency only once, including cycles.
-            match files.entry(key) {
-                Entry::Vacant(vacant) => {
-                    vacant.insert(BrowserRuntime::React);
-                }
-                Entry::Occupied(mut found) if entry && *found.get() == BrowserRuntime::Php => {
-                    found.insert(BrowserRuntime::React);
-                }
-                Entry::Occupied(_) => continue,
+            let path = target.resolved_file_name;
+            if !target.is_resolved() || target.is_external_library_import || tspath::is_declaration_file_name(path) {
+                continue;
             }
-            pending.push((path, entry));
+            // Keep explicit component runtimes and visit each dependency only once, including cycles.
+            if let Entry::Vacant(entry) = files.entry(super::overlay_key(path, case_sensitive)) {
+                pending.push(path.to_string());
+                entry.insert(BrowserRuntime::React);
+            }
         }
     }
 }

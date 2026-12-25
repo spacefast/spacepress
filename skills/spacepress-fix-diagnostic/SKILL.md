@@ -40,8 +40,7 @@ editor can still be refused. The diagnostic says what was refused and usually ho
 
    Once the project compiles, `spacepress check` also type-checks it, with no `tsconfig.json`
    needed. Those errors are in `typeDiagnostics`: `file`, `line`, `column`, a TypeScript `code`
-   (`TS2322`, …), `severity` and `message`. Any type error makes `ok` false. A `warning` doesn't:
-   `SP1001` marks code in a React island that can leave the island empty in the browser.
+   (`TS2322`, …), `severity` and `message`. Any type error makes `ok` false.
 
 3. Open the file at the location and fix the cause, not the symptom:
    - A refused construct (`F1002`, or a more specific code): rewrite it in the supported subset. Look
@@ -54,7 +53,7 @@ editor can still be refused. The diagnostic says what was refused and usually ho
 
 4. Check again. Lowering reports every independent failure at once, but evaluation, schema
    extraction and type checking stop at their first error, so a fix can reveal the next diagnostic.
-   Repeat until `ok` is `true` and `typeDiagnostics` has no errors. Read the warnings that are left.
+   Repeat until `ok` is `true` and `typeDiagnostics` is absent.
 
 ## Verification
 

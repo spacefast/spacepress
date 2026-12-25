@@ -19,7 +19,8 @@ use std::time::SystemTime;
 
 use serde_json::json;
 use tsrs_compiler::diagnosticwriter::{diagnostic_file, diagnostic_loc, write_flattened_diagnostic_message};
-use tsrs_core::{P, RESOLUTION_MODE_ESM, RESOLUTION_MODE_NONE, tspath};
+use tsrs_core::P;
+use tsrs_core::tspath;
 use tsrs_scanner::get_ecma_line_and_utf16_character_of_position;
 use tsrs_tsoptions::ParseConfigHost;
 use tsrs_vfs::{Entries, FS, FileInfo, FileMode};
@@ -27,7 +28,6 @@ use tsrs_vfs::{Entries, FS, FileInfo, FileMode};
 use crate::pipeline::Built;
 
 mod jsx;
-mod react_tree;
 pub use jsx::BrowserRuntime;
 
 include!(concat!(env!("OUT_DIR"), "/editor_types.rs"));
@@ -39,7 +39,7 @@ pub struct Report {
 }
 
 /// One diagnostic: where (a path relative to the project, one-based line and UTF-16 column), its
-/// `TSxxxx` or `SPxxxx` code, `error` or `warning`, and the message with its elaboration lines.
+/// `TSxxxx` code, `error` or `warning`, and the message with its elaboration lines.
 #[derive(serde::Serialize)]
 pub struct TypeDiagnostic {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -83,27 +83,19 @@ pub fn check_with(
         overlay.files.insert(key, (*text).to_owned().into());
     }
     let roots = root_files(&project, &built.layout, &overlay);
-    let component_files: BTreeMap<_, _> = built
-        .component_files
+    let browser_files: BTreeMap<_, _> = built
+        .browser_files
         .iter()
         .map(|(file, runtime)| {
             let path = tspath::combine_paths(&project, &[&normalize_fs_path(file)]);
             (overlay.key(&path), *runtime)
         })
         .collect();
-    let has_react = component_files
+    let has_react = browser_files
         .values()
         .any(|runtime| matches!(runtime, BrowserRuntime::React | BrowserRuntime::PageEntry));
     let config = config(&built.layout, &roots, has_react);
-    // The islands as written: a key can be in another case.
-    let islands = built
-        .component_files
-        .iter()
-        .filter(|(_, runtime)| *runtime == BrowserRuntime::React);
-    let islands: Vec<_> = islands
-        .map(|(file, _)| tspath::combine_paths(&project, &[&normalize_fs_path(file)]))
-        .collect();
-    let component_files = has_react.then_some((component_files, islands));
+    let browser_files = has_react.then_some(browser_files);
     // Type checking recurses deeply (tsrs's own command line runs on a 512 MB stack).
     let (done, report) = std::sync::mpsc::channel();
     std::thread::Builder::new()
@@ -111,7 +103,7 @@ pub fn check_with(
         .stack_size(512 << 20)
         .spawn(move || {
             // Nobody waits any more once the time is up.
-            let _ = done.send(run(project, overlay, &config, component_files));
+            let _ = done.send(run(project, overlay, &config, browser_files));
         })
         .expect("spawn the type checker");
     let late = std::sync::mpsc::RecvTimeoutError::Timeout;
@@ -298,7 +290,7 @@ fn run(
     project: String,
     overlay: Overlay,
     config: &serde_json::Value,
-    component_files: Option<(BTreeMap<String, BrowserRuntime>, Vec<String>)>,
+    browser_files: Option<BTreeMap<String, BrowserRuntime>>,
 ) -> Report {
     tsrs_compiler::worker_pool();
     let fs: Arc<dyn FS> = Arc::new(tsrs_vfs::bundled::wrap_fs(overlay));
@@ -321,12 +313,7 @@ fn run(
         None,
     );
     let mut options = tsrs_compiler::ProgramOptions::new(P::new(parsed), compiler_host);
-    let mut islands = Vec::new();
-    let mut php = BTreeSet::new();
-    if let Some((files, found)) = component_files {
-        islands = found;
-        let native = files.iter().filter(|(_, runtime)| **runtime == BrowserRuntime::Php);
-        php.extend(native.map(|(key, _)| key.clone()));
+    if let Some(files) = browser_files {
         jsx::configure(&mut options, files, fs.use_case_sensitive_file_names());
     }
     let ctx = tsrs_compiler::Context::default();
@@ -379,78 +366,11 @@ fn run(
             message: String::from_utf8_lossy(&message).trim_end().to_string(),
         });
     }
-    let refusals = react_tree::refusals(
-        islands,
-        |name, file| {
-            let file = program.get_source_file(file)?;
-            let modes = [RESOLUTION_MODE_ESM, RESOLUTION_MODE_NONE];
-            let target = modes
-                .iter()
-                .find_map(|mode| program.get_resolved_module(file, name, *mode))?;
-            jsx::own_file(target)
-        },
-        |path| {
-            let file = program.get_source_file(path)?;
-            let unchecked = file.check_js_directive().is_some_and(|directive| !directive.enabled);
-            Some((file.text().to_string(), unchecked))
-        },
-        |path| php.contains(&overlay_key(path, case_sensitive)),
-    );
-    for refusal in refusals {
-        let Some(source) = program.get_source_file(&refusal.file) else {
-            continue;
-        };
-        if ignored(&source, refusal.at) {
-            continue;
-        }
-        let (line, column) = get_ecma_line_and_utf16_character_of_position(&*source, refusal.at);
-        report.diagnostics.push(TypeDiagnostic {
-            file: Some(
-                tspath::relative_path_from_path(&project, source.file_name(), case_sensitive)
-                    .unwrap_or_else(|| refusal.file.clone()),
-            ),
-            line: Some(line + 1),
-            column: Some(column as usize + 1),
-            code: "SP1001".into(),
-            // It can be right code, and an app that worked before must still pass.
-            severity: "warning",
-            message: refusal.message,
-        });
-    }
     // One command can check the project many times, and a program stays in memory until it is freed.
     drop(errors);
     // SAFETY: `new_program` made this program, it shared nothing with another one, and the report holds copies.
     unsafe { tsrs_compiler::free_unshared_program(program) };
     report
-}
-
-/// Whether a `// @ts-ignore` that the checker found covers this position. As in TypeScript, only blank lines and
-/// line comments can stand between the two.
-fn ignored(source: &tsrs_ast::SourceFile, at: u32) -> bool {
-    let starts = tsrs_scanner::get_ecma_line_starts(source);
-    let line_of = |at| tsrs_scanner::compute_line_of_position(starts, at) as usize;
-    let directives: BTreeMap<_, _> = source
-        .comment_directives
-        .get()
-        .iter()
-        .map(|directive| {
-            let at = directive
-                .loc
-                .pos()
-                .expect_source("comment directives have source positions");
-            (line_of(at), directive.kind)
-        })
-        .collect();
-    for line in (0..line_of(at)).rev() {
-        if let Some(kind) = directives.get(&line) {
-            return *kind == tsrs_ast::CommentDirectiveKind::Ignore;
-        }
-        let text = source.text()[starts[line] as usize..starts[line + 1] as usize].trim();
-        if !text.is_empty() && !text.starts_with("//") {
-            return false;
-        }
-    }
-    false
 }
 
 struct Host {

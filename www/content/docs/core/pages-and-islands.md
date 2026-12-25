@@ -787,6 +787,10 @@ export function Counter({ start }: { start: number }) {
 Import `Counter` in a page and render `<Counter start={0} />`. SpacePress loads
 the bundle when the component enters the viewport.
 
+The build uses React's JSX for this file without a JSX comment. If the island renders a
+component from a file without `"use client"`, `spacepress check` can still refuse it as a
+JSX component. Put `/** @jsxImportSource react */` on the first line of that component's file.
+
 SpacePress manages the React root for each island. An island inside another island's `children` renders through the outer one, so it can read the contexts the outer one provides. When the WordPress router
 keeps the island's DOM element, React receives the new props and keeps local
 state. When the element goes away, SpacePress unmounts the root. Render
@@ -798,12 +802,6 @@ The build renders an island to HTML when its props are fixed. The island can rea
 `PUBLIC_` environment variables through `import.meta.env`, as in
 `import.meta.env.PUBLIC_NAME`. Other variables are empty there, as they are in
 the browser. Read them in a page and pass what the visitor may see as a prop.
-
-`spacepress check` prints the warning `SP1001` for an async component or `<Link requireAuth>`
-in a React island. PHP renders both, but in the browser they can leave the island empty.
-Load the data in the page and pass it as a prop, or pass that part to the island as
-`children`. A warning doesn't make `check` fail. To hide it, put `// @ts-ignore` on the line
-above the element or the export.
 
 ### Publish a React island from source
 

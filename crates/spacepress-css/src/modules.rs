@@ -60,7 +60,8 @@ enum Name {
     Animation,
 }
 
-/// What an `animation` shorthand reads as something else than a name. Only a string can name such an animation.
+/// What an `animation` shorthand reads as something else than a name. We take such a word for a keyword even
+/// where it is there twice and the second one would be the name.
 const ANIMATION_KEYWORDS: [&str; 19] = [
     "normal",
     "reverse",
@@ -138,6 +139,8 @@ impl<F: FnMut(Name, &str) -> Option<String>> Walk<F> {
                         *name = renamed.into();
                     }
                 }
+                // `end` in it is no name.
+                TokenOrValue::Function(function) if function.name.0.eq_ignore_ascii_case("steps") => {}
                 TokenOrValue::Function(function) => self.tokens(&mut function.arguments, shorthand),
                 TokenOrValue::Var(var) => {
                     if let Some(fallback) = &mut var.fallback {

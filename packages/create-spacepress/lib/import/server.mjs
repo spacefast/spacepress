@@ -60,7 +60,7 @@ export function styleFile(plan, file) {
     return withDot(posix.relative(to, isStyle(target) ? styleFile(plan, target) : asset(plan, target)));
   };
   plan.files.set(out, text
-    .replace(/(@import\s+)(["'])(\.{1,2}\/[^"']+|[^"':./][^"':]*\.css)\2/g, (all, start, quote, path) => {
+    .replace(/(@import\s+|\bcomposes\s*:[^;{}]*?\sfrom\s+)(["'])(\.{1,2}\/[^"']+|[^"':./][^"':]*\.css)\2/g, (all, start, quote, path) => {
       const target = posix.normalize(posix.join(from, path));
       return plan.project.has(target) ? `${start}${quote}${move(path)}${quote}` : all;
     })

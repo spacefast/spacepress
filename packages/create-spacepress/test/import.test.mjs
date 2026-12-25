@@ -872,6 +872,16 @@ test('a component with only simple hooks compiles to PHP when it shows request d
   assert.match(memo.files.get('sp/app/page.tsx'), /<LikeIsland json=/);
 });
 
+test('a CSS module that composes from another one moves with it', async (t) => {
+  const state = plan(await app(t, {
+    'styles/base.module.css': '.base { padding: 1px; }', 'components/card.module.css': '.card { composes: base from "../styles/base.module.css"; color: red; }\n.bold { composes: card; composes: wide from global; }',
+    'app/page.tsx': 'import s from "../components/card.module.css"; export default function P() { return <p className={s.card}>x</p>; }',
+  }));
+  assert.deepEqual(state.blocks, []);
+  assert.equal(state.files.get('sp/components/styles/base.module.css'), '.base { padding: 1px; }');
+  assert.match(state.files.get('sp/components/components/card.module.css'), /composes: base from "\.\.\/styles\/base\.module\.css"; color: red; }\n\.bold { composes: card; composes: wide from global; }/);
+});
+
 test('a stylesheet only a moved page uses stays in the project', async (t) => {
   const state = await pagesApp(t, { 'styles/site.css': 'p { color: red; }', 'pages/_app.js': 'import "../styles/site.css"; export default function App({ Component, pageProps }) { return <Component {...pageProps} />; }', 'pages/index.js': 'export default function P() { return <p>x</p>; }', 'app-old/page.js': 'import "../styles/site.css";' });
   assert.deepEqual(state.blocks, []);

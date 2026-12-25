@@ -7291,26 +7291,26 @@ fn a_page_that_never_changes_is_prebuilt() {
     let page =
         |imports: &str, body: &str| format!("{imports}export default function P() {{ return <p>{body}</p>; }}\n");
     let saved = [
-        ("card", page("import { Card } from \"../../ui\";\n", "<Card title=\"One\" />")),
-        ("list", page("import { plans } from \"../../ui\";\n", "{plans.map((plan) => <b>{plan.name}</b>)}")),
-        ("shared", page("import { firstPlan } from \"../../ui\";\n", "{firstPlan()}")),
-        ("island", page("import { Counter } from \"../../counter\";\n", "<Counter start={2} />")),
+        ("card", page("import { Card } from \"../../components/ui\";\n", "<Card title=\"One\" />")),
+        ("list", page("import { plans } from \"../../components/ui\";\n", "{plans.map((plan) => <b>{plan.name}</b>)}")),
+        ("shared", page("import { firstPlan } from \"../../components/ui\";\n", "{firstPlan()}")),
+        ("island", page("import { Counter } from \"../../components/counter\";\n", "<Counter start={2} />")),
         ("digest", page("import { createHash } from \"node:crypto\";\n", "{createHash(\"sha256\").update(\"a\").digest(\"hex\")}")),
         ("link", page("import { Link } from \"spacepress/app\";\n", "<Link href=\"/card\">Card</Link>")),
         ("day", page("", "{new Intl.DateTimeFormat(\"en\").format(new Date(\"2026-01-02\"))}")),
         (
             "head",
-            "import { heading } from \"../../ui\";\nexport function metadata() { return { title: heading(\"Head\") }; }\nexport default function P() { return <p>x</p>; }\n".into(),
+            "import { heading } from \"../../components/ui\";\nexport function metadata() { return { title: heading(\"Head\") }; }\nexport default function P() { return <p>x</p>; }\n".into(),
         ),
     ];
     let rendered = [
-        ("clock", page("import { year } from \"../../varies\";\n", "{year()}")),
-        ("random", page("import { pick } from \"../../varies\";\n", "{pick()}")),
-        ("env", page("import { flag } from \"../../varies\";\n", "{flag()}")),
+        ("clock", page("import { year } from \"../../components/varies\";\n", "{year()}")),
+        ("random", page("import { pick } from \"../../components/varies\";\n", "{pick()}")),
+        ("env", page("import { flag } from \"../../components/varies\";\n", "{flag()}")),
         ("uuid", page("import { randomUUID } from \"node:crypto\";\n", "{randomUUID()}")),
         ("today", page("", "{new Intl.DateTimeFormat(\"en\").format()}")),
-        ("nested", page("import { Footer } from \"../../varies\";\n", "<Footer />")),
-        ("search", page("import { Search } from \"spacepress/app\";\n", "<Search />")),
+        ("nested", page("import { Footer } from \"../../components/varies\";\n", "<Footer />")),
+        ("finder", page("import { Search } from \"spacepress/app\";\n", "<Search />")),
         ("member", page("import { Link } from \"spacepress/app\";\n", "<Link href=\"/card\" requireAuth>Card</Link>")),
         (
             "form",
@@ -7330,11 +7330,11 @@ fn a_page_that_never_changes_is_prebuilt() {
         ),
         (
             "headclock",
-            "import { year } from \"../../varies\";\nexport function metadata() { return { title: String(year()) }; }\nexport default function P() { return <p>x</p>; }\n".into(),
+            "import { year } from \"../../components/varies\";\nexport function metadata() { return { title: String(year()) }; }\nexport default function P() { return <p>x</p>; }\n".into(),
         ),
-        ("asked", format!("export const prerender = false;\n{}", page("import { Card } from \"../../ui\";\n", "<Card title=\"No\" />"))),
-        ("editor", format!("export const editable = true;\n{}", page("import { Card } from \"../../ui\";\n", "Text <Card title=\"No\" />"))),
-        ("below/fixed", page("import { Card } from \"../../../ui\";\n", "<Card title=\"Below\" />")),
+        ("asked", format!("export const prerender = false;\n{}", page("import { Card } from \"../../components/ui\";\n", "<Card title=\"No\" />"))),
+        ("editor", format!("export const editable = true;\n{}", page("import { Card } from \"../../components/ui\";\n", "Text <Card title=\"No\" />"))),
+        ("below/fixed", page("import { Card } from \"../../../components/ui\";\n", "<Card title=\"Below\" />")),
     ];
     let mut files: Vec<(String, String)> = vec![
         (
@@ -7346,20 +7346,20 @@ fn a_page_that_never_changes_is_prebuilt() {
             "import { f, mutation } from \"spacepress\";\nexport const join = mutation({ access: \"anyone\", input: { email: f.text() } }, async (ctx, input) => ({ email: input.email }));\n".into(),
         ),
         (
-            "sp/ui.tsx".into(),
+            "sp/components/ui.tsx".into(),
             "export const plans = [{ name: \"Go\" }, { name: \"Pro\" }];\nexport function firstPlan() { return plans[0]?.name ?? \"\"; }\nexport function heading(text: string) { return text.toUpperCase(); }\nexport function Card({ title }: { title: string }) { return <article><h2>{heading(title)}</h2></article>; }\n".into(),
         ),
         (
-            "sp/varies.tsx".into(),
+            "sp/components/varies.tsx".into(),
             "export function year() { return new Date().getFullYear(); }\nexport function pick() { return Math.random() > 0.5 ? \"a\" : \"b\"; }\nexport function flag() { return process.env.SITE_FLAG === \"1\" ? \"on\" : \"off\"; }\nfunction Line() { return <small>{year()}</small>; }\nexport function Footer() { return <footer><Line /></footer>; }\n".into(),
         ),
         (
-            "sp/counter.tsx".into(),
+            "sp/components/counter.tsx".into(),
             "\"use client\";\nimport { useState } from \"react\";\nexport function Counter({ start }: { start: number }) { const [n, setN] = useState(start); return <button onClick={() => setN(n + 1)}>{n}</button>; }\n".into(),
         ),
         (
             "sp/app/below/layout.tsx".into(),
-            "import type { LayoutProps } from \"spacepress/app\";\nimport { Footer } from \"../../varies\";\nexport default function L({ children }: LayoutProps) { return <div>{children}<Footer /></div>; }\n".into(),
+            "import type { LayoutProps } from \"spacepress/app\";\nimport { Footer } from \"../../components/varies\";\nexport default function L({ children }: LayoutProps) { return <div>{children}<Footer /></div>; }\n".into(),
         ),
     ];
     for (name, source) in saved.iter().chain(&rendered) {

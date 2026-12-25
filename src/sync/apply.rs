@@ -1160,7 +1160,8 @@ pub(crate) struct Types {
 /// The size and time of the files that a type check can read.
 type Sources = Vec<(PathBuf, u64, Option<std::time::SystemTime>)>;
 
-fn sources(project: &Path) -> Sources {
+/// `root` is the app's source root.
+fn sources(project: &Path, root: &Path) -> Sources {
     let mut found = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     // A workspace has the packages of its projects in a folder above them.
@@ -1184,15 +1185,18 @@ fn sources(project: &Path) -> Sources {
                 folders.push(path);
                 continue;
             }
-            // Code of the project can be a link, and a package of the same workspace is one to the folder
-            // that people work in.
+            // Code of the app can be a link, and a package of the same workspace is one to the folder that
+            // people work in. Another link to a folder, such as one to an archive, can hold anything.
             if meta.is_symlink()
+                && name != "node_modules"
                 && let Ok(linked) = path.canonicalize()
                 && !linked.iter().any(|part| part == "node_modules")
                 && let Ok(meta) = linked.metadata()
             {
                 if meta.is_dir() {
-                    folders.push(linked);
+                    if packages || path.starts_with(root) {
+                        folders.push(linked);
+                    }
                 } else {
                     found.push((linked, meta.len(), meta.modified().ok()));
                 }
@@ -1208,12 +1212,12 @@ impl Types {
     /// `sync --watch` reads the same edits every few seconds. What an earlier pass refused stays refused as
     /// long as they and the project's files are the same. An accepted edit that is still there was not
     /// written, and is checked again before it is.
-    fn begin(&mut self, project: &Path) {
+    fn begin(&mut self, project: &Path, root: &Path) {
         if self.planned.is_empty() {
             *self = Types::default();
             return;
         }
-        let of = Some((self.planned.clone(), sources(project)));
+        let of = Some((self.planned.clone(), sources(project, root)));
         let same = of == self.of && self.accepted.is_empty();
         // A check can run out of time, and a file can change unseen.
         if same && self.since.is_some_and(|since| since.elapsed() < self.kept) {
@@ -1606,7 +1610,7 @@ fn sync_pages(
         for record in &records {
             sync_page(project, &root, site_id, record, true, types, &mut plan)?;
         }
-        types.begin(project);
+        types.begin(project, &root);
     }
     for record in &records {
         sync_page(project, &root, site_id, record, check, types, report)?;
@@ -2969,7 +2973,7 @@ mod tests {
             for text in texts {
                 types.plan(&file, text);
             }
-            types.begin(project);
+            types.begin(project, &project.join("sp"));
             let mut refused = Vec::new();
             for text in texts {
                 refused.push(types.error(project, &file, text).is_some());
@@ -3008,12 +3012,12 @@ mod tests {
         let root = dir.path().canonicalize().unwrap();
         let project = root.join("apps/site");
         let changed = |file: &str| {
-            let before = sources(&project);
+            let before = sources(&project, &project.join("sp"));
             let path = root.join(file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             let text = std::fs::read_to_string(&path).unwrap_or_default();
             std::fs::write(&path, text + "more").unwrap();
-            sources(&project) != before
+            sources(&project, &project.join("sp")) != before
         };
         for file in [
             "apps/site/sp/lib/a.ts",
@@ -3040,6 +3044,8 @@ mod tests {
             std::os::unix::fs::symlink(root.join("shared"), project.join("sp/shared")).unwrap();
             std::os::unix::fs::symlink(root.join("words.ts"), project.join("sp/words.ts")).unwrap();
             assert!(changed("shared/a.ts") && changed("words.ts"));
+            std::os::unix::fs::symlink(root.join("archive"), project.join("archive")).unwrap();
+            assert!(!changed("archive/a.ts"));
             // The project's own packages can be in another folder too.
             std::fs::rename(project.join("node_modules"), root.join("packages/installed")).unwrap();
             std::os::unix::fs::symlink(root.join("packages/installed"), project.join("node_modules")).unwrap();
@@ -3048,32 +3054,42 @@ mod tests {
     }
 
     #[test]
-    fn an_edit_that_no_longer_fits_its_field_is_a_conflict_of_its_file() {
+    fn an_edit_that_no_longer_fits_its_field_stops_only_its_file() {
         let dir = tempfile::tempdir().unwrap();
-        let project = dir.path();
+        let (project, root) = (dir.path(), dir.path().join("sp"));
         let page = "export const editable = true;\nexport default () => <a href=\"/a\">Read</a>;\n";
-        std::fs::create_dir_all(project.join("sp/app")).unwrap();
-        std::fs::write(project.join("sp/app/page.tsx"), page).unwrap();
-        // The checkout no longer has the heading, and the address can't be written.
-        let record = json!({ "kind": "tsx", "file": "app/page.tsx", "base": "c".repeat(64),
-            "overrides": { "heading_1": "Gone", "link_url_1": "javascript:alert(1)" } });
-        let mut report = Report::new(project);
+        let write = |file: &str| {
+            std::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+            std::fs::write(root.join(file), page).unwrap();
+        };
+        write("app/page.tsx");
+        write("app/b/page.tsx");
+        let record = |file: &str, overrides: Value| {
+            let base = crate::editable_tsx::source_hash(page);
+            json!({ "kind": "tsx", "file": file, "base": base, "overrides": overrides })
+        };
+        let records = [
+            // The checkout no longer has the heading, and the address can't be written.
+            record(
+                "app/page.tsx",
+                json!({ "heading_1": "Gone", "link_url_1": "javascript:alert(1)" }),
+            ),
+            record("app/b/page.tsx", json!({ "link_url_1": "/b" })),
+        ];
         let mut types = Types::default();
-        sync_page(
-            project,
-            &project.join("sp"),
-            "site",
-            &record,
-            false,
-            &mut types,
-            &mut report,
-        )
-        .unwrap();
-        assert_eq!(report.conflicts.len(), 1);
-        assert!(report.conflicts[0].contains("sp/app/page.tsx: field `link_url_1` rejected an unsafe URL"));
-        let kept = std::fs::read_dir(project.join(".sp/conflicts")).unwrap().count();
-        assert_eq!(kept, 1);
-        assert_eq!(std::fs::read_to_string(project.join("sp/app/page.tsx")).unwrap(), page);
+        for check in [true, false] {
+            let mut report = Report::new(project);
+            for record in &records {
+                sync_page(project, &root, "site", record, check, &mut types, &mut report).unwrap();
+            }
+            assert_eq!(report.conflicts.len(), 1, "{:?}", report.conflicts);
+            assert!(report.conflicts[0].contains("sp/app/page.tsx: field `link_url_1` rejected an unsafe URL"));
+            types.begin(project, &root);
+        }
+        let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap();
+        assert_eq!(read("app/page.tsx"), page);
+        assert_eq!(read("app/b/page.tsx"), page.replace("/a", "/b"));
+        assert_eq!(std::fs::read_dir(project.join(".sp/conflicts")).unwrap().count(), 1);
     }
 
     #[test]

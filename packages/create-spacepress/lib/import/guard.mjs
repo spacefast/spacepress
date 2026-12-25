@@ -1,8 +1,9 @@
 // SpacePress protects pages with access rules, not with code in a layout. So a layout is accepted only
 // when it plainly always shows its children, and nothing it runs can redirect, throw, or call a
 // package that might.
-import { isFunction, keyOf, references, tagName, unwrap, walk } from './ast.mjs';
+import { isFunction, keyOf, references, shadowed, tagName, unwrap, walk } from './ast.mjs';
 import { isScript } from './project.mjs';
+import { isType } from './scope.mjs';
 
 // Reading a request does nothing by itself: a layout that could act on it, by a redirect, an error or by leaving its
 // children out, is refused for that.
@@ -98,6 +99,65 @@ function component(project, file, node) {
   return undefined;
 }
 
+/**
+ * Whether a component only reads `name`: its props object, by `props.name` and `const { name } = props`, or its
+ * children, which it shows in JSX, tests, or keeps in a constant that is `followed` too. Any other use could hand the
+ * value to code that changes it.
+ */
+function onlyRead(fn, name, object, followed) {
+  let fine = true;
+  // Where the name is written. A second place, such as `var children = null`, could give it another value.
+  let places = 0;
+  walk(fn, (node, above) => {
+    if (isType(node)) return false;
+    // An inner function's own name.
+    if (node !== fn && isFunction(node) && shadowed(name, [node])) return false;
+    if (/^(JSX)?Identifier$/.test(node.type) && /^(arguments|eval)$/.test(node.name)) fine = false;
+    if (node.type === 'JSXIdentifier' && node.name === name && !(above[0].type === 'JSXAttribute' && above[0].name === node) && !(above[0].type === 'JSXMemberExpression' && above[0].property === node)) fine = false;
+    if (node.type !== 'Identifier' || node.name !== name) return;
+    const parent = above[0];
+    if (/MemberExpression$/.test(parent.type) && parent.property === node && !parent.computed) return;
+    if (/^(Object|Class)(Property|Method)$/.test(parent.type) && parent.key === node && !parent.computed && parent.value !== node) return;
+    const child = (at) => (at ? above[at - 1] : node);
+    if (above.some((item, at) => (item === fn && fn.params.includes(child(at))) || (item.type === 'VariableDeclarator' && item.id === child(at)))) { places += 1; return; }
+    let at = 0;
+    let value = node;
+    // `props!`, `(props as any)` and brackets are the same value.
+    const plain = () => { while (unwrap(above[at]) !== above[at]) value = above[at++]; };
+    plain();
+    if (object) {
+      const user = above[at];
+      if (user.type === 'VariableDeclarator' && user.id.type === 'ObjectPattern' && user.id.properties.every((part) => part.type === 'ObjectProperty' && !part.computed && (keyOf(part) !== 'children' || (part.value.type === 'Identifier' && followed(user, part.value.name))))) return;
+      if (!/^(Optional)?MemberExpression$/.test(user.type) || user.object !== value || user.computed) { fine = false; return; }
+      value = user;
+      at += 1;
+      plain();
+      if (user.property.name !== 'children') { if (changes(value, above.slice(at))) fine = false; return; }
+    }
+    for (; ; plain()) {
+      const holder = above[at];
+      const inside = above.find((item) => isFunction(item)) === fn;
+      if (holder.type === 'JSXExpressionContainer' && above[at + 1].type !== 'JSXAttribute') return;
+      if (inside && (holder.type === 'ReturnStatement' || (holder === fn && fn.body === value))) return;
+      if (holder.type === 'VariableDeclarator' && holder.id.type === 'Identifier' && followed(holder, holder.id.name)) return;
+      if (holder.type === 'IfStatement' || (holder.type === 'ConditionalExpression' && holder.test === value) || (holder.type === 'UnaryExpression' && holder.operator !== 'delete') || holder.type === 'BinaryExpression') return;
+      if (!/^(LogicalExpression|ConditionalExpression)$/.test(holder.type)) { fine = false; return; }
+      value = holder;
+      at += 1;
+    }
+  });
+  return fine && places === 1;
+}
+/** Whether a member such as `props.title` is written to, called, or removed, by the nodes above it. */
+function changes(value, above) {
+  let at = 0;
+  // `props.list.push(x)` changes what the props hold, and not the props.
+  while (unwrap(above[at]) !== above[at]) value = above[at++];
+  const [user] = above.slice(at);
+  return (user.type === 'AssignmentExpression' && user.left === value) || user.type === 'UpdateExpression' || (user.type === 'UnaryExpression' && user.operator === 'delete') || (/^For(Of|In)Statement$/.test(user.type) && user.left === value)
+    || /^(ArrayPattern|RestElement|AssignmentPattern)$/.test(user.type) || (user.type === 'ObjectProperty' && above[at + 1]?.type === 'ObjectPattern') || (/CallExpression$/.test(user.type) && user.callee === value);
+}
+
 const PLAIN = /^(Suspense|Fragment|StrictMode|ViewTransition|React\.(Suspense|Fragment|StrictMode))$/;
 /** Whether every render of `fn` includes its children: one return, with them in plain JSX. */
 function shows(plan, file, fn, seen = new Set()) {
@@ -107,7 +167,7 @@ function shows(plan, file, fn, seen = new Set()) {
   const [param] = fn.params;
   const names = new Set();
   let props;
-  if (param?.type === 'ObjectPattern') { for (const item of param.properties) { if (item.type === 'RestElement') continue; if (keyOf(item) === 'children' && item.value.type === 'Identifier') names.add(item.value.name); } } else if (param?.type === 'Identifier') props = param.name;
+  if (param?.type === 'ObjectPattern') { for (const item of param.properties) { if (item.type === 'RestElement') continue; if (item.computed) return false; if (keyOf(item) !== 'children') continue; if (item.value.type !== 'Identifier') return false; names.add(item.value.name); } } else if (param?.type === 'Identifier') props = param.name;
   let result = fn.body;
   if (fn.body.type === 'BlockStatement') {
     const last = fn.body.body.at(-1);
@@ -116,18 +176,7 @@ function shows(plan, file, fn, seen = new Set()) {
     if (returns !== 1 || last?.type !== 'ReturnStatement') return false;
     result = last.argument;
   }
-  // `children = <p>No</p>` leaves them out too.
-  let replaced = false;
-  const written = (node) => { if (node.type === 'Identifier' ? names.has(node.name) || node.name === props : node.type === 'MemberExpression' ? node.object.name === props : false) replaced = true; };
-  walk(fn, (node) => {
-    if (node.type === 'AssignmentExpression') { if (/Pattern$/.test(node.left.type)) for (const name of references(node.left)) written({ type: 'Identifier', name }); else written(unwrap(node.left)); }
-    if (/^For(Of|In)Statement$/.test(node.type)) for (const name of references(node.left)) written({ type: 'Identifier', name });
-    if (node.type === 'UnaryExpression' && node.operator === 'delete') written(unwrap(node.argument));
-    // `Object.assign(props, …)`: a call that could change the object the children are in.
-    if (props && node.type === 'CallExpression' && node.arguments.some((item) => item.type === 'Identifier' && item.name === props)) replaced = true;
-  });
-  if (replaced) return false;
-  const isChildren = (node) => (node?.type === 'Identifier' && names.has(node.name)) || (props && node?.type === 'MemberExpression' && !node.computed && node.object.name === props && node.property.name === 'children');
+  const isChildren = (node) => (node?.type === 'Identifier' && names.has(node.name)) || (props && node?.type === 'MemberExpression' && !node.computed && unwrap(node.object).name === props && node.property.name === 'children');
   const has = (raw) => {
     const node = unwrap(raw);
     if (!node) return false;
@@ -150,7 +199,10 @@ function shows(plan, file, fn, seen = new Set()) {
   };
   // `const { children } = props` and `const content = <main>{children}</main>`, before the return.
   if (fn.body.type === 'BlockStatement') for (const statement of fn.body.body) for (const item of statement.type === 'VariableDeclaration' && statement.kind === 'const' ? statement.declarations : []) {
-    if (props && item.id.type === 'ObjectPattern' && item.init?.name === props) { for (const part of item.id.properties) if (part.type === 'ObjectProperty' && keyOf(part) === 'children' && part.value.type === 'Identifier') names.add(part.value.name); } else if (item.id.type === 'Identifier' && has(item.init)) names.add(item.id.name);
+    if (props && item.id.type === 'ObjectPattern' && unwrap(item.init)?.name === props) { for (const part of item.id.properties) if (part.type === 'ObjectProperty' && keyOf(part) === 'children' && part.value.type === 'Identifier') names.add(part.value.name); } else if (item.id.type === 'Identifier' && has(item.init)) names.add(item.id.name);
   }
+  // A constant that holds them is followed like the children themselves.
+  const followed = (item, name) => names.has(name) && fn.body.body?.some((statement) => statement.kind === 'const' && statement.declarations.includes(item));
+  if (![...(props ? [props] : []), ...names].every((name) => onlyRead(fn, name, name === props, followed))) return false;
   return has(result);
 }

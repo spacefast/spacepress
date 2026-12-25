@@ -10164,7 +10164,6 @@ export default defineConfig({ name: 'literals' });"#,
 fn error_stacks_name_typescript_lines_in_split_apps() {
     let tmp = tempfile::tempdir().unwrap();
     let project = tmp.path();
-    std::fs::create_dir_all(project.join("sp/app/lost")).unwrap();
     for (path, source) in [
         (
             "spacepress.config.ts",
@@ -10196,7 +10195,7 @@ export async function GET() {
 "#,
         ),
     ] {
-        std::fs::write(project.join(path), source).unwrap();
+        write_app(project.join(path), source).unwrap();
     }
     let out = first()
         .env("SP_FORCE_CHUNK_SPLIT", "1")

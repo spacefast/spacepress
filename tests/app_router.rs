@@ -6058,6 +6058,21 @@ export function Target({ to }: { to: number }) {
 "#,
     )
     .unwrap();
+    std::fs::write(
+        project.join("sp/components/Dialog.tsx"),
+        r#""use client";
+import { useEffect, useState } from "react";
+import type { ReactNode } from "react";
+import { createPortal } from "react-dom";
+export const islandRuntime = "react";
+export function Dialog({ children }: { children: ReactNode }) {
+  const [at, setAt] = useState<HTMLElement | null>(null);
+  useEffect(() => setAt(document.body), []);
+  return at && createPortal(<div role="dialog">{children}</div>, at);
+}
+"#,
+    )
+    .unwrap();
     std::fs::create_dir_all(project.join("sp/app/react")).unwrap();
     std::fs::write(
         project.join("sp/app/react/page.tsx"),
@@ -6080,11 +6095,6 @@ export default async function Page() {
             </form>
           ))}
         </Box>
-        <form action={rename} className="named">
-          <Target to={all.at(-1)?.id ?? 0} />
-          <textarea name="name" />
-          <button type="submit">Reply</button>
-        </form>
       </Live>
       <Live id="linked">
         <p>{all.map((s) => <Link key={s.id} href={`/panels/${s.id}`}>{s.name}</Link>)}</p>
@@ -6111,6 +6121,39 @@ export default async function Page() {
 "#,
     )
     .unwrap();
+    // Pages without a `<Link>`, where WordPress's router has less to draw.
+    for (name, body) in [
+        (
+            "named",
+            r#"<Live id="named"><ul>{all.map((s) => <li key={s.id}>{s.name}</li>)}</ul><form action={rename} className="named"><Target to={all.at(-1)?.id ?? 0} /><textarea name="name" /><button type="submit">Reply</button></form></Live>"#,
+        ),
+        (
+            "still",
+            r#"<Live id="still"><ul>{all.map((s) => <li key={s.id}>{s.name}</li>)}</ul></Live><section className="still"><Target to={7} /></section><Dialog><form action={rename} className="dialog"><input type="hidden" name="id" value={1} /><textarea name="name" /></form></Dialog>"#,
+        ),
+    ] {
+        std::fs::create_dir_all(project.join("sp/app").join(name)).unwrap();
+        std::fs::write(
+            project.join("sp/app").join(name).join("page.tsx"),
+            format!(
+                r#"import {{ db }} from "spacepress/server";
+import {{ Live }} from "spacepress/app";
+import {{ rename }} from "../../actions";
+import {{ Target }} from "../../components/Target";
+{}export default async function Page() {{
+  const all = await db.signatures.list({{ orderBy: {{ id: "asc" }} }});
+  return <main>{body}</main>;
+}}
+"#,
+                if name == "still" {
+                    "import { Dialog } from \"../../components/Dialog\";\n"
+                } else {
+                    ""
+                }
+            ),
+        )
+        .unwrap();
+    }
     let installed = Command::new(if cfg!(windows) { "npm.cmd" } else { "npm" })
         .args(["ci", "--ignore-scripts", "--no-audit", "--no-fund"])
         .current_dir(&project)
@@ -6134,6 +6177,7 @@ export default async function Page() {
             "errors": [],
             "a server's form in a component": [true, "used 1", "C"],
             "a region in a component": ["mine, still", "A,B,mine, still,D"],
+            "components outside the region": ["mine", 1],
             "a component that names the record": ["A,B,C,D,for E", "A,B,C,D,for E"],
         })
     );

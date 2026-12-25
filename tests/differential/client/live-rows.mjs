@@ -349,9 +349,20 @@ const react = async () => {
     await page.keyboard.type(", still");
     return [await page.inputValue(".inside textarea"), await sent(page, ".inside")];
   });
-  // In a region with links, which the router draws, and in one without.
+  await scenario("components outside the region", async (page) => {
+    await page.goto(`${url}/still`, { waitUntil: "networkidle" });
+    await page.waitForSelector("body > [role=dialog] textarea");
+    await page.fill(".dialog textarea", "mine");
+    for (const [name, names] of [["D", "A,B,C,D"], ["E", "A,B,C,D,E"]]) {
+      await write({ op: "add", name });
+      await settled(page, names);
+      await page.waitForTimeout(200);
+    }
+    return page.evaluate(() => [document.querySelector(".dialog textarea")?.value, document.querySelectorAll(".still [name=id]").length]);
+  });
   const named = {};
-  for (const form of [".target", ".named"]) await scenario("a component that names the record", async (page) => {
+  for (const [form, at] of [[".target", path], [".named", "/named"]]) await scenario("a component that names the record", async (page) => {
+    await page.goto(url + at, { waitUntil: "networkidle" });
     await page.waitForSelector(`${form} [name=id]`, { state: "attached" });
     for (const [name, names] of [["D", "A,B,C,D"], ["E", "A,B,C,D,E"]]) {
       await write({ op: "add", name });

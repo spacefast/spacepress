@@ -280,10 +280,12 @@ function needsIslandHydration(target, incomingRoot, rows) {
 const rowKeys = (root) => [...root.querySelectorAll("[data-wp-key]:not([data-wp-interactive], [data-sp-react-island], [data-wp-router-region])")].map(baseWpKey).join();
 
 // Whether WordPress's router draws this answer. It does when rows came or went: it compares the next page
-// with what it drew last. But it also writes in a form with a component, which nothing keeps, so with one
-// of those it draws only what it did before rows had keys.
+// with what it drew last. But it also writes in a form with a component, which nothing keeps, and can add
+// what a React component drew anywhere on the page once more. With one of those it draws only what it did
+// before rows had keys, and a form whose component names another record now.
 const needsRouter = (target, answer) => needsIslandHydration(target, answer, false) || startsAgain(target, answer)
-  || (![...target.querySelectorAll("form")].some(hasComponent) && (rowKeys(target) !== rowKeys(answer) || needsIslandHydration(target, answer, true)));
+  || (!document.querySelector(REACT) && ![...target.querySelectorAll("form")].some(hasComponent)
+    && (rowKeys(target) !== rowKeys(answer) || needsIslandHydration(target, answer, true)));
 
 function nodeKey(node) {
   if (!node || node.nodeType !== 1) return null;

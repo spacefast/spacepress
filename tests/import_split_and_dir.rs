@@ -1336,3 +1336,489 @@ fn own_react_code_is_checked_by_the_projects_own_settings() {
     );
     assert_eq!(check()["diagnostics"], serde_json::json!([]));
 }
+
+/// Which JSX a file has follows from what renders it, so no file needs an `@jsxImportSource` comment.
+#[test]
+fn check_types_what_a_react_island_renders_without_a_jsx_comment() {
+    let dir = tempfile::tempdir().unwrap();
+    // As `check` and `sync` do: on a Mac the temporary folder is a link.
+    let root = &dir.path().canonicalize().unwrap();
+    let types = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/host-types/node_modules");
+    assert!(
+        types.join("@types/react").is_dir(),
+        "run npm ci --prefix tests/host-types"
+    );
+    for package in ["@types/react", "csstype"] {
+        for entry in fs::read_dir(types.join(package)).unwrap().filter_map(Result::ok) {
+            if entry.path().is_file() {
+                let to = root.join("node_modules").join(package).join(entry.file_name());
+                fs::create_dir_all(to.parent().unwrap()).unwrap();
+                fs::copy(entry.path(), to).unwrap();
+            }
+        }
+    }
+    write(
+        root,
+        "spacepress.config.ts",
+        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"islands\" });\n",
+    );
+    write(
+        root,
+        "tsconfig.json",
+        include_str!("../packages/create-spacepress/template/tsconfig.json"),
+    );
+    // PHP renders Card on the page, and React renders it in the island. Field is React's alone. Like every file
+    // without "use client" it has PHP's JSX types, so a callback's parameter needs a type.
+    write(
+        root,
+        "sp/components/Card.tsx",
+        "import type { ReactNode } from \"spacepress/app\";\nexport function Card({ children }: { children?: ReactNode }) { return <p class=\"card\">{children}</p>; }\n",
+    );
+    let field = "import type { ChangeEvent } from \"react\";\nexport function Field({ label }: { label: string }) { return <input className={label} onChange={(event: ChangeEvent<HTMLInputElement>) => event.currentTarget.select()} />; }\n";
+    write(root, "src/Field.tsx", field);
+    write(
+        root,
+        "sp/components/Island.tsx",
+        "\"use client\";\nimport { Card } from \"./Card\";\nimport { Field } from \"../../src/Field\";\nexport const islandRuntime = \"react\";\nexport function Island() { return <section><Card><b>in React</b></Card><Field label=\"x\" /></section>; }\n",
+    );
+    write(
+        root,
+        "sp/app/page.tsx",
+        "import { Card } from \"../components/Card\";\nimport { Island } from \"../components/Island\";\nexport default function Page() { return <main class=\"page\"><Card>in PHP</Card><Island /></main>; }\n",
+    );
+    cli_ok(&["check", root.to_str().unwrap()]);
+
+    // A component beside the pages whose props use React's types, and one in a linked workspace package.
+    let two = |name: &str| {
+        format!(
+            "import type {{ CSSProperties, MouseEvent, ReactNode }} from \"react\";\nexport function {name}({{ children, style }}: {{ children?: ReactNode; style?: CSSProperties }}) {{ return <p className=\"two\" style={{style}}>{{children}}</p>; }}\n"
+        )
+    };
+    write(root, "sp/lib/Two.tsx", &two("Two"));
+    write(
+        root,
+        "packages/ui/package.json",
+        "{ \"name\": \"@w/ui\", \"type\": \"module\", \"exports\": \"./index.tsx\" }",
+    );
+    let linked = two("Linked").replace(
+        "<p className",
+        "<p onClick={(event: MouseEvent<HTMLElement>) => event.currentTarget.focus()} className",
+    );
+    write(root, "packages/ui/index.tsx", &linked);
+    #[cfg(unix)]
+    {
+        fs::create_dir_all(root.join("node_modules/@w")).unwrap();
+        std::os::unix::fs::symlink("../../packages/ui", root.join("node_modules/@w/ui")).unwrap();
+        write(
+            root,
+            "sp/components/Both.tsx",
+            "\"use client\";\nimport { Linked } from \"@w/ui\";\nimport { Two } from \"../lib/Two\";\nexport const islandRuntime = \"react\";\nexport function Both() { return <Linked><Two style={{ color: \"red\" }}><b>x</b></Two></Linked>; }\n",
+        );
+        cli_ok(&["check", root.to_str().unwrap()]);
+    }
+
+    // A file only React reaches, beside the pages.
+    write(
+        root,
+        "sp/lib/Focus.tsx",
+        "export function Focus() { return <input ref={(element: HTMLInputElement | null) => { element?.focus(); }} />; }\n",
+    );
+    write(
+        root,
+        "sp/components/Focused.tsx",
+        "\"use client\";\nimport { Focus } from \"../lib/Focus\";\nexport const islandRuntime = \"react\";\nexport function Focused() { return <Focus />; }\n",
+    );
+    cli_ok(&["check", root.to_str().unwrap()]);
+
+    // A linked component that PHP renders keeps PHP's JSX when an island imports from its file too.
+    #[cfg(unix)]
+    {
+        write(
+            root,
+            "packages/ui/package.json",
+            "{ \"name\": \"@w/ui\", \"type\": \"module\", \"exports\": { \".\": \"./index.tsx\", \"./badge\": \"./components/Badge.tsx\" } }",
+        );
+        write(
+            root,
+            "packages/ui/components/Badge.tsx",
+            "export const label = \"new\";\nexport function Badge() { return <span class=\"badge\">{label}</span>; }\n",
+        );
+        write(
+            root,
+            "sp/components/Labelled.tsx",
+            "\"use client\";\nimport { Badge, label } from \"@w/ui/badge\";\nexport const islandRuntime = \"react\";\nexport function Labelled() { return <p title={label}><Badge /></p>; }\n",
+        );
+        write(
+            root,
+            "sp/app/badge/page.tsx",
+            "import { Badge } from \"@w/ui/badge\";\nimport { Labelled } from \"../../components/Labelled\";\nexport default function Page() { return <main><Badge /><Labelled /></main>; }\n",
+        );
+        cli_ok(&["check", root.to_str().unwrap()]);
+    }
+
+    // React can't render an async component or `<Link requireAuth>`. PHP can, so it is a warning
+    // about the island: `check` still passes.
+    let warned = || {
+        let out = cli(&["check", root.to_str().unwrap()]);
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{stderr}");
+        stderr
+    };
+    let card = "import { Link } from \"spacepress/app\";\nexport const NAME = \"card\";\nexport async function Later() { return <b class=\"later\">later</b>; }\nexport function Members() { return <p><Link href=\"/\" requireAuth>in</Link></p>; }\n";
+    write(root, "sp/components/Server.tsx", card);
+    write(
+        root,
+        "sp/components/Outer.tsx",
+        "import { Later as Inner } from \"./Server\";\nexport function Outer() { return <div><Inner /></div>; }\n",
+    );
+    let island = |import: &str, body: &str| {
+        format!(
+            "\"use client\";\nimport {{ {import} }};\nexport const islandRuntime = \"react\";\nexport function Wrong() {{ return <section>{body}</section>; }}\n"
+        )
+    };
+    write(
+        root,
+        "sp/app/server/page.tsx",
+        "import { Later, Members } from \"../../components/Server\";\nimport { Wrong } from \"../../components/Wrong\";\nexport default function Page() { return <main><Later /><Members /><Wrong /></main>; }\n",
+    );
+    write(
+        root,
+        "sp/components/again.tsx",
+        "import { Later } from \"./Server\";\nconst Same = Later;\nexport const Again = Same;\n",
+    );
+    let name_only = island("NAME } from \"./Server\"; import { useState", "{NAME}")
+        .replace("useState }", "useState } from \"react\"");
+    write(root, "sp/components/Wrong.tsx", &name_only);
+    let said = warned();
+    assert!(!said.contains("SP1001"), "{said}");
+    for (import, body, file, reason) in [
+        (
+            "Later } from \"./Server\"; import { useState",
+            "<Later />",
+            "sp/components/Wrong.tsx(",
+            "`Later` is async",
+        ),
+        (
+            "Outer } from \"./Outer\"; import { useState",
+            "<Outer />",
+            "sp/components/Outer.tsx(",
+            "`Inner` is async",
+        ),
+        (
+            "Members } from \"./Server\"; import { useState",
+            "<Members />",
+            "sp/components/Server.tsx(",
+            "requireAuth",
+        ),
+        (
+            "Again } from \"./again\"; import { useState",
+            "<Again />",
+            "sp/components/Wrong.tsx(",
+            "`Again` is async",
+        ),
+        (
+            "Later } from \"./Server\"; import { useState",
+            "{(() => { const row = () => <Later />; return row(); })()}",
+            "sp/components/Wrong.tsx(",
+            "`Later` is async",
+        ),
+    ] {
+        let source = island(import, body).replace("useState }", "useState } from \"react\"");
+        write(root, "sp/components/Wrong.tsx", &source);
+        let stderr = warned();
+        assert!(
+            stderr.contains(file) && stderr.contains("warning SP1001") && stderr.contains(reason),
+            "{body}: {stderr}"
+        );
+    }
+    // A directive that expected main's refusal of a PHP component is unused now. That alone is a warning. Any other
+    // unused directive is an error, and one with an error left to cover is no diagnostic at all.
+    write(
+        root,
+        "sp/components/Fine.tsx",
+        "export function Fine({ title }: { title?: string }) { return <p>{title}</p>; }\n",
+    );
+    write(
+        root,
+        "sp/components/Own.tsx",
+        "\"use client\";\nimport { useState } from \"react\";\nexport const islandRuntime = \"react\";\nexport function Own() { const [n] = useState(0); return <b>{n}</b>; }\n",
+    );
+    let expects = "{\n    // @ts-expect-error why\n    ";
+    for (name, body, found) in [
+        ("a PHP component", "<Fine />}", vec!["warning"]),
+        ("and text beside it", "<><Fine /> x</>}", vec!["warning"]),
+        ("a React component", "<Own />}", vec!["error"]),
+        ("another expression", "1 + 1}", vec!["error"]),
+        ("a wrong prop, which is still an error", "<Fine title={3} />}", vec![]),
+        ("a wrong prop beside it", "<><Fine /><Own no={1} /></>}", vec![]),
+        (
+            "one of each",
+            "<Fine />}{\n    // @ts-expect-error why\n    <Own />}",
+            vec!["warning", "error"],
+        ),
+    ] {
+        write(
+            root,
+            "sp/components/Wrong.tsx",
+            &format!(
+                "\"use client\";\nimport {{ Fine }} from \"./Fine\";\nimport {{ Own }} from \"./Own\";\nexport const islandRuntime = \"react\";\nexport const kept = [Fine, Own].length;\nexport function Wrong() {{ return <section>{expects}{body}</section>; }}\n"
+            ),
+        );
+        let out = cli(&["check", "--json", root.to_str().unwrap()]);
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let types = report["typeDiagnostics"].as_array().cloned().unwrap_or_default();
+        let severities: Vec<_> = types.iter().map(|d| d["severity"].as_str().unwrap()).collect();
+        assert_eq!(severities, found, "{name}: {types:?}");
+        assert!(types.iter().all(|d| d["code"] == "TS2578"), "{name}: {types:?}");
+        assert_eq!(out.status.success(), !found.contains(&"error"), "{name}");
+        assert_eq!(report["ok"], out.status.success(), "{name}");
+        if found.first() == Some(&"warning") {
+            assert_eq!(types[0]["line"], 7, "{name}: {types:?}");
+            assert!(
+                types[0]["message"].as_str().unwrap().contains("Delete this comment"),
+                "{name}: {types:?}"
+            );
+        }
+    }
+    write(root, "sp/components/Wrong.tsx", &name_only);
+    // The same for React's `style` and `children` types in a file with PHP's JSX.
+    for (name, code) in [
+        (
+            "style",
+            "import type { CSSProperties } from \"react\";\nexport function Typed({ look }: { look: CSSProperties }) { return <p\n// @ts-expect-error why\nstyle={look}>x</p>; }\n",
+        ),
+        (
+            "children",
+            "import type { ReactNode } from \"react\";\nexport function Typed({ kids }: { kids: ReactNode }) { return (\n// @ts-expect-error why\n<p>{kids}</p>); }\n",
+        ),
+    ] {
+        write(root, "sp/lib/Typed.tsx", code);
+        let stderr = warned();
+        assert!(
+            stderr.contains("sp/lib/Typed.tsx(3,1): warning TS2578"),
+            "{name}: {stderr}"
+        );
+    }
+    fs::remove_file(root.join("sp/lib/Typed.tsx")).unwrap();
+    let page = std::fs::read_to_string(root.join("sp/app/page.tsx")).unwrap();
+    write(
+        root,
+        "sp/app/page.tsx",
+        &page.replace("<Card>", "{\n  // @ts-expect-error not in an island\n  <Card />}<Card>"),
+    );
+    let out = cli(&["check", root.to_str().unwrap()]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && stderr.contains("sp/app/page.tsx(4,3): error TS2578"),
+        "{stderr}"
+    );
+    write(root, "sp/app/page.tsx", &page);
+
+    // `@ts-nocheck` turns it off in that file, as `create-spacepress --import` does with an app's own code.
+    let source = island("Later } from \"./Server\"; import { useState", "<Later />")
+        .replace("useState }", "useState } from \"react\"");
+    write(root, "sp/components/Wrong.tsx", &format!("// @ts-nocheck\n{source}"));
+    let said = warned();
+    assert!(!said.contains("SP1001"), "{said}");
+
+    // It covers what the file renders also where a component only wraps another one.
+    let wrapped = "import { memo } from \"react\";\nimport { Outer } from \"../components/Outer\";\nexport const Wrapped = memo(Outer as never);\n";
+    let source = island("Wrapped } from \"../lib/wrapped\"; import { useState", "<Wrapped />")
+        .replace("useState }", "useState } from \"react\"");
+    write(root, "sp/components/Wrong.tsx", &source);
+    for (first, allowed) in [("", false), ("// @ts-nocheck\n", true)] {
+        write(root, "sp/lib/wrapped.tsx", &format!("{first}{wrapped}"));
+        let stderr = warned();
+        assert_eq!(stderr.contains("`Inner` is async"), !allowed, "{first}: {stderr}");
+    }
+
+    // An island that is async itself is reported where the file exports it.
+    for exported in [
+        "export async function Wrong() { return <p>x</p>; }",
+        "export const Wrong = async () => <>x</>;",
+        "async function Wrong() { return <p>x</p>; }\nexport { Wrong };",
+    ] {
+        let source =
+            format!("\"use client\";\nimport \"react\";\nexport const islandRuntime = \"react\";\n{exported}\n");
+        write(root, "sp/components/Wrong.tsx", &source);
+        let stderr = warned();
+        assert!(
+            stderr.contains("warning SP1001: `Wrong` is exported from a React island's file, is async"),
+            "{exported}: {stderr}"
+        );
+    }
+
+    // `@ts-ignore` covers the element below it, also over another comment. In a text it is no comment.
+    for (above, allowed) in [
+        (
+            "{\n    // @ts-ignore\n    // Not in the browser yet.\n    <Later />}",
+            true,
+        ),
+        ("{\"@ts-ignore\"}\n    <Later />", false),
+    ] {
+        let source = island("Later } from \"./Server\"; import { useState", above)
+            .replace("useState }", "useState } from \"react\"");
+        write(root, "sp/components/Wrong.tsx", &source);
+        let stderr = warned();
+        assert_eq!(!stderr.contains("SP1001"), allowed, "{above}: {stderr}");
+    }
+
+    // Apps with React's JSX comment build without this check today, so none of them may fail it. `--json` stays
+    // `ok` too, and `spacepress sync` counts errors only.
+    let comment = "/** @jsxImportSource react */\n";
+    write(
+        root,
+        "sp/lib/Slow.tsx",
+        &format!("{comment}export async function Slow() {{ return <p>x</p>; }}\n"),
+    );
+    for (name, code) in [
+        ("an async island", "export async function Wrong() { return <p>x</p>; }"),
+        (
+            "one in the file",
+            "async function Mine() { return <p>x</p>; }\nexport function Wrong() { return <section><Mine /></section>; }",
+        ),
+        (
+            "an imported one",
+            "export function Wrong() { return <section><Slow /></section>; }",
+        ),
+        (
+            "memo with a cast",
+            "const Fast = memo(Slow as unknown as ComponentType);\nexport function Wrong() { return <section><Fast /></section>; }",
+        ),
+        (
+            "inside Suspense",
+            "export function Wrong() { return <Suspense fallback={null}><Slow /></Suspense>; }",
+        ),
+        (
+            "a helper",
+            "export async function Confirm(show: (x: unknown) => void) { show(<b>saved</b>); }\nexport function Wrong() { return <p>x</p>; }",
+        ),
+    ] {
+        let source = format!(
+            "{comment}\"use client\";\nimport {{ memo, Suspense, type ComponentType }} from \"react\";\nimport {{ Slow }} from \"../lib/Slow\";\nexport const islandRuntime = \"react\";\nexport const kept = [memo, Suspense, Slow].length;\n{code}\n"
+        );
+        write(root, "sp/components/Wrong.tsx", &source);
+        let report: serde_json::Value =
+            serde_json::from_str(&cli_ok(&["check", "--json", "--frozen", root.to_str().unwrap()])).unwrap();
+        let types = report["typeDiagnostics"].as_array().unwrap();
+        assert_eq!(report["ok"], true, "{name}: {report}");
+        assert_eq!(types.len(), 1, "{name}: {types:?}");
+        assert_eq!(
+            (&types[0]["code"], &types[0]["severity"]),
+            (&"SP1001".into(), &"warning".into()),
+            "{name}"
+        );
+        let checked = spacepress::typecheck::check(root, &compile_ok(root));
+        assert_eq!(checked.errors, 0, "{name}");
+    }
+
+    // Working code that only looks like it: a parameter with the name of an async component, one that is
+    // mentioned but not rendered, one in a function nobody calls, and a file whose types an island also imports.
+    write(
+        root,
+        "sp/app/_parts/Named.tsx",
+        "export interface NamedProps { label: string }\nexport function Named({ label }: NamedProps) { return <input title={label} ref={(element: HTMLInputElement | null) => { element?.focus(); }} />; }\n",
+    );
+    write(
+        root,
+        "sp/components/Wrong.tsx",
+        "\"use client\";\nimport type { ComponentType } from \"react\";\nimport { Later } from \"./Server\";\nimport { Named } from \"../app/_parts/Named\";\nimport type { NamedProps } from \"../app/_parts/Named\";\nexport const islandRuntime = \"react\";\nconst names = new Map([[Later as unknown, \"later\"]]);\nconst props: NamedProps = { label: \"x\" };\nconst save = async () => { await fetch(\"/x\"); };\nexport const onSave = save;\nexport const SAVE = save;\nexport async function LOAD() { return 1; }\nexport { Later };\nfunction Row({ Later }: { Later: ComponentType }) { return <Later />; }\nfunction Plain() { return <i>{names.size}</i>; }\nexport function Wrong() { function unused() { return <Later />; } return <section><Row Later={Plain} /><Named {...props} /></section>; }\n",
+    );
+    let said = warned();
+    assert!(!said.contains("SP1001"), "{said}");
+
+    // `check` wants a type for a callback's parameter, which an app can expect with a directive. An editor gives it
+    // one, so the marked lines have to stay in our declarations.
+    let typed = field.replace("event: ChangeEvent<HTMLInputElement>", "event");
+    write(root, "src/Field.tsx", &typed);
+    let out = cli(&["check", root.to_str().unwrap()]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && stderr.contains("Field.tsx(2,") && stderr.contains("TS7006"),
+        "{stderr}"
+    );
+    write(root, "src/Field.tsx", field);
+    let declared = include_str!("../types/spacepress/jsx-runtime.d.ts");
+    assert_eq!(
+        declared.lines().filter(|line| line.ends_with("// editor only")).count(),
+        2
+    );
+
+    // `spacepress sync` checks an edit before it writes it: the text it passes counts, not the file's.
+    let built = compile_ok(root);
+    let edited = field.replace("className={label}", "className={3}");
+    let path = root.join("src/Field.tsx");
+    for (changed, errors) in [(vec![], 0), (vec![(path.as_path(), edited.as_str())], 1)] {
+        let report = spacepress::typecheck::check_with(root, &built, &changed, None).unwrap();
+        let said: Vec<_> = report.diagnostics.iter().map(ToString::to_string).collect();
+        assert_eq!(report.errors, errors, "{said:?}");
+    }
+
+    // What such files can say on main stays right: `class`, a tag of the app's own, and our element as the result.
+    write(
+        root,
+        "src/Field.tsx",
+        "import type { JSX } from \"spacepress/jsx-runtime\";\nexport function Field({ label }: { label: string }): JSX.Element { return <b class={label}><my-tag size={3}>x</my-tag></b>; }\n",
+    );
+    cli_ok(&["check", root.to_str().unwrap()]);
+}
+
+/// What an app may already have beside our JSX types: more members on `Element`, an interface that extends it, own
+/// tags with a text or a number where ours has a handler, its own `React.CSSProperties`, and a directive over an
+/// event without a type.
+#[test]
+fn check_accepts_an_apps_own_jsx_declarations() {
+    let types = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/host-types/node_modules");
+    assert!(
+        types.join("@types/react").is_dir(),
+        "run npm ci --prefix tests/host-types"
+    );
+    for react in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = &dir.path().canonicalize().unwrap();
+        write(
+            root,
+            "spacepress.config.ts",
+            "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"own\" });\n",
+        );
+        write(
+            root,
+            "sp/app/page.tsx",
+            "import { Pick } from \"../components/Pick\";\nexport default function Page() { return <main><Pick go={true} /></main>; }\n",
+        );
+        // Handlers that the compiler takes, whatever their type says.
+        write(
+            root,
+            "sp/components/Pick.tsx",
+            "\"use client\";\nimport { useState } from \"react\";\nexport function Pick({ go }: { go: boolean }) {\n  const [n, set] = useState(0);\n  const up: Function = () => set(n + 1);\n  const by = (event: Event, step: number) => set(n + step);\n  return <p title={go ? \"a\" : \"b\"}><button onClick={up}>{n}</button><button onClick={by}>{n}</button>{\n  // @ts-expect-error the event has no type\n  <button onClick={(event) => set(n + 2)}>{n}</button>}</p>;\n}\n",
+        );
+        write(
+            root,
+            "sp/lib/own.d.ts",
+            "export {};\ndeclare module \"spacepress/jsx-runtime\" {\n  namespace JSX {\n    interface Element { extra?: string }\n    interface IntrinsicElements {\n      \"my-switch\": { onLabel: string; children?: Children };\n      \"my-list\": { ref?: number; onPick?: (event: CustomEvent<string>, index: number) => void };\n    }\n  }\n}\n",
+        );
+        if react {
+            for package in ["@types/react", "csstype"] {
+                for entry in fs::read_dir(types.join(package)).unwrap().filter_map(Result::ok) {
+                    if entry.path().is_file() {
+                        let to = root.join("node_modules").join(package).join(entry.file_name());
+                        fs::create_dir_all(to.parent().unwrap()).unwrap();
+                        fs::copy(entry.path(), to).unwrap();
+                    }
+                }
+            }
+            write(
+                root,
+                "sp/components/Icon.tsx",
+                "/** @jsxImportSource react */\n\"use client\";\nimport { useState } from \"react\";\nimport type { JSX } from \"spacepress/jsx-runtime\";\nexport const islandRuntime = \"react\";\ninterface Named extends JSX.Element { readonly label?: string }\nexport function Icon() { const [icon] = useState<Named | null>(null); return <b title={icon?.extra}>{icon?.label}</b>; }\n",
+            );
+        } else {
+            write(
+                root,
+                "sp/lib/style.d.ts",
+                "export {};\ndeclare global { namespace React { type CSSProperties = { color?: string } } }\n",
+            );
+        }
+        cli_ok(&["check", root.to_str().unwrap()]);
+    }
+}

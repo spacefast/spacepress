@@ -21,8 +21,7 @@ use std::time::SystemTime;
 
 use serde_json::json;
 use tsrs_compiler::diagnosticwriter::{diagnostic_file, diagnostic_loc, write_flattened_diagnostic_message};
-use tsrs_core::P;
-use tsrs_core::tspath;
+use tsrs_core::{P, RESOLUTION_MODE_ESM, RESOLUTION_MODE_NONE, tspath};
 use tsrs_scanner::get_ecma_line_and_utf16_character_of_position;
 use tsrs_tsoptions::ParseConfigHost;
 use tsrs_vfs::{Entries, FS, FileInfo, FileMode};
@@ -30,6 +29,7 @@ use tsrs_vfs::{Entries, FS, FileInfo, FileMode};
 use crate::pipeline::Built;
 
 mod jsx;
+mod react_tree;
 pub use jsx::BrowserRuntime;
 
 include!(concat!(env!("OUT_DIR"), "/editor_types.rs"));
@@ -115,7 +115,21 @@ pub fn check_with(
         .stack_size(512 << 20)
         .spawn(move || {
             // Nobody waits any more once the time is up.
-            let _ = done.send(run(project, overlay, &config, browser_files, names, app, images));
+            let earlier = overlay.with_earlier_types();
+            let mut report = run(project.clone(), overlay, &config, browser_files.clone(), names.clone(), app.clone(), images);
+            let unused = |d: &TypeDiagnostic| d.code == "TS2578";
+            if browser_files.is_some() && report.diagnostics.iter().any(unused) {
+                let before = run(project, earlier, &config, browser_files, names, app, images).diagnostics;
+                let place = |d: &TypeDiagnostic| (d.file.clone(), d.line, d.column);
+                let before: BTreeSet<_> = before.iter().filter(|d| unused(d)).map(place).collect();
+                let new = |d: &&mut TypeDiagnostic| unused(d) && !before.contains(&place(d));
+                for d in report.diagnostics.iter_mut().filter(new) {
+                    d.severity = "warning";
+                    d.message += " Delete this comment: `check` accepts the code below it now. A later release reports this as an error.";
+                    report.errors -= 1;
+                }
+            }
+            let _ = done.send(report);
         })
         .expect("spawn the type checker");
     let late = std::sync::mpsc::RecvTimeoutError::Timeout;
@@ -458,6 +472,59 @@ fn run(
             message: String::from_utf8_lossy(&message).trim_end().to_string(),
         });
     }
+    let program = programs[0];
+    let mut react = BTreeSet::new();
+    let mut islands = Vec::new();
+    if let Some(files) = &browser_files {
+        for (key, runtime) in files {
+            if *runtime == BrowserRuntime::React {
+                react.insert(key.clone());
+                islands.push(names[key].clone());
+            }
+        }
+    }
+    let refusals = react_tree::refusals(
+        islands,
+        |name, file| {
+            let file = program.get_source_file(file)?;
+            let modes = [RESOLUTION_MODE_ESM, RESOLUTION_MODE_NONE];
+            let target = modes
+                .iter()
+                .find_map(|mode| program.get_resolved_module(file, name, *mode))?;
+            // A linked workspace package resolves to its own folder, and is the project's code.
+            let path = target.resolved_file_name;
+            let own =
+                target.is_resolved() && !path.contains("/node_modules/") && !tspath::is_declaration_file_name(path);
+            own.then(|| path.to_string())
+        },
+        |path| {
+            let file = program.get_source_file(path)?;
+            let unchecked = file.check_js_directive().is_some_and(|directive| !directive.enabled);
+            Some((file.text().to_string(), unchecked))
+        },
+        |path| !react.contains(&overlay_key(path, case_sensitive)),
+    );
+    for refusal in refusals {
+        let Some(source) = program.get_source_file(&refusal.file) else {
+            continue;
+        };
+        if ignored(&source, refusal.at) {
+            continue;
+        }
+        let (line, column) = get_ecma_line_and_utf16_character_of_position(&*source, refusal.at);
+        report.diagnostics.push(TypeDiagnostic {
+            file: Some(
+                tspath::relative_path_from_path(&project, source.file_name(), case_sensitive)
+                    .unwrap_or_else(|| refusal.file.clone()),
+            ),
+            line: Some(line + 1),
+            column: Some(column as usize + 1),
+            code: "SP1001".into(),
+            // It can be right code, and an app that worked before must still pass.
+            severity: "warning",
+            message: refusal.message,
+        });
+    }
     // One command can check the project many times, and a program stays in memory until it is freed.
     drop(errors);
     for program in programs {
@@ -580,6 +647,35 @@ fn own_options(
     Some((options, ambient))
 }
 
+/// Whether a `// @ts-ignore` that the checker found covers this position. As in TypeScript, only blank lines and
+/// line comments can stand between the two.
+fn ignored(source: &tsrs_ast::SourceFile, at: u32) -> bool {
+    let starts = tsrs_scanner::get_ecma_line_starts(source);
+    let line_of = |at| tsrs_scanner::compute_line_of_position(starts, at) as usize;
+    let directives: BTreeMap<_, _> = source
+        .comment_directives
+        .get()
+        .iter()
+        .map(|directive| {
+            let at = directive
+                .loc
+                .pos()
+                .expect_source("comment directives have source positions");
+            (line_of(at), directive.kind)
+        })
+        .collect();
+    for line in (0..line_of(at)).rev() {
+        if let Some(kind) = directives.get(&line) {
+            return *kind == tsrs_ast::CommentDirectiveKind::Ignore;
+        }
+        let text = source.text()[starts[line] as usize..starts[line + 1] as usize].trim();
+        if !text.is_empty() && !text.starts_with("//") {
+            return false;
+        }
+    }
+    false
+}
+
 struct Host {
     fs: Arc<dyn FS>,
     cwd: String,
@@ -612,6 +708,28 @@ struct Overlay {
 }
 
 impl Overlay {
+    /// With our JSX types from before React's elements, children and styles were accepted. A `// @ts-expect-error`
+    /// that those need is unused only because of that change.
+    fn with_earlier_types(&self) -> Self {
+        let mut earlier = self.clone();
+        let types = earlier
+            .files
+            .iter_mut()
+            .filter(|(key, _)| key.ends_with("/.sp/types/spacepress/jsx-runtime.d.ts"));
+        for (_, text) in types {
+            for part in [
+                " extends ElementInReact",
+                " | ReactChild /* children */",
+                " | ReactStyle",
+            ] {
+                // Without it, the directives would be errors again.
+                debug_assert!(text.contains(part), "jsx-runtime.d.ts has no `{part}`");
+                *text = text.replace(part, "").into();
+            }
+        }
+        earlier
+    }
+
     fn new(project: &str, built: &Built) -> Self {
         let os = tsrs_vfs::osvfs::fs();
         let layout = &built.layout;

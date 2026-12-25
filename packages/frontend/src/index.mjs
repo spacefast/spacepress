@@ -1584,7 +1584,7 @@ function reactJsx() {
       handler(code) {
         const { body } = this.parse(code);
         // A `require` of the file's own loads nothing.
-        const own = body.map((item) => item.declaration ?? item).some((item) => [item, ...item.declarations ?? [], ...item.specifiers ?? []].some(({ id, local }) => (id ?? local)?.name === 'require'));
+        const own = body.map((item) => item.declaration ?? item).some((item) => [item, ...item.declarations ?? [], ...item.specifiers ?? []].some(({ id, local }) => { const name = id ?? local; return name && /(?:^|[^\w$.])require(?![\w$]|\s*:)/.test(code.slice(name.start, name.end)); }));
         const sources = body.flatMap((item) => item.type === 'ImportDeclaration'
           ? /^spacepress\/jsx-(?:dev-)?runtime$/.test(item.source.value) || item.source.value === 'spacepress' && item.specifiers.some((part) => part.imported?.name === 'createElement') ? [item.source] : []
           : item.type === 'VariableDeclaration' && !own

@@ -270,6 +270,11 @@ such as `@import "modern-normalize"`. Inside a module, the imported
 classes are renamed too. A remote `@import` stays a link. Files that
 `url()` names are copied with the stylesheet.
 
+An imported file is copied into each stylesheet that imports it. A project can
+repeat at most 32 MB of CSS through imports, nesting and `composes`, and a large
+token file that hundreds of modules import adds up. Import shared tokens once, in
+the layout: every page in it can use them.
+
 SpacePress writes CSS for Chrome and Edge 111, Firefox 114 and Safari 16.4, the
 browsers Vite targets by default. It rewrites nesting and adds the prefixes they
 need. What browsers skip, such as a `*zoom: 1` hack in an old package, is left out

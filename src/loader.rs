@@ -1400,6 +1400,10 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, assets: Frontend) -> std::resu
         }
         Err(d) => diagnostics.push(d.phase(diag::Code::Import)),
     }
+    // Every stylesheet after the one that spent the budget fails for the same reason.
+    if let Some(refusal) = program.css_budget.spent() {
+        return Err(vec![css_refusal(refusal.clone())]);
+    }
     if diagnostics.is_empty() {
         diagnostics.extend(jsx_reachability(&program));
     }

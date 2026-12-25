@@ -1,6 +1,6 @@
 //! CSS modules: which names a file defines, what it composes, and renaming both.
 
-use crate::{At, Keyframes, Refusal, prepare::Read};
+use crate::{At, Budget, Growth, Keyframes, Refusal, prepare::Read};
 use indexmap::{IndexMap, IndexSet};
 use lightningcss::{
     properties::{
@@ -246,11 +246,16 @@ pub(crate) fn rename(sheet: &mut StyleSheet<'static>, names: &Names) {
 }
 
 /// Removes every `composes` declaration and returns what each asks for.
-pub(crate) fn take_composes(sheet: &mut StyleSheet<'static>, texts: &[Read]) -> Result<Vec<Composition>, Refusal> {
+pub(crate) fn take_composes(
+    sheet: &mut StyleSheet<'static>,
+    texts: &[Read],
+    budget: &mut Budget,
+) -> Result<Vec<Composition>, Refusal> {
     let mut visitor = TakeComposes {
         texts,
         nested: false,
         found: Vec::new(),
+        budget,
     };
     sheet.visit(&mut visitor)?;
     Ok(visitor.found)
@@ -260,6 +265,7 @@ struct TakeComposes<'a> {
     texts: &'a [Read],
     nested: bool,
     found: Vec<Composition>,
+    budget: &'a mut Budget,
 }
 
 impl<'i> Visitor<'i> for TakeComposes<'_> {
@@ -315,6 +321,9 @@ impl<'i> Visitor<'i> for TakeComposes<'_> {
                         help: "move it to the class's own rule, or list both classes on the element: `className={`${styles.a} ${styles.b}`}`",
                     });
                 };
+                // Each declaration of a rule has its own copy of the rule's classes.
+                let copied = classes.iter().map(|class| class.len() + 64).sum();
+                self.budget.take(copied, Growth::Composes, place)?;
                 self.found.push(Composition {
                     classes,
                     names: composes.names.iter().map(|name| name.0.to_string()).collect(),

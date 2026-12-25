@@ -1,6 +1,7 @@
 //! How much CSS a project's stylesheets may turn into.
 
 use crate::{At, Refusal};
+use indexmap::IndexMap;
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
@@ -24,6 +25,12 @@ pub struct Budget {
     left: usize,
     /// Every stylesheet read.
     seen: HashSet<PathBuf>,
+    /// What each stylesheet took, by the name the host gives it.
+    taken: IndexMap<String, usize>,
+    /// The place in `taken` of the stylesheet that takes now.
+    current: usize,
+    /// The step that wanted more than was left.
+    spent: Option<Refusal>,
 }
 
 impl Default for Budget {
@@ -31,13 +38,16 @@ impl Default for Budget {
         Budget {
             left: Self::SIZE,
             seen: HashSet::new(),
+            taken: IndexMap::new(),
+            current: 0,
+            spent: None,
         }
     }
 }
 
 impl Budget {
     /// The most that a real package was seen to take is 2.2 MB, so this has room for 14 of them. All
-    /// of it, spent on the costliest input found, was 2 seconds and 0.5 GB of memory.
+    /// of it, spent on the costliest input found, was 3 seconds and 0.9 GB of memory.
     pub const SIZE: usize = 32 * 1024 * 1024;
 
     /// One that a test empties quickly.
@@ -54,11 +64,21 @@ impl Budget {
         self.seen.insert(path.to_path_buf())
     }
 
+    /// What is taken from now on is for `stylesheet`.
+    pub fn charge(&mut self, stylesheet: &str) {
+        let entry = self.taken.entry(stylesheet.to_string());
+        self.current = entry.index();
+        entry.or_default();
+    }
+
     /// Takes `bytes`, or returns false when fewer are left.
     pub(crate) fn has(&mut self, bytes: usize) -> bool {
-        let left = self.left.checked_sub(bytes);
-        self.left = left.unwrap_or(0);
-        left.is_some()
+        let taken = bytes.min(self.left);
+        self.left -= taken;
+        if let Some((_, total)) = self.taken.get_index_mut(self.current) {
+            *total += taken;
+        }
+        taken == bytes
     }
 
     /// How many bytes are left.
@@ -75,11 +95,33 @@ impl Budget {
         if self.has(bytes) {
             Ok(())
         } else {
-            Err(Self::refusal(growth, at))
+            Err(self.refuse(growth, at))
         }
     }
 
-    pub(crate) fn refusal(growth: Growth, at: At) -> Refusal {
+    /// Why no stylesheet can be read any more.
+    pub fn spent(&self) -> Option<&Refusal> {
+        self.spent.as_ref()
+    }
+
+    /// Refuses what is at `at`. Everything after it gets the same refusal.
+    pub(crate) fn refuse(&mut self, growth: Growth, at: At) -> Refusal {
+        let largest = self.largest();
+        self.spent
+            .get_or_insert_with(|| Self::refusal(growth, at, &largest))
+            .clone()
+    }
+
+    /// The three stylesheets that took the most, with their share.
+    fn largest(&self) -> String {
+        let mut taken: Vec<_> = self.taken.iter().filter(|(_, bytes)| **bytes > 0).collect();
+        taken.sort_by_key(|(_, bytes)| std::cmp::Reverse(**bytes));
+        let all: usize = self.taken.values().sum();
+        let share = |(name, bytes): &(&String, &usize)| format!("{name} ({:.1}%)", **bytes as f64 * 100.0 / all as f64);
+        taken.iter().take(3).map(share).collect::<Vec<_>>().join(", ")
+    }
+
+    fn refusal(growth: Growth, at: At, largest: &str) -> Refusal {
         let (what, help) = match growth {
             Growth::Import => (
                 "this `@import` reads a file again",
@@ -97,7 +139,7 @@ impl Budget {
         Refusal {
             at,
             message: format!(
-                "{what}, and the project's stylesheets already repeat {} MB of CSS",
+                "{what}, and the project's stylesheets already repeat {} MB of CSS. The largest shares: {largest}",
                 Self::SIZE / 1024 / 1024
             ),
             help,

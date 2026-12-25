@@ -970,7 +970,40 @@ fn a_program_has_one_budget() {
     let refused = refused.expect("40 files are too much");
     assert!(refused.message.starts_with("this rule grows"), "{}", refused.message);
     assert!(refused.at.file > 5, "{:?}", refused.at);
+    // Nothing is read after that, not even a file that needs none of it.
+    let small = Source {
+        file: 40,
+        path: "small.css".into(),
+        text: ".a { top: 0 }".into(),
+    };
+    assert_eq!(bundle(&mut host, small, false).unwrap_err(), refused);
     assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
+}
+
+#[test]
+fn a_spent_budget_names_the_stylesheets_that_took_the_most() {
+    let mut host = Files {
+        budget: Budget::small(),
+        ..Files::default()
+    };
+    // Each level more takes twice as much.
+    let refused = [12, 15, 14, 13, 18].into_iter().enumerate().find_map(|(i, depth)| {
+        let source = Source {
+            file: i as u32,
+            path: format!("{depth}.css").into(),
+            text: format!(".a {{ {}top: 0{}", "& & {".repeat(depth), "}".repeat(depth + 1)),
+        };
+        bundle(&mut host, source, false).err()
+    });
+    let refused = refused.unwrap();
+    assert_eq!(refused.at.file, 4);
+    let (_, largest) = refused.message.split_once("The largest shares: ").unwrap();
+    let names: Vec<_> = largest
+        .split(", ")
+        .map(|share| share.split(' ').next().unwrap())
+        .collect();
+    assert_eq!(names, ["18.css", "15.css", "14.css"], "{largest}");
+    assert!(largest.ends_with("%)"), "{largest}");
 }
 
 /// What isn't repeated takes nothing, however much it is.
@@ -987,6 +1020,25 @@ fn a_large_project_does_not_use_the_budget() {
         bundle(&mut host, source, false).unwrap();
     }
     assert!(host.budget.has(Budget::SIZE));
+}
+
+/// Each declaration of a rule has a copy of the rule's classes, and a class can have a long name.
+#[test]
+fn copied_class_lists_are_counted() {
+    let rule = |name: usize, classes: usize, declarations: usize| -> &'static str {
+        let classes = (0..classes).map(|i| format!(".c{i}{}", "x".repeat(name)));
+        let classes = classes.collect::<Vec<_>>().join(",");
+        format!(
+            "{classes} {{ {} }} .d {{ top: 0 }}",
+            "composes: d;".repeat(declarations)
+        )
+        .leak()
+    };
+    assert!(read(&[("a.css", rule(1, 50, 50))], true).1.is_ok());
+    for text in [rule(1, 300, 300), rule(2000, 50, 50)] {
+        let (message, _) = refused(text, true);
+        assert!(message.starts_with("this `composes`"), "{message}");
+    }
 }
 
 #[test]

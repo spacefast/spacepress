@@ -774,9 +774,10 @@ pub(crate) fn finish(
         names.insert(*id, spacepress_css::Names { classes, keyframes });
     }
 
-    let composing = Composing::new(assets);
+    let composing = Composing::new(assets, &order, budget)?;
     let mut exports: Vec<(usize, IndexMap<String, String>)> = Vec::new();
     for id in order.iter().filter(|id| names.contains_key(id)) {
+        budget.charge(&assets[id].source);
         let own = &names[id];
         let mut values = IndexMap::new();
         for name in assets[id].classes.keys() {
@@ -811,11 +812,21 @@ struct Composing<'a> {
 }
 
 impl<'a> Composing<'a> {
-    fn new(assets: &'a HashMap<usize, Asset>) -> Self {
+    /// `order` makes a refusal name the same place in every build.
+    fn new(assets: &'a HashMap<usize, Asset>, order: &[usize], budget: &mut spacepress_css::Budget) -> Result<Self> {
         let mut all = Vec::new();
         let mut of: HashMap<(usize, &str), Vec<usize>> = HashMap::new();
-        for (id, asset) in assets {
+        for id in order {
+            let asset = &assets[id];
+            budget.charge(&asset.source);
             for composition in asset.sheet.iter().flat_map(|sheet| &sheet.composes) {
+                budget
+                    .take(
+                        16 * composition.classes.len(),
+                        spacepress_css::Growth::Composes,
+                        composition.at,
+                    )
+                    .map_err(crate::loader::css_refusal)?;
                 for class in &composition.classes {
                     of.entry((*id, class)).or_default().push(all.len());
                 }
@@ -829,7 +840,7 @@ impl<'a> Composing<'a> {
                 all.push((composition, module));
             }
         }
-        Composing { all, of }
+        Ok(Composing { all, of })
     }
 
     /// The output names of `class` in module `id`: its own, then those of each class it composes. It
@@ -866,7 +877,16 @@ impl<'a> Composing<'a> {
             if let Some(module) = module
                 && seen.insert((*module, class))
             {
+                let before = open.len();
                 open.extend(of(*module, class));
+                // One that many classes share is in the list again for each of them.
+                budget
+                    .take(
+                        16 * (open.len() - before),
+                        spacepress_css::Growth::Composes,
+                        composition.at,
+                    )
+                    .map_err(crate::loader::css_refusal)?;
             }
         }
         Ok(out.into_iter().collect::<Vec<_>>().join(" "))
@@ -1230,7 +1250,7 @@ mod tests {
             text: text.to_string(),
         };
         let mut host = NoFiles::default();
-        let sheet = spacepress_css::bundle(&mut host, source, true).unwrap();
+        let sheet = spacepress_css::bundle(&mut host, source, true).map_err(crate::loader::css_refusal)?;
         let asset = Asset::stylesheet("sp/app/a.module.css", Kind::CssModule, sheet, Vec::new());
         let mut assets = HashMap::from([(0, asset)]);
         finish(&mut assets, &mut host.0)?;
@@ -1264,6 +1284,25 @@ mod tests {
 
         let order = composed(".a { composes: b c } .b { composes: d; composes: a } .c, .d { top: 0 }");
         assert_eq!(order.unwrap()["a"], "a_a a_b a_d a_c");
+    }
+
+    /// The first took minutes and gigabytes. The second is refused only for the list still to visit.
+    #[test]
+    fn declarations_that_many_classes_share_are_counted() {
+        let started = std::time::Instant::now();
+        for (classes, declarations) in [(2000, 2000), (200, 500)] {
+            let names: Vec<_> = (0..classes).map(|i| format!("c{i}")).collect();
+            let each = |i: usize| format!("composes: {};", names[i % classes]);
+            let text = format!(
+                ".{} {{ composes: {}; {} }}",
+                names.join(",."),
+                names.join(" "),
+                (0..declarations).map(each).collect::<String>()
+            );
+            let refused = composed(&text).unwrap_err();
+            assert!(refused.message.starts_with("this `composes`"), "{}", refused.message);
+        }
+        assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
     }
 
     #[test]

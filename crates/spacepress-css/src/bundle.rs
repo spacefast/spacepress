@@ -63,7 +63,13 @@ pub trait Host {
 pub fn bundle<H: Host>(host: &mut H, source: Source, module: bool) -> Result<Stylesheet, H::Error> {
     // Hosts put the file's name before a class.
     let class_prefix = source.path.file_stem().filter(|_| module).map_or(0, |stem| stem.len());
-    let first = host.budget().first(&source.path);
+    let name = host.name(&source.path);
+    let budget = host.budget();
+    if let Some(refusal) = budget.spent() {
+        return Err(H::refuse(refusal.clone()));
+    }
+    budget.charge(&name);
+    let first = budget.first(&source.path);
     let mut bundler = Bundler {
         host,
         module,
@@ -100,7 +106,7 @@ pub fn bundle<H: Host>(host: &mut H, source: Source, module: bool) -> Result<Sty
     }
     // After the names are read: a rule that only composes is dropped, and its class stays exported.
     let composes = if module {
-        modules::take_composes(&mut sheet, &texts).map_err(H::refuse)?
+        modules::take_composes(&mut sheet, &texts, host.budget()).map_err(H::refuse)?
     } else {
         Vec::new()
     };
@@ -322,7 +328,7 @@ impl<H: Host> Bundler<'_, H> {
         };
         count.rules(&sheet.rules).map_err(|loc| {
             let at = self.texts[loc.source_index as usize].at(loc.line, loc.column);
-            H::refuse(Budget::refusal(Growth::Nesting, at))
+            H::refuse(self.host.budget().refuse(Growth::Nesting, at))
         })
     }
 

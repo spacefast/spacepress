@@ -7922,6 +7922,31 @@ fn a_package_stylesheet_with_css_browsers_skip_builds_with_a_warning() {
     );
 }
 
+/// Every later stylesheet would fail for the same reason, so there is one error, and it says which
+/// stylesheets to look at.
+#[test]
+fn stylesheets_that_repeat_too_much_are_one_error() {
+    let project = tempfile::tempdir().unwrap();
+    let nested = |depth: usize| format!(".a {{ {}top: 0{}", "& & {".repeat(depth), "}".repeat(depth + 1));
+    let names: Vec<_> = (0..60).map(|i| format!("sp/app/f{i:02}.css")).collect();
+    let imports: String = (0..60).map(|i| format!("import \"./f{i:02}.css\";\n")).collect();
+    let page = format!("{imports}export default function P() {{ return <p/>; }}\n");
+    let (small, large) = (nested(17), nested(20));
+    let mut files: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), small.as_str())).collect();
+    files[3].1 = &large;
+    files.push(("sp/app/page.tsx", &page));
+    let out = check_project(project.path(), &files);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert_eq!(stderr.matches("error: ").count(), 1, "{stderr}");
+    assert!(
+        stderr.contains("repeat 32 MB of CSS. The largest shares: sp/app/f03.css (1"),
+        "{stderr}"
+    );
+    assert_eq!(stderr.matches("%)").count(), 3, "{stderr}");
+    assert!(stderr.contains("--> sp/app/f"), "{stderr}");
+}
+
 /// An inline style can use an animation's written name only while the output has it.
 #[test]
 fn an_inline_style_with_a_renamed_animation_gets_a_warning() {

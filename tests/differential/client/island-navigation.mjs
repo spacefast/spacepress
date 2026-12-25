@@ -160,6 +160,44 @@ try {
   out.start.push(await clicked("Start 10"));
   out.startKept = [await page.evaluate(() => window.mark), await page.$$eval("[data-sp-react-island]", (all) => all.length), errors.length - errorsBefore];
 
+  // A closed part's server text, plain elements where an island was, and a query change. An older runtime
+  // prints no key, so WordPress's router then keeps every element.
+  const panel = async () => {
+    const seen = [];
+    const see = async (heading) => {
+      await shows("h1", heading);
+      await starts("#stays");
+      await starts("#toggle");
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      seen.push(await page.$eval("h1", (h1) => [...h1.parentElement.children].slice(1, -3).map((one) => one.textContent).join(", ")));
+    };
+    await page.goto(`${url}/panel/1/`);
+    await mark();
+    await starts("#built");
+    await see("Panel 1");
+    for (const id of ["drawn", "built", "stays", "toggle"]) await page.click(`#${id}`);
+    await see("Panel 1");
+    await page.click("#to-2");
+    await see("Panel 2");
+    for (const id of ["stays", "toggle", "toggle"]) await page.click(`#${id}`);
+    await page.click("#to-note");
+    await at("/panel/2?note=!");
+    await shows("#stays", "stays 5!");
+    await see("Panel 2");
+    await page.click("#to-1");
+    await see("Panel 1");
+    seen.push(await page.evaluate(() => window.mark));
+    return seen;
+  };
+  out.panel = await panel();
+  const isPage = (address) => address.pathname.startsWith("/panel/");
+  await page.route(isPage, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: (await response.text()).replace(/ data-wp-key="[^"]*"/g, "") });
+  });
+  out.panelWithoutKeys = await panel();
+  await page.unroute(isPage);
+
   // An address with a handler is asked for once, by the browser.
   await page.goto(`${url}/`);
   const gets = [];

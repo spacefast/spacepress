@@ -581,6 +581,7 @@ final class EditableTsx {
 	private function open( string $route ): ?int {
 		// Another editor may have created the post while we waited for the lease.
 		wp_cache_delete( 'alloptions', 'options' );
+		$this->require_readable( $this->option( $route ) );
 		$page  = $this->pages[ $route ];
 		$entry = $this->entry( $route );
 		$id    = $entry['post'] ?? 0;
@@ -1201,7 +1202,14 @@ final class EditableTsx {
 
 	private static function pending( array $page, array $entry ): bool {
 		return ! empty( $entry['overrides'] ) && ! self::incorporated( $page, $entry )
-			&& get_post_meta( $entry['post'], '_sp_tsx_published', true ) !== $entry['save'];
+			&& self::$instance->published( $entry['post'] ) !== $entry['save'];
+	}
+
+	/** The save that a build published. Visits ask this, and get_post_meta() would load every copy of the history with it. */
+	private function published( int $id ): ?string {
+		$wpdb = $this->plugin->connection()->wpdb();
+
+		return $wpdb->get_var( $wpdb->prepare( "SELECT meta_value FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = '_sp_tsx_published' ORDER BY meta_id LIMIT 1", $id ) );
 	}
 
 	/** Changes with every saved text, so `<Live>` knows an answer from before a save. */
@@ -1231,8 +1239,18 @@ final class EditableTsx {
 		// Explicit autoload means an unopened route is a cache miss, not a query per page.
 		$entry = isset( wp_load_alloptions()[ $key ] ) ? get_option( $key ) : array();
 
-		// A database export can mask the value. store() keeps one that is only damaged.
+		// A database export can mask the value. require_readable() keeps one that is only damaged.
 		return is_array( $entry ) ? $entry : array();
+	}
+
+	/** Saved edits that are only damaged are never replaced. */
+	private function require_readable( string $key ): void {
+		$raw = wp_load_alloptions()[ $key ] ?? null;
+		// WordPress does not call a value that was cut off serialized.
+		if ( is_string( $raw ) && 1 === preg_match( '/^[as]:\d/', $raw ) && ! is_array( get_option( $key ) ) ) {
+			error_log( "[spacepress] The option $key holds edits that cannot be read. Repair or delete it to edit this text again." );
+			throw new HttpError( 500, 'tsx_edits_unreadable', __( 'The saved edits of this text cannot be read, so they were not replaced. Ask an administrator to check the site log.' ) );
+		}
 	}
 
 	/** `$route` can also be a component file ({@see ComponentTexts}). */
@@ -1241,12 +1259,7 @@ final class EditableTsx {
 		$this->seen = array();
 		$key   = $this->option( $route );
 		$db    = $this->plugin->connection();
-		$raw   = wp_load_alloptions()[ $key ] ?? null;
-		// WordPress does not call a value that was cut off serialized.
-		if ( is_string( $raw ) && 1 === preg_match( '/^[as]:\d/', $raw ) && ! is_array( get_option( $key ) ) ) {
-			error_log( "[spacepress] The option $key holds edits that cannot be read. Repair or delete it to edit this text again." );
-			throw new HttpError( 500, 'tsx_edits_unreadable', __( 'The saved edits of this text cannot be read, so they were not replaced. Ask an administrator to check the site log.' ) );
-		}
+		$this->require_readable( $key );
 		$entry = array(
 			'post'       => $id,
 			'save'       => wp_generate_uuid4(),

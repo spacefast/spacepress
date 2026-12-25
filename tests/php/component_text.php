@@ -1047,9 +1047,10 @@ $forget_all();
 // Saved edits that are only damaged are never written over.
 $of_story = $option( $story );
 $whole    = (string) wp_load_alloptions()[ $of_story ];
-$put_raw  = static function ( string $value ) use ( $of_story, $forget_all ): void {
-	$GLOBALS['wpdb']->update( $GLOBALS['wpdb']->options, array( 'option_value' => $value ), array( 'option_name' => $of_story ) );
-	wp_cache_delete( $of_story, 'options' );
+$put_raw  = static function ( string $value, ?string $key = null ) use ( $of_story, $forget_all ): void {
+	$key ??= $of_story;
+	$GLOBALS['wpdb']->update( $GLOBALS['wpdb']->options, array( 'option_value' => $value ), array( 'option_name' => $key ) );
+	wp_cache_delete( $key, 'options' );
 	wp_cache_delete( 'alloptions', 'options' );
 	$forget_all();
 };
@@ -1066,6 +1067,20 @@ foreach ( array( 'cut off' => substr( $whole, 0, -20 ), 'cut off early' => subst
 		eq( "Opening says so: $how", $error->errorCode, 'tsx_edits_unreadable' );
 	}
 	eq( "And keeps them: $how", $raw_now(), $damaged );
+}
+$documents = static fn (): int => (int) $GLOBALS['wpdb']->get_var( "SELECT COUNT(*) FROM {$GLOBALS['wpdb']->posts} WHERE post_type IN ( 'sp_tsx_page', 'sp_tsx_text' )" );
+foreach ( array( '/faq/' => 'sp_words_tsx_' . hash( 'sha256', $route( '/faq/' ) ), '/one/' => $option( $rating ) ) as $path => $key ) {
+	$healthy = (string) wp_load_alloptions()[ $key ];
+	$known   = $documents();
+	$put_raw( substr( $healthy, 0, -20 ), $key );
+	$code = null;
+	try {
+		$open( $path );
+	} catch ( \SpacePress\HttpError $error ) {
+		$code = $error->errorCode;
+	}
+	eq( "Opening $path with damaged edits adds no document", array( $code, $documents() ), array( 'tsx_edits_unreadable', $known ) );
+	$put_raw( $healthy, $key );
 }
 ini_set( 'error_log', $log );
 check( 'The log names the option', str_contains( (string) file_get_contents( $site->dir . '/damaged.log' ), $of_story ) );
@@ -1088,6 +1103,17 @@ eq( 'Nor does one of a shared record', ( static function () use ( $plan, $of_pla
 	wp_update_post( array( 'ID' => $entry['post'], 'comment_status' => 'open' ) );
 	return $live( $plan, 'text_1' );
 } )(), 'Quokka newer' );
+// A document of an earlier runtime holds the texts themselves.
+foreach ( array( $story => array( $tale, 'post_excerpt' ), $plan => array( get_option( $of_plan )['post'], 'post_content' ) ) as $file => list( $id, $part ) ) {
+	$GLOBALS['wpdb']->update( $GLOBALS['wpdb']->posts, array( $part => $copied( get_post( $id )->$part ) ), array( 'ID' => $id ) );
+	clean_post_cache( $id );
+	check( "The document of $file has its text", is_array( parse_blocks( get_post( $id )->$part )[0]['attrs']['_spFiles'] ) );
+	$entry = get_option( $option( $file ) );
+	update_option( $option( $file ), array( 'overrides' => array( 'text_1' => 'Newer than the document' ) + $entry['overrides'] ) + $entry, true );
+	$forget_all();
+	wp_update_post( array( 'ID' => $id, 'comment_status' => 'open' === get_post( $id )->comment_status ? 'closed' : 'open' ) );
+	eq( "A write that changes no text of $file leaves the newer one there too", $live( $file, 'text_1' ), 'Newer than the document' );
+}
 $page_save( $tale, $read( $tale ), array( $note => 'Zebra note' ) );
 wp_set_current_user( $editor );
 
@@ -1104,6 +1130,13 @@ add_filter( 'query', $watch_meta );
 EditableTsx::recorded( array(), $route( '/story/' ), '/story/' );
 remove_filter( 'query', $watch_meta );
 eq( 'Not even to say which texts a page shows', $asked, array() );
+wp_cache_flush();
+$forget_all();
+add_filter( 'query', $watch_meta );
+$shown = EditableTsx::text( $route( '/faq/' ), $title, 'As in the code' );
+remove_filter( 'query', $watch_meta );
+check( 'Nor to show a text of the page itself', 'As in the code' !== $shown && array() !== get_post_meta( $faq, '_sp_tsx_texts' ), $shown );
+eq( 'Which asks only whether a build published it', array_filter( $asked, static fn ( string $query ): bool => ! str_contains( $query, "meta_key = '_sp_tsx_published'" ) ), array() );
 
 // One object with the texts of two files.
 $pair = $open( '/pair/' );
@@ -1204,6 +1237,19 @@ $site->actAs( 'admin' );
 $of_first = array_filter( wp_get_post_revisions( $tale ), static fn ( WP_Post $old ): bool => str_contains( $old->post_excerpt, $first ) );
 wp_restore_post_revision( array_key_first( $of_first ) );
 eq( 'An administrator who restores that revision gets its text', $live( $story, 'text_1' ), 'Zebra first' );
+// A text can hold the name of another copy.
+$page_save( $tale, $read( $tale ), array( $note => 'Zebra third' ) );
+$third = $name_of( get_post( $tale )->post_excerpt );
+$page_save( $tale, $read( $tale ), array( $note => "It names $third" ) );
+$rows   = static fn ( string $name ): int => count( array_filter( get_post_meta( $tale, '_sp_tsx_texts' ), static fn ( string $row ): bool => json_decode( $row, true )[0] === $name ) );
+$fourth = $name_of( get_post( $tale )->post_excerpt );
+eq( 'Both copies are there', array( $third !== $fourth, $rows( $third ), $rows( $fourth ) ), array( true, 1, 1 ) );
+foreach ( wp_get_post_revisions( $tale ) as $old ) {
+	if ( str_contains( $old->post_excerpt, $third ) ) {
+		wp_delete_post_revision( $old->ID );
+	}
+}
+eq( 'Only the copy without a revision goes', array( $rows( $third ), $rows( $fourth ) ), array( 0, 1 ) );
 wp_set_current_user( $editor );
 
 // Last, because core stops keeping revisions for the rest of a request that autosaves.

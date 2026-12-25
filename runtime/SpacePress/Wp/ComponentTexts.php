@@ -639,6 +639,7 @@ trait ComponentTexts {
 		if ( $this->provisioned( $file ) || $this->held( $file ) ) {
 			return;
 		}
+		$this->require_readable( $this->option( self::FILE . $file ) );
 		$overrides = $this->component_overrides( $file );
 		$record    = $entry['record'] ?? 0;
 		$post      = $page_id;
@@ -776,7 +777,7 @@ trait ComponentTexts {
 		$used = $wpdb->get_var( $wpdb->prepare( "SELECT 1 FROM {$wpdb->posts} WHERE ( ID = %d OR post_parent = %d ) AND $part LIKE %s LIMIT 1", $parent, $parent, '%' . $wpdb->esc_like( $name ) . '%' ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- One of two column names.
 		if ( null === $used ) {
 			$this->plugin->connection()->touchPost( $parent );
-			foreach ( $wpdb->get_col( $wpdb->prepare( "SELECT meta_id FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = %s AND meta_value LIKE %s", $parent, self::COPIES, '%' . $wpdb->esc_like( $name ) . '%' ) ) as $row ) {
+			foreach ( $wpdb->get_col( $wpdb->prepare( "SELECT meta_id FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = %s AND meta_value LIKE %s", $parent, self::COPIES, $wpdb->esc_like( '["' . $name . '",' ) . '%' ) ) as $row ) {
 				delete_metadata_by_mid( 'post', (int) $row );
 			}
 		}
@@ -880,7 +881,7 @@ trait ComponentTexts {
 	 */
 	private function restored_texts( array $page, int $id, string $incoming ): string {
 		$files = array();
-		$same  = self::is_unchanged( $incoming, get_post( $id )->post_excerpt );
+		$same  = $this->is_unchanged( $id, $incoming, get_post( $id )->post_excerpt );
 		foreach ( $this->own_files( $page ) as $file ) {
 			$texts          = $same ? null : $this->stored_texts( $file, $incoming, $id );
 			$files[ $file ] = null === $texts ? $this->component_overrides( $file ) : $this->component_edits( $file, $texts, $this->answering[ $id ] ?? array() );
@@ -889,11 +890,14 @@ trait ComponentTexts {
 		return $this->text_document( $files );
 	}
 
-	/** A write that names the copy the document has changes no text. The live text can be newer than that copy. */
-	private static function is_unchanged( string $incoming, string $stored ): bool {
+	/**
+	 * A write that hands back the copy the document has changes no text. The live text can be newer than
+	 * that copy. A document of an earlier runtime can hold the texts themselves. A checked save always means them.
+	 */
+	private function is_unchanged( int $id, string $incoming, string $stored ): bool {
 		$name = self::named( $incoming );
 
-		return null !== $name && self::named( $stored ) === $name;
+		return null === $name ? $incoming === $stored && ! isset( $this->answering[ $id ] ) : self::named( $stored ) === $name;
 	}
 
 	/** The first save keeps this copy as a revision, so it has to hold the text the page has now. */
@@ -942,7 +946,7 @@ trait ComponentTexts {
 	private function restored_text( int $id, string $incoming ): string {
 		$file  = get_post_meta( $id, self::FILE_META, true );
 		$texts = $this->is_record( $file, $id ) ? $this->stored_texts( $file, $incoming, $id ) : null;
-		if ( null !== $texts && self::is_unchanged( $incoming, get_post( $id )->post_content ) ) {
+		if ( null !== $texts && $this->is_unchanged( $id, $incoming, get_post( $id )->post_content ) ) {
 			return $this->text_document( array( $file => $this->component_overrides( $file ) ) );
 		}
 

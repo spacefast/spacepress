@@ -250,7 +250,7 @@ final class Islands {
 		$spec       = $plugin?->schema->reactIslands()[ $namespace ] ?? null;
 		if ( null === $ssr_html && is_array( $spec ) && is_array( $spec['ssr'] ?? null ) ) {
 			[$found, $ssr_html] = self::drawn( $spec['ssr'], $data_props, $props_json, $has_children );
-			$redraw = in_array( $found, $spec['redraw'] ?? array(), true );
+			$redraw             = in_array( $found, $spec['redraw'] ?? array(), true );
 			if ( in_array( $found, $spec['query'] ?? array(), true ) && Wp\AppRouter::queried() ) {
 				$ssr_html = null;
 			}

@@ -921,6 +921,9 @@ fn deep_maths_is_kept_as_written() {
     assert!(out.css(&Names::default()).ends_with("{.b{top:0}}"));
     assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
 
+    let text = ".a { --w: calc(1px +\n  calc(2px + /* two */ calc(3px + calc(4px + 5px)))) }";
+    assert_eq!(css(text), ".a{--w:calc(1px + calc(2px + calc(3px + calc(4px + 5px))))}");
+
     // Real CSS has a few levels, on several lines. A place after them stays right.
     let text =
         ".a { width: calc(1px +\n calc(2px +\n max(3px, min(4px, var(--b)))));\n background: url(./missing.png) }";

@@ -260,23 +260,44 @@ fn hold_deep_maths(text: &mut String, held: &mut Held) {
                 open.push(token.close);
             }
             if open.len() > 3 {
-                deep.push(tokens[i].start..tokens[close].end);
+                let written = on_one_line(text, &tokens[i..=close]);
+                deep.push((tokens[i].start..tokens[close].end, written));
                 break;
             }
         }
         i = close + 1;
     }
     drop(tokens);
-    for range in deep {
+    for (range, written) in deep {
         let number = held.0.len();
         let width = range.len() - MARK.0.len_utf8() - MARK.1.len_utf8();
         let name = format!("{}{number:0width$}{}", MARK.0, MARK.1);
         // One too short for a name can't be deep.
         if name.len() == range.len() {
-            held.hold(("", ""), text[range.clone()].to_string());
+            held.hold(("", ""), written);
             text.replace_range(range, &name);
         }
     }
+}
+
+/// The author's text on one line, without comments. No space or comment ends `tokens`.
+fn on_one_line(source: &str, tokens: &[CssToken<'_>]) -> String {
+    let mut out = String::new();
+    for (i, token) in tokens.iter().enumerate() {
+        match token.token {
+            Token::WhiteSpace(_) if out.ends_with(' ') => {}
+            Token::WhiteSpace(_) => out.push(' '),
+            // Without the comment, the tokens beside it could become one.
+            Token::Comment(_)
+                if !out.ends_with(' ') && !matches!(tokens[i + 1].token, Token::WhiteSpace(_) | Token::Comment(_)) =>
+            {
+                out.push_str("/**/");
+            }
+            Token::Comment(_) => {}
+            _ => out.push_str(&source[token.start..token.end]),
+        }
+    }
+    out
 }
 
 /// How many tokens a file has.
@@ -535,20 +556,8 @@ impl<'i> Writer<'_, 'i> {
         &self.source[self.tokens[range.start].start..self.tokens[range.end - 1].end]
     }
 
-    /// The author's text on one line, without comments.
     fn written(&self, range: Range<usize>) -> String {
-        let mut out = String::new();
-        for i in self.trim(range) {
-            match self.token(i) {
-                Token::WhiteSpace(_) if out.ends_with(' ') => {}
-                Token::WhiteSpace(_) => out.push(' '),
-                // Without the comment, the tokens beside it could become one.
-                Token::Comment(_) if !out.ends_with(' ') && !self.is_space(i + 1) => out.push_str("/**/"),
-                Token::Comment(_) => {}
-                _ => out.push_str(self.slice(i..i + 1)),
-            }
-        }
-        out
+        on_one_line(self.source, &self.tokens[self.trim(range)])
     }
 
     fn at(&self, token: usize) -> At {

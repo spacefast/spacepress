@@ -6077,6 +6077,12 @@ fn live_forms_draw_over_an_update() {
             "a Disclosure someone has opened": ["Reply to D", "B", "for B", true, "D|new|Save D|Delete D?"],
             "a text whose record goes to another list": ["", "", "for B"],
             "another page's content after Back, Forward and a failed poll": ["Room 2", "2"],
+            "an open dialog about the newest record, and one in a row without a key": [["Sure? Delete C? C"], ["B  B"]],
+            "a row that loses one of its components": ["Delete xB?"],
+            "a basket, and the row above goes while it is open": [3, "about C false,about D false,about E false"],
+            "typing in a row whose place changes": [["hello you", true]],
+            "a dialog only the newest row has": [["for C", true]],
+            "a text whose form goes while a record with the same forms comes": "",
             "fields named like something of their form": ["D,D,D", "E,E,E"],
         })
     );

@@ -559,6 +559,75 @@ const submits = async () => {
     await page.waitForTimeout(500);
     return [await page.textContent("h1"), await page.inputValue(".say [name=id]")];
   });
+  // Every region of /busy has its own request, so this waits for all of them.
+  const busy = async (page, run) => {
+    await page.goto(`${url}/busy`, { waitUntil: "networkidle" });
+    return run(async (names) => {
+      await settled(page, names);
+      await page.waitForFunction((n) => {
+        const [all, first] = [n.split(","), (selector) => document.querySelectorAll(selector)];
+        return first(".done").length === all.length && first(".votes").length === all.length && [...first(".only")].map((el) => el.firstChild.textContent).join() === all.slice(-3).join()
+          && [...first(".done .sp-modal-title")].map((el) => el.textContent.slice(7, -1)).join() === n
+          && [...first(".sorted button")].map((el) => el.textContent.slice(5)).join() === [...all].sort().join();
+      }, names, { timeout: 10000 });
+      await page.evaluate(() => globalThis[Symbol.for("sp/forms")].live);
+      await page.waitForTimeout(100);
+    });
+  };
+  const shownIds = (page, selector) => page.$$eval(`${selector} .sp-modal-backdrop:not([hidden])`, (all) => all.map((el) => `${el.querySelector(".sp-modal-title").textContent} ${el.querySelector(".ask")?.textContent ?? ""} ${el.querySelector("[name=id]").value}`));
+  await scenario("an open dialog about the newest record, and one in a row without a key", (page, [a, b, c]) => busy(page, async (now) => {
+    const named = (all) => all.map((text) => text.replace(new RegExp(`\\b(${[a, b, c].join("|")})$`), (id) => "ABC"[[a, b, c].indexOf(Number(id))]));
+    await page.click(".newest .sp-modal-trigger");
+    await write({ op: "add", name: "D" });
+    await now("A,B,C,D");
+    const seen = [named(await shownIds(page, ".newest"))];
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => document.querySelector(".newest .ask").textContent === "Delete D?");
+    await page.locator(".unkeyed .sp-modal-trigger").nth(1).click();
+    await remove(a);
+    await now("B,C,D");
+    return [...seen, named(await shownIds(page, ".unkeyed"))];
+  }));
+  await scenario("a row that loses one of its components", (page, [, b]) => busy(page, async (now) => {
+    await rename(b, "xB");
+    await now("A,xB,C");
+    await page.locator(".done .sp-modal-trigger").nth(1).click();
+    return page.$$eval(".done .sp-modal-backdrop:not([hidden]) .sp-modal-title", (all) => all.map((el) => el.textContent));
+  }));
+  await scenario("a basket, and the row above goes while it is open", async (page) => {
+    await page.goto(`${url}/newest`, { waitUntil: "networkidle" });
+    const add = page.locator(".basket button");
+    await add.click();
+    await page.locator(".top button").first().click();
+    for (const [name, names] of [["D", "A,B,C,D"], ["E", "A,B,C,D,E"]]) {
+      await write({ op: "add", name });
+      await settled(page, names);
+      await add.click();
+    }
+    return [await page.locator(".basket li").count(), await page.$$eval(".top", (all) => all.map((el) => `${el.querySelector(".sp-disclosure-panel").textContent} ${el.querySelector("button").getAttribute("aria-expanded")}`).join())];
+  });
+  await scenario("typing in a row whose place changes", (page, [a, b]) => busy(page, async (now) => {
+    await page.locator(".sorted [name=name]").nth(1).click();
+    await page.keyboard.type("hello");
+    await rename(a, "Z");
+    await now("Z,B,C");
+    await page.keyboard.type(" you");
+    return page.$$eval(".sorted", (all, b) => all.filter((form) => form.elements.name.value).map((form) => [form.elements.name.value, Number(form.elements.id.value) === b]), b);
+  }));
+  await scenario("a dialog only the newest row has", (page, [, , c]) => busy(page, async (now) => {
+    await page.click(".only .sp-modal-trigger");
+    await page.fill(".only [name=name]", "for C");
+    await write({ op: "add", name: "D" });
+    await now("A,B,C,D");
+    return page.$$eval(".only .sp-modal-backdrop:not([hidden])", (all, c) => all.map((el) => [el.querySelector("[name=name]").value, Number(el.querySelector("[name=id]").value) === c]), c);
+  }));
+  await scenario("a text whose form goes while a record with the same forms comes", (page, [a]) => busy(page, async (now) => {
+    await page.locator(".votes [name=name]").first().fill("for A");
+    await rename(a, "xA");
+    await write({ op: "add", name: "D" });
+    await now("xA,B,C,D");
+    return page.$$eval(".votes [name=name]", (all) => all.map((el) => el.value).join(""));
+  }));
   await scenario("fields named like something of their form", async (page, [a]) => {
     const last = () => page.$$eval(".last", (all) => all.map((el) => el.textContent).join());
     await write({ op: "add", name: "D" });

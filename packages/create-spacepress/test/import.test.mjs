@@ -1226,7 +1226,8 @@ test('of two imports at once one runs, and the other leaves its backup alone', a
   const before = await snapshot(root);
   const done = await Promise.allSettled([apply(plan(root), root), apply(plan(root), root)]);
   assert.deepEqual(done.map((item) => item.status).sort(), ['fulfilled', 'rejected']);
-  assert.match(String(done.find((item) => item.reason).reason), /Another import is running here.*Nothing was changed by this one/);
+  // Which refusal it gets depends on whether the other one had made its backup folder yet.
+  assert.match(String(done.find((item) => item.reason).reason), /(Another import is running here|already exists, from an earlier import).*Nothing was changed/);
   await undo(root);
   assert.deepEqual(await snapshot(root), before);
 });

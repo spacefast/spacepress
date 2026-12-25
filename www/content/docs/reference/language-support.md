@@ -144,7 +144,7 @@ Finite object interface inheritance and intersections, generic aliases/interface
 
 ### function-bind
 
-Imported JavaScript can read Set.prototype.has as a function value and bind it to a Set. The bound function prepends bound arguments and preserves its receiver through call and apply. Binding any other function throws TypeError.
+In JavaScript, and in files that say "use javascript", `f.bind(receiver, ...args)` works on a function held in a variable, parameter or property, including Set.prototype.has read as a value. The bound function puts the bound arguments first and keeps its receiver through call, apply and a second bind. `bind` directly on the name of a function declaration is refused at source; put the function in a const first. Constructing a bound function with `new`, and reading `name` or `length` of a function, throw TypeError. Evidence: tests/differential/language/this.ts.
 
 [Test `language_constructs_match_node_through_generated_php`](https://github.com/spacefast/spacepress/blob/main/tests/compiler_contracts.rs)
 
@@ -372,9 +372,9 @@ Imported JavaScript runs Object.assign(target, ...sources) on an object or array
 
 ### optional-chains
 
-Optional chains support guarded property/index steps and single optional method calls. In imported JavaScript, optional calls `f?.()`, `o.m?.()` and `o[k]?.()` read the callee once (keeping its receiver) and skip the call and its arguments when it is null or undefined (tests/differential/language/optional-calls.ts). A non-optional continuation after a short-circuiting link is refused at source; guard each nullable step explicitly. Parenthesized chain boundaries retain ordinary property access and call behavior.
+Optional chains support guarded property/index steps and single optional method calls. In imported JavaScript, optional calls `f?.()`, `o.m?.()` and `o[k]?.()` read the callee once (keeping its receiver) and skip the call and its arguments when it is null or undefined (tests/differential/language/optional-calls.ts). In typed code a non-optional continuation after a short-circuiting link is refused at source; guard each nullable step explicitly. In JavaScript, and in files that say "use javascript", the rest of the chain is skipped as in Node. Parenthesized chain boundaries retain ordinary property access and call behavior.
 
-[Test `optional_chains_refuse_unguarded_continuations_at_source`](https://github.com/spacefast/spacepress/blob/main/tests/compiler_contracts.rs)
+[Test `optional_chains_refuse_unguarded_continuations_in_typed_code_and_match_node_in_javascript`](https://github.com/spacefast/spacepress/blob/main/tests/compiler_contracts.rs)
 
 ### parameter-default-scope
 

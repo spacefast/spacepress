@@ -1903,7 +1903,16 @@ $cases[]      = array(
 		return Js::dynamicCall( $bound, new JsArray( array( 'second' ) ) );
 	}
 );
-$deviations[] = array( 'binding arbitrary functions is unsupported', fn () => Js::dynamicCallMethod( static fn () => 1, 'bind', new JsArray() ), array( '$err' => 'TypeError' ) );
+$cases[]      = array(
+	'(() => { const f = (a, b, c) => [a, b, c]; return [f.bind(null, 1)(2, 3), f.bind(null, 1, 2).bind(null, 3)(4), f.bind()(1)]; })()',
+	static function () {
+		$f     = static fn ( $a = \SpacePress\JsUndefined::Value, $b = \SpacePress\JsUndefined::Value, $c = \SpacePress\JsUndefined::Value ) => new JsArray( array( $a, $b, $c ) );
+		$bind  = static fn ( $callable, ...$args ) => Js::dynamicCallMethod( $callable, 'bind', new JsArray( $args ) );
+		$call  = static fn ( $callable, ...$args ) => Js::dynamicCall( $callable, new JsArray( $args ) );
+		$twice = $bind( $bind( $f, null, 1, 2 ), null, 3 );
+		return array( $call( $bind( $f, null, 1 ), 2, 3 ), $call( $twice, 4 ), $call( $bind( $f ), 1 ) );
+	},
+);
 $cases[]      = array( '[Array.from("a🙂b"), [1,2].with(-1, 9), [1,2].toReversed()]', fn () => array( Js::from( 'a🙂b' ), Js::with( new JsArray( array( 1, 2 ) ), -1, 9 ), Js::toReversed( new JsArray( array( 1, 2 ) ) ) ) );
 $cases[]      = array(
 	'(() => { const a = [1]; const n = a.push(2); const x = a.pop(); const m = a.unshift(0); const y = a.shift(); return [n,x,m,y,a]; })()',

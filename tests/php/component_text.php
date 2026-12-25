@@ -1067,6 +1067,8 @@ foreach ( array( 'cut off' => substr( $whole, 0, -20 ), 'cut off early' => subst
 		eq( "Opening says so: $how", $error->errorCode, 'tsx_edits_unreadable' );
 	}
 	eq( "And keeps them: $how", $raw_now(), $damaged );
+	wp_update_post( array( 'ID' => $tale, 'comment_status' => 'open' === get_post( $tale )->comment_status ? 'closed' : 'open' ) );
+	eq( "So does a write of the page's document: $how", $raw_now(), $damaged );
 }
 $documents = static fn (): int => (int) $GLOBALS['wpdb']->get_var( "SELECT COUNT(*) FROM {$GLOBALS['wpdb']->posts} WHERE post_type IN ( 'sp_tsx_page', 'sp_tsx_text' )" );
 foreach ( array( '/faq/' => 'sp_words_tsx_' . hash( 'sha256', $route( '/faq/' ) ), '/one/' => $option( $rating ) ) as $path => $key ) {
@@ -1081,6 +1083,14 @@ foreach ( array( '/faq/' => 'sp_words_tsx_' . hash( 'sha256', $route( '/faq/' ) 
 	}
 	eq( "Opening $path with damaged edits adds no document", array( $code, $documents() ), array( 'tsx_edits_unreadable', $known ) );
 	$put_raw( $healthy, $key );
+}
+// Edits that another tool wrote without the document they belong to.
+$of_faq = 'sp_words_tsx_' . hash( 'sha256', $route( '/faq/' ) );
+$owned  = (string) wp_load_alloptions()[ $of_faq ];
+foreach ( array( 'no document' => array(), 'an empty one' => array( 'post' => null ), 'a word' => array( 'post' => 'none' ) ) as $how => $post ) {
+	$put_raw( serialize( $post + array_diff_key( unserialize( $owned ), array( 'post' => true ) ) ), $of_faq );
+	$visit( '/faq/' );
+	$put_raw( $owned, $of_faq );
 }
 ini_set( 'error_log', $log );
 check( 'The log names the option', str_contains( (string) file_get_contents( $site->dir . '/damaged.log' ), $of_story ) );
@@ -1114,6 +1124,27 @@ foreach ( array( $story => array( $tale, 'post_excerpt' ), $plan => array( get_o
 	wp_update_post( array( 'ID' => $id, 'comment_status' => 'open' === get_post( $id )->comment_status ? 'closed' : 'open' ) );
 	eq( "A write that changes no text of $file leaves the newer one there too", $live( $file, 'text_1' ), 'Newer than the document' );
 }
+$as_before = static function ( string $text ) use ( $copied, $forget_all, $of_story, $tale ): void {
+	$GLOBALS['wpdb']->update( $GLOBALS['wpdb']->posts, array( 'post_excerpt' => $copied( get_post( $tale )->post_excerpt ) ), array( 'ID' => $tale ) );
+	clean_post_cache( $tale );
+	$entry = get_option( $of_story );
+	update_option( $of_story, array( 'overrides' => array_replace( $entry['overrides'], array( 'text_1' => $text ) ) ) + $entry, true );
+	$forget_all();
+};
+foreach ( array( 'nothing' => array(), 'only a status' => array( 'status' => 'private' ), 'only a revision' => array( '_rev' => true ) ) as $sent => $body ) {
+	eq( "Before a save with $sent", $page_save( $tale, $read( $tale ), array( $note => 'In the document' ) )->get_status(), 200 );
+	$as_before( "Newer before $sent" );
+	$body = isset( $body['_rev'] ) ? array( '_rev' => $read( $tale )['_rev'] ) : $body;
+	eq( "It saves with $sent and keeps the newer text", array( $rest( 'POST', "sp-tsx-pages/$tale", $body )->get_status(), $live( $story, 'text_1' ) ), array( 200, "Newer before $sent" ) );
+}
+eq( 'Before a save of the older text', $page_save( $tale, $read( $tale ), array( $note => 'In the document' ) )->get_status(), 200 );
+$as_before( 'Newer again' );
+// Reading moves the texts out of the document. The editor can have its copy from before that.
+$holds = get_post( $tale )->post_excerpt;
+$copy  = $read( $tale );
+$GLOBALS['wpdb']->update( $GLOBALS['wpdb']->posts, array( 'post_excerpt' => $holds ), array( 'ID' => $tale ) );
+clean_post_cache( $tale );
+eq( 'Whoever writes the text of the document into the editor gets it', array( $page_save( $tale, $copy, array( $note => 'In the document' ) )->get_status(), $live( $story, 'text_1' ) ), array( 200, 'In the document' ) );
 $page_save( $tale, $read( $tale ), array( $note => 'Zebra note' ) );
 wp_set_current_user( $editor );
 

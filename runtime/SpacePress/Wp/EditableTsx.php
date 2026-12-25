@@ -863,6 +863,8 @@ final class EditableTsx {
 				}
 				$this->answering[ $prepared->ID ] = $given;
 			}
+			// The live text can be newer than the document's.
+			$prepared->post_excerpt = $this->own_texts( $this->pages[ $route ] );
 			return $prepared;
 		}
 		$page  = $this->pages[ $route ];
@@ -1202,7 +1204,7 @@ final class EditableTsx {
 
 	private static function pending( array $page, array $entry ): bool {
 		return ! empty( $entry['overrides'] ) && ! self::incorporated( $page, $entry )
-			&& self::$instance->published( $entry['post'] ) !== $entry['save'];
+			&& self::$instance->published( (int) ( $entry['post'] ?? 0 ) ) !== $entry['save'];
 	}
 
 	/** The save that a build published. Visits ask this, and get_post_meta() would load every copy of the history with it. */
@@ -1259,7 +1261,6 @@ final class EditableTsx {
 		$this->seen = array();
 		$key   = $this->option( $route );
 		$db    = $this->plugin->connection();
-		$this->require_readable( $key );
 		$entry = array(
 			'post'       => $id,
 			'save'       => wp_generate_uuid4(),

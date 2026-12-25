@@ -25,16 +25,27 @@ function variables() {
   return [...names];
 }
 
-/** Every answer of every getter, worked out where nothing of this machine can be seen. */
-function answers(input, seed) {
+/** Runs data/getters.mjs as if the project were in one folder on every machine. */
+async function getters() {
+  const at = process.platform === "win32" ? "file:///C:/spacepress-app/data/getters.mjs" : "file:///spacepress-app/data/getters.mjs";
+  const text = fs.readFileSync(new URL("./getters.mjs", import.meta.url));
+  module.registerHooks({
+    resolve: (name, context, next) => (name === at ? { url: at, format: "module", shortCircuit: true } : next(name, context)),
+    load: (url, context, next) => (url === at ? { format: "module", source: text, shortCircuit: true } : next(url, context)),
+  });
+  await import(at);
+}
+
+/** Every answer of every getter, worked out where nothing of this machine can be seen. `pass`: 1 or 2. */
+function answers(input, pass) {
   return new Promise((done, fail) => {
     // Node's own lock on writing, other programs and add-ons, behind the one in data/getters.mjs.
-    const child = spawn(process.execPath, ["--permission", "--allow-fs-read=*", "--zero-fill-buffers", `--random-seed=${seed}`, `--hash-seed=${seed}`, "--disable-warning=DeprecationWarning", "--disable-warning=ExperimentalWarning", fileURLToPath(new URL("./getters.mjs", import.meta.url))], { cwd: root, env: { NODE_ENV: "production" }, stdio: ["pipe", "pipe", "inherit"] });
+    const child = spawn(process.execPath, ["--permission", "--allow-fs-read=*", "--zero-fill-buffers", `--random-seed=${pass}`, `--hash-seed=${pass}`, ...(pass === 2 ? ["--stack-size=800"] : []), "--disable-warning=DeprecationWarning", "--disable-warning=ExperimentalWarning", fileURLToPath(import.meta.url), "--getters"], { cwd: root, env: { NODE_ENV: "production" }, stdio: ["pipe", "pipe", "inherit"] });
     const parts = [];
     child.stdout.on("data", (part) => parts.push(part));
     child.on("error", fail);
     child.on("close", (code) => { if (code === 0 && parts.length) done(JSON.parse(Buffer.concat(parts).toString())); else fail(new Error("data/getters.mjs ended before it had every answer")); });
-    child.stdin.end(JSON.stringify(input));
+    child.stdin.end(JSON.stringify({ ...input, pass }));
   });
 }
 
@@ -55,12 +66,12 @@ function shape(values) {
 const literal = (value) => JSON.stringify(value).replace(/[\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16)}`);
 const entry = (key, value) => `  ${key === "__proto__" ? '["__proto__"]' : literal(key)}: ${literal(value)},\n`;
 
-function write({ out, getters }, first, second) {
+function write({ out, getters }, first, second, takers) {
   if (first.failed ?? second.failed) throw new Error(first.failed ?? second.failed);
   const parts = ["// Written by data/content.mjs from the app's content files. Change those instead.\n"];
   for (const [i, getter] of getters.entries()) {
     const { found, missing } = first.getters[i];
-    if (JSON.stringify(first.getters[i]) !== JSON.stringify(second.getters[i])) throw new Error(`${getter.name}() answers something else when it runs again at another time. Its answer has to come from the files alone`);
+    if (JSON.stringify(first.getters[i]) !== JSON.stringify(second.getters[i])) throw new Error(`${getter.name}() answers something else when it runs again at another time. Its answer has to come from the files alone${takers.length ? `, and not from the time or random value that the package ${takers.join(" or ")} reads. Use the package in the function that calls it` : ""}`);
     const { as } = getter;
     const kept = [...found].filter(([, own]) => !own.error);
     const failed = missing.error ? [] : [...found].filter(([, own]) => own.error);
@@ -109,9 +120,9 @@ async function build() {
   if (files.length) {
     if (!module.registerHooks) throw new Error(`data/content.mjs needs Node 22.15 or newer, and this is ${process.version}`);
     const input = { list: files.map(({ load, getters }) => ({ load, getters })), names, set: variables() };
-    const [first, second] = await Promise.all([1, 2].map((seed) => answers(input, seed)));
+    const [first, second] = await Promise.all([1, 2].map((pass) => answers(input, pass)));
     watched = first.watched;
-    for (const [i, file] of files.entries()) await attempt(file.from, () => write(file, first.files[i], second.files[i]));
+    for (const [i, file] of files.entries()) await attempt(file.from, () => write(file, first.files[i], second.files[i], first.takers));
   }
   // Handlers answer as in the build of the original site, so they may read this machine's variables.
   if (!only && !process.send) for (const route of routes) await attempt(route.from, async () => run({ ...route, load: await route.load() }));
@@ -141,4 +152,4 @@ function serve() {
   });
 }
 
-if (command.length) serve(); else await build();
+if (process.argv[2] === "--getters") await getters(); else if (command.length) serve(); else await build();

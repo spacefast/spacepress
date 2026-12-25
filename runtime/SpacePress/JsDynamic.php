@@ -239,7 +239,7 @@ trait JsDynamic {
 			};
 		}
 		if ( $value instanceof FetchHeaders ) {
-			return self::method_thunk( $value, $key, array( 'get', 'has', 'set', 'append', 'delete', 'forEach' ) );
+			return self::method_thunk( $value, $key, array( 'get', 'has', 'set', 'append', 'delete', 'forEach', 'getSetCookie', 'keys', 'values', 'entries' ) );
 		}
 		if ( $value instanceof JsFormData ) {
 			return self::method_thunk( $value, $key, array( 'append', 'set', 'delete', 'get', 'getAll', 'has', 'forEach', 'keys', 'values', 'entries' ) );
@@ -990,6 +990,12 @@ trait JsDynamic {
 				'set', 'append' => $receiver->$name( $get( 0 ), $get( 1 ) ) ?? JsUndefined::Value,
 				'delete' => $receiver->delete( $get( 0 ) ) ?? JsUndefined::Value,
 				'forEach' => $receiver->forEach( self::callback( $get( 0 ), $get( 1 ) ) ) ?? JsUndefined::Value,
+				'getSetCookie' => $receiver->get_set_cookie(),
+				'keys', 'values', 'entries' => new JsIterator( ( static function () use ( $receiver, $name ): \Generator {
+					foreach ( $receiver->pairs() as $pair ) {
+						yield 'entries' === $name ? new JsArray( $pair ) : $pair[ 'keys' === $name ? 0 : 1 ];
+					}
+				} )(), 'Headers Iterator' ),
 				default => throw new JsError( $name . ' is not a function', 'TypeError' ),
 			};
 		}

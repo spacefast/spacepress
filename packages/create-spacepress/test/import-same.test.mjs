@@ -1,6 +1,7 @@
 // Runs API handlers twice in Node: as written, with each import given its extension, and as the
 // importer converted them. Status, body and redirect must match with a flag on and off and with a header
 // present and missing, unless the import refuses the handler. Compiled PHP has its own tests.
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -135,4 +136,13 @@ test('a proxy gets from next/server\'s stand-in what Next.js gives it', async (t
   for (const [name, [run, expected]] of Object.entries(proxies)) await t.test(name, async () => assert.deepEqual(JSON.parse(await answer((request) => run(request, server), asked)), expected));
   // A check that asks for something missing must end the request, never let it go on.
   for (const run of [(q) => q.ip, (q) => q.geo, (_q, { NextResponse }) => NextResponse.redirect('/login'), () => 'text', () => { throw new Error('no'); }]) await assert.rejects(async () => answer((request) => run(request, server), asked));
+});
+
+test('a response\'s cookies and its set-cookie headers are one thing, as in Next.js, after every call', async () => {
+  const { NextResponse } = await import('../lib/import/files/next-proxy.js');
+  const { orders, run } = await import('./import/cookie-orders.mjs');
+  // The first six digits of a SHA-256 for each order, from next/server 16.4.5.
+  const next = await readFile(new URL('./import/cookie-orders.next.txt', import.meta.url), 'utf8');
+  const all = orders(next.length / 6);
+  for (const [i, order] of all.entries()) assert.equal(createHash('sha256').update(JSON.stringify(run(NextResponse, order))).digest('hex').slice(0, 6), next.slice(i * 6, i * 6 + 6), order.join(' '));
 });

@@ -5034,6 +5034,45 @@ fn javascript_files_never_pass_unchecked_values_to_typed_code() {
     }
 }
 
+/// The importer's stand-in for next/server gives in PHP what it gives in Node, where
+/// packages/create-spacepress/test/import-same.test.mjs compares it with Next.js's own.
+#[test]
+fn a_proxys_response_cookies_answer_in_php_as_in_node() {
+    let project = tempfile::tempdir().unwrap();
+    let import = root().join("packages/create-spacepress");
+    let lib = project.path().join("sp/lib");
+    copy_app(import.join("lib/import/files/next-proxy.js"), lib.join("next-proxy.js")).unwrap();
+    copy_app(import.join("test/import/cookie-orders.mjs"), lib.join("orders.mjs")).unwrap();
+    write_app(
+        lib.join("probe.mjs"),
+        "import { NextResponse } from \"./next-proxy.js\";\nimport { orders, run } from \"./orders.mjs\";\nexport const probe = () => orders(900).map((order) => run(NextResponse, order));\n",
+    )
+    .unwrap();
+    write_app(
+        project.path().join("spacepress.config.ts"),
+        "import { defineConfig, mutation } from \"spacepress\";\nimport { probe as run } from \"./sp/lib/probe.mjs\";\nexport const probe = mutation({}, () => run());\nexport default defineConfig({ name: \"jar\" });\n",
+    )
+    .unwrap();
+    let out = first().arg("build").arg(project.path()).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let node = Command::new("node")
+        .args(["--input-type=module", "-e"])
+        .arg(format!(
+            "import {{ probe }} from {:?}; process.stdout.write(JSON.stringify(probe()));",
+            lib.join("probe.mjs")
+        ))
+        .output()
+        .unwrap();
+    assert!(node.status.success(), "{}", String::from_utf8_lossy(&node.stderr));
+    let expected: Value = serde_json::from_slice(&node.stdout).unwrap();
+    let got = run_probe(&project.path().join("sp/dist/wp-content"), "jar", ANONYMOUS);
+    let (got, expected) = (got.as_array().unwrap(), expected.as_array().unwrap());
+    assert_eq!((got.len(), expected.len()), (900, 900));
+    for (i, (got, expected)) in got.iter().zip(expected).enumerate() {
+        assert_eq!(got, expected, "order {i}");
+    }
+}
+
 /// A built-in method SpacePress doesn't have throws when a visitor opens the page, so the build finds the call: it
 /// refuses one in a `"use javascript"` file, unless the value may be the app's own object, and warns about the rest.
 #[test]

@@ -6,12 +6,16 @@ namespace SpacePress;
 
 /**
  * A WHATWG `Headers`: case-insensitive names, repeated names joined with ", ", iteration in sorted
- * name order. Response headers are immutable, as in fetch.
+ * name order. Each `set-cookie` stays a value of its own, as a comma can be part of one. Response headers are
+ * immutable, as in fetch.
  */
 final class FetchHeaders implements \JsonSerializable, \Stringable {
 
 	/** @var array<string, string> lowercase name => combined value */
 	private array $values = array();
+
+	/** @var list<string> the `set-cookie` values, which `$values` has joined */
+	private array $cookies = array();
 
 	/** @var ?list<int|string> Sorted names, invalidated when names are added or removed. */
 	private ?array $ordered_names = null;
@@ -36,8 +40,9 @@ final class FetchHeaders implements \JsonSerializable, \Stringable {
 			return;
 		}
 		if ( $init instanceof self ) {
-			$this->values = $init->values;
-			$this->wire   = $init->wire;
+			$this->values  = $init->values;
+			$this->cookies = $init->cookies;
+			$this->wire    = $init->wire;
 			return;
 		}
 		if ( $init instanceof JsMap ) {
@@ -74,6 +79,9 @@ final class FetchHeaders implements \JsonSerializable, \Stringable {
 	public static function received( array $values ): self {
 		$headers         = new self( immutable: true );
 		$headers->values = $values;
+		if ( isset( $values['set-cookie'] ) ) {
+			$headers->cookies = array( $values['set-cookie'] );
+		}
 		$headers->wire   = array_intersect_key( $values, array_flip( array( 'content-encoding', 'content-length' ) ) );
 
 		return $headers;
@@ -95,6 +103,9 @@ final class FetchHeaders implements \JsonSerializable, \Stringable {
 			$this->ordered_names = null;
 		}
 		$this->values[ $name ] = $value;
+		if ( 'set-cookie' === $name ) {
+			$this->cookies = array( $value );
+		}
 		unset( $this->wire[ $name ] );
 	}
 
@@ -106,6 +117,9 @@ final class FetchHeaders implements \JsonSerializable, \Stringable {
 			$this->ordered_names = null;
 		}
 		$this->values[ $name ] = isset( $this->values[ $name ] ) ? $this->values[ $name ] . ', ' . $value : $value;
+		if ( 'set-cookie' === $name ) {
+			$this->cookies[] = $value;
+		}
 	}
 
 	public function delete( mixed $name ): void {
@@ -114,21 +128,21 @@ final class FetchHeaders implements \JsonSerializable, \Stringable {
 		if ( isset( $this->values[ $name ] ) ) {
 			unset( $this->values[ $name ], $this->wire[ $name ] );
 			$this->ordered_names = null;
+			if ( 'set-cookie' === $name ) {
+				$this->cookies = array();
+			}
 		}
+	}
+
+	/** `getSetCookie()` */
+	public function get_set_cookie(): JsArray {
+		return new JsArray( $this->cookies );
 	}
 
 	/** `forEach((value, name, headers) => ...)`, sorted by name. */
 	public function forEach( \Closure $f ): void {
-		for ( $i = 0; ; ++$i ) {
-			if ( null === $this->ordered_names ) {
-				$this->ordered_names = array_keys( $this->values );
-				sort( $this->ordered_names, SORT_STRING );
-			}
-			if ( ! isset( $this->ordered_names[ $i ] ) ) {
-				return;
-			}
-			$name = $this->ordered_names[ $i ];
-			$f( $this->values[ $name ], (string) $name, $this );
+		foreach ( $this->pairs() as [$name, $value] ) {
+			$f( $value, $name, $this );
 		}
 	}
 
@@ -155,20 +169,31 @@ final class FetchHeaders implements \JsonSerializable, \Stringable {
 		return $values;
 	}
 
-	/** Each step reads the current sorted list. Only a write separates the shared arrays. */
-	public function entries_iterator(): \Generator {
-		$values = null;
+	/**
+	 * What iterating gives. Each step reads the current sorted list, since the loop can change the headers.
+	 *
+	 * @return \Generator<int, array{string, string}>
+	 */
+	public function pairs(): \Generator {
 		for ( $i = 0; ; ++$i ) {
-			if ( $values !== $this->values ) {
-				$values = $this->values;
-				$names  = array_keys( $values );
-				sort( $names, SORT_STRING );
+			if ( null === $this->ordered_names ) {
+				$this->ordered_names = array_keys( $this->values );
+				sort( $this->ordered_names, SORT_STRING );
 			}
-			if ( ! isset( $names[ $i ] ) ) {
+			$at   = array_search( 'set-cookie', $this->ordered_names, true );
+			$more = false === $at ? 0 : max( 0, count( $this->cookies ) - 1 );
+			$step = false === $at || $i < $at ? $i : max( $at, $i - $more );
+			if ( ! isset( $this->ordered_names[ $step ] ) ) {
 				return;
 			}
-			$name = $names[ $i ];
-			yield new JsArray( array( (string) $name, $values[ $name ] ) );
+			$name = $this->ordered_names[ $step ];
+			yield array( (string) $name, 'set-cookie' === $name ? $this->cookies[ $i - $at ] : $this->values[ $name ] );
+		}
+	}
+
+	public function entries_iterator(): \Generator {
+		foreach ( $this->pairs() as $pair ) {
+			yield new JsArray( $pair );
 		}
 	}
 

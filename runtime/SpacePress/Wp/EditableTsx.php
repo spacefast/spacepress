@@ -26,6 +26,7 @@ final class EditableTsx {
 	use ComponentTexts;
 
 	public const POST_TYPE   = 'sp_tsx_page';
+	private const SYNC_COMMAND = 'spacepress sync';
 	private const REST_BASE  = 'sp-tsx-pages';
 	private const ROUTE_META = '_sp_tsx_route';
 	private const SOURCE     = '_spSource';
@@ -1141,8 +1142,18 @@ final class EditableTsx {
 		);
 	}
 
-	private static function update_required(): HttpError {
-		return new HttpError( 409, 'tsx_sync_required', 'This site has pending edits to text in component files. Update the SpacePress CLI and run spacepress sync before pushing.' );
+	/** The command that pulls edits into the project. A host with a CLI of its own names that one. */
+	public static function sync_command(): string {
+		$command = apply_filters( 'sp_sync_command', self::SYNC_COMMAND );
+
+		return is_string( $command ) && '' !== trim( $command ) ? $command : self::SYNC_COMMAND;
+	}
+
+	public static function update_required( string $pending = 'edits to text in component files' ): HttpError {
+		$command = self::sync_command();
+		$cli     = self::SYNC_COMMAND === $command ? 'the SpacePress CLI' : 'your CLI';
+
+		return new HttpError( 409, 'tsx_sync_required', "This site has pending $pending. Update $cli and run $command before pushing." );
 	}
 
 	/** Remember the exact save incorporated by this build, even if nobody opens its editor

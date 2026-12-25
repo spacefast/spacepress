@@ -1223,6 +1223,8 @@ impl Types {
         let same = of == self.of && self.accepted.is_empty();
         // A check can run out of time, and a file can change unseen.
         if same && self.since.is_some_and(|since| since.elapsed() < self.kept) {
+            // An edit that the earlier pass didn't get to has the whole time.
+            (self.started, self.checks) = (None, 0);
             return;
         }
         *self = Types {
@@ -1305,9 +1307,7 @@ impl Types {
             }));
         };
         let Some(error) = elsewhere else {
-            self.accepted
-                .retain(|(file, _)| !edits.iter().any(|(edited, _)| edited == file));
-            self.accepted.extend(edits);
+            self.accept(edits);
             if suspects.len() == 1 {
                 self.refused.extend(suspects);
             } else {
@@ -1326,10 +1326,29 @@ impl Types {
         self.judge_each(project, suspects);
     }
 
-    /// The edit of another file can have caused the error in one of these.
+    fn accept(&mut self, edits: Edits) {
+        self.accepted
+            .retain(|(file, _)| !edits.iter().any(|(edited, _)| edited == file));
+        self.accepted.extend(edits);
+    }
+
+    /// The edit of another file can have caused the error in one of these. One that there is no time to
+    /// check again is refused with that error.
     fn judge_each(&mut self, project: &Path, suspects: Vec<(PathBuf, String, String)>) {
-        for (path, text, _) in suspects {
-            self.judge(project, vec![(path, text)]);
+        for (path, text, error) in suspects {
+            let edits = vec![(path.clone(), text.clone())];
+            let error = match self.added(project, &edits) {
+                Err(Late) => error,
+                Ok(errors) => {
+                    let own = errors.iter().find(|(file, _)| file.as_ref() == Some(&path));
+                    let Some((_, error)) = own.or(errors.first()) else {
+                        self.accept(edits);
+                        continue;
+                    };
+                    misfit(error)
+                }
+            };
+            self.refused.push((path, text, error));
         }
     }
 
@@ -2897,7 +2916,17 @@ mod tests {
         let mut types = Types::default();
         assert!(types.error(project, &kind, &edits[3].1).is_some());
         assert_eq!(types.unchecked(), None);
-        // A package without the type, as well as one that is missing.
+        // Two checks find both errors, and none is left to look at each edit again.
+        let mut types = Types {
+            checks: CHECKS - 2,
+            ..Types::default()
+        };
+        types.plan(&kind, &edits[3].1);
+        types.plan(&same, &edits[2].1);
+        for (path, text) in [&edits[3], &edits[2]] {
+            let error = types.error(project, path, text).unwrap();
+            assert!(error.contains(path.file_name().unwrap().to_str().unwrap()), "{error}");
+        }
         // Once the time is up, nothing more is accepted. What was checked before stays.
         let mut types = Types::default();
         assert_eq!(types.error(project, &free, &edits[0].1), None);
@@ -2917,6 +2946,7 @@ mod tests {
         let limit = Some(Duration::from_nanos(1));
         assert!(crate::typecheck::check_with(project, built, &[], limit).is_none());
 
+        // A package without the type, as well as one that is missing.
         write("node_modules/near/index.d.ts", "export type Other = \"x\";\n");
         write(
             "node_modules/near/package.json",
@@ -2988,7 +3018,9 @@ mod tests {
         assert!(first.0);
         // Sync writes to `.sp` on every pass.
         write(".sp/conflicts/page-1.json", "{}");
+        types.started = Instant::now().checked_sub(CHECK_LIMIT * 2);
         assert_eq!(pass(types, &[&bad]), first, "nothing changed");
+        assert!(types.started.is_none(), "another edit has the whole time");
 
         // A second record of the same file is another edit, with a time limit of its own.
         types.started = Instant::now().checked_sub(CHECK_LIMIT * 2);

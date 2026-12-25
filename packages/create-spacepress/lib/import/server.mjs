@@ -3,11 +3,11 @@
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, posix } from 'node:path';
-import { Edits, LOADS, attribute, effects, evaluate, isFunction, keyOf, line, parseModule, property, source, tagName, unwrap, walk } from './ast.mjs';
+import { Edits, LOADS, attribute, effects, evaluate, isFunction, keyOf, line, parseModule, property, shake, source, tagName, unwrap, walk } from './ast.mjs';
 import { asset, claim, claimRoute } from './claim.mjs';
 import { FRAMEWORK, browserModule, place, renamed } from './client.mjs';
 import { bundleFont } from './fonts.mjs';
-import { declared, liveNames, units, uses } from './scope.mjs';
+import { bound, declared, liveNames, reachable, units, uses } from './scope.mjs';
 import { Loads } from './load.mjs';
 import { atLoad, environment, mayMatter } from './serverjs.mjs';
 import { GOOGLE, GOOGLE_SHIM, PAGES_SHIM } from './pages-shim.mjs';
@@ -30,6 +30,8 @@ const IMAGE = new Set(['src', 'alt', 'width', 'height', 'sizes', 'priority', 'lo
 const LINK = new Set(['href', 'className', 'id', 'title', 'rel', 'target', 'aria-current', 'key']);
 const FILL = 'position: "absolute", inset: 0, width: "100%", height: "100%"';
 const pascal = (text) => text.replace(/(^|[^A-Za-z0-9]+)([A-Za-z0-9])/g, (_, _sep, char) => char.toUpperCase());
+
+const nameOf = (part) => part.type === 'ImportDefaultSpecifier' ? 'default' : part.imported.name ?? part.imported.value;
 
 export const serverPath = (file) => `sp/components/${file.replace(/^src\//, '').replace(/\.(jsx?|mjs|mts)$/, (ext) => ext.endsWith('x') ? '.tsx' : '.ts')}`;
 
@@ -237,13 +239,17 @@ export const reactPackage = (project, name) => {
 
 /**
  * Rewrites one server module for the PHP compiler. `prepare(edits, module, api)` makes the changes
- * a route file needs first. Returns the output path.
+ * a route file needs first. `part` holds the only names server code takes from a file whose other code is for
+ * React. Returns the output path.
  */
-export function serverModule(plan, file, out = serverPath(file), prepare) {
+export function serverModule(plan, file, out = serverPath(file), prepare, part) {
   const { project } = plan;
   if (!prepare) {
-    if (plan.server.has(file)) return plan.server.get(file);
-    out = claim(plan, out, file);
+    const before = plan.parts?.get(file);
+    if (plan.server.has(file) && (!before || (part && [...part].every((name) => before.has(name))))) return plan.server.get(file);
+    // Another file asks for more of it, or for all of it.
+    if (part) { part = new Set([...before ?? [], ...part]); (plan.parts ??= new Map()).set(file, part); } else plan.parts?.delete(file);
+    out = plan.server.get(file) ?? claim(plan, out, file);
     plan.server.set(file, out);
   } else claimRoute(plan, out, file);
   const module = project.module(file);
@@ -266,14 +272,20 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
   if (module.action) block(program, 'this is a "use server" module. Move each function into a mutation() in sp/server.ts, with an access rule, and use it as the form\'s action');
 
   const api = { edits, module, app, types, head, where, block, names, dropped, render: (node) => edits.render(node.start, node.end), importLocal, out, used: null };
-  function importLocal(target) { return relativeImport(out, serverModule(plan, target)); }
+  function importLocal(target, names) { return relativeImport(out, serverModule(plan, target, undefined, undefined, names)); }
 
   prepare?.(edits, module, api);
+  if (part) {
+    const wanted = (statement, unit) => (statement.type === 'ExportDefaultDeclaration' && part.has('default')) || [...bound(unit.declaration ?? unit)].some((name) => part.has(name));
+    const roots = program.body.flatMap((statement) => /^Import/.test(statement.type) || (/^Export/.test(statement.type) && !statement.declaration) ? [] : units(statement).filter((unit) => wanted(statement, unit)));
+    api.used = shake(module, roots, edits, dropped, { refuse: block });
+    api.kept = reachable(program, roots).kept;
+  }
   // Reading on from a variable that isn't set throws, without a call.
   const reads = (name, unit) => unit.type === 'VariableDeclarator' && unit.init && !isFunction(unwrap(unit.init)) && !(name === file && dropped.has(unit)) && values.environment(name, unit.init);
   const loads = (name, own) => [...new Set([...effects(own, name === file ? api.except : undefined), ...atLoad(own).filter((unit) => unit !== api.except && !(api.except && unit.start >= api.except.start && unit.end <= api.except.end) && mayMatter(project, name, unit)), ...own.body.flatMap(units).filter((unit) => reads(name, unit))])].filter((unit) => !values.of(name, unit));
   for (const node of loads(file, program)) if (!dropped.has(node)) block(node, LOADS);
-  plan.serverCode.set(file, new Set(['all']));
+  plan.serverCode.set(file, new Set(api.kept ?? ['all']));
   // An import that goes away takes its file's own checks with it.
   const checks = (target, seen = new Set()) => {
     if (!target || !isScript(target) || seen.has(target) || plan.browser.has(target)) return;
@@ -288,6 +300,7 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
 
   // An import nothing runs is a type, whether or not it says so.
   const live = liveNames(program, dropped);
+  const typed = (name) => uses(program).found.some((use) => use.type && use.name === name && !dropped.has(use.part) && !dropped.has(use.statement));
   for (const item of traced(module)) {
     const { node, source: spec, target } = item;
     if (node?.type === 'ImportDeclaration' && !target && !FRAMEWORK.test(spec) && spec !== 'react' && node.specifiers.length && !node.specifiers.some((part) => live.has(part.local.name))) item.typeOnly = true;
@@ -345,10 +358,25 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
         else kept.push([specifier, name]);
       }
       if (kept.length && target) block(node, `server code uses ${kept.map(([item]) => item.local.name).join(', ')} from a browser module. Move it to a file without "use client"`);
+      // Its types are erased, so they come along without the browser's code.
+      const types = target ? specifiers.filter((part) => part.type !== 'ImportNamespaceSpecifier' && !live.has(part.local.name) && typed(part.local.name)) : [];
+      const from = types.length ? importLocal(target, new Set(types.map(nameOf))) : undefined;
+      if (types.length) head.push(`import type { ${types.map((part) => `${nameOf(part)} as ${part.local.name}`).join(', ')} } from ${JSON.stringify(from)};`);
       edits.replace(node.start, node.end, kept.length && !target ? `import { ${kept.map(([item, name]) => `${name} as ${item.local.name}`).join(', ')} } from ${JSON.stringify(spec)};` : () => islandImports(node));
       continue;
     }
-    if (target) { edits.replace(src.start, src.end, JSON.stringify(importLocal(target))); continue; }
+    if (target) {
+      const other = project.module(target);
+      const mixed = (other.client || other.interactive) && specifiers.length > 0 && specifiers.every((part) => part.type !== 'ImportNamespaceSpecifier') && node.type === 'ImportDeclaration';
+      if (!mixed) { edits.replace(src.start, src.end, JSON.stringify(importLocal(target))); continue; }
+      // Only what this file uses of it counts. The rest may be hooks.
+      const taken = specifiers.filter((part) => live.has(part.local.name) || typed(part.local.name));
+      const from = JSON.stringify(importLocal(target, new Set(taken.map(nameOf))));
+      const names = (list) => list.map((part) => nameOf(part) === part.local.name ? part.local.name : `${nameOf(part)} as ${part.local.name}`).join(', ');
+      const [values, types] = [taken.filter((part) => live.has(part.local.name)), taken.filter((part) => !live.has(part.local.name))];
+      edits.replace(node.start, node.end, [values.length ? `import { ${names(values)} } from ${from};` : '', types.length ? `import type { ${names(types)} } from ${from};` : ''].filter(Boolean).join('\n'));
+      continue;
+    }
     if (DEVTOOLS.test(spec)) {
       if (item.typeOnly) { edits.remove(node); continue; }
       const odd = specifiers.find((part) => part.importKind !== 'type' && !PANELS.has(part.imported?.name) || uses(program).found.some((use) => use.name === part.local.name && !use.type && !/^JSX(Opening|Closing)Element$/.test(use.parent.type)));
@@ -401,6 +429,7 @@ export function serverModule(plan, file, out = serverPath(file), prepare) {
       else if (TYPES.has(name)) types.add(name);
       else if (name === '*') names.React = specifier.local.name;
       else if (['Suspense', 'Fragment', 'StrictMode', 'ViewTransition', 'cache'].includes(name)) names[name] = specifier.local.name;
+      else if (api.used && !api.used.has(specifier.local.name)) continue;
       else blockHere(node, `${name} from React has no server equivalent. Move the code that uses it to a "use client" component`);
     }
     edits.remove(node);

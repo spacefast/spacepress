@@ -1,0 +1,156 @@
+// Functions that read the project's content files, handlers that answer from the build, and files that mix hooks with
+// types: what the importer writes, what data/content.mjs makes of it in Node, and the near misses that stay refused.
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { promisify } from 'node:util';
+import { plan } from '../lib/import/index.mjs';
+
+const exec = promisify(execFile);
+async function app(t, files) {
+  const root = await mkdtemp(join(tmpdir(), 'spacepress-import-content-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await write(root, {
+    'package.json': JSON.stringify({ name: 'demo', type: 'module', dependencies: { next: '16.0.0', react: '19.0.0', 'react-dom': '19.0.0' } }),
+    'node_modules/@types/react/package.json': '{}',
+    // Stands in for an npm parser: `key: value` lines.
+    'node_modules/tiny-yaml/package.json': '{"name":"tiny-yaml","type":"module","main":"i.js"}',
+    'node_modules/tiny-yaml/i.js': 'export const parse = (text) => process.env.LOG_ROWS ? undefined : Object.fromEntries(text.trim().split("\\n").map((row) => { const at = row.indexOf(":"); return [row.slice(0, at), row.slice(at + 1).trim()]; }));',
+    'app/layout.tsx': 'export default function Layout({ children }: { children: React.ReactNode }) { return <html lang="en"><body>{children}</body></html>; }',
+    'app/page.tsx': 'export default function Page() { return <p>Hi</p>; }',
+    ...files,
+  });
+  return root;
+}
+async function write(root, files) { for (const [file, text] of files instanceof Map ? files : Object.entries(files)) { await mkdir(dirname(join(root, file)), { recursive: true }); await writeFile(join(root, file), text); } }
+const reasons = (state) => state.blocks.map(({ at, reason }) => `${at} ${reason}`).join('\n');
+/** Runs data/content.mjs as `npm run build` does. */
+const build = (root, env = {}) => exec(process.execPath, ['data/content.mjs'], { cwd: root, env: { ...process.env, ...env } });
+
+const STORIES = { 'content/stories/first.md': 'title: First\nbody: one', 'content/stories/deep/second.md': 'title: Second\nbody: two', 'content/people.yml': 'ada: Ada' };
+const LIB = `import fs from "fs";
+import path from "path";
+import { parse } from "tiny-yaml";
+export const DIR = path.join(process.cwd(), "content");
+const cache = new Map<string, unknown>();
+function cached<T>(key: string, load: () => T): T { if (process.env.NODE_ENV === "development") return load(); if (!cache.has(key)) cache.set(key, load()); return cache.get(key) as T; }
+export interface Story { title: string; body: string }
+export function readStory(name: string): Story | null {
+  const file = path.join(DIR, "stories", name);
+  if (!fs.existsSync(file)) return null;
+  return cached(name, () => parse(fs.readFileSync(file, "utf8")) as Story);
+}
+export const listStories = (dir: string): string[] => cached("list:" + dir, () => fs.readdirSync(path.join(DIR, dir)).filter((name) => name.endsWith(".md")).sort());
+export function people() { return parse(fs.readFileSync(path.join(DIR, "people.yml"), "utf8")); }
+export const isSlug = (slug: string) => /^[a-z]+$/.test(slug);
+`;
+const PAGE = 'import { isSlug, listStories, people, readStory } from "../lib/content"; export default function Page() { const story = isSlug("first") ? readStory("first.md") : null; return <p>{story?.title ?? "none"}{listStories("stories").join()}{people().ada}</p>; }';
+
+test('functions that read content files look their answers up, and the build writes them', async (t) => {
+  const root = await app(t, { ...STORIES, 'lib/content.ts': LIB, 'app/page.tsx': PAGE });
+  const state = plan(root);
+  assert.equal(reasons(state), '');
+  const lib = state.files.get('sp/components/lib/content.ts');
+  assert.doesNotMatch(lib, /\bfs\b|tiny-yaml|cache|process/, 'nothing of the reading goes to the site');
+  assert.match(lib, /isSlug/);
+  await write(root, state.files);
+  await build(root);
+  const made = await import(join(root, 'sp/components/data/content/lib/content.ts'));
+  assert.deepEqual(JSON.parse(made.readStoryText('first.md')), { title: 'First', body: 'one' });
+  assert.deepEqual(JSON.parse(made.readStoryText('deep/second.md')), { title: 'Second', body: 'two' });
+  assert.equal(made.readStoryText('../../package.json'), 'null', 'only files below the folder are there');
+  assert.equal(made.readStoryText('constructor'), 'null');
+  assert.deepEqual(JSON.parse(made.listStoriesText('stories')), ['first.md']);
+  assert.throws(() => made.listStoriesText('nowhere'), /found no such file/);
+  assert.match(await readFile(join(root, 'sp/components/data/content/lib/content.ts'), 'utf8'), /export type peopleTextValue = \{ "ada": string \}/);
+  const scripts = JSON.parse(state.files.get('package.json')).scripts;
+  assert.match(scripts.build, /data\/content\.mjs && spacepress build$/);
+  assert.match(scripts.dev, /data\/content\.mjs spacepress dev$/);
+});
+
+test('a getter whose answers can\'t be known before the build is refused', async (t) => {
+  const one = (code) => app(t, { ...STORIES, 'lib/content.ts': `import fs from "fs"; import path from "path"; ${code}`, 'app/page.tsx': 'import { get } from "../lib/content"; export default function Page() { return <p>{String(get("first"))}</p>; }' });
+  for (const [code, expected] of [
+    ['export const get = (name: string) => fs.readFileSync(path.join("content", name), "utf8") + new Date().getFullYear();', /The time or a random value/],
+    ['export const get = (name: string) => process.env.SHOW ? fs.readFileSync(path.join("content", name), "utf8") : "";', /this variable can have another value/],
+    ['export const get = (name: string) => fs.readFileSync(path.join(import.meta.dirname, name), "utf8");', /this file moves/],
+    ['export const get = ({ name }: { name: string }) => fs.readFileSync(path.join("content", name), "utf8");', /Give it only text parameters/],
+    ['const all = fs.readFileSync("content/people.yml", "utf8"); export const get = (name: string) => all + name;', /reads? a file|reads files/],
+  ]) assert.match(reasons(plan(await one(code))), expected, code);
+  // A package may read a setting of its own. These show only when they run.
+  for (const [code, expected] of [
+    ['export const get = (name: string) => fs.readFileSync(name, "utf8");', /can read any file of this project/],
+    ['export const get = (name: string) => { fs.readFileSync("content/people.yml"); return name; };', /can't tell which values get\(\) takes/],
+    ['export const get = (name: string) => fs.existsSync(path.join("content/stories", name)) ? "yes" : "no " + name;', /depends on the name it gets/],
+    ['const key = ["SE", "CRET"].join(""); const env = globalThis.process.env as any; export const get = (name: string) => fs.existsSync(path.join("content/stories", name)) ? env[key] : null;', /reads SECRET, whose value here isn't the site's/],
+    ['export const get = (name: string) => fs.existsSync(path.join("content/stories", name)) ? new Map([[name, 1]]) : null;', /is a Map/],
+    ['const env = globalThis.process.env as any; export const get = (name: string) => { try { return fs.existsSync(path.join("content/stories", name)) ? env["SECRET"] : null; } catch { return "hidden"; } };', /reads SECRET/],
+    ['export const get = (name: string) => { const there = fs.existsSync(path.join("content/stories", name)); if (there) fs.writeFileSync("content/seen", name); return there; };', /calls writeFileSync/],
+    ['export const get = async (name: string) => { const there = fs.existsSync(path.join("content/stories", name)); return there ? (await fetch("http://127.0.0.1:9/")).text() : null; };', /also uses the network/],
+    ['import net from "node:net"; export const get = (name: string) => { const there = fs.existsSync(path.join("content/stories", name)); if (there) net.connect(1); return there; };', /also uses the network/],
+  ]) {
+    const root = await one(code);
+    const state = plan(root);
+    if (reasons(state)) { assert.match(reasons(state), expected, code); continue; }
+    await write(root, state.files);
+    await assert.rejects(build(root), (error) => expected.test(error.stderr) || assert.fail(`${code}\n${error.stderr}`), code);
+  }
+});
+
+const DRAW = `import path from "path";
+import { readFileSync } from "node:fs";
+export const dynamic = "force-static";
+export const dynamicParams = false;
+export function generateStaticParams() { return [{ name: "first" }, { name: "second one" }]; }
+export async function GET(_request: Request, { params }: { params: Promise<{ name: string }> }) {
+  const { name } = await params;
+  const size = readFileSync(path.join(process.cwd(), "content/people.yml")).length;
+  return new Response(new Uint8Array([255, 0, size, name.length]), { status: 203, headers: { "Content-Type": "image/jpeg", "Cache-Control": "public, max-age=60" } });
+}
+`;
+
+test('a handler that answers from the build keeps its answers, headers and status, and 404 elsewhere', async (t) => {
+  const root = await app(t, { ...STORIES, 'app/draw/[name]/route.ts': DRAW });
+  const state = plan(root);
+  assert.equal(reasons(state), '');
+  assert.match(state.files.get('sp/app/draw/[name]/route.ts'), /status: 404/);
+  await write(root, state.files);
+  await build(root);
+  const { answers } = await import(join(root, 'sp/components/data/routes/app/draw/name/route.ts'));
+  assert.deepEqual(Object.keys(answers), ['first', 'second one']);
+  assert.equal(answers.first.status, 203);
+  assert.equal(answers.first.headers['content-type'], 'image/jpeg');
+  assert.deepEqual([...Buffer.from(answers.first.body, 'base64')], [255, 0, 8, 5]);
+});
+
+test('a handler that also answers visitors isn\'t run in the build', async (t) => {
+  for (const [from, to] of [['export const dynamic = "force-static";', ''], ['export const dynamicParams = false;', ''], ['export async function GET', 'export async function POST() { return new Response("x"); }\nexport async function GET']]) {
+    const state = plan(await app(t, { ...STORIES, 'app/draw/[name]/route.ts': DRAW.replace(from, to) }));
+    assert.equal(state.built, undefined, from);
+  }
+  // A cookie or an error is no answer for everyone.
+  for (const [from, to, expected] of [['"Cache-Control"', '"Set-Cookie": "a=1", "Cache-Control"', /sets a cookie/], ['status: 203', 'status: 500', /answers 500/]]) {
+    const root = await app(t, { ...STORIES, 'app/draw/[name]/route.ts': DRAW.replace(from, to) });
+    await write(root, plan(root).files);
+    await assert.rejects(build(root), (error) => expected.test(error.stderr));
+  }
+});
+
+test('a hook file gives server code its types and plain values, and nothing else', async (t) => {
+  const hook = { 'lib/use-count.ts': 'import { useEffect, useState } from "react"; export interface Count { n: number } export const START = 3; const secret = () => START + 1; export const next = () => secret(); export default function useCount(c: Count) { const [n, set] = useState(c.n); useEffect(() => { set(n + 1); }, []); return n; }' };
+  const page = (code) => app(t, { ...hook, 'app/page.tsx': code });
+  const typed = plan(await page('import { Count, START } from "../lib/use-count"; const count: Count = { n: START }; export default function Page() { return <p>{count.n}</p>; }'));
+  assert.equal(reasons(typed), '');
+  const out = typed.files.get('sp/components/lib/use-count.ts');
+  assert.match(out, /interface Count[\s\S]*START = 3/);
+  assert.doesNotMatch(out, /useState|useEffect|secret/);
+  // Two files that ask for different parts get both.
+  const both = plan(await app(t, { ...hook, 'lib/other.ts': 'import { next } from "./use-count"; export const other = () => next();', 'app/page.tsx': 'import type { Count } from "../lib/use-count"; import { other } from "../lib/other"; const count: Count = { n: 1 }; export default function Page() { return <p>{count.n + other()}</p>; }' }));
+  assert.equal(reasons(both), '');
+  assert.match(both.files.get('sp/components/lib/use-count.ts'), /interface Count[\s\S]*secret[\s\S]*next/);
+  // Calling the hook on the server is still refused.
+  assert.match(reasons(plan(await page('import useCount from "../lib/use-count"; export default function Page() { return <p>{useCount({ n: 1 })}</p>; }'))), /useState from React has no server equivalent/);
+});

@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { Code, Edits, effects, evaluate, isFunction, keyOf, parseModule, shake, source, unwrap, walk } from './ast.mjs';
 import { browserModule } from './client.mjs';
+import { builtHandler, readContent, writeContent } from './content.mjs';
 import { layoutGuard } from './guard.mjs';
 import { hostRules, nextConfig } from './hosting.mjs';
 import { fileRobots, sameRobots } from './robots.mjs';
@@ -82,6 +83,7 @@ export function planNext(plan) {
     routes.push({ file, route, name, ext });
   }
   const path = (route) => `/${route.split('/').filter((part) => part && !/^\(.*\)$/.test(part)).join('/')}`;
+  readContent(plan, routes.filter(({ name, ext }) => CODE.has(name) && /^[cm]?[jt]sx?$/.test(ext)).map(({ file }) => file));
   for (const item of routes) if (item.name === 'page') plan.routes.push({ path: path(item.route), file: item.file });
   for (const { file, route, name, ext } of routes) {
     plan.current = file;
@@ -176,7 +178,7 @@ function ownName(text, file) {
   }
   return edits.render();
 }
-function finish(plan) { windows(plan); writeStatic(plan); for (const file of ['next-env.d.ts', ...plan.project.files.filter((name) => /^((src\/)?next\.config|postcss\.config)\.\w+$/.test(name))]) plan.moved.add(file); }
+function finish(plan) { windows(plan); writeStatic(plan); writeContent(plan); for (const file of ['next-env.d.ts', ...plan.project.files.filter((name) => /^((src\/)?next\.config|postcss\.config)\.\w+$/.test(name))]) plan.moved.add(file); }
 
 /** The default export as a named function, whatever form it was written in. */
 function component(api) {
@@ -438,6 +440,7 @@ function requestParams(request, route) {
 }
 
 function handler(plan, file, route, out) {
+  if (builtHandler(plan, file, route, out)) return;
   const module = plan.project.module(file);
   serverModule(plan, file, `${out}/route.ts`, (edits, _module, api) => {
     const roots = [];

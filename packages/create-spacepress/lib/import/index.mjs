@@ -1,6 +1,7 @@
 // `create-spacepress --import`: turns a Next.js or TanStack Start app into a SpacePress app.
 // Everything is planned and compiled in a temporary copy. The project changes only if that works. Planning runs the
-// app's own Sass and MDX packages, so an import, or a dry run, trusts them as the app's build does.
+// app's own Sass and MDX packages and the functions that read its content files, so an import, or a dry run, trusts them
+// as the app's build does.
 import { execFile, spawn } from 'node:child_process';
 import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { existsSync, rmSync } from 'node:fs';
@@ -8,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { Edits, ImportError, parseModule, source, walk } from './ast.mjs';
+import { CONTENT } from './content.mjs';
 import { lasting } from './kept.mjs';
 import { SERVER_IMPORT, SHIM, browserModule, place, renamed, shimSource, standSource } from './client.mjs';
 import { BACKUP, KEPT, apply, installed, leaves, undo } from './apply.mjs';
@@ -299,6 +301,8 @@ function scripts(state, before) {
   }
   // Static pages get their data first. A missing .env file is fine: the host may set the variables.
   if (state.files.has(STATIC)) for (const [name, command] of Object.entries(after)) after[name] = command.replace(/\bspacepress (dev|build)\b/g, (all) => `node --env-file-if-exists=.env --env-file-if-exists=.env.local ${STATIC} && ${all}`);
+  // Content files are read before each build, and again while dev runs.
+  if (state.files.has(CONTENT)) for (const [name, command] of Object.entries(after)) after[name] = command.replace(/\bspacepress (dev|build)\b/g, (all, verb) => `node --env-file-if-exists=.env --env-file-if-exists=.env.local ${CONTENT}${verb === 'dev' ? '' : ' &&'} ${all}`);
   if (changed.length) state.note('package.json', `scripts changed. ${changed.join('; ')}`);
   return after;
 }
@@ -362,6 +366,18 @@ async function loaders(state, stage) {
       state.files.set(file, fromDefault(state.files.get(file), file, from, lost));
     }
   } catch { /* a package that needs its settings to load is checked by the first build */ }
+  return undefined;
+}
+
+/** Runs the getters that read content files, so that the check sees what they answer. Route handlers wait for the build. */
+async function contents(state, stage) {
+  if (!state.content) return undefined;
+  try { await exec(process.execPath, [CONTENT, '--content'], { cwd: stage, timeout: 120_000, maxBuffer: 16 * 1024 * 1024 }); } catch (error) {
+    const [first] = `${error.stderr || error.message}`.split('\n').filter((row) => row.trim());
+    const [, at, reason] = /^([^\s:]+\.\w+): (.*)$/.exec(first) ?? [];
+    return { at: at ?? CONTENT, reason: reason ?? `reading the content files failed: ${first}` };
+  }
+  for (const { out } of state.content) state.files.set(out, await readFile(join(stage, out), 'utf8'));
   return undefined;
 }
 
@@ -435,6 +451,8 @@ async function check(root, bin, scratch, version) {
     await Promise.all(state.project.files.filter((file) => !removed.has(file) && !/(^|\/)\.env(\.|$)/.test(file)).map(async (file) => { await mkdir(dirname(join(stage, file)), { recursive: true }); await copyFile(join(root, file), join(stage, file)); }));
     await write(state, stage);
     await modules(await realpath(join(root, 'node_modules')), join(stage, 'node_modules'), state.tailwind3);
+    const unread = await contents(state, stage);
+    if (unread) { state.blocks = [unread]; return state; }
     let result;
     try { result = JSON.parse((await exec(bin, ['check', stage, '--json'], { maxBuffer: 64 * 1024 * 1024 })).stdout); }
     catch (error) { try { result = JSON.parse(error.stdout); } catch { throw new ImportError(`the SpacePress compiler failed: ${error.stderr || error.message}`); } }

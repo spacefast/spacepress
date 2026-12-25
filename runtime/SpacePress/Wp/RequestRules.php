@@ -53,10 +53,10 @@ final class RequestRules {
 	}
 
 	public static function run( Plugin $plugin, AppRouter $router ): void {
-		$rules      = $plugin->schema->requests();
-		self::$dots = array() !== $rules && $plugin->schema->trailing_slash_set() && $plugin->schema->trailing_slash();
+		$rules        = $plugin->schema->requests();
+		self::$dots   = array() !== $rules && $plugin->schema->trailing_slash_set() && $plugin->schema->trailing_slash();
 		self::$either = ! $plugin->schema->trailing_slash_set();
-		$uri        = $_SERVER['REQUEST_URI'] ?? null; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- Matched as it was sent.
+		$uri          = $_SERVER['REQUEST_URI'] ?? null; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- Matched as it was sent.
 		if ( array() === $rules || ! is_string( $uri ) || 'cli' === PHP_SAPI || is_admin() || wp_doing_cron()
 			|| ! empty( $_GET['rest_route'] ) || ! empty( $_POST['rest_route'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification -- WordPress's REST API answers these.
 			return;

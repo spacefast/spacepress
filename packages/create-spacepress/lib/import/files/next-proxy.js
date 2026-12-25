@@ -91,6 +91,18 @@ class ResponseCookies {
   lines() { return Array.from(this.all.values()).map(line); }
 }
 
+/** What a response tells Next.js is in its headers, where a proxy made of several checks looks for it. */
+function passing(name, value, init) {
+  const made = new NextResponse(null, { ...init, headers: init?.headers });
+  made.headers.set(name, value);
+  if (init?.request?.headers) {
+    if (!(init.request.headers instanceof Headers)) throw new Error("request.headers must be an instance of Headers");
+    const names = [];
+    init.request.headers.forEach((text, key) => { made.headers.set(`x-middleware-request-${key}`, text); names.push(key); });
+    made.headers.set("x-middleware-override-headers", names.join(","));
+  }
+  return made;
+}
 /** An absolute address, as Next.js asks for. */
 const absolute = (url) => { try { return new URL(text(url)).href; } catch { throw new Error(`URL is malformed "${text(url)}". Please use only absolute URLs`); } };
 export class NextResponse {
@@ -102,9 +114,6 @@ export class NextResponse {
     this.headers = new Headers(init?.headers);
     if (this.content && !this.headers.has("content-type")) this.headers.set("content-type", "text/plain;charset=UTF-8");
     this.cookies = new ResponseCookies();
-    this.kind = "answer";
-    this.to = "";
-    this.sent = undefined;
   }
   get ok() { return this.status >= 200 && this.status < 300; }
   get body() { return missing("response.body"); }
@@ -120,13 +129,8 @@ export class NextResponse {
     made.headers.set("location", absolute(url));
     return made;
   }
-  static rewrite(url, init) { const made = NextResponse.next(init); made.kind = "rewrite"; made.to = absolute(url); return made; }
-  static next(init) {
-    const made = new NextResponse(null, { headers: init?.headers });
-    made.kind = "next";
-    if (init?.request?.headers) { made.sent = {}; init.request.headers.forEach((value, name) => { made.sent[name] = value; }); }
-    return made;
-  }
+  static rewrite(url, init) { return passing("x-middleware-rewrite", absolute(url), init); }
+  static next(init) { return passing("x-middleware-next", "1", init); }
   static error() { return missing("NextResponse.error()"); }
 }
 
@@ -174,10 +178,16 @@ export async function answer(run, request, loadFiles) {
   if (made === undefined || made === null) return "null";
   const own = made instanceof NextResponse;
   if (!own && !(typeof made.status === "number" && made.headers)) throw new Error("this proxy returned something other than a response");
+  // The same reading of the headers as in Next.js: next/dist/server/lib/router-utils/resolve-routes.js.
+  const told = (name) => made.headers.get(`x-middleware-${name}`);
   const headers = [];
-  made.headers.forEach((value, name) => { if (name !== "set-cookie") headers.push([name, value]); });
+  made.headers.forEach((value, name) => { if (name !== "set-cookie" && !name.startsWith("x-middleware-")) headers.push([name, value]); });
   for (const cookie of [...split(text(made.headers.get("set-cookie"))), ...(own ? made.cookies.lines() : [])]) headers.push(["set-cookie", cookie]);
-  if (!own) return JSON.stringify({ status: made.status, headers, body: await made.text() });
-  if (made.kind === "answer") return JSON.stringify({ status: made.status, headers, body: made.content });
-  return JSON.stringify({ headers, ...(made.to ? { rewrite: made.to } : {}), ...(made.sent ? { requestHeaders: made.sent } : {}) });
+  const to = told("rewrite");
+  // A `location` ends the request, whatever else the response says.
+  if ((!to && !told("next")) || made.headers.get("location")) return JSON.stringify({ status: made.status, headers, body: own ? made.content : await made.text() });
+  const names = told("override-headers");
+  const sent = {};
+  if (names) for (const name of names.split(",").map((part) => part.trim())) { const value = told(`request-${name}`); if (value !== null) sent[name] = value; }
+  return JSON.stringify({ headers, ...(to ? { rewrite: to } : {}), ...(names ? { requestHeaders: sent } : {}) });
 }

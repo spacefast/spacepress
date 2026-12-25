@@ -28,6 +28,13 @@ robots.txt, and SpacePress's `/llms.txt` and Markdown copies. The app's own file
 and an editor's previews stay. An import always sets it, because the original site never had these addresses and a
 proxy written for that site doesn't know them.
 
+An app that owns its addresses also gets a slash inside one part of an address, written as `%2F`, as in Next.js:
+`params.slug` is `a/b` at `/blog/a%2Fb`. Other apps answer 404 there, as they always did, because a page may put the
+value in a path.
+
+Links and head files written as paths are printed as paths in every app. A Markdown copy is read away from the page, so
+its links have the site's address in them.
+
 ## What was left out
 
 - A must-use plugin folder. The rules above cover what such a plugin did for a real site, and code that runs before

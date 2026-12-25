@@ -174,6 +174,10 @@ test('a layout or page can be a component from another file, in the browser too'
   assert.match(server.files.get('sp/app/a/layout.tsx'), /import Component from "\.\.\/\.\.\/components\/parts\/Shell";[^]*return <Component>\{children\}<\/Component>;/);
   // One that can hold the page back, or that needs more than the page.
   await refuses(t, { ...pages, 'parts/Shell.tsx': 'export default function Shell({ children }: { children: React.ReactNode }) { if (Math.random() > 2) return null; return <main>{children}</main>; }', 'app/a/layout.tsx': 'export { default } from "../../parts/Shell";' }, /always shows its children/);
+  for (const code of ['if (Math.random() > 2) children = <p>no</p>; return <main>{children}</main>;', 'for (children of [null]) break; return <main>{children}</main>;', '[children] = [null]; return <main>{children}</main>;'])
+    await refuses(t, { ...pages, 'app/a/layout.tsx': `export default function Shell({ children }: { children: React.ReactNode }) { ${code} }` }, /always shows its children/);
+  await refuses(t, { ...pages, 'app/a/layout.tsx': 'export default function Shell(props: any) { if (Math.random() > 2) props.children = null; return <main>{props.children}</main>; }' }, /always shows its children/);
+  await refuses(t, { ...pages, 'app/a/layout.tsx': 'export default function Shell(props: any) { Object.assign(props, { children: null }); return <main>{props.children}</main>; }' }, /always shows its children/);
   await refuses(t, { ...pages, 'parts/Shell.tsx': 'import { redirect } from "next/navigation"; export default function Shell({ children }: { children: React.ReactNode }) { redirect("/login"); return <main>{children}</main>; }', 'app/a/layout.tsx': 'export { default } from "../../parts/Shell";' }, /it may protect the pages below it/);
   await refuses(t, { ...pages, 'parts/Shell.tsx': '"use client"; export default function Shell({ children, user }: any) { return <main>{children}{user}</main>; }', 'app/a/layout.tsx': 'export { default } from "../../parts/Shell";' }, /this component reads user/);
 });
@@ -673,13 +677,27 @@ test('a proxy that can\'t run before everything it guards is refused', async (t)
     [{ 'src/proxy.ts': run(check) }, /beside app\//],
     [{ 'proxy.ts': 'import { userAgent } from "next/server"; export function proxy(request: any) { if (userAgent(request).isBot) return new Response("no"); }' }, /userAgent from next\/server has no equivalent/],
     [{ 'proxy.ts': 'import auth from "next-auth"; export default auth;' }, /finds neither|next-auth|can't tell what/],
-    // WordPress also serves this one at an address of its own.
+    // Next.js reads the matcher from a constant only, and guards every address without one.
+    [{ 'proxy.ts': run(check, 'export let config = { matcher: ["/x"] };') }, /write `export const config`/],
+    [{ 'middleware.ts': run(check, 'export const config = { matcher: null };').replace('proxy', 'middleware') }, /this matcher names no address/],
+    [{ 'proxy.ts': run(check, 'export const config = { matcher: [] };') }, /this matcher names no address/],
+    [{ 'proxy.ts': run('const out = NextResponse.redirect(new URL("/", request.url)); if (out instanceof Response) return out; return NextResponse.next();') }, /ask for `instanceof NextResponse`/i],
+    // WordPress also serves these at an address of their own, and a proxy can refuse a visitor in many ways.
+    ...['import { NextResponse as Res } from "next/server"; export const proxy = (q: any) => q.cookies.has("a") ? Res.next() : new Res("no", { status: 401 });',
+      'import { NextResponse } from "next/server"; const { redirect } = NextResponse; export function proxy(q: any) { if (!q.cookies.has("a")) return redirect(new URL("/", q.url)); return NextResponse.next(); }',
+      'import { NextResponse } from "next/server"; export function proxy(q: any) { if (!q.cookies.has("a")) return NextResponse["redirect"](new URL("/", q.url)); return NextResponse.next(); }',
+      'import { NextResponse } from "next/server"; export function proxy(q: any) { if (!q.cookies.has("a")) throw new Error("no"); return NextResponse.next(); }',
+      'import { NextResponse } from "next/server"; import { deny } from "./lib/deny"; export function proxy(q: any) { return deny(q) ?? NextResponse.next(); }',
+      'import { NextResponse } from "next/server"; export function proxy(q: any) { const out = NextResponse.next(); if (!q.cookies.has("a")) out.headers.set("location", "/login"); return out; }',
+      'import { NextResponse } from "next/server"; export function proxy(q: any) { const out = NextResponse.next(); out.headers.set(q.cookies.has("a") ? "x-a" : "location", "/login"); return out; }',
+    ].map((text) => [{ 'proxy.ts': text, 'lib/deny.ts': 'export const deny = (q: any) => q.cookies.has("a") ? undefined : new Response("no", { status: 401 });', 'public/prices.pdf': 'x' }, /public\/prices\.pdf proxy\.ts runs before this file/]),
     [{ 'proxy.ts': run(check), 'public/prices.pdf': 'x' }, /public\/prices\.pdf proxy\.ts runs before this file/],
   ]) await refuses(t, { 'app/page.tsx': page, ...files }, expected);
   const open = { 'app/page.tsx': page, 'public/prices.pdf': 'x', 'public/logo.svg': '<svg/>' };
   assert.deepEqual(plan(await app(t, { ...open, 'proxy.ts': run(check, 'export const config = { matcher: ["/((?!.*\\\\.pdf$).*)"] };') })).blocks, []);
   // One that only adds to the request hides nothing.
   assert.deepEqual(plan(await app(t, { ...open, 'proxy.ts': run('return NextResponse.next();') })).blocks, []);
+  assert.deepEqual(plan(await app(t, { ...open, 'proxy.ts': run('const sent = new Headers(request.headers); sent.set("x-theme", "dark"); if (request.headers.get("accept")) return NextResponse.next(); const response = NextResponse.next({ request: { headers: sent } }); response.cookies.set("seen", "1"); response.headers.set("x-seen", "1"); return response;') })).blocks, []);
 });
 
 test('headers() and cookies() from next/headers read the request in pages and shared files', async (t) => {

@@ -1973,7 +1973,9 @@ final class JsIntl {
 
 		// Fall back to host default locale only when no requested locale matched.
 		$default = \Locale::getDefault();
-		if ( '' === $default ) {
+		// A server without a language reports `en_US_POSIX`, which sorts capitals before small letters. Node reads it as
+		// US English.
+		if ( '' === $default || str_ends_with( strtoupper( $default ), '_POSIX' ) ) {
 			$default = 'en_US';
 		}
 		$bcp_raw = str_replace( '_', '-', explode( '@', $default, 2 )[0] );

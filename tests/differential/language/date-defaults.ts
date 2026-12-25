@@ -1,8 +1,10 @@
 // Dates that name no day, and the fields date and time methods always show. Expectations come from Node 22.
 import { defineConfig, mutation } from "spacepress";
-import { isInvalid } from "./date-defaults-helpers.mjs";
+import { compared, isInvalid } from "./date-defaults-helpers.mjs";
 
 const run = (handler: () => unknown) => mutation({}, handler);
+
+export const comparedDates = run(() => compared());
 
 export const datesWithoutADay = run(() =>
   ["12:00", "10:30:45Z", "2:30 PM", "Mon, 10:30", "10:30 Thu", "noon", "now", "+1 day", "2 days 12:00", "GMT+02:00", "UTC"].map((s) => [isNaN(Date.parse(s)), isInvalid(s)]),

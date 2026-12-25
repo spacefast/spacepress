@@ -5,7 +5,7 @@ declare(strict_types=1);
 /*
  * Asks a built project over HTTP and prints what it answered (tests/app_router.rs `ask`). Reads
  * [[path, header, method], ...] as JSON from standard input. `{id}` in a path asks for every stored post,
- * and /draft-preview for an editor's preview of a draft.
+ * and /draft-preview for an editor's preview of a draft. A path with JSON after it posts that as one live query.
  * Prints "path header" => { status, headers, text: the page's first paragraph, canonical, body }.
  *
  *   SP_WP_THEMES=1 php tests/php/ask.php <wp-content dir> < requests.json
@@ -18,7 +18,10 @@ $site     = wpSite( 'ask', array( 'wpContent' => $argv[1] ) );
 $site->startServer();
 $url  = $site->url();
 $ask  = static function ( string $path, string $header, string $method ) use ( $url ): array {
-	$r = wpHttp( $url . $path, $method, '' === $header ? array() : array( $header ), 'POST' === $method ? '' : null, 30, array( CURLOPT_PATH_AS_IS => true ) );
+	[$path, $query] = array_pad( explode( ' ', $path, 2 ), 2, null );
+	$r              = null === $query
+		? wpHttp( $url . $path, $method, '' === $header ? array() : array( $header ), 'POST' === $method ? '' : null, 30, array( CURLOPT_PATH_AS_IS => true ) )
+		: wpHttp( $url . $path, 'POST', array( 'Content-Type: application/json' ), "{\"queries\":[$query]}" );
 	preg_match( '#<(?:p|h1)\b[^>]*>(.*?)</(?:p|h1)>#s', $r['body'], $text );
 	preg_match( '#rel="canonical" href="([^"]*)"#', $r['body'], $canonical );
 	return array(

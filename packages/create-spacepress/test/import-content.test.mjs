@@ -1,7 +1,8 @@
 // Functions that read the project's content files, handlers that answer from the build, and files that mix hooks with
 // types: what the importer writes, what data/content.mjs makes of it in Node, and the near misses that stay refused.
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -71,6 +72,22 @@ test('functions that read content files look their answers up, and the build wri
   assert.match(scripts.dev, /data\/content\.mjs spacepress dev$/);
 });
 
+test('dev starts its command after the first answers, and writes them again when content changes', async (t) => {
+  const root = await app(t, { ...STORIES, 'lib/content.ts': LIB, 'app/page.tsx': PAGE });
+  await write(root, plan(root).files);
+  const out = join(root, 'sp/components/data/content/lib/content.ts');
+  // Stands in for `spacepress dev`: says what it finds when it starts, and runs until it is stopped.
+  await writeFile(join(root, 'dev.mjs'), `import { readFileSync } from "node:fs"; console.log(readFileSync(${JSON.stringify(out)}, "utf8").includes("First") ? "ready" : "too early"); setInterval(() => {}, 1000);`);
+  const child = spawn(process.execPath, ['data/content.mjs', process.execPath, 'dev.mjs'], { cwd: root, stdio: ['ignore', 'pipe', 'inherit'] });
+  const ended = once(child, 'exit');
+  t.after(() => child.kill('SIGKILL'));
+  assert.equal(String((await once(child.stdout, 'data'))[0]).trim(), 'ready');
+  await writeFile(join(root, 'content/stories/third.md'), 'title: Third\nbody: three');
+  for (const until = Date.now() + 20_000; !(await readFile(out, 'utf8')).includes('Third');) { assert.ok(Date.now() < until, 'the new file never arrived'); await new Promise((done) => setTimeout(done, 100)); }
+  child.kill('SIGTERM');
+  await ended;
+});
+
 test('a getter whose answers can\'t be known before the build is refused', async (t) => {
   const one = (code) => app(t, { ...STORIES, 'lib/content.ts': `import fs from "fs"; import path from "path"; ${code}`, 'app/page.tsx': 'import { get } from "../lib/content"; export default function Page() { return <p>{String(get("first"))}</p>; }' });
   for (const [code, expected] of [
@@ -137,6 +154,25 @@ test('a handler that also answers visitors isn\'t run in the build', async (t) =
     await write(root, plan(root).files);
     await assert.rejects(build(root), (error) => expected.test(error.stderr));
   }
+});
+
+test('an index file that passes on several browser components keeps them all', async (t) => {
+  const part = (name) => `"use client"; import { useState } from "react"; export default function ${name}({ n }: { n?: number }) { const [now] = useState(n ?? 1); return <b onClick={() => {}}>{now}</b>; }`;
+  const state = plan(await app(t, { 'parts/one.tsx': part('One'), 'parts/two.tsx': part('Two'), 'parts/index.ts': 'export { default as One } from "./one"; export { default as Two } from "./two";', 'app/page.tsx': 'import { One, Two } from "../parts"; export default function Page() { return <main><One n={1} /><Two n={2} /></main>; }' }));
+  assert.equal(reasons(state), '');
+  const text = state.files.get('sp/app/page.tsx');
+  for (const name of text.match(/<(\w+Island)/g).map((tag) => tag.slice(1))) assert.match(text, new RegExp(`import \\{ ${name} \\}`), name);
+});
+
+test('an enum becomes an object and a type of the same name', async (t) => {
+  const page = 'import { Icon, Size } from "../lib/icons"; const icon: Icon = Icon.Mail; export default function Page() { return <p>{icon}{Size.Big}</p>; }';
+  const one = (code) => app(t, { 'lib/icons.ts': code, 'app/page.tsx': page });
+  const state = plan(await one('export enum Icon { Mail = "mail", Bell = "bell" } export enum Size { Small, Big }'));
+  assert.equal(reasons(state), '');
+  const out = state.files.get('sp/components/lib/icons.ts');
+  assert.match(out, /export const Icon = \{ "Mail": "mail", "Bell": "bell" \} as const;\nexport type Icon = "mail" \| "bell";/);
+  assert.match(out, /export const Size = \{ "0": "Small", "1": "Big", "Small": 0, "Big": 1 \} as const;\nexport type Size = 0 \| 1;/);
+  assert.match(reasons(plan(await one('export enum Icon { Mail = String(process.env.MAIL) } export enum Size { Big }'))), /write this enum with fixed values/);
 });
 
 test('TypeScript\'s cache file doesn\'t count as a user of the files it names', async (t) => {

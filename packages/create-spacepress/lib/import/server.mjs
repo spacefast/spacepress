@@ -10,6 +10,7 @@ import { bundleFont } from './fonts.mjs';
 import { bound, declared, liveNames, reachable, units, uses } from './scope.mjs';
 import { Loads } from './load.mjs';
 import { atLoad, environment, mayMatter } from './serverjs.mjs';
+import { enumMembers } from './types.mjs';
 import { GOOGLE, GOOGLE_SHIM, PAGES_SHIM } from './pages-shim.mjs';
 import { mdxComponent } from './mdx.mjs';
 import { native } from './native.mjs';
@@ -380,7 +381,9 @@ export function serverModule(plan, file, out = serverPath(file), prepare, part) 
       const from = types.length ? importLocal(target, new Set(types.map(nameOf))) : undefined;
       if (types.length) head.push(`import type { ${types.map((part) => `${nameOf(part)} as ${part.local.name}`).join(', ')} } from ${JSON.stringify(from)};`);
       const names = kept.map(([item, name]) => name === item.local.name ? name : `${name} as ${item.local.name}`);
-      edits.replace(node.start, node.end, () => [...(names.length && !target ? [`import { ${names.join(', ')} } from ${JSON.stringify(spec)};`] : []), islandImports(node)].filter(Boolean).join('\n'));
+      // One import that became several: each writes its own line, and the first takes the place of the old one.
+      if (item.first === false) edits.insert(node.end, () => `\n${islandImports(node)}`);
+      else edits.replace(node.start, node.end, () => [...(names.length && !target ? [`import { ${names.join(', ')} } from ${JSON.stringify(spec)};`] : []), islandImports(node)].filter(Boolean).join('\n'));
       continue;
     }
     if (target) {
@@ -464,7 +467,7 @@ export function serverModule(plan, file, out = serverPath(file), prepare, part) 
       const found = item.node.specifiers.map((specifier) => ({ specifier, at: origin(project, item.target, specifier.type === 'ImportDefaultSpecifier' ? 'default' : specifier.imported?.name) }));
       if (!found.some(({ at }) => at.file !== item.target && project.module(at.file).client)) return [item];
       if (found.some(({ at }) => at.file === item.target || !project.module(at.file).client)) return [item];
-      return found.map(({ specifier, at }) => ({ ...item, target: at.file, node: { ...item.node, specifiers: [at.name === 'default' ? { type: 'ImportDefaultSpecifier', local: specifier.local } : { type: 'ImportSpecifier', local: specifier.local, imported: { name: at.name } }] } }));
+      return found.map(({ specifier, at }, i) => ({ ...item, target: at.file, first: found.length > 1 ? i === 0 : undefined, node: { ...item.node, specifiers: [at.name === 'default' ? { type: 'ImportDefaultSpecifier', local: specifier.local } : { type: 'ImportSpecifier', local: specifier.local, imported: { name: at.name } }] } }));
     });
   }
   const imported = new Set();
@@ -710,6 +713,8 @@ export function serverModule(plan, file, out = serverPath(file), prepare, part) 
   walk(program, (node, ancestors) => {
     const [parent] = ancestors;
     if (dropped.has(node) || waited.has(node)) return false;
+    // An enum is an object with a type of the same name. PHP code gets both, written out.
+    if (node.type === 'TSEnumDeclaration') { enumeration(node, /^Export/.test(parent?.type ?? '')); return false; }
     environment(node, text, edits, block, PRODUCTION);
     // `new Array(8).fill(item)`: the compiler builds lists with Array.from.
     if (node.type === 'CallExpression' && node.callee.property?.name === 'fill' && node.arguments.length === 1 && /^(New|Call)Expression$/.test(node.callee.object?.type ?? '') && node.callee.object.callee.name === 'Array' && node.callee.object.arguments.length === 1) {
@@ -776,6 +781,15 @@ export function serverModule(plan, file, out = serverPath(file), prepare, part) 
     } else if (node.type === 'VariableDeclarator' && names.fonts && node.init?.type === 'CallExpression' && names.fonts.has(node.init.callee.name)) font(node);
   });
 
+  function enumeration(node, exported) {
+    const { name } = node.id;
+    const members = !node.declare && enumMembers(node);
+    if (!members || uses(program).found.some((use) => use.name === name && use.type && use.parent.type === 'TSQualifiedName')) { block(node, 'write this enum with fixed values, and use its own type instead of one member\'s'); return; }
+    // Numbers also map back to their names, as TypeScript's own output does.
+    const back = [...members].filter(([, value]) => typeof value === 'number').map(([key, value]) => [String(value), key]);
+    const list = [...new Map([...back, ...members])].map(([key, value]) => `${JSON.stringify(key)}: ${JSON.stringify(value)}`).join(', ');
+    edits.replace(node.start, node.end, `const ${name} = { ${list} } as const;\n${exported ? 'export ' : ''}type ${name} = ${[...new Set(members.values())].map((value) => JSON.stringify(value)).join(' | ')};`);
+  }
   function call(node, parent) {
     const { callee } = node;
     if (callee.name && callee.name === names.dynamic) { block(node, 'write this as `const Name = dynamic(() => import("./file"))` at the top of the file, so the import knows which file it is'); return; }

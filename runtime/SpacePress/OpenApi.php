@@ -75,10 +75,10 @@ final class OpenApi {
 		// Only `openapi` and `info` stand before it, and a quote in their text is escaped, so the first
 		// match is the document's own member.
 		$at = strpos( $bytes, self::SERVERS );
-		if ( false !== $at ) {
+		if ( false !== $at && str_ends_with( $bytes, '}' ) ) {
 			return substr_replace( $bytes, '"servers":' . json_encode( self::servers(), $flags ), $at, strlen( self::SERVERS ) );
 		}
-		// Older builds indent the file.
+		// Older builds indent the file, and a file cut short has no document.
 		$document = self::decode( $bytes );
 
 		return null === $document ? null : (string) json_encode( $document, $flags );

@@ -123,3 +123,12 @@ test( 'Back from a nested submenu lists each level above it', async () => {
 	expect( screen.getByRole( 'link', { name: 'Home' } ) ).toBeInTheDocument();
 	expect( mockPath ).toBe( '/' );
 } );
+
+test( 'Back from a submenu whose parent is not registered lists the main menu', async () => {
+	void dispatch( store ).unregisterMenuItem( 'settings' );
+	open( '/settings/advanced/cache' );
+
+	await userEvent.click( await back() );
+	await waitFor( () => expect( screen.queryByRole( 'button', { name: 'Back' } ) ).not.toBeInTheDocument() );
+	expect( screen.getByRole( 'link', { name: 'Home' } ) ).toBeInTheDocument();
+} );

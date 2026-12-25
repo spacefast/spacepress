@@ -26,7 +26,7 @@ A file that several views can show is a private "Shared content" record with its
 
 Text of a file that one page uses stays with that page. Its document keeps those values in the post excerpt. The previous runtime does not change the excerpt, so its documents and keys stay valid after a rollback.
 
-The previous runtime can print and search an excerpt, a shared record and their revisions, and it does not know who may read their text. It shows protected post meta only in the WordPress export file, which administrators can make. So the document's protected meta holds the copies, and the excerpt, the shared record and their revisions only name one. A copy counts in its own document only. The live value is the file's option, as before.
+The previous runtime can print and search an excerpt, a shared record and their revisions, and it does not know who may read their text. It shows protected post meta only in the WordPress export file. That takes the `export` right, which administrators have and a plugin can give to others. So the document's protected meta holds the copies, and the excerpt, the shared record and their revisions only name one. A copy counts in its own document only. The live value is the file's option, as before.
 
 Core can also keep revisions of post meta itself. It writes, compares and restores that meta apart from the content, so the rules for who may change a text would be needed a second time. With a name in the content, one filter on every post write still covers them all.
 

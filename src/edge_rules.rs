@@ -381,6 +381,26 @@ mod tests {
     }
 
     #[test]
+    fn the_edge_keeps_no_copy_of_a_file_that_php_sends() {
+        let private = ["a/plan.PDF", "film.mp4", "notes.txt", "LICENSE"].map(|path| (path.to_string(), Vec::new()));
+        let rules = |files: &[(String, Vec<u8>)]| -> Value {
+            serde_json::from_str(&render_edge_rules_json(&Schema::default(), files)).unwrap()
+        };
+        let asks = |doc: &Value| -> Vec<Value> {
+            let all = doc["rules"][0]["definition"]["input"]["conditions"].as_array().unwrap();
+            all.iter()
+                .filter(|one| one["field"] == "http.path.extension")
+                .cloned()
+                .collect()
+        };
+        assert_eq!(
+            asks(&rules(&private)),
+            [json!({ "field": "http.path.extension", "op": "in", "values": ["mp4", "pdf"] })]
+        );
+        assert!(asks(&rules(&[])).is_empty());
+    }
+
+    #[test]
     fn emits_literal_edge_rules_within_wpcloud_quotas() {
         let mut schema = Schema {
             name: "portal".into(),

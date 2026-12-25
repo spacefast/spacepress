@@ -821,4 +821,33 @@ mod tests {
             Ok(None)
         );
     }
+
+    /// Only the visitor's own part of a request can make a rule keep someone out. A host is the same for everyone.
+    #[test]
+    fn rules_guard_files_when_they_ask_about_the_visitor() {
+        let guarded = |redirects: Json, rewrites: Json| {
+            super::guards(&compile(None, Some(&redirects), Some(&rewrites), None).unwrap().unwrap())
+        };
+        let to = |kind: &str, conditions: Json| json!({ "source": "/a", "destination": "/b", kind: conditions });
+        let moved = |kind: &str, conditions: Json| {
+            let mut rule = to(kind, conditions);
+            rule["permanent"] = false.into();
+            json!([rule])
+        };
+        let cookie = json!([{ "type": "cookie", "key": "pass" }]);
+        let host = json!([{ "type": "host", "value": "a.test" }]);
+        assert!(!guarded(
+            json!([{ "source": "/a", "destination": "/b", "permanent": false }]),
+            json!([])
+        ));
+        assert!(!guarded(moved("has", host), json!([])));
+        assert!(guarded(moved("missing", cookie.clone()), json!([])));
+        assert!(guarded(
+            json!([]),
+            json!({ "beforeFiles": [to("has", cookie.clone())] })
+        ));
+        // A file at that address wins over these.
+        assert!(!guarded(json!([]), json!({ "afterFiles": [to("has", cookie)] })));
+        assert!(super::guards(&json!({ "proxy": { "run": "", "matcher": null } })));
+    }
 }

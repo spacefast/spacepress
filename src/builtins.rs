@@ -922,26 +922,26 @@ pub fn check_regex(pattern: &str, flags: &str, span: Span) -> Result<(), Diag> {
                     };
                     if let Some(cp) = hex.and_then(|hex| u32::from_str_radix(hex, 16).ok())
                         && (0xd800..=0xdfff).contains(&cp)
+                        && in_class
+                        && flags.contains('u')
                     {
-                        if in_class && flags.contains('u') {
-                            let paired = !braced
-                                && cp <= 0xdbff
-                                && pattern.get(i + 6..i + 8) == Some("\\u")
-                                && pattern
-                                    .get(i + 8..i + 12)
-                                    .and_then(|hex| u32::from_str_radix(hex, 16).ok())
-                                    .is_some_and(|lo| (0xdc00..=0xdfff).contains(&lo));
-                            if paired {
-                                i += 12;
-                                class_dash = false;
-                                continue;
-                            }
-                            return Err(Diag::new(
-                                span,
-                                "lone surrogate escapes in regex character classes aren't supported",
-                            )
-                            .help("use a Unicode scalar character or a valid surrogate pair with the u flag"));
+                        let paired = !braced
+                            && cp <= 0xdbff
+                            && pattern.get(i + 6..i + 8) == Some("\\u")
+                            && pattern
+                                .get(i + 8..i + 12)
+                                .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+                                .is_some_and(|lo| (0xdc00..=0xdfff).contains(&lo));
+                        if paired {
+                            i += 12;
+                            class_dash = false;
+                            continue;
                         }
+                        return Err(Diag::new(
+                            span,
+                            "lone surrogate escapes in regex character classes aren't supported",
+                        )
+                        .help("use a Unicode scalar character or a valid surrogate pair with the u flag"));
                     }
                 }
                 class_dash = false;

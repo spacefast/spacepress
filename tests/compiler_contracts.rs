@@ -7949,7 +7949,7 @@ fn language_construct_type_rules() {
 fn per_request_values_are_made_once_in_each_request() {
     let tmp = tempfile::tempdir().unwrap();
     write_app(
-        &tmp.path().join("sp/values.ts"),
+        tmp.path().join("sp/values.ts"),
         r#"
 import { perRequest } from 'spacepress/app';
 export const origin = perRequest(() => process.env.PROBE_ORIGIN || 'https://site.example');

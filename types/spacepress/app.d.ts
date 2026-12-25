@@ -4,6 +4,9 @@
 import type { AccessCtx, Action, f, FieldsConfig, KindOrderBy, KindRow, KindWhere, KindWith, LoopableKind, ReadOnlyDb, RouteRequest, RouteResponse, User } from "./index.d.ts";
 import type { JSX, NativeProps, ReactChild } from "./jsx-runtime.d.ts";
 
+/** A `URL` object. By its shape, so that a project without the browser's types can use this file. */
+interface Address { readonly href: string; toString(): string }
+
 export type { RouteRequest, RouteResponse };
 
 /**
@@ -120,16 +123,16 @@ export interface Metadata {
     videoWidth?: number;
     videoHeight?: number;
     /** `og:url`, a URL or a path on this site. Without it, `og:url` is the canonical URL. */
-    url?: string | URL | null;
+    url?: string | Address | null;
   } & OpenGraphMore | null;
   /** Twitter card tags: `card` is `"summary"` or `"summary_large_image"`, `site` the site's handle. */
   twitter?: {
     card?: string; site?: string; title?: string | TitleParts; description?: string; image?: string; imageAlt?: string;
     siteId?: string; creator?: string; creatorId?: string; images?: OneOrMany<MediaFile>;
     /** For `card: "player"`. */
-    players?: OneOrMany<{ playerUrl: string | URL; streamUrl: string | URL; width: number; height: number }>;
+    players?: OneOrMany<{ playerUrl: string | Address; streamUrl: string | Address; width: number; height: number }>;
     /** For `card: "app"`. */
-    app?: { name?: string; id: Partial<Record<"iphone" | "ipad" | "googleplay", string | number>>; url?: Partial<Record<"iphone" | "ipad" | "googleplay", string | URL>> };
+    app?: { name?: string; id: Partial<Record<"iphone" | "ipad" | "googleplay", string | number>>; url?: Partial<Record<"iphone" | "ipad" | "googleplay", string | Address>> };
   } | null;
   /** `<meta name="viewport">`, in place of `width=device-width, initial-scale=1` (`viewport-fit=cover`, say). */
   viewport?: string | Viewport;
@@ -137,9 +140,9 @@ export interface Metadata {
   themeColor?: OneOrMany<string | { color: string; media?: string }> | null;
   colorScheme?: string | null;
   /** What a path in `alternates`, `openGraph` and `twitter` is below. Default: this site. */
-  metadataBase?: string | URL | null;
+  metadataBase?: string | Address | null;
   applicationName?: string | null;
-  authors?: OneOrMany<{ name?: string; url?: string | URL }> | null;
+  authors?: OneOrMany<{ name?: string; url?: string | Address }> | null;
   generator?: string | null;
   keywords?: OneOrMany<string> | null;
   referrer?: string | null;
@@ -150,24 +153,24 @@ export interface Metadata {
   abstract?: string | null;
   /** `rel="canonical"` and `rel="alternate"` links, by language, media query and type. */
   alternates?: {
-    canonical?: string | URL | { url: string | URL; title?: string } | null;
+    canonical?: string | Address | { url: string | Address; title?: string } | null;
     languages?: Record<string, AlternateLink>;
     media?: Record<string, AlternateLink>;
     types?: Record<string, AlternateLink>;
   } | null;
   icons?: OneOrMany<MetadataIcon> | { icon?: OneOrMany<MetadataIcon>; shortcut?: OneOrMany<MetadataIcon>; apple?: OneOrMany<MetadataIcon>; other?: OneOrMany<MetadataIcon> } | null;
-  manifest?: string | URL | null;
+  manifest?: string | Address | null;
   verification?: { google?: OneOrMany<string | number> | null; yahoo?: OneOrMany<string | number> | null; yandex?: OneOrMany<string | number> | null; me?: OneOrMany<string | number> | null; other?: Record<string, OneOrMany<string | number>> };
   appleWebApp?: boolean | { capable?: boolean; title?: string; statusBarStyle?: string; startupImage?: OneOrMany<string | { url: string; media?: string }> } | null;
   formatDetection?: Partial<Record<"telephone" | "date" | "address" | "email" | "url", boolean>> | null;
   itunes?: { appId: string; appArgument?: string } | null;
   facebook?: { appId?: string; admins?: OneOrMany<string> } | null;
   pinterest?: { richPin?: string | boolean } | null;
-  appLinks?: Record<string, OneOrMany<Record<string, string | number | boolean | URL | undefined>> | undefined> | null;
+  appLinks?: Record<string, OneOrMany<Record<string, string | number | boolean | Address | undefined>> | undefined> | null;
   archives?: OneOrMany<string> | null;
   assets?: OneOrMany<string> | null;
   bookmarks?: OneOrMany<string> | null;
-  pagination?: { previous?: string | URL | null; next?: string | URL | null };
+  pagination?: { previous?: string | Address | null; next?: string | Address | null };
   /** Any other `<meta name>`, one tag for each value. Robots rules belong in `robots`. */
   other?: Record<string, OneOrMany<string | number>>;
   /** Classes for `<html>` and `<body>`. A page's join its layouts'. */
@@ -206,9 +209,9 @@ export interface Metadata {
 
 type OneOrMany<T> = T | T[];
 type TitleParts = { default: string; template: string } | { absolute: string; template?: string | null };
-type AlternateLink = string | URL | { url: string | URL; title?: string }[] | null;
-type MediaFile = string | URL | { url: string | URL; secureUrl?: string | URL; alt?: string; type?: string; width?: string | number; height?: string | number };
-type MetadataIcon = string | URL | { url: string | URL; rel?: string; type?: string; sizes?: string; color?: string; media?: string; fetchPriority?: "high" | "low" | "auto" };
+type AlternateLink = string | Address | { url: string | Address; title?: string }[] | null;
+type MediaFile = string | Address | { url: string | Address; secureUrl?: string | Address; alt?: string; type?: string; width?: string | number; height?: string | number };
+type MetadataIcon = string | Address | { url: string | Address; rel?: string; type?: string; sizes?: string; color?: string; media?: string; fetchPriority?: "high" | "low" | "auto" };
 type RobotsRules = {
   index?: boolean; follow?: boolean; noarchive?: boolean; nosnippet?: boolean; noimageindex?: boolean; nocache?: boolean;
   notranslate?: boolean; indexifembedded?: boolean; nositelinkssearchbox?: boolean; unavailable_after?: string;
@@ -222,12 +225,12 @@ interface OpenGraphMore {
   determiner?: string; countryName?: string; ttl?: number;
   emails?: OneOrMany<string>; phoneNumbers?: OneOrMany<string>; faxNumbers?: OneOrMany<string>; alternateLocale?: OneOrMany<string>;
   publishedTime?: string; modifiedTime?: string; expirationTime?: string; section?: string | null;
-  authors?: OneOrMany<string | URL> | null; tags?: OneOrMany<string> | null;
+  authors?: OneOrMany<string | Address> | null; tags?: OneOrMany<string> | null;
   isbn?: string | null; releaseDate?: string | null; firstName?: string | null; lastName?: string | null; username?: string | null; gender?: string | null;
-  duration?: number | null; albums?: OneOrMany<OpenGraphItem> | null; musicians?: OneOrMany<string | URL> | null; songs?: OneOrMany<OpenGraphItem> | null;
-  creators?: OneOrMany<string | URL> | null; actors?: OneOrMany<OpenGraphItem> | null; directors?: OneOrMany<string | URL> | null; writers?: OneOrMany<string | URL> | null; series?: string | URL | null;
+  duration?: number | null; albums?: OneOrMany<OpenGraphItem> | null; musicians?: OneOrMany<string | Address> | null; songs?: OneOrMany<OpenGraphItem> | null;
+  creators?: OneOrMany<string | Address> | null; actors?: OneOrMany<OpenGraphItem> | null; directors?: OneOrMany<string | Address> | null; writers?: OneOrMany<string | Address> | null; series?: string | Address | null;
 }
-type OpenGraphItem = string | URL | { url: string | URL; disc?: number; track?: number; role?: string };
+type OpenGraphItem = string | Address | { url: string | Address; disc?: number; track?: number; role?: string };
 
 /** `metadata.viewport` by its settings. */
 export interface Viewport {

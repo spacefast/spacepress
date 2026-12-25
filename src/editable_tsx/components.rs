@@ -232,6 +232,25 @@ pub fn apply_overrides(file: &str, source: &str, overrides: &Map<String, Value>)
     patch(source, overrides, &|source| extract(file, source).0)
 }
 
+/// Brings a site's edits of `file`, named below the app's source `root`, into its `source`.
+pub fn write_back(
+    fs: &dyn crate::loader::Fs,
+    root: &Path,
+    file: &str,
+    source: &str,
+    overrides: &Map<String, Value>,
+) -> Result<WritebackResult, String> {
+    if !is_component_path(file) {
+        return Err("invalid component path in content page export".into());
+    }
+    if !imported_by_page(fs, root, file) {
+        return Ok(WritebackResult::Conflict(
+            "no page of this checkout imports the file".into(),
+        ));
+    }
+    apply_overrides(file, source, overrides)
+}
+
 /// A read's place, and whether its value goes straight into the markup.
 type Read = ((u32, u32), bool);
 
@@ -819,11 +838,10 @@ fn names<'a>(files: impl Iterator<Item = &'a String>) -> Vec<String> {
 
 /// Whether a page of this checkout imports `file`, as the compiler follows imports. A site can only
 /// name such a file for `spacepress sync` to change.
-pub fn imported_by_page(root: &Path, file: &str) -> bool {
-    let fs = crate::loader::Disk;
-    let Ok(root) = root.canonicalize() else { return false };
+fn imported_by_page(fs: &dyn crate::loader::Fs, root: &Path, file: &str) -> bool {
+    let Ok(root) = fs.canonicalize(root) else { return false };
     let target = root.join(file);
-    let Ok(table) = crate::app::discover(&fs, &root) else {
+    let Ok(table) = crate::app::discover(fs, &root) else {
         return false;
     };
     let mut pending: Vec<PathBuf> = table
@@ -840,7 +858,7 @@ pub fn imported_by_page(root: &Path, file: &str) -> bool {
         if !seen.insert(path.clone()) || !path.starts_with(&root) {
             continue;
         }
-        let Ok(source) = std::fs::read_to_string(&path) else {
+        let Ok(source) = fs.read_to_string(&path) else {
             continue;
         };
         let alloc = Allocator::default();
@@ -854,7 +872,7 @@ pub fn imported_by_page(root: &Path, file: &str) -> bool {
             };
             if let Some(spec) = spec.filter(|spec| spec.starts_with('.'))
                 && let Ok(next) =
-                    crate::loader::resolve_source(&fs, &path.with_file_name(spec), spec, crate::diag::Span::NONE)
+                    crate::loader::resolve_source(fs, &path.with_file_name(spec), spec, crate::diag::Span::NONE)
             {
                 pending.push(next);
             }

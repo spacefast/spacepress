@@ -1409,11 +1409,8 @@ fn sync_page(
         let Some(source) = local.as_deref() else {
             return conflict("local TSX file is missing");
         };
-        if component && !components::imported_by_page(root, file) {
-            return conflict("no page of this checkout imports the file");
-        }
         let patched = if component {
-            components::apply_overrides(file, source, overrides)
+            components::write_back(&crate::loader::Disk, root, file, source, overrides)
         } else {
             apply_overrides(source, overrides)
         };

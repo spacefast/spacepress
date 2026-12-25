@@ -98,11 +98,13 @@ pub struct Stylesheet {
     pub keyframes: Vec<Keyframes>,
     /// Names a custom property uses, like `fade` in `--enter: fade 1s`. Whoever reads the property
     /// may mean an animation, so a `@keyframes` rule with such a name should keep it. So should one that an
-    /// emitted file uses, which nothing renames.
+    /// emitted file uses, or a rule such as `@property` or `@function`: nothing renames those.
     pub pinned: Vec<String>,
-    /// Names it may use for an animation, in a declaration or a custom property, and doesn't define, and those
-    /// it defines only inside a condition.
+    /// Names it may use for an animation, in a declaration or where `pinned` ones are, and doesn't define, and
+    /// those it defines only inside a condition.
     pub borrowed: HashSet<String>,
+    /// The `@keyframes` rules of the files it emitted. A new name must not be one of these.
+    pub emitted: HashSet<String>,
     /// A CSS module's `composes` declarations.
     pub composes: Vec<Composition>,
     /// For each `@font-face` rule, the URLs the host gave its files.

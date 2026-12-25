@@ -107,8 +107,8 @@ jobs:
           key: rust-ci-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.linker.outputs.tag }}-${{ hashFiles('rust-toolchain', 'Cargo.toml', 'Cargo.lock', 'crates/**') }}
           restore-keys: |
             rust-ci-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.linker.outputs.tag }}-
-      # Cargo compares dates, and a checkout is always newer than the cache. Only a cache with this key was
-      # built from the same crates.
+      # Cargo compares dates, and a checkout is always newer than the cache. Only a cache with this key has
+      # tests built from the same crates.
       - name: Take the crates from the cache
         if: steps.rust-cache.outputs.cache-hit == 'true'
         run: find crates -type f -exec touch -d '2020-01-01T00:00:00Z' {} +

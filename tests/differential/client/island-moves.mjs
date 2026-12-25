@@ -276,6 +276,17 @@ cases.removedAtStart = async (page) => {
   await settled(page);
   return page.evaluate(() => [location.pathname, location.search, window.mark]);
 };
+// It drew something else than the server and is taken out while it waits: its own fault is still reported.
+cases.wrongAtStart = async (page) => {
+  await atStart(page, "/waits?wrong=1", "#waits", "");
+  await page.waitForFunction(() => window.waiting);
+  await settledFrames(page);
+  await page.evaluate(() => window.island.remove());
+  await settled(page);
+  const own = errors.filter((error) => error.startsWith("wrongAtStart:"));
+  for (const error of own) errors.splice(errors.indexOf(error), 1);
+  return own.map((error) => error.match(/#\d+/)?.[0] ?? error);
+};
 cases.acts = async (page) => {
   const seen = {};
   const count = async (name) => (await fetch(`${url}/?acts=${name}`)).json();

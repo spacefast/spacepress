@@ -812,7 +812,8 @@ function render(el, state) {
   const tree = createElement(state.island.component, props);
   if (adopt) {
     // React takes over the HTML after this returns. If the visitor leaves the page before, nobody misses it.
-    const onRecoverableError = (error) => { if (!state.left) report(error); };
+    // A fault of the island itself can also come this late, and only that names the component it was in.
+    const onRecoverableError = (error, info) => { if (!state.left || info?.componentStack) report(error); };
     state.root = hydrateRoot(el, tree, { onRecoverableError });
   } else {
     state.root ??= state.host ? guestRoot(state.host, el) : createRoot(el);

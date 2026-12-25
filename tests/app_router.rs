@@ -6267,6 +6267,7 @@ fn react_islands_survive_navigation() {
             "backAtStyles": "/styled?t=1 Styled", "backAtRouter": "/styled?t=1 Styled",
             // An island that is left before React has taken over its HTML.
             "backAtStart": ["/words Words", ["/waits/", true, 1]], "removedAtStart": ["/waits/", "?now=1", true],
+            "wrongAtStart": ["#418"],
             // Plugins act on each address once (`init`, `wp_loaded`). Only app pages stay in the document, and only
             // with query names the app declares.
             "acts": {

@@ -892,7 +892,7 @@ fn a_composes_that_classes_share_is_kept_once() {
 
 /// Lightning CSS reads a maths function again for each type it could have, at every level.
 #[test]
-fn deep_maths_is_kept_as_written() {
+fn maths_is_kept_as_written() {
     let started = std::time::Instant::now();
     let deep = |open: &str, inside: &str, close: &str| open.repeat(40) + inside + &close.repeat(40);
     for value in [
@@ -932,10 +932,14 @@ fn deep_maths_is_kept_as_written() {
     assert!(text[offset..].starts_with("url("), "{}", &text[offset..]);
 }
 
-/// Lightning CSS panics for each of these.
+/// Lightning CSS panics for most of these, or works them out wrongly.
 #[test]
-fn a_percentage_in_maths_is_kept_where_a_number_works_too() {
+fn maths_is_left_to_the_browser() {
     for text in [
+        // It printed 5.1e38 here.
+        ".a{opacity:rem(1, 0)}",
+        ".a{animation:calc(1s) 2s}",
+        ".a{margin:calc(1px)calc(2px)auto}",
         ".a{scale:calc(1 + 50%)}",
         ".a{opacity:abs(50%)}",
         ".a{opacity:rem(50%, 3)}",
@@ -944,7 +948,6 @@ fn a_percentage_in_maths_is_kept_where_a_number_works_too() {
     ] {
         assert_eq!(warned(text), (text.to_string(), vec![]));
     }
-    assert_eq!(css(".a { width: calc(100% / 4) }"), ".a{width:25%}");
 }
 
 /// Many small files are as much as one large file.

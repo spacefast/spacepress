@@ -16,6 +16,8 @@ Lightning CSS stops at CSS it can't read, and its error recovery also drops the 
 
 A few lines of CSS can become gigabytes: each `&` turns into the selector around it, a file can be imported again and again, and `composes` gives a class the names of every class it reaches. All of these take what they make beyond their input from one budget of 32 MB for the whole program (`src/budget.rs`). A large project doesn't use it up, because only repetition takes from it. The largest package we found, Vaadin Lumo, takes 2.2 MB. A build that needs more is refused with the place. Separate limits for each step came first, and each review found a way past them.
 
-Two limits aren't about size. Brackets and imports more than 64 deep are refused, because Lightning CSS reads each level on the stack. A maths function with more than three levels is kept as written, because Lightning CSS reads the inside of one again for each type it could have, and the time doubles with each level. It also panics for a percentage beside a plain number, as in `scale: calc(1 + 50%)`, so such a value is kept as written too.
+Brackets and imports more than 64 deep are refused too, because Lightning CSS reads each level on the stack.
+
+Maths functions such as `calc()` and `rem()` are kept as written. Lightning CSS works some out wrongly (`rem(1, 0)`), panics for others (`scale: calc(1 + 50%)`), and reads the inside of one again for each type it could have, so the time doubles with every level.
 
 A plugin's approved browser entry is a hash that covers its stylesheets as built. This changes their bytes, so a plugin whose island imports CSS needs its `plugins.lock.json` entry approved again after the upgrade.

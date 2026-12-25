@@ -109,6 +109,7 @@ pub(crate) struct Read {
     /// text has up to there.
     wide: Vec<(usize, usize)>,
     pieces: Vec<Piece>,
+    moved: Moved,
 }
 
 /// A stretch of the written copy.
@@ -120,7 +121,7 @@ struct Piece {
 }
 
 impl Read {
-    fn new(file: u32, path: PathBuf, text: String, pieces: Vec<Piece>) -> Self {
+    fn new(file: u32, path: PathBuf, text: String, pieces: Vec<Piece>, moved: Moved) -> Self {
         let mut more = 0;
         let wide = text.char_indices().filter(|(_, c)| !c.is_ascii());
         let wide = wide.map(|(i, c)| {
@@ -134,6 +135,7 @@ impl Read {
             lines: lines(&text),
             text,
             pieces,
+            moved,
         }
     }
 
@@ -155,7 +157,7 @@ impl Read {
         };
         At {
             file: self.file,
-            offset,
+            offset: self.moved.origin(offset),
         }
     }
 }
@@ -200,12 +202,12 @@ pub(crate) fn prepare(
     let tokens = read_all(&source.text, depth).map_err(too_deep)?;
     let (missing, height) = (missing_end(&source.text, &tokens), height(&tokens));
     drop(tokens);
-    let mut text = source.text.clone() + &missing;
-    let lines = lines(&text);
-    hold_deep_maths(&mut text, held);
+    let whole = source.text.clone() + &missing;
+    let (text, moved) = hold_maths(&whole, held);
     let mut writer = Writer {
         source: &text,
-        lines,
+        lines: lines(&whole),
+        moved,
         file,
         module,
         tokens: read_all(&text, depth).map_err(too_deep)?,
@@ -229,56 +231,39 @@ pub(crate) fn prepare(
             source.path.clone(),
             text::hide_legacy_gradients(&writer.text),
             writer.pieces,
+            writer.moved,
         ),
     })
 }
 
-/// Holds each maths function that has more than three levels. Lightning CSS reads the inside of
-/// one again for every type it could have, so each level doubles the work. The name that stands in
-/// has the length of the function, and places after it stay right.
-fn hold_deep_maths(text: &mut String, held: &mut Held) {
-    let tokens = read_all(text, 0).unwrap_or_default();
-    let is_maths = |token: &Token<'_>| matches!(token, Token::Function(name) if MATHS.iter().any(|maths| name.eq_ignore_ascii_case(maths)));
-    let mut deep = Vec::new();
-    let mut i = 0;
+/// Holds every maths function, inside an `env()`, which Lightning CSS allows wherever a value can be.
+/// It would work out `rem(1, 0)` wrongly, panic for some numbers, and read the inside of a function
+/// again for each type it could have, which doubles the time with every level.
+fn hold_maths(css: &str, held: &mut Held) -> (String, Moved) {
+    let tokens = read_all(css, 0).unwrap_or_default();
+    let mut out = String::with_capacity(css.len());
+    let mut moved = Moved(Vec::new());
+    // Stylesheets repeat themselves.
+    let mut known: HashMap<String, String> = HashMap::new();
+    let (mut i, mut from) = (0, 0);
     while i < tokens.len() {
         let close = tokens[i].close;
-        if !is_maths(&tokens[i].token) {
-            i += 1;
-            continue;
+        let maths = matches!(&tokens[i].token, Token::Function(name) if MATHS.iter().any(|maths| name.eq_ignore_ascii_case(maths)));
+        if maths {
+            out.push_str(&css[from..tokens[i].start]);
+            let written = on_one_line(css, &tokens[i..=close]);
+            let name = known
+                .entry(written)
+                .or_insert_with_key(|written| held.hold(("env(", ")"), written.clone()));
+            let start = out.len();
+            out += &format!("env({name})");
+            from = tokens[close].end;
+            moved.0.push((start, tokens[i].start, out.len(), from));
         }
-        // Where each level that is open ends.
-        let mut open = Vec::new();
-        for (at, token) in tokens[..close].iter().enumerate().skip(i) {
-            while open.last().is_some_and(|end| *end < at) {
-                open.pop();
-            }
-            if is_maths(&token.token) || token.token == Token::ParenthesisBlock {
-                open.push(token.close);
-            }
-            // It tries five types, not two.
-            if matches!(&token.token, Token::Function(name) if name.eq_ignore_ascii_case("atan2")) {
-                open.push(token.close);
-            }
-            if open.len() > 3 {
-                let written = on_one_line(text, &tokens[i..=close]);
-                deep.push((tokens[i].start..tokens[close].end, written));
-                break;
-            }
-        }
-        i = close + 1;
+        i = if maths { close + 1 } else { i + 1 };
     }
-    drop(tokens);
-    for (range, written) in deep {
-        let number = held.0.len();
-        let width = range.len() - MARK.0.len_utf8() - MARK.1.len_utf8();
-        let name = format!("{}{number:0width$}{}", MARK.0, MARK.1);
-        // One too short for a name can't be deep.
-        if name.len() == range.len() {
-            held.hold(("", ""), written);
-            text.replace_range(range, &name);
-        }
-    }
+    out.push_str(&css[from..]);
+    (out, moved)
 }
 
 /// The author's text on one line, without comments. No space or comment ends `tokens`.
@@ -299,6 +284,21 @@ fn on_one_line(source: &str, tokens: &[CssToken<'_>]) -> String {
         }
     }
     out
+}
+
+/// Where held maths is: its start in the text and in the file, then its end in both.
+struct Moved(Vec<(usize, usize, usize, usize)>);
+
+impl Moved {
+    /// The place in the file of an offset in the text.
+    fn origin(&self, offset: usize) -> usize {
+        let before = self.0.partition_point(|(start, ..)| *start <= offset);
+        match before.checked_sub(1).map(|i| self.0[i]) {
+            None => offset,
+            Some((_, source, end, _)) if offset < end => source,
+            Some((_, _, end, source)) => source + offset - end,
+        }
+    }
 }
 
 pub(crate) fn too_deep(at: At) -> Refusal {
@@ -456,8 +456,7 @@ enum Order {
 #[derive(Clone, Copy, PartialEq)]
 enum Reads {
     Fully,
-    /// Something else than browsers, or not at all.
-    Wrong,
+    NumbersAsPixels,
     Never,
 }
 
@@ -505,7 +504,9 @@ mod why {
 
 struct Writer<'a, 'i> {
     source: &'i str,
+    /// Of the file.
     lines: Vec<usize>,
+    moved: Moved,
     file: u32,
     module: bool,
     tokens: Vec<CssToken<'i>>,
@@ -590,7 +591,7 @@ impl<'i> Writer<'_, 'i> {
         let offset = self.tokens.get(token).map_or(self.source.len(), |token| token.start);
         At {
             file: self.file,
-            offset,
+            offset: self.moved.origin(offset),
         }
     }
 
@@ -620,7 +621,7 @@ impl<'i> Writer<'_, 'i> {
     fn write(&mut self, token: usize, text: &str) {
         self.pieces.push(Piece {
             start: self.text.len(),
-            source: self.at(token).offset,
+            source: self.tokens.get(token).map_or(self.source.len(), |token| token.start),
             copied: false,
         });
         self.text.push_str(text);
@@ -638,7 +639,7 @@ impl<'i> Writer<'_, 'i> {
     }
 
     fn warn(&mut self, range: Range<usize>, why: &'static str) {
-        let offset = self.tokens[self.trim(range.clone()).start].start;
+        let offset = self.at(self.trim(range.clone()).start).offset;
         if let Some(earlier) = self.warnings.iter_mut().find(|warning| warning.why == why) {
             earlier.more.push(self.lines.partition_point(|line| *line <= offset));
             return;
@@ -725,27 +726,6 @@ impl<'i> Writer<'_, 'i> {
         numbers.enumerate().any(|(nth, i)| {
             let (before, after) = text.split_at(self.tokens[i].end - start);
             nth == 64 || self.printed(&css(&format!("{before}px{after}")), place).as_ref() == Some(&read)
-        })
-    }
-
-    /// Whether a maths function has a percentage that Lightning CSS can't make one number of. It
-    /// panics for one where a property takes either, like `scale: calc(1 + 50%)`.
-    fn mixes_percentages(&self, range: Range<usize>) -> bool {
-        let scales = |i: Option<usize>| i.is_some_and(|i| matches!(self.token(i), Token::Delim('*' | '/')));
-        range.clone().any(|i| {
-            let Token::Function(name) = self.token(i) else {
-                return false;
-            };
-            let inside = i + 1..self.tokens[i].close;
-            let has = |wanted: &dyn Fn(usize) -> bool| inside.clone().any(wanted);
-            MATHS.iter().any(|maths| name.eq_ignore_ascii_case(maths))
-                && has(&|i| matches!(self.token(i), Token::Percentage { .. }))
-                && (["abs", "sign"].iter().any(|alone| name.eq_ignore_ascii_case(alone))
-                    || has(&|i| {
-                        matches!(self.token(i), Token::Number { .. })
-                            && !scales(inside.clone().take(i - inside.start).rfind(|i| !self.is_space(*i)))
-                            && !scales(self.solid(i + 1..inside.end))
-                    }))
         })
     }
 
@@ -1082,12 +1062,10 @@ impl<'i> Writer<'_, 'i> {
         let text = self.slice(range.clone());
         let known = self.declarations.get(text).copied();
         let reads = known.unwrap_or_else(|| {
-            if !custom && self.mixes_percentages(range.clone()) {
-                Reads::Wrong
-            } else if !self.reads(text, Place::Style) {
+            if !self.reads(text, Place::Style) {
                 Reads::Never
             } else if !custom && self.takes_numbers_for_pixels(range.clone(), Place::Style, |text| text.to_string()) {
-                Reads::Wrong
+                Reads::NumbersAsPixels
             } else {
                 Reads::Fully
             }
@@ -1097,10 +1075,10 @@ impl<'i> Writer<'_, 'i> {
             self.warn(range, why::VALUE);
         } else if custom {
             self.custom_property(range, colon);
-        } else if reads == Reads::Wrong {
-            // As names, the numbers keep the whole value as written.
+        } else if reads == Reads::NumbersAsPixels {
+            // A browser wants a unit. As a name, the number keeps the whole value as written.
             for i in range {
-                if is_number(self.token(i)) || matches!(self.token(i), Token::Percentage { .. }) {
+                if is_number(self.token(i)) {
                     self.hold(i, ("", ""), self.slice(i..i + 1).to_string());
                 } else {
                     self.copy(i..i + 1);

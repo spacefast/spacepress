@@ -120,7 +120,7 @@ $out['draft'] = array( fetch( "$url/notes/secret/" )['status'], fetch( "$url/not
 $out['signed in'] = fetch( "$url/about/", array( $cookie( 'chief' ) ) )['prebuilt'];
 $out['query']     = fetch( "$url/about/?utm=x" )['prebuilt'];
 // A link's tracking tags alone (`utm_*`, `fbclid`) are the page itself: its file answers.
-$out['tagged'] = array( fetch( "$url/about/?utm_source=x&fbclid=1" )['prebuilt'], fetch( "$url/about.md?utm_source=x" )['prebuilt'] );
+$out['tagged'] = array( fetch( "$url/about/?utm_source=x&fbclid=1" )['prebuilt'], fetch( "$url/about.md?utm_source=x" )['prebuilt'], fetch( "$url/about/?gad_source=1&gclid=a" )['prebuilt'] );
 // A prerender header that isn't this site's is an ordinary request.
 $out['forged'] = fetch( "$url/notes/hello/", array( 'X-SpacePress-Prerender: ' . str_repeat( '0', 64 ), $cookie( 'chief' ) ) )['prebuilt'];
 
@@ -421,6 +421,10 @@ $rows = array();
 for ( $i = 1; $i <= \SpacePress\Render\Prebuilt::BATCH; ++$i ) {
 	$rows[] = array( 'title' => "Page $i", 'slug' => "page-$i", 'status' => 'published' );
 }
+// Together these addresses are longer than Action Scheduler lets one action's arguments be.
+for ( $i = 1; $i <= \SpacePress\Render\Prebuilt::BATCH; ++$i ) {
+	$rows[] = array( 'title' => "Long $i", 'slug' => str_repeat( 'long-', 32 ) . $i, 'status' => 'published' );
+}
 $added = \SpacePress\db()->insert( 'notes', $rows, true );
 \SpacePress\Wp\Purges::flush();
 $site->actAs( null );
@@ -435,7 +439,7 @@ $drain();
 $out['revoked batch'] = is_link( "$cold/c" );
 \SpacePress\Render\Prebuilt::build();
 // Withdraw an article already staged in the first batch, before the next one activates it.
-$staged = glob( "$cold/v/*/notes/page-*/index.html" );
+$staged = glob( "$cold/v/*/notes/long-*/index.html" );
 $slug   = basename( dirname( $staged[1] ) );
 $ids    = array_column( $added, 'id', 'slug' );
 wp_set_current_user( 1 );

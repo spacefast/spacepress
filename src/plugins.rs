@@ -749,10 +749,12 @@ pub fn settle(
                     }
                     Some(_) => {
                         // A new package source: the entry becomes what it uses now, shown as a
-                        // diff. A host list the owner wrote in place of `*` stays.
+                        // diff. The lock's hosts stay in place of `*`, and since the diff can't
+                        // show that, a line of its own names them.
                         let mut next = inferred.clone();
                         let http = next.get_mut("http").expect("every kind");
-                        if !granted["http"].contains("*") && !granted["http"].is_empty() && http.remove("*") {
+                        let kept = !granted["http"].contains("*") && !granted["http"].is_empty() && http.remove("*");
+                        if kept {
                             http.extend(granted["http"].iter().cloned());
                         }
                         changes.push(format!(
@@ -760,6 +762,13 @@ pub fn settle(
                             p.name, p.package, p.version
                         ));
                         changes.extend(diff(granted, &next).into_iter().map(|l| format!("  {l}")));
+                        if kept {
+                            let hosts: Vec<_> = next["http"].iter().cloned().collect();
+                            changes.push(format!(
+                                "  http: URLs it builds at run time may reach only {}",
+                                hosts.join(", ")
+                            ));
+                        }
                         ("updated", next)
                     }
                 }

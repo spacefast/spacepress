@@ -6154,6 +6154,11 @@ fn a_plugin_package_runs_under_its_locked_grant() {
     std::fs::write(&index, writes_body).unwrap();
     let out = first().arg("build").env_remove("CI").arg(&project).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("http: URLs it builds at run time may reach only api.example.com"),
+        "{stderr}"
+    );
     let updated: serde_json::Value = serde_json::from_slice(&std::fs::read(&lock).unwrap()).unwrap();
     let grant = &updated["plugins"]["seo"]["grant"];
     assert_eq!(grant["write"], serde_json::json!(["posts.body", "posts.summary"]));

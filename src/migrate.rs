@@ -775,8 +775,9 @@ fn fk_name(t: &str, col: &str) -> String {
     n.chars().take(64).collect()
 }
 
-/// The most indexes MySQL and MariaDB allow on a table beside its primary key.
-const MAX_INDEXES: usize = 63;
+/// A table gets reference indexes up to this many indexes beside its primary key. MySQL and MariaDB allow 63,
+/// and some exist that no snapshot lists: a dropped foreign key leaves its index, and people add their own.
+const MAX_INDEXES: usize = 48;
 
 /// MySQL refuses a name longer than 64 characters: a cut one ends with a hash of the column's name.
 fn ref_index_name(col: &str) -> String {
@@ -3018,11 +3019,12 @@ mod tests {
             .collect()
     }
 
-    /// MySQL and MariaDB refuse a 65th index, and count the primary key and the one a foreign key brings.
+    /// MySQL and MariaDB refuse a 65th index. References stop well before, because a table can have
+    /// indexes that the snapshot doesn't list.
     #[test]
-    fn reference_indexes_stop_at_the_most_a_table_can_have() {
-        // Beside the references: the primary key, `threadId`'s foreign key and the declared index.
-        for (references, indexed) in [(62, 61), (61, 61)] {
+    fn reference_indexes_leave_room_on_the_table() {
+        // Beside the references: `threadId`'s foreign key and the declared index.
+        for (references, indexed) in [(47, 46), (46, 46)] {
             let mut schema = comments_schema();
             // `postId` is the first of them.
             let names: Vec<String> = (1..references).map(|n| format!("ref{n:02}")).collect();

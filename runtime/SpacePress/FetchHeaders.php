@@ -192,8 +192,13 @@ final class FetchHeaders implements \JsonSerializable, \Stringable {
 	}
 
 	public function entries_iterator(): \Generator {
+		return $this->each( 'entries' );
+	}
+
+	/** What `keys()`, `values()` or `entries()` goes through. */
+	public function each( string $what ): \Generator {
 		foreach ( $this->pairs() as $pair ) {
-			yield new JsArray( $pair );
+			yield 'entries' === $what ? new JsArray( $pair ) : $pair[ 'keys' === $what ? 0 : 1 ];
 		}
 	}
 

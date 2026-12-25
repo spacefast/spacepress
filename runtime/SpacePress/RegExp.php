@@ -76,7 +76,7 @@ final class RegExp implements \Stringable {
 		$this->unicode     = in_array( 'u', $chars, true );
 		$this->ignore_case = in_array( 'i', $chars, true );
 
-		$this->folds       = $this->ignore_case && ! $this->unicode;
+		$this->folds = $this->ignore_case && ! $this->unicode;
 
 		$this->check_capture_contract( $source );
 		$this->src             = $this->subject( $source );

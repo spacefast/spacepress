@@ -78,7 +78,7 @@ final class JsIterator {
 				// What the helper was reading stops first, such as the list `flatMap` is in the middle of.
 				$open = ! $this->closed && ( ! $this->started || $this->source->valid() );
 				if ( $open ) {
-					$this->source = ( static function (): \Generator { yield from array(); } )();
+					$this->source = self::nothing();
 					$this->close();
 				}
 				return JsGenerator::result( JsUndefined::Value, true );
@@ -121,6 +121,10 @@ final class JsIterator {
 				return 'some' === $name || 'every' === $name ? 'every' === $name : JsUndefined::Value;
 		}
 		throw new JsError( $name . ' is not a function', 'TypeError' );
+	}
+
+	private static function nothing(): \Generator {
+		yield from array();
 	}
 
 	private function limited( int|float $limit, bool $take ): \Generator {

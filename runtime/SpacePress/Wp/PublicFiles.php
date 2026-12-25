@@ -32,7 +32,7 @@ final class PublicFiles {
 	public const IMMUTABLE_MAP   = 'sp/app/public-immutable.php';
 	public const PRIVATE_MAP     = 'sp/app/private-files.php';
 	/** What a private file starts with (src/app_plugin.rs `PRIVATE_HEAD`). PHP reads nothing after it. */
-	private const PRIVATE_HEAD   = '<?php __halt_compiler();';
+	private const PRIVATE_HEAD = '<?php __halt_compiler();';
 	public const SYMLINKS_OPTION = 'sp_public_symlinks';
 
 	/** `public/` directories holding generated frontend bundles (served from `wp-content/`, kept out of root symlinks). */
@@ -179,8 +179,14 @@ final class PublicFiles {
 	 * @return array<string, array{string, int}>
 	 */
 	private static function private_files( Plugin $plugin ): array {
-		static $maps          = array();
-		return $maps[ $plugin->dir ] ??= is_file( $plugin->dir . '/' . self::PRIVATE_MAP ) ? require $plugin->dir . '/' . self::PRIVATE_MAP : array();
+		static $maps = array();
+		$dir         = $plugin->dir;
+		if ( ! isset( $maps[ $dir ] ) ) {
+			$file         = $dir . '/' . self::PRIVATE_MAP;
+			$maps[ $dir ] = is_file( $file ) ? require $file : array();
+		}
+
+		return $maps[ $dir ];
 	}
 
 	/** The text of a file in `public/`, for code that reads it on the server. */

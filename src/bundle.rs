@@ -1038,6 +1038,10 @@ fn matches_js_pattern(source: &str, flags: &str, text: &str) -> Option<bool> {
     if flags.contains('m') && text.chars().any(|c| matches!(c, '\r' | '\u{2028}' | '\u{2029}')) {
         return None;
     }
+    // `i` there also ties `ſ` to `s` and the Kelvin sign to `k`, which JavaScript doesn't without `u`.
+    if flags.contains('i') && (!source.is_ascii() || source.contains("\\u") || source.contains("\\x")) {
+        return None;
+    }
     if !text.is_ascii()
         && (flags.contains('i')
             || ["\\w", "\\W", "\\d", "\\D", "\\b", "\\B", "\\s", "\\S"]

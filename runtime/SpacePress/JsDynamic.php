@@ -96,8 +96,8 @@ trait JsDynamic {
 				$is_static && Builtins::has( $owner, $name ) => static fn ( $thisArg, JsArray $args ) => self::dynamicStaticCall( $owner, $name, $args ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				default => static fn ( $thisArg, JsArray $args ) => self::dynamicBorrowedMethod( $owner, $thisArg, $name, $args ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			};
-			$function = self::invokerFunction( $invoke );
-			$length   = BuiltinLengths::of( $key );
+			$function                     = self::invokerFunction( $invoke );
+			$length                       = BuiltinLengths::of( $key );
 			self::$dynamicMethods[ $key ] = null === $length ? $function : self::with_length( $function, $length ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		}
 		return self::$dynamicMethods[ $key ]; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
@@ -522,8 +522,8 @@ trait JsDynamic {
 		if ( ! is_object( $target ) || $target instanceof JsUndefined || $target instanceof JsSymbol ) {
 			throw new JsError( 'Object.defineProperty called on non-object', 'TypeError' ); }
 		$descriptor = self::read_descriptor( $descriptor );
-		$flag     = static fn ( string $name ): bool => array_key_exists( $name, $descriptor->p ) && self::truthy( $descriptor->p[ $name ] );
-		$accessor = array_filter(
+		$flag       = static fn ( string $name ): bool => array_key_exists( $name, $descriptor->p ) && self::truthy( $descriptor->p[ $name ] );
+		$accessor   = array_filter(
 			array(
 				'get' => $descriptor->p['get'] ?? null,
 				'set' => $descriptor->p['set'] ?? null,
@@ -997,11 +997,7 @@ trait JsDynamic {
 				'delete' => $receiver->delete( $get( 0 ) ) ?? JsUndefined::Value,
 				'forEach' => $receiver->forEach( self::callback( $get( 0 ), $get( 1 ) ) ) ?? JsUndefined::Value,
 				'getSetCookie' => $receiver->get_set_cookie(),
-				'keys', 'values', 'entries' => new JsIterator( ( static function () use ( $receiver, $name ): \Generator {
-					foreach ( $receiver->pairs() as $pair ) {
-						yield 'entries' === $name ? new JsArray( $pair ) : $pair[ 'keys' === $name ? 0 : 1 ];
-					}
-				} )(), 'Headers Iterator' ),
+				'keys', 'values', 'entries' => new JsIterator( $receiver->each( $name ), 'Headers Iterator' ),
 				default => throw new JsError( $name . ' is not a function', 'TypeError' ),
 			};
 		}

@@ -150,7 +150,7 @@ final class RequestRules {
 				self::$plain         = $plain;
 				self::$asking        = true;
 				self::$seen          = null;
-				self::$hides[ $key ] = $asked !== self::resolve( $rules, $router, ...$asked );
+				self::$hides[ $key ] = self::resolve( $rules, $router, ...$asked ) !== $asked;
 			} finally {
 				[self::$plain, self::$moved, self::$answer, self::$seen, self::$asking] = $before;
 			}

@@ -253,7 +253,7 @@ pub(super) fn emit_project(project: &Path, built: &Built) -> std::io::Result<()>
         };
         if now != built.plugin_lock_read {
             return Err(std::io::Error::other(format!(
-                "{} changed while this build ran, so nothing was written. Build again; `spacepress dev` does when a source file changes",
+                "{} changed while this build ran, so it was left as it is and the site was not updated. Build again; `spacepress dev` does when a source file changes",
                 layout.plugins_lock()
             )));
         }

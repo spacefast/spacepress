@@ -23,13 +23,17 @@ const heading = (page, text) => page.waitForFunction((want) => document.querySel
 const moved = (page, times) => page.waitForFunction((want) => window.moved >= want, times);
 const at = (page) => page.evaluate(() => `${location.pathname.replace(/(.)\/$/, "$1")}${location.search}${location.hash} ${document.querySelector("h1")?.textContent}`);
 const shallow = (page, to) => page.evaluate((address) => history.pushState({ ...history.state, spShown: history.state?.spShown ?? location.pathname + location.search }, "", address), to);
-/** Holds the requests `test` picks: `asked` once one is on its way, and `release()` lets them go and waits for the answer. */
+/**
+ * Holds the requests `test` picks: `asked` once one is on its way, and `release()` lets them go and waits for the
+ * answer, or for the browser to have given the request up, which it may have done by then.
+ */
 const hold = async (page, test) => {
   let free;
   const held = new Promise((resolve) => { free = resolve; });
   await page.route(test, async (route) => { await held; await route.continue().catch(() => {}); });
   const asked = page.waitForRequest((request) => test(new URL(request.url())));
-  return { asked, release: async () => { const answer = page.waitForEvent("requestfinished", (request) => test(new URL(request.url()))).catch(() => {}); free(); await answer; } };
+  const over = Promise.race(["requestfinished", "requestfailed"].map((event) => page.waitForEvent(event, (request) => test(new URL(request.url()))))).catch(() => {});
+  return { asked, release: async () => { free(); await over; } };
 };
 /** What was still to happen has happened: nothing loads, and the page has drawn many times since. */
 const settled = async (page) => {
@@ -135,22 +139,94 @@ cases.themeAtOnce = async (page) => {
   await settled(page);
   return [await themesOff(page), await color(page), await at(page)];
 };
-// Back on the page that has just been drawn, before WordPress's router says that its navigation ended.
+/** Runs `then` in the page as soon as it shows `text`, before WordPress's router says that its navigation ended. */
+const whenDrawn = (page, text, then) => page.evaluate(([want, code]) => {
+  new MutationObserver((_, observer) => {
+    if (document.querySelector("h1")?.textContent !== want) return;
+    observer.disconnect();
+    (0, eval)(code);
+  }).observe(document.body, { childList: true, subtree: true, characterData: true });
+}, [text, then]);
 cases.themeBackAtOnce = async (page) => {
   await open(page, "/styled/");
   await addThemes(page);
-  await page.evaluate(() => {
-    new MutationObserver((_, observer) => {
-      if (document.querySelector("h1")?.textContent !== "Words") return;
-      observer.disconnect();
-      history.back();
-    }).observe(document.body, { childList: true, subtree: true, characterData: true });
-    document.getElementById("to-words").click();
-  });
+  await whenDrawn(page, "Words", "history.back()");
+  await page.click("#to-words");
   await moved(page, 1);
   await heading(page, "Styled");
   await settled(page);
   return [await themesOff(page), await at(page)];
+};
+// The theme is switched on that page first, and Back keeps the new one.
+cases.themeSwitchedAtOnce = async (page) => {
+  await open(page, "/styled/");
+  await addThemes(page);
+  await whenDrawn(page, "Words", 'dark.sheet.disabled = false; light.sheet.disabled = true; history.back()');
+  await page.click("#to-words");
+  await moved(page, 1);
+  await heading(page, "Styled");
+  await settled(page);
+  return [await themesOff(page), await at(page)];
+};
+// A new fragment then makes WordPress's router draw the page again.
+cases.themeFragmentAtOnce = async (page) => {
+  await open(page, "/styled/");
+  await addThemes(page);
+  await page.click("#to-words");
+  await heading(page, "Words");
+  await settled(page);
+  await whenDrawn(page, "Styled", 'location.hash = "part"');
+  await page.goBack();
+  await page.waitForURL("**/styled/#part");
+  await settled(page);
+  return [await themesOff(page), await at(page)];
+};
+// A new fragment while a page loads isn't a page that is shown.
+cases.themeFragmentLoading = async (page) => {
+  await open(page, "/styled/");
+  await addThemes(page);
+  const next = await hold(page, words);
+  await page.click("#to-words");
+  await next.asked;
+  await page.evaluate(() => new Promise((resolve) => { addEventListener("hashchange", resolve, { once: true }); location.hash = "part"; }));
+  await next.release();
+  await heading(page, "Words");
+  await settled(page);
+  return [await themesOff(page), await at(page)];
+};
+// A `<Live>` region that has to be drawn with WordPress's router, on the page that has just been drawn.
+cases.themeLiveAtOnce = async (page) => {
+  // The region's answer is kept in the page, and handed to its reader once the page is drawn.
+  await page.addInitScript(() => {
+    const { fetch } = window;
+    window.given = new Promise((resolve) => { window.give = resolve; });
+    window.kept = new Promise((resolve) => {
+      window.fetch = async (...args) => {
+        const answer = await fetch(...args);
+        if (!String(args[0]?.url ?? args[0]).endsWith("/_live")) return answer;
+        const text = await answer.text();
+        if (text.includes('id=\\"visits\\"')) { resolve(); await window.given; }
+        return new Response(text, answer);
+      };
+    });
+  });
+  // As a cache serves it: the region asks at once, and there is a visit since.
+  const cached = await (await fetch(`${url}/live/`)).text();
+  await fetch(`${url}/wp-json/spacepress/v1/visits`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Ada" }) });
+  await page.route(`${url}/live/`, (route) => route.fulfill({ contentType: "text/html", body: cached }));
+  await open(page, "/live/");
+  await addThemes(page);
+  await page.evaluate(() => window.kept);
+  await page.click("#to-words");
+  await heading(page, "Words");
+  await settledFrames(page);
+  await whenDrawn(page, "Live", "give()");
+  await page.goBack();
+  const before = /(\d+) visits/.exec(cached)[1];
+  await page.waitForFunction((was) => document.querySelector("#visits")?.textContent.startsWith(`${Number(was) + 1} `), before);
+  await settledFrames(page);
+  await page.click("#visits");
+  return [await themesOff(page), await page.$eval("#visits", (el) => el.textContent.endsWith("and 1")), await at(page)];
 };
 // A stylesheet a script took out of the page isn't held for the life of the document.
 cases.released = async (page) => {
@@ -221,10 +297,14 @@ const back = (start, test, reloads = false) => async (page) => {
   const next = await hold(page, test);
   await start(page);
   await next.asked;
-  const document = reloads ? page.waitForEvent("domcontentloaded") : null;
-  await page.goBack({ waitUntil: "commit" }).catch(() => {});
-  await next.release();
-  await document;
+  await Promise.all([
+    reloads && page.waitForEvent("domcontentloaded"),
+    page.goBack({ waitUntil: "commit" }).catch(() => {}).then(() => {
+      const answer = next.release();
+      // Chromium can drop a request with the document that made it, and report neither an answer nor a failure.
+      return reloads ? null : answer;
+    }),
+  ]);
   await settled(page);
   return at(page);
 };

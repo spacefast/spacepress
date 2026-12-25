@@ -36,11 +36,11 @@ async function getters() {
   await import(at);
 }
 
-/** Every answer of every getter, worked out where nothing of this machine can be seen. `pass`: 1 or 2. */
+/** Every answer of every getter, worked out where nothing of this machine can be seen. `pass`: 1 to 4, each with a time and random values of its own. */
 function answers(input, pass) {
   return new Promise((done, fail) => {
     // Node's own lock on writing, other programs and add-ons, behind the one in data/getters.mjs.
-    const child = spawn(process.execPath, ["--permission", "--allow-fs-read=*", "--zero-fill-buffers", `--random-seed=${pass}`, `--hash-seed=${pass}`, ...(pass === 2 ? ["--stack-size=800"] : []), "--disable-warning=DeprecationWarning", "--disable-warning=ExperimentalWarning", fileURLToPath(import.meta.url), "--getters"], { cwd: root, env: { NODE_ENV: "production" }, stdio: ["pipe", "pipe", "inherit"] });
+    const child = spawn(process.execPath, ["--permission", "--allow-fs-read=*", "--zero-fill-buffers", `--random-seed=${pass}`, `--hash-seed=${pass}`, ...(pass > 1 ? ["--stack-size=800"] : []), "--disable-warning=DeprecationWarning", "--disable-warning=ExperimentalWarning", fileURLToPath(import.meta.url), "--getters"], { cwd: root, env: { NODE_ENV: "production" }, stdio: ["pipe", "pipe", "inherit"] });
     const parts = [];
     child.stdout.on("data", (part) => parts.push(part));
     child.on("error", fail);
@@ -66,15 +66,16 @@ function shape(values) {
 const literal = (value) => JSON.stringify(value).replace(/[\u2028\u2029]/g, (char) => `\\u${char.charCodeAt(0).toString(16)}`);
 const entry = (key, value) => `  ${key === "__proto__" ? '["__proto__"]' : literal(key)}: ${literal(value)},\n`;
 
-function write({ out, getters }, first, second, takers) {
-  if (first.failed ?? second.failed) throw new Error(first.failed ?? second.failed);
+function write({ out, getters }, [first, ...others], takers) {
+  const failed = [first, ...others].find((one) => one.failed);
+  if (failed) throw new Error(failed.failed);
   const parts = ["// Written by data/content.mjs from the app's content files. Change those instead.\n"];
   for (const [i, getter] of getters.entries()) {
     const { found, missing } = first.getters[i];
-    if (JSON.stringify(first.getters[i]) !== JSON.stringify(second.getters[i])) throw new Error(`${getter.name}() answers something else when it runs again at another time. Its answer has to come from the files alone${takers.length ? `, and not from the time or random value that the package ${takers.join(" or ")} reads. Use the package in the function that calls it` : ""}`);
+    if (others.some((other) => JSON.stringify(first.getters[i]) !== JSON.stringify(other.getters[i]))) throw new Error(`${getter.name}() answers something else when it runs again at another time. Its answer has to come from the files alone${takers.length ? `, and not from the time or random value that the package ${takers.join(" or ")} reads. Use the package in the function that calls it` : ""}`);
     const { as } = getter;
     const kept = [...found].filter(([, own]) => !own.error);
-    const failed = missing.error ? [] : [...found].filter(([, own]) => own.error);
+    const errors = missing.error ? [] : [...found].filter(([, own]) => own.error);
     const values = [...kept.map(([, own]) => own), missing].filter((own) => !own.error).map((own) => (own.text === null ? undefined : JSON.parse(own.text)));
     if (getter.untyped) parts.push(`export type ${as}Value = ${shape(values.filter((value) => value !== undefined))}${values.includes(undefined) ? " | undefined" : ""};\n`);
     const names = Array.from({ length: getter.params }, (_, i) => `part${i}`);
@@ -82,8 +83,8 @@ function write({ out, getters }, first, second, takers) {
     const result = kept.some(([, own]) => own.text === null) || missing.text === null ? "string | undefined" : "string";
     if (!getter.params) { parts.push(`export function ${as}(): ${result} {\n  ${answer}\n}\n`); continue; }
     parts.push(`const ${as}Texts: Record<string, string> = {\n${kept.filter(([, own]) => own.text !== null).map(([key, own]) => entry(key, own.text)).join("")}};\n`);
-    if (failed.length) parts.push(`const ${as}Errors: Record<string, string> = {\n${failed.map(([key, own]) => entry(key, own.error)).join("")}};\n`);
-    parts.push(`export function ${as}(${names.map((name) => `${name}: string`).join(", ")}): ${result} {\n  const key = ${names.length === 1 ? names[0] : `[${names.join(", ")}].join("\\n")`};\n  if (Object.hasOwn(${as}Texts, key)) return ${as}Texts[key] ?? "null";\n${failed.length ? `  if (Object.hasOwn(${as}Errors, key)) throw new Error(${as}Errors[key] ?? "");\n` : ""}  ${answer}\n}\n`);
+    if (errors.length) parts.push(`const ${as}Errors: Record<string, string> = {\n${errors.map(([key, own]) => entry(key, own.error)).join("")}};\n`);
+    parts.push(`export function ${as}(${names.map((name) => `${name}: string`).join(", ")}): ${result} {\n  const key = ${names.length === 1 ? names[0] : `[${names.join(", ")}].join("\\n")`};\n  if (Object.hasOwn(${as}Texts, key)) return ${as}Texts[key] ?? "null";\n${errors.length ? `  if (Object.hasOwn(${as}Errors, key)) throw new Error(${as}Errors[key] ?? "");\n` : ""}  ${answer}\n}\n`);
   }
   save(out, parts.join("\n"));
 }
@@ -120,9 +121,12 @@ async function build() {
   if (files.length) {
     if (!module.registerHooks) throw new Error(`data/content.mjs needs Node 22.15 or newer, and this is ${process.version}`);
     const input = { list: files.map(({ load, getters }) => ({ load, getters })), names, set: variables() };
-    const [first, second] = await Promise.all([1, 2].map((pass) => answers(input, pass)));
-    watched = first.watched;
-    for (const [i, file] of files.entries()) await attempt(file.from, () => write(file, first.files[i], second.files[i], first.takers));
+    const all = (passes) => Promise.all(passes.map((pass) => answers(input, pass)));
+    const runs = await all([1, 2]);
+    const takers = [...new Set(runs.flatMap((one) => one.takers))];
+    if (takers.length) runs.push(...await all([3, 4]));
+    watched = runs[0].watched;
+    for (const [i, file] of files.entries()) await attempt(file.from, () => write(file, runs.map((one) => one.files[i]), takers));
   }
   // Handlers answer as in the build of the original site, so they may read this machine's variables.
   if (!only && !process.send) for (const route of routes) await attempt(route.from, async () => run({ ...route, load: await route.load() }));

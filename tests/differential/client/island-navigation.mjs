@@ -168,6 +168,7 @@ try {
       await shows("h1", heading);
       await starts("#stays");
       await starts("#toggle");
+      if (await page.$("#told")) await starts("#remark");
       await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       seen.push(await page.$eval("h1", (h1) => [...h1.parentElement.children].slice(1, -3).map((one) => one.textContent).join(", ")));
     };
@@ -175,11 +176,11 @@ try {
     await mark();
     await starts("#built");
     await see("Panel 1");
-    for (const id of ["drawn", "built", "stays", "toggle"]) await page.click(`#${id}`);
+    for (const id of ["drawn", "built", "stays", "toggle", "toggle"]) await page.click(`#${id}`);
     await see("Panel 1");
     await page.click("#to-2");
     await see("Panel 2");
-    for (const id of ["stays", "toggle", "toggle"]) await page.click(`#${id}`);
+    for (const id of ["stays", "toggle"]) await page.click(`#${id}`);
     await page.click("#to-note");
     await at("/panel/2?note=!");
     await shows("#stays", "stays 5!");
@@ -187,6 +188,12 @@ try {
     await page.click("#to-1");
     await see("Panel 1");
     seen.push(await page.evaluate(() => window.mark));
+    // Closed before the first link.
+    await page.goto(`${url}/panel/1/`);
+    await see("Panel 1");
+    await page.click("#toggle");
+    await page.click("#to-2");
+    await see("Panel 2");
     return seen;
   };
   out.panel = await panel();

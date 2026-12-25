@@ -6448,19 +6448,16 @@ impl<'a, 'p> Compiler<'a, 'p> {
             let _ = writeln!(body, "\t\t$value->{storage}[{key}] = {value};");
         }
         let copy = self.copy_fields(value);
-        if let Some((_, first)) = copy.first() {
-            // Spreading objects of two files into one keeps the first file's texts editable.
-            let keys: Vec<String> = copy
+        if !copy.is_empty() {
+            // Spreading can put the texts of several files into one object.
+            let texts: Vec<String> = copy
                 .iter()
-                .filter(|(_, text)| text.owner == first.owner)
-                .map(|(key, text)| format!("{} => {}", php_str(key), php_str(&text.field.key)))
+                .map(|(key, text)| {
+                    let (owner, field) = (php_str(text.owner), php_str(&text.field.key));
+                    format!("{} => [{owner}, {field}]", php_str(key))
+                })
                 .collect();
-            let _ = writeln!(
-                body,
-                "\t\t$value->copy = [{}, [{}]];",
-                php_str(first.owner),
-                keys.join(", ")
-            );
+            let _ = writeln!(body, "\t\t$value->copy = [{}];", texts.join(", "));
         }
         if self.ev.is_module_namespace(value) {
             body.push_str("\t\t$value->freeze();\n");

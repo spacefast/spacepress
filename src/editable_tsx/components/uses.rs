@@ -93,7 +93,7 @@ fn fits(parts: &[Part], text: &str) -> bool {
                 let next = ends.iter().filter(|at| text[**at..].starts_with(fixed.as_str()));
                 next.map(|at| at + fixed.len()).collect()
             }
-            Part::Number => ends.iter().flat_map(|at| numbers(text, *at)).collect(),
+            Part::Number => numbers(text, &ends),
             Part::Any => {
                 let first = ends.first().copied().unwrap_or(usize::MAX);
                 all.iter().copied().filter(|at| *at >= first).collect()
@@ -103,14 +103,25 @@ fn fits(parts: &[Part], text: &str) -> bool {
     ends.contains(&text.len())
 }
 
-/// Where a number that starts at `at` can end.
-fn numbers(text: &str, at: usize) -> impl Iterator<Item = usize> + '_ {
-    let rest = text[at..].bytes();
-    let length = rest
-        .take_while(|c| c.is_ascii_digit() || matches!(c, b'+' | b'-' | b'.' | b'e' | b'E'))
-        .take(32)
-        .count();
-    (at + 1..=at + length).filter(move |end| text[at..*end].parse::<f64>().is_ok())
+/// Where a number that starts at one of `starts` can end. A longer one than anybody writes is not read:
+/// it counts as a number wherever it ends, so its text stays in code.
+fn numbers(text: &str, starts: &BTreeSet<usize>) -> BTreeSet<usize> {
+    const READ: usize = 32;
+    let mut ends = BTreeSet::new();
+    let (mut run, mut long) = (0, 0);
+    for &at in starts {
+        if at >= run {
+            let rest = text[at..].bytes();
+            run = at
+                + rest
+                    .take_while(|c| c.is_ascii_digit() || matches!(c, b'+' | b'-' | b'.' | b'e' | b'E'))
+                    .count();
+        }
+        ends.extend((at + 1..=run.min(at + READ)).filter(|end| text[at..*end].parse::<f64>().is_ok()));
+        ends.extend((at + READ + 1).max(long)..=run);
+        long = long.max(run + 1);
+    }
+    ends
 }
 
 impl<'a> Visit<'a> for Types {

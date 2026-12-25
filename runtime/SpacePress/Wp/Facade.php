@@ -286,7 +286,7 @@ final class Facade {
 						$data['next'] = $offset;
 						return self::json( 200, array( 'data' => $data ) );
 					}
-					throw new HttpError( 409, 'tsx_sync_required', 'This site has pending TSX page edits. Update the SpacePress CLI and run spacepress sync before pushing.' );
+					throw EditableTsx::update_required( 'TSX page edits' );
 				}
 				$data = array(
 					'records' => array_merge( $data['records'], $more['records'] ),

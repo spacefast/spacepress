@@ -14,7 +14,7 @@ Node 22.18+, npm, and TypeScript 5.9
 `target/release/zero`.
 
 `zero dev` uses pinned WordPress Studio CLI 2.1.1 through npm and needs no
-Docker or host PHP. It supplies the newest WordPress 7.1 release, PHP 8.4 and
+Docker or host PHP. It supplies the newest WordPress 7.1 release, PHP 8.5 and
 SQLite Database Integration 3.1.2. The host PHP requirements above are for the
 PHP suites.
 The reference WordPress/MariaDB suites and the separate

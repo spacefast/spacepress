@@ -386,7 +386,7 @@ async function main() {
       if (await exists(managed.owner.site) && (await readdir(managed.owner.site)).length) {
         throw new Error('A previous Studio creation was interrupted. Inspect .zero/dev/wordpress; Zero will not adopt or delete it automatically.');
       }
-      await runStudio(['create', '--name', `Zero ${project.split(sep).at(-1)}`, '--wp', WORDPRESS_VERSION, '--php', '8.4',
+      await runStudio(['create', '--name', `Zero ${project.split(sep).at(-1)}`, '--wp', WORDPRESS_VERSION, '--php', '8.5',
         '--admin-username', 'admin', '--admin-password', 'zero-test-admin', '--skip-browser', '--skip-log-details'],
         { timeout: 600000, env: { ...process.env, STUDIO_BASE_PORT: requestedPort } });
       managed.owner.created = true;

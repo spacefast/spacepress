@@ -93,7 +93,7 @@ export function planNext(plan) {
     routes.push({ file, route, name, ext });
   }
   const path = (route) => `/${route.split('/').filter((part) => part && !/^\(.*\)$/.test(part)).join('/')}`;
-  readContent(plan, routes.filter(({ name, ext }) => CODE.has(name) && /^[cm]?[jt]sx?$/.test(ext)).map(({ file }) => file));
+  readContent(plan, routes.filter(({ name, ext }) => (CODE.has(name) || Object.hasOwn(METADATA_FILES, name)) && /^[cm]?[jt]sx?$/.test(ext)).map(({ file }) => file));
   for (const item of routes) if (item.name === 'page') plan.routes.push({ path: path(item.route), file: item.file });
   const manifest = appDir && routes.find((item) => item.name === 'manifest');
   if (manifest) plan.manifest = `/manifest.${PLAIN.manifest.includes(manifest.ext) ? manifest.ext : 'webmanifest'}`;
@@ -158,8 +158,6 @@ function metadataFile(plan, file, name, out) {
 /** What Next.js shows without a not-found file. */
 const NOT_FOUND = `// The page for an address that doesn't exist, as Next.js showed it. Yours to change.
 import "./not-found.css";
-
-export const metadata = { title: { absolute: "404: This page could not be found." } };
 
 export default function NotFound() {
   return (

@@ -57,6 +57,11 @@ test('functions that read content files look their answers up, and the build wri
   const lib = state.files.get('sp/components/lib/content.ts');
   assert.doesNotMatch(lib, /\bfs\b|tiny-yaml|cache|process/, 'nothing of the reading goes to the site');
   assert.match(lib, /isSlug/);
+  // Next.js runs these files by name too, and nothing else may read the content.
+  const map = await app(t, { ...STORIES, 'lib/content.ts': LIB, 'app/sitemap.ts': 'import { listStories } from "../lib/content"; export default function sitemap() { return listStories("stories").map((name) => ({ url: "https://a.example/" + name })); }' });
+  const mapped = plan(map);
+  assert.equal(reasons(mapped), '');
+  assert.doesNotMatch(mapped.files.get('sp/components/lib/content.ts'), /\bfs\b|tiny-yaml/);
   await write(root, state.files);
   await build(root);
   const made = await import(join(root, 'sp/components/data/content/lib/content.ts'));

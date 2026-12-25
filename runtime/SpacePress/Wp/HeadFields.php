@@ -17,7 +17,7 @@ use SpacePress\JsUrl;
 final class HeadFields {
 
 	/** Fields that are one `<meta name>` each. */
-	private const NAMED = array(
+	private const NAMED        = array(
 		'applicationName' => 'application-name',
 		'generator'       => 'generator',
 		'referrer'        => 'referrer',
@@ -34,7 +34,7 @@ final class HeadFields {
 		'yandex' => 'yandex-verification',
 		'me'     => 'me',
 	);
-	private const VIEWPORT = array(
+	private const VIEWPORT     = array(
 		'width'             => 'width',
 		'height'            => 'height',
 		'initialScale'      => 'initial-scale',
@@ -44,7 +44,7 @@ final class HeadFields {
 		'viewportFit'       => 'viewport-fit',
 		'interactiveWidget' => 'interactive-widget',
 	);
-	private const ROBOTS = array( 'noarchive', 'nosnippet', 'noimageindex', 'nocache', 'notranslate', 'indexifembedded', 'nositelinkssearchbox', 'unavailable_after', 'max-video-preview', 'max-image-preview', 'max-snippet' );
+	private const ROBOTS       = array( 'noarchive', 'nosnippet', 'noimageindex', 'nocache', 'notranslate', 'indexifembedded', 'nositelinkssearchbox', 'unavailable_after', 'max-video-preview', 'max-image-preview', 'max-snippet' );
 	/** Open Graph fields of one value or a list: `og:<name>`. */
 	private const GRAPH = array(
 		'determiner'      => 'determiner',
@@ -65,18 +65,94 @@ final class HeadFields {
 	);
 	/** What each `og:type` adds, and the prefix of its properties. */
 	private const TYPES = array(
-		'article'             => array( 'article', array( 'publishedTime' => 'published_time', 'modifiedTime' => 'modified_time', 'expirationTime' => 'expiration_time', 'authors' => 'author', 'section' => 'section', 'tags' => 'tag' ) ),
-		'book'                => array( 'book', array( 'isbn' => 'isbn', 'releaseDate' => 'release_date', 'authors' => 'author', 'tags' => 'tag' ) ),
-		'profile'             => array( 'profile', array( 'firstName' => 'first_name', 'lastName' => 'last_name', 'username' => 'username', 'gender' => 'gender' ) ),
-		'music.song'          => array( 'music', array( 'duration' => 'duration', 'albums' => 'album', 'musicians' => 'musician' ) ),
-		'music.album'         => array( 'music', array( 'songs' => 'song', 'musicians' => 'musician', 'releaseDate' => 'release_date' ) ),
-		'music.playlist'      => array( 'music', array( 'songs' => 'song', 'creators' => 'creator' ) ),
+		'article'             => array(
+			'article',
+			array(
+				'publishedTime'  => 'published_time',
+				'modifiedTime'   => 'modified_time',
+				'expirationTime' => 'expiration_time',
+				'authors'        => 'author',
+				'section'        => 'section',
+				'tags'           => 'tag',
+			),
+		),
+		'book'                => array(
+			'book',
+			array(
+				'isbn'        => 'isbn',
+				'releaseDate' => 'release_date',
+				'authors'     => 'author',
+				'tags'        => 'tag',
+			),
+		),
+		'profile'             => array(
+			'profile',
+			array(
+				'firstName' => 'first_name',
+				'lastName'  => 'last_name',
+				'username'  => 'username',
+				'gender'    => 'gender',
+			),
+		),
+		'music.song'          => array(
+			'music',
+			array(
+				'duration'  => 'duration',
+				'albums'    => 'album',
+				'musicians' => 'musician',
+			),
+		),
+		'music.album'         => array(
+			'music',
+			array(
+				'songs'       => 'song',
+				'musicians'   => 'musician',
+				'releaseDate' => 'release_date',
+			),
+		),
+		'music.playlist'      => array(
+			'music',
+			array(
+				'songs'    => 'song',
+				'creators' => 'creator',
+			),
+		),
 		'music.radio_station' => array( 'music', array( 'creators' => 'creator' ) ),
-		'video.movie'         => array( 'video', array( 'actors' => 'actor', 'directors' => 'director', 'writers' => 'writer', 'duration' => 'duration', 'releaseDate' => 'release_date', 'tags' => 'tag' ) ),
-		'video.episode'       => array( 'video', array( 'actors' => 'actor', 'directors' => 'director', 'writers' => 'writer', 'duration' => 'duration', 'releaseDate' => 'release_date', 'tags' => 'tag', 'series' => 'series' ) ),
+		'video.movie'         => array(
+			'video',
+			array(
+				'actors'      => 'actor',
+				'directors'   => 'director',
+				'writers'     => 'writer',
+				'duration'    => 'duration',
+				'releaseDate' => 'release_date',
+				'tags'        => 'tag',
+			),
+		),
+		'video.episode'       => array(
+			'video',
+			array(
+				'actors'      => 'actor',
+				'directors'   => 'director',
+				'writers'     => 'writer',
+				'duration'    => 'duration',
+				'releaseDate' => 'release_date',
+				'tags'        => 'tag',
+				'series'      => 'series',
+			),
+		),
 	);
 	/** What an entry of a list adds after its `url`: `og:image:width`. */
-	private const DETAILS = array( 'secureUrl' => 'secure_url', 'type' => 'type', 'width' => 'width', 'height' => 'height', 'alt' => 'alt', 'disc' => 'disc', 'track' => 'track', 'role' => 'role' );
+	private const DETAILS = array(
+		'secureUrl' => 'secure_url',
+		'type'      => 'type',
+		'width'     => 'width',
+		'height'    => 'height',
+		'alt'       => 'alt',
+		'disc'      => 'disc',
+		'track'     => 'track',
+		'role'      => 'role',
+	);
 
 	/** Open Graph fields SpacePress names itself, which `AppRouter::social()` prints. */
 	private const OWN_GRAPH   = array( 'title', 'description', 'image', 'imageWidth', 'imageHeight', 'imageAlt', 'imageType', 'video', 'videoType', 'videoWidth', 'videoHeight', 'type', 'siteName', 'locale', 'url' );
@@ -159,11 +235,22 @@ final class HeadFields {
 			}
 		}
 		$alternates = self::fields( $head['alternates'] ?? null );
-		foreach ( array( 'languages' => 'hreflang', 'media' => 'media', 'types' => 'type' ) as $field => $attribute ) {
+		foreach ( array(
+			'languages' => 'hreflang',
+			'media'     => 'media',
+			'types'     => 'type',
+		) as $field => $attribute ) {
 			foreach ( self::fields( $alternates[ $field ] ?? null ) as $key => $list ) {
 				foreach ( self::items( $list ) as $item ) {
 					$item = is_array( $item ) ? $item : array( 'url' => $item );
-					$out .= self::link( 'alternate', self::address( $item['url'] ?? null, $base ), array( $attribute => $key, 'title' => $item['title'] ?? null ) );
+					$out .= self::link(
+						'alternate',
+						self::address( $item['url'] ?? null, $base ),
+						array(
+							$attribute => $key,
+							'title'    => $item['title'] ?? null,
+						)
+					);
 				}
 			}
 		}
@@ -216,8 +303,8 @@ final class HeadFields {
 		if ( ! is_array( $app ) && true !== $app ) {
 			return '';
 		}
-		$app = true === $app ? array( 'statusBarStyle' => '' ) : $app;
-		$out = Js::truthy( $app['capable'] ?? true ) ? self::meta( 'name', 'mobile-web-app-capable', 'yes' ) : '';
+		$app  = true === $app ? array( 'statusBarStyle' => '' ) : $app;
+		$out  = Js::truthy( $app['capable'] ?? true ) ? self::meta( 'name', 'mobile-web-app-capable', 'yes' ) : '';
 		$out .= self::meta( 'name', 'apple-mobile-web-app-title', $app['title'] ?? null );
 		foreach ( self::items( $app['startupImage'] ?? null ) as $image ) {
 			$image = is_array( $image ) ? $image : array( 'url' => $image );
@@ -230,7 +317,12 @@ final class HeadFields {
 	public static function icons( mixed $icons ): array {
 		$groups = is_array( $icons ) && ! array_is_list( $icons ) && ! isset( $icons['url'] ) ? $icons : array( 'icon' => $icons );
 		$out    = array();
-		foreach ( array( 'shortcut' => 'shortcut icon', 'icon' => 'icon', 'apple' => 'apple-touch-icon', 'other' => 'icon' ) as $group => $rel ) {
+		foreach ( array(
+			'shortcut' => 'shortcut icon',
+			'icon'     => 'icon',
+			'apple'    => 'apple-touch-icon',
+			'other'    => 'icon',
+		) as $group => $rel ) {
 			foreach ( self::items( $groups[ $group ] ?? null ) as $icon ) {
 				$icon  = is_array( $icon ) ? $icon : array( 'url' => $icon );
 				$own   = self::text( $icon['rel'] ?? null );
@@ -271,19 +363,37 @@ final class HeadFields {
 	/** `$details` prints only what SpacePress has no name of its own for. */
 	private static function twitter( array $card, ?JsUrl $base, bool $details = false ): string {
 		$out = $details ? '' : self::meta( 'name', 'twitter:card', $card['card'] ?? null );
-		foreach ( array( 'site' => 'site', 'siteId' => 'site:id', 'creator' => 'creator', 'creatorId' => 'creator:id', 'title' => 'title', 'description' => 'description' ) as $field => $name ) {
+		foreach ( array(
+			'site'        => 'site',
+			'siteId'      => 'site:id',
+			'creator'     => 'creator',
+			'creatorId'   => 'creator:id',
+			'title'       => 'title',
+			'description' => 'description',
+		) as $field => $name ) {
 			$out .= self::meta( 'name', "twitter:$name", $card[ $field ] ?? null );
 		}
 		foreach ( self::items( $card['images'] ?? null ) as $image ) {
 			$image = is_array( $image ) ? $image : array( 'url' => $image );
 			$out  .= self::meta( 'name', 'twitter:image', self::picture( $image['url'] ?? null, $base ) );
-			foreach ( array( 'alt' => 'alt', 'secureUrl' => 'secure_url', 'type' => 'type', 'width' => 'width', 'height' => 'height' ) as $field => $name ) {
+			foreach ( array(
+				'alt'       => 'alt',
+				'secureUrl' => 'secure_url',
+				'type'      => 'type',
+				'width'     => 'width',
+				'height'    => 'height',
+			) as $field => $name ) {
 				$out .= self::meta( 'name', "twitter:image:$name", $image[ $field ] ?? null );
 			}
 		}
 		if ( 'player' === ( $card['card'] ?? null ) ) {
 			foreach ( self::items( $card['players'] ?? null ) as $player ) {
-				foreach ( array( 'playerUrl' => 'player', 'streamUrl' => 'player:stream', 'width' => 'player:width', 'height' => 'player:height' ) as $field => $name ) {
+				foreach ( array(
+					'playerUrl' => 'player',
+					'streamUrl' => 'player:stream',
+					'width'     => 'player:width',
+					'height'    => 'player:height',
+				) as $field => $name ) {
 					$out .= self::meta( 'name', "twitter:$name", self::fields( $player )[ $field ] ?? null );
 				}
 			}
@@ -371,18 +481,18 @@ final class HeadFields {
 		$out['viewport'] = self::viewport( $viewport );
 		// One color as text is a list of one here: `common()` leaves text to SpacePress's own field.
 		$out['themeColor'] = self::items( $out['themeColor'] ?? null );
-		$rules           = self::robots( $out['robots'] ?? null );
-		$out['canonical'] = $out['alternates']['canonical'] ?? null;
-		$graph            = $out['openGraph'] ?? null;
-		$card             = $out['twitter'] ?? null;
-		$tags             = '';
-		$base             = self::base( $out['metadataBase'] ?? null );
+		$rules             = self::robots( $out['robots'] ?? null );
+		$out['canonical']  = $out['alternates']['canonical'] ?? null;
+		$graph             = $out['openGraph'] ?? null;
+		$card              = $out['twitter'] ?? null;
+		$tags              = '';
+		$base              = self::base( $out['metadataBase'] ?? null );
 		if ( null !== $graph ) {
 			$graph['title'] = self::first( $titles['openGraph'][0], $out['title'] );
 			$card           = array_filter( $card ?? array(), static fn ( mixed $field ): bool => null !== $field );
 			// Without a card of its own, the copied image decides which one it is.
-			$card['images'] ??= $graph['images'] ?? null;
-			$card['card']   ??= array() === self::items( $card['images'] ) ? 'summary' : 'summary_large_image';
+			$card['images']     ??= $graph['images'] ?? null;
+			$card['card']       ??= array() === self::items( $card['images'] ) ? 'summary' : 'summary_large_image';
 			$card['title']        = self::first( $titles['twitter'][0], $graph['title'] );
 			$card['description']  = self::first( $card['description'] ?? null, $graph['description'] ?? null, $out['description'] ?? null );
 			$graph['description'] = self::first( $graph['description'] ?? null, $out['description'] ?? null );

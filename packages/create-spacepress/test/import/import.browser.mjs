@@ -237,7 +237,6 @@ add_filter( 'http_request_args', static fn ( $args, $url ) => str_contains( $url
 test('an imported app answers its rules, proxy and own files as Next.js does', async () => {
   const { project, url, page, errors, open } = await imported('garden');
   const host = new URL(url).host;
-  const missing = { title: '404: This page could not be found.' };
   const moved = (location) => ({ status: 307, type: '', location, frame: 'DENY', body: location });
   const different = {
     // Next.js compares this address with the proxy's text as it stands, then finds no page. SpacePress decodes it first, so the check runs.
@@ -255,7 +254,7 @@ test('an imported app answers its rules, proxy and own files as Next.js does', a
   const ours = await answers(host);
   const wrong = {};
   for (const [name, wanted] of Object.entries(next)) {
-    const want = different[name]?.(wanted) ?? { ...wanted, ...(wanted.status === 404 && wanted.title ? missing : {}) };
+    const want = different[name]?.(wanted) ?? wanted;
     for (const key of new Set([...Object.keys(want), ...Object.keys(ours[name])])) if (JSON.stringify(want[key]) !== JSON.stringify(ours[name][key])) (wrong[name] ??= {})[key] = { next: want[key], ours: ours[name][key] };
   }
   assert.deepEqual(wrong, {});

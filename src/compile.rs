@@ -1985,7 +1985,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 return err_help(
                     root.closure.func.span,
                     format!("app/proxy.ts returns {}, not a proxy's answer", ret.describe()),
-                    "return a Response, { status?, headers?, body?, rewrite?, requestHeaders? }, or nothing to go on",
+                    "return a Response, { status?, headers?, body?, rewrite?, requestHeaders?, requestCookies? }, or nothing to go on",
                 );
             }
         }

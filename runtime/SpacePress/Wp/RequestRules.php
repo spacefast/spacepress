@@ -76,7 +76,9 @@ final class RequestRules {
 			}
 			$path = substr( $path, strlen( $base ) );
 		}
-		$path = NginxStatic::unwrapRewrittenPath( $path ) ?? $path;
+		// The web server's own copies of pages. A file has no address there.
+		$inner = NginxStatic::unwrapRewrittenPath( $path );
+		$path  = $inner ?? $path;
 		$path = self::plain( self::ascii( '' === $path ? '/' : $path ) );
 		if ( in_array( strtolower( rawurldecode( explode( '/', ltrim( $path, '/' ), 2 )[0] ) ), self::OWN, true ) ) {
 			return;
@@ -107,7 +109,7 @@ final class RequestRules {
 		if ( null === $found ) {
 			self::reply( self::$answer, $base );
 		}
-		self::$passed = $found[0];
+		self::$passed = null === $inner ? $found[0] : null;
 		if ( array( $path, $query ) !== $found ) {
 			self::$original = $uri;
 			self::become( $base . $router->canonical( $found[0] ), $found[1] );
@@ -125,7 +127,7 @@ final class RequestRules {
 	/** @var array<string, bool> */
 	private static array $hides = array();
 
-	/** What the proxy last answered, when it ran. @var ?array{status: ?int, headers: list<array{string, string}>, body: string, rewrite: ?string, request: ?array<string, string>} */
+	/** What the proxy last answered, when it ran. @var ?array{status: ?int, headers: list<array{string, string}>, body: string, rewrite: ?string, request: ?array<string, string>, cookies: ?array<string, string>} */
 	private static ?array $answer = null;
 	/** The path below the home URL that the rules let this request through to. */
 	private static ?string $passed = null;
@@ -322,6 +324,8 @@ final class RequestRules {
 		if ( self::$either && '/' !== $path ) {
 			$spellings[] = rtrim( $spellings[1], '/' );
 		}
+		// `/a%2Bb.pdf` and `/a+b.pdf` are one file.
+		$spellings[] = (string) preg_replace_callback( '/%(?:2[14678ABC]|3[ABD]|40)/i', static fn ( array $m ): string => rawurldecode( $m[0] ), $spellings[1] );
 		$spellings = array_unique( $spellings );
 		if ( isset( $rule['path'] ) ) {
 			return in_array( $rule['path'], array_map( strtolower( ... ), $spellings ), true ) ? array() : null;
@@ -459,14 +463,14 @@ final class RequestRules {
 	/**
 	 * Runs `app/proxy.ts` for an address. An error in it answers 500, as nothing it protects may show then.
 	 *
-	 * @return array{status: ?int, headers: list<array{string, string}>, body: string, rewrite: ?string, request: ?array<string, string>}
+	 * @return array{status: ?int, headers: list<array{string, string}>, body: string, rewrite: ?string, request: ?array<string, string>, cookies: ?array<string, string>}
 	 */
 	private static function proxy( string $run, string $path, array $query ): array {
 		if ( ! self::$plain ) {
 			// It may answer the next visitor otherwise.
 			Cache::ask();
 		}
-		$headers = self::$plain ? self::plain_headers() : Facade::headers();
+		$headers = self::given( self::$plain ? self::plain_headers() : Facade::headers() );
 		$text    = self::text( $query );
 		$method  = self::$asking ? 'GET' : strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) ); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- Compared only.
 		$body    = in_array( $method, array( 'GET', 'HEAD' ), true ) ? '' : (string) file_get_contents( 'php://input' );
@@ -494,6 +498,7 @@ final class RequestRules {
 				'body'    => 'Internal Server Error',
 				'rewrite' => null,
 				'request' => null,
+				'cookies' => null,
 			);
 		}
 	}
@@ -506,6 +511,7 @@ final class RequestRules {
 			'body'    => '',
 			'rewrite' => null,
 			'request' => null,
+			'cookies' => null,
 		);
 		if ( null === $value || JsUndefined::Value === $value ) {
 			return $out;
@@ -530,7 +536,7 @@ final class RequestRules {
 			$pairs = array_map( null, array_map( strval( ... ), array_keys( $pairs ) ), array_values( $pairs ) );
 		}
 		foreach ( $pairs as [$name, $line] ) {
-			if ( in_array( strtolower( $name ), array( 'content-length', 'content-encoding', 'transfer-encoding', 'connection', 'keep-alive' ), true ) ) {
+			if ( in_array( strtolower( $name ), array( 'content-length', 'content-encoding', 'transfer-encoding', 'connection', 'keep-alive', 'keepalive', 'accept-encoding', 'expect' ), true ) ) {
 				continue; // They describe the bytes the web server sends.
 			}
 			if ( ! is_string( $line ) || 1 !== preg_match( '/\A[!#$%&\'*+.^_`|~0-9A-Za-z-]+\z/', $name ) || 1 === preg_match( '/[\r\n\0]/', $line ) ) {
@@ -547,6 +553,9 @@ final class RequestRules {
 		}
 		if ( isset( $given['requestHeaders'] ) ) {
 			$out['request'] = array_change_key_case( array_map( strval( ... ), Seam::container( $given['requestHeaders'] ) ), CASE_LOWER );
+		}
+		if ( isset( $given['requestCookies'] ) ) {
+			$out['cookies'] = array_map( strval( ... ), Seam::container( $given['requestCookies'] ) );
 		}
 		return $out;
 	}
@@ -573,11 +582,11 @@ final class RequestRules {
 
 	/** Gives the rest of the request what the proxy changed. */
 	private static function pass_on( array $answer ): void {
-		$headers = $answer['request'] ?? ( self::$plain ? self::plain_headers() : Facade::headers() );
-		$cookies = self::own_cookies( $headers['cookie'] ?? '' );
+		$headers = $answer['request'] ?? self::given( self::$plain ? self::plain_headers() : Facade::headers() );
+		$made    = array();
 		foreach ( $answer['headers'] as [$name, $line] ) {
 			if ( 'set-cookie' === $name ) {
-				$cookies = array_replace( $cookies, self::own_cookies( explode( ';', $line, 2 )[0] ) );
+				$made = array_replace( $made, self::own_cookies( explode( ';', $line, 2 )[0] ) );
 			} elseif ( null === $answer['status'] ) {
 				// As in Next.js, a page reads the headers its proxy answers with.
 				$headers[ $name ] = $line;
@@ -586,7 +595,9 @@ final class RequestRules {
 				self::set( $name, $line );
 			}
 		}
-		self::$seen = array( $headers, $cookies );
+		// Next.js reads a cookie its proxy emptied or deleted as one without a value.
+		$made       = null === $answer['cookies'] ? $made : array_map( static fn ( string $value ): ?string => '' === $value ? null : $value, $answer['cookies'] );
+		self::$seen = array( $headers, array_replace( self::own_cookies( $headers['cookie'] ?? '' ), $made ) );
 	}
 
 	/** Sends the proxy's own answer. */
@@ -615,8 +626,32 @@ final class RequestRules {
 
 	// ------------------------------------------------------------------ what the app reads
 
-	/** The headers and cookies the app reads, when the proxy has run. @var ?array{array<string, string>, array<string, string>} */
+	/** The headers and cookies the app reads, when the proxy has run. @var ?array{array<string, string>, array<string, ?string>} */
 	private static ?array $seen = null;
+
+	/** Headers of Next.js's own router, which neither a proxy nor `headers()` sees there. A check can't go by them. */
+	private const ROUTER_HEADERS = array( 'rsc', 'next-router-state-tree', 'next-router-prefetch', 'next-hmr-refresh', 'next-router-segment-prefetch' );
+
+	/**
+	 * What Next.js gives a proxy and `headers()`: without its router's names, and with where the request came from
+	 * when no server in front of it has said so.
+	 *
+	 * @param array<string, string> $headers
+	 * @return array<string, string>
+	 */
+	private static function given( array $headers ): array {
+		$headers = array_diff_key( $headers, array_flip( self::ROUTER_HEADERS ) );
+		if ( self::$plain ) {
+			return $headers;
+		}
+		$host = (string) ( $headers['host'] ?? '' );
+		return $headers + array(
+			'x-forwarded-host'  => $host,
+			'x-forwarded-port'  => (string) ( wp_parse_url( 'http://' . $host, PHP_URL_PORT ) ?? ( is_ssl() ? 443 : 80 ) ),
+			'x-forwarded-proto' => is_ssl() ? 'https' : 'http',
+			'x-forwarded-for'   => (string) ( $_SERVER['REMOTE_ADDR'] ?? '' ), // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- Set by the web server.
+		);
+	}
 
 	/** The request's headers as the app reads them. @return array<string, string> */
 	public static function seen(): array {
@@ -626,26 +661,30 @@ final class RequestRules {
 	/** `headers()` in compiled code. */
 	public static function headers_seen(): FetchHeaders {
 		self::read( 'headers' );
-		return FetchHeaders::received( array_map( static fn ( string $value ): string => mb_scrub( $value, 'UTF-8' ), self::seen() ) );
+		return FetchHeaders::received( array_map( static fn ( string $value ): string => mb_scrub( $value, 'UTF-8' ), self::given( self::seen() ) ) );
 	}
 
 	/** `cookies()` in compiled code. */
 	public static function cookies_seen(): JsObject {
 		self::read( 'cookies' );
 		$all    = self::$seen[1] ?? self::own_cookies( self::seen()['cookie'] ?? '' );
-		$cookie = static fn ( string $name, string $value ): JsObject => new JsObject(
+		$cookie = static fn ( string $name, ?string $value ): JsObject => new JsObject(
 			array(
 				'name'  => $name,
-				'value' => $value,
+				'value' => $value ?? JsUndefined::Value,
 			)
 		);
 		return new JsObject(
 			array(
-				'get'    => static fn ( mixed $name ): mixed => isset( $all[ $name ] ) ? $cookie( (string) $name, $all[ $name ] ) : JsUndefined::Value,
+				'get'    => static fn ( mixed $name ): mixed => self::is_key( $name, $all ) ? $cookie( (string) $name, $all[ $name ] ) : JsUndefined::Value,
 				'getAll' => static fn (): JsArray => new JsArray( array_map( $cookie, array_map( strval( ... ), array_keys( $all ) ), array_values( $all ) ) ),
-				'has'    => static fn ( mixed $name ): bool => isset( $all[ $name ] ),
+				'has'    => static fn ( mixed $name ): bool => self::is_key( $name, $all ),
 			)
 		);
+	}
+
+	private static function is_key( mixed $name, array $all ): bool {
+		return ( is_string( $name ) || is_int( $name ) ) && array_key_exists( $name, $all );
 	}
 
 	/** One visitor's headers or cookies are in what is made now: it is theirs alone, and no file for everyone. */
@@ -804,6 +843,7 @@ final class RequestRules {
 			return;
 		}
 		$write = static function ( bool $last ): void {
+			$status = http_response_code();
 			foreach ( self::$headers as $name => $line ) {
 				if ( 'cache-control' === $name ) {
 					$sent = implode( ', ', preg_grep( '/^cache-control:/i', headers_list() ) );
@@ -813,6 +853,10 @@ final class RequestRules {
 					}
 				}
 				header( $line );
+			}
+			// PHP makes any answer with a Location a 302, and the proxy's own status counts.
+			if ( isset( self::$headers['location'] ) && is_int( $status ) ) {
+				http_response_code( $status );
 			}
 		};
 		$write( false );

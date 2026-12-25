@@ -23,6 +23,8 @@ export type ProxyResult = WebResponse | void | null | {
   rewrite?: string;
   /** All the headers `headers()`, `cookies()` and route handlers read instead of the visitor's. */
   requestHeaders?: Record<string, string>;
+  /** Cookies `cookies()` reads besides the visitor's. Without it, those in `set-cookie` headers. */
+  requestCookies?: Record<string, string>;
 };
 
 /**

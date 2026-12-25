@@ -52,7 +52,7 @@ export function proxyFile(plan, file) {
 import { answer } from ${JSON.stringify(relativeImport(out, PROXY) + '.js').replace(/\.js\.js"/, '.js"')};
 ${matcher === undefined ? '' : `\nexport const matcher = ${JSON.stringify(matcher, null, 2)};\n`}
 export default async function proxy(request: RouteRequest): Promise<ProxyResult> {
-  return JSON.parse(String(await answer(run, request/*load*/))) as { status?: number; headers: [string, string][]; body?: string; rewrite?: string; requestHeaders?: Record<string, string> } | null;
+  return JSON.parse(String(await answer(run, request/*load*/))) as { status?: number; headers: [string, string][]; body?: string; rewrite?: string; requestHeaders?: Record<string, string>; requestCookies?: Record<string, string> } | null;
 }
 `);
   plan.note(file, `became ${out}. It runs before every page, file and Markdown copy its matcher fits, so none of those pages are kept in shared caches`);

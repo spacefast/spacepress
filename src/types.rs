@@ -1131,6 +1131,7 @@ pub fn proxy_result() -> Ty {
         ("body", Ty::Str),
         ("rewrite", Ty::Str),
         ("requestHeaders", text()),
+        ("requestCookies", text()),
     ];
     Ty::union([
         Ty::Host(HostTy::Response),

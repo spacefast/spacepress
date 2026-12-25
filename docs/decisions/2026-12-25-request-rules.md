@@ -83,6 +83,10 @@ The build refuses a call of a missing JavaScript method only when it surely runs
 own. A test in front of a call can take any form, and an unknown value can be an object of the app's, so every other
 call gets a warning with its line. The import repeats these in its report.
 
+Reading a missing method without calling it throws too, so that a test for it never quietly takes the other way. The
+exception is what Node 22 lacks as well: `Map.getOrInsert`, `Map.getOrInsertComputed`, `Date.toTemporalInstant` and
+`Math.f16round` read as `undefined`. Node 26 has them, so an app that asks first takes its fallback here and not there.
+
 `i` without `u` compares single UTF-16 units by their capital, and PCRE's `i` doesn't. The pattern and a copy of the
 text are now put in capitals and compared exactly, by a list made from Node (`RegExpCase`). A test asks Node about
 every unit. It costs one more pass over the text for such patterns.

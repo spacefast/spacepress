@@ -4300,7 +4300,8 @@ fn unsupported_native_properties_are_not_fabricated_as_undefined() {
     assert_eq!(
         result,
         json!([
-            ["TypeError", "Unsupported built-in map.getOrInsert"],
+            // Node 22 has no such method, so a page that asks first takes its other way. A call still throws.
+            ["accepted", "undefined"],
             ["TypeError", "Unsupported built-in regex.compile"],
             ["TypeError", "Unsupported built-in map.getOrInsert"],
             ["TypeError", "Unsupported built-in string.bold"],

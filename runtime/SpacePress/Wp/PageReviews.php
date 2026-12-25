@@ -27,7 +27,10 @@ use SpacePress\Render\Cache;
  *
  * A version is a review that the editor's Save Version makes: everything that differs from what visitors
  * see, with a number of this site that no other version has. The editor opens the newest one that nobody
- * has published, and keeps working from it.
+ * has published, and keeps working from it. It names the version it continued from, and two people who
+ * continue from the same one cannot both be next. Where people edit a page together, a version also keeps
+ * the shared document that its text was written from. Publishing puts both back, so an editor that opens the
+ * page joins the same document and does not type the text a second time.
  */
 final class PageReviews {
 
@@ -39,6 +42,7 @@ final class PageReviews {
 	private const ITEMS     = 50;
 	private const VERSIONS  = 20;
 	private const CHANGES   = 100;
+	private const DOCUMENT  = 4 * 1024 * 1024;
 	private const SAVES     = '#^/wp/v2/(pages|sp-tsx-pages|sp-tsx-text)/(\d+)/?$#';
 	private const TYPES     = array(
 		'pages'        => 'page',
@@ -53,6 +57,8 @@ final class PageReviews {
 
 	/** @var array<int, array<string, string>> The page fields the review being previewed replaces. */
 	private static array $shown = array();
+	/** The page being published from the shared document that its editors have open. */
+	private static ?int $live_document = null;
 
 	public static function register(): void {
 		add_action(
@@ -76,7 +82,7 @@ final class PageReviews {
 	}
 
 	/** An open, empty review of this person's, which the editor's next saves fill. */
-	public static function create( string $title, bool $version = false ): int {
+	public static function create( string $title, bool $version = false, bool $together = false ): int {
 		self::person();
 		$title = mb_substr( trim( wp_strip_all_tags( $title ) ), 0, 200 );
 		$id    = wp_insert_post(
@@ -89,7 +95,7 @@ final class PageReviews {
 						array(
 							'state'   => 'open',
 							'version' => RevisionVersions::current(),
-						) + ( $version ? array( 'numbered' => true ) : array() )
+						) + ( $version ? array( 'numbered' => true ) : array() ) + ( $together ? array( 'together' => true ) : array() )
 					),
 				),
 			),
@@ -145,13 +151,14 @@ final class PageReviews {
 		}
 	}
 
-	/** @return array{base: string, before: array<string, string>, id: int, params: array, rest: string, shown: array<string, string>} */
+	/** @return array{base: string, before: array<string, string>, document?: string, id: int, params: array, rest: string, shown: array<string, string>} */
 	private static function item( string $rest, \WP_Post $post, \WP_REST_Request $request ): array {
 		$sent   = array_diff_key(
 			empty( $request->get_json_params() ) ? $request->get_body_params() : $request->get_json_params(),
 			array(
-				'id'        => 1,
-				self::PARAM => 1,
+				'id'          => 1,
+				self::PARAM   => 1,
+				'sp_document' => 1,
 			)
 		);
 		$params = array();
@@ -193,14 +200,33 @@ final class PageReviews {
 			// What it changes can be told later too, when the page has moved on or this is published.
 			'before' => array_intersect_key( EditableTsx::readable( $post ), $shown ),
 			'base'   => Rev::page( $post ),
-		);
+		) + self::shared_document( $post, $request['sp_document'] );
 	}
 
-	/** Ends the filling. From here the review never changes. */
-	public static function seal( int $id, int $count ): void {
+	/** The document that people edit together, as the editor read it with the text. Gutenberg owns its format. */
+	private static function shared_document( \WP_Post $post, mixed $given ): array {
+		if ( ! is_string( $given ) || strlen( $given ) > self::DOCUMENT || ! function_exists( 'wp_is_collaboration_enabled' )
+			|| ! wp_is_collaboration_enabled() || wp_is_post_type_collaboration_disabled( $post->post_type ) ) {
+			return array();
+		}
+		$read = json_decode( $given, true );
+
+		return is_string( $read['document'] ?? null ) && false !== base64_decode( $read['document'], true ) ? array( 'document' => $given ) : array(); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- Checks that Gutenberg can read it.
+	}
+
+	/** Whether this save is of the document its editors have open, so that nothing changed underneath them. */
+	public static function saves_live_document( int $id ): bool {
+		return self::$live_document === $id;
+	}
+
+	/**
+	 * Ends the filling. From here the review never changes. `$after` is the version whose changes this one
+	 * has too, or 0 for none. Null does not say, as an older editor.
+	 */
+	public static function seal( int $id, int $count, ?int $after = null ): void {
 		self::mutate(
 			$id,
-			static function () use ( $id, $count ): void {
+			static function () use ( $id, $count, $after ): void {
 				$info = self::info( $id );
 				if ( 'open' !== $info['state'] || get_current_user_id() !== $info['author'] ) {
 					throw self::closed();
@@ -209,20 +235,23 @@ final class PageReviews {
 					throw new HttpError( 409, 'review_incomplete', __( 'Some changes did not reach the review. Share them again.' ) );
 				}
 				if ( ! empty( $info['numbered'] ) ) {
-					self::number( $id );
+					self::number( $id, $after );
 				}
-				self::change( $id, array( 'state' => 'ready' ) );
+				self::change( $id, array( 'state' => 'ready' ) + ( null === $after ? array() : array( 'after' => $after ) ) );
 			}
 		);
 	}
 
 	/** Two versions can be saved at once, so one lock for the site hands out the numbers. Versions are never deleted. */
-	private static function number( int $id ): void {
+	private static function number( int $id, ?int $after ): void {
 		$db = Plugin::instance()?->connection() ?? throw self::closed();
 		Migrator::locked(
 			$db,
 			'page_versions',
-			static function () use ( $db, $id ): void {
+			static function () use ( $db, $id, $after ): void {
+				if ( null !== $after && ( self::latest()[0] ?? 0 ) !== $after ) {
+					throw new HttpError( 409, 'version_moved', __( 'Someone saved another version first.' ) );
+				}
 				$meta = $db->wpdb()->postmeta;
 				$last = $db->run( "SELECT MAX(CAST(meta_value AS UNSIGNED)) AS last FROM `$meta` WHERE meta_key = ?", array( self::NUMBER ) );
 				if ( ! add_post_meta( $id, self::NUMBER, 1 + (int) ( $last[0]['last'] ?? 0 ), true ) ) {
@@ -242,17 +271,7 @@ final class PageReviews {
 		$live  = null;
 		$draft = null;
 		$last  = 0;
-		foreach ( get_posts(
-			array(
-				'post_type'        => self::TYPE,
-				'post_status'      => 'private',
-				'posts_per_page'   => self::VERSIONS,
-				'meta_key'         => self::NUMBER, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- A bounded read of a private type.
-				'orderby'          => 'meta_value_num',
-				'order'            => 'DESC',
-				'suppress_filters' => true,
-			)
-		) as $post ) { // phpcs:ignore WordPressVIPMinimum.Performance.WPQueryParams.SuppressFilters_suppress_filters -- Private records of this class.
+		foreach ( self::numbered() as $post ) {
 			$info = self::info( $post->ID );
 			if ( ! in_array( $info['state'], array( 'ready', 'published', 'closed' ), true ) || ! self::may_open( $post->ID ) ) {
 				continue;
@@ -272,15 +291,79 @@ final class PageReviews {
 				'state'     => $info['state'],
 				'author'    => $info['name'],
 				'createdAt' => $info['createdAt'],
-			);
+				'after'     => $info['after'] ?? null,
+				'mine'      => get_current_user_id() === $info['author'],
+				'pages'     => array_map( self::title( ... ), self::items( $post->ID ) ),
+			) + ( get_current_user_id() === $info['author'] ? array( 'chat' => $info['chat'] ?? array() ) : array() );
 		}
 
 		return array(
 			// Which copy of the app these pages belong to.
-			'build'    => RevisionVersions::current(),
-			'draft'    => null === $draft ? null : self::draft( $draft ),
-			'live'     => $live,
-			'versions' => $rows,
+			'build'     => RevisionVersions::current(),
+			// A version can keep the document that people edit together.
+			'documents' => true,
+			'draft'     => null === $draft ? null : self::draft( $draft ),
+			'live'      => $live,
+			'versions'  => $rows,
+		);
+	}
+
+	/** @return list<\WP_Post> The latest versions, newest first. */
+	private static function numbered(): array {
+		return get_posts(
+			array(
+				'post_type'        => self::TYPE,
+				'post_status'      => 'private',
+				'posts_per_page'   => self::VERSIONS,
+				'meta_key'         => self::NUMBER, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- A bounded read of a private type.
+				'orderby'          => 'meta_value_num',
+				'order'            => 'DESC',
+				'suppress_filters' => true, // phpcs:ignore WordPressVIPMinimum.Performance.WPQueryParams.SuppressFilters_suppress_filters -- Private records of this class.
+			)
+		);
+	}
+
+	/** The versions that wait to be published, newest first, as far as this person may open them. */
+	private static function latest(): array {
+		$found = array();
+		foreach ( self::numbered() as $post ) {
+			$state = self::info( $post->ID )['state'];
+			if ( ! in_array( $state, array( 'ready', 'published' ), true ) || ! self::may_open( $post->ID ) ) {
+				continue;
+			}
+			if ( 'published' === $state ) {
+				break;
+			}
+			$found[] = $post->ID;
+		}
+
+		return $found;
+	}
+
+	/** Changes when somebody saves, publishes or closes a version, and says nothing about it. */
+	public static function stamp(): string {
+		return substr( wp_hash( (string) wp_json_encode( array_map( static fn ( \WP_Post $post ): array => array( $post->ID, self::info( $post->ID )['state'] ), array_slice( self::numbered(), 0, 5 ) ) ) ), 0, 16 );
+	}
+
+	/**
+	 * The pages of their own version that its author will offer to a chat. This gives nobody access. The
+	 * chat's review card shows them chosen, and the author still sends them there.
+	 *
+	 * @param list<int> $pages
+	 */
+	public static function offer( int $id, array $pages ): void {
+		self::mutate(
+			$id,
+			static function () use ( $id, $pages ): void {
+				$info = self::opened( $id );
+				if ( empty( $info['numbered'] ) || get_current_user_id() !== $info['author'] ) {
+					throw new HttpError( 403, 'review_forbidden', __( 'Only the person who saved a version can choose its pages for a chat.' ) );
+				}
+				$chat = array_values( array_intersect( array_column( self::items( $id ), 'id' ), array_map( intval( ... ), $pages ) ) );
+				if ( ( $info['chat'] ?? array() ) !== $chat ) {
+					self::change( $id, array( 'chat' => $chat ) );
+				}
+			}
 		);
 	}
 
@@ -289,7 +372,7 @@ final class PageReviews {
 	 * published. For its author alone, and only while they may still edit every document in it. Anyone
 	 * else is told nothing, not even that there is one.
 	 *
-	 * @return ?array{id: int, number: int, state: string, savedAt: string, publishedAt?: string, pages: list<array>}
+	 * @return ?array{id: int, number: int, state: string, savedAt: string, publishedAt?: string, together?: true, pages: list<array>}
 	 */
 	public static function saved_version(): ?array {
 		if ( ! is_user_logged_in() || null !== AgentScope::current() || ! current_user_can( 'edit_pages' ) ) {
@@ -317,7 +400,7 @@ final class PageReviews {
 			'number'  => (int) get_post_meta( $found->ID, self::NUMBER, true ),
 			'state'   => 'ready' === $info['state'] ? 'private' : 'published',
 			'savedAt' => $info['createdAt'],
-		) + ( 'published' === $info['state'] ? array( 'publishedAt' => gmdate( 'Y-m-d\TH:i:s\Z', (int) $info['at'] ) ) : array() ) + array(
+		) + ( 'published' === $info['state'] ? array( 'publishedAt' => gmdate( 'Y-m-d\TH:i:s\Z', (int) $info['at'] ) ) : array() ) + ( empty( $info['together'] ) ? array() : array( 'together' => true ) ) + array(
 			'pages' => array_map(
 				static function ( array $item ) use ( $info ): array {
 					$told = self::told( $item, $info['state'] );
@@ -334,11 +417,17 @@ final class PageReviews {
 						'stale'       => $told['stale'],
 						'changes'     => array_slice( $told['changes'], 0, 12 ),
 						'moreChanges' => $told['more'] + max( 0, count( $told['changes'] ) - 12 ),
-					);
+					) + ( in_array( $item['id'], $info['chat'] ?? array(), true ) ? array( 'chosen' => true ) : array() );
 				},
 				self::items( $found->ID )
 			),
 		);
+	}
+
+	private static function title( array $item ): string {
+		$post = get_post( $item['id'] );
+
+		return EditableTsx::TEXT_TYPE === $post?->post_type ? ( EditableTsx::shared_name( $post->ID ) ?? __( 'Shared content' ) ) : ( $item['shown']['post_title'] ?? $post->post_title ?? '' );
 	}
 
 	/** What one held save changes, for someone who may open its review. */
@@ -349,10 +438,12 @@ final class PageReviews {
 
 		return array(
 			'id'     => $post->ID,
-			'title'  => $shared ? ( EditableTsx::shared_name( $post->ID ) ?? __( 'Shared content' ) ) : ( $item['shown']['post_title'] ?? $post->post_title ),
+			'title'  => self::title( $item ),
 			'shared' => $shared,
 			'link'   => $page instanceof \WP_Post ? self::link( $page ) : null,
 			'stale'  => 'ready' === $state && Rev::page( $post ) !== $item['base'],
+			// Only where editors' notes are attached differs, which visitors never see.
+			'marks'  => array_map( NoteAnchors::without( ... ), $item['before'] ) === array_map( NoteAnchors::without( ... ), $item['shown'] ),
 		) + SavedChanges::between( $post, $item['before'], $item['shown'], $page, self::CHANGES );
 	}
 
@@ -386,11 +477,11 @@ final class PageReviews {
 			$items[] = array(
 				'id'     => $item['id'],
 				'rest'   => $item['rest'],
-				'title'  => EditableTsx::TEXT_TYPE === $post?->post_type ? ( EditableTsx::shared_name( $post->ID ) ?? __( 'Shared content' ) ) : ( $item['shown']['post_title'] ?? $post->post_title ?? '' ),
+				'title'  => self::title( $item ),
 				'base'   => $item['base'],
 				'params' => $params,
 				'stale'  => $stale,
-			);
+			) + ( $stale || ! isset( $item['document'] ) ? array() : array( 'document' => $item['document'] ) );
 		}
 
 		return array(
@@ -439,12 +530,27 @@ final class PageReviews {
 			'author'    => $info['name'],
 			'createdAt' => $info['createdAt'],
 			'outdated'  => 'ready' === $info['state'] && RevisionVersions::current() !== $info['version'],
+			'together'  => ! empty( $info['together'] ),
 			'items'     => array_map(
 				static fn ( array $item ): array => self::told( $item, $info['state'] ) + array(
+					'notes' => self::open_notes( $item['id'] ),
 					'where' => 'sp-tsx-text' === $item['rest'] ? EditableTsx::shown_on( $item['id'], (int) ( $item['params']['sp_page'] ?? 0 ), $item['before'], $item['shown'] ) : null,
 				),
 				self::items( $id )
 			),
+		);
+	}
+
+	/** Threads that editors have not resolved. Their words stay in the editor. */
+	private static function open_notes( int $post ): int {
+		return (int) get_comments(
+			array(
+				'post_id' => $post,
+				'type'    => 'note',
+				'status'  => 'hold',
+				'parent'  => 0,
+				'count'   => true,
+			)
 		);
 	}
 
@@ -505,10 +611,18 @@ final class PageReviews {
 						$request = new \WP_REST_Request( 'POST', '/wp/v2/' . $item['rest'] . '/' . $item['id'] );
 						$request->set_header( 'Content-Type', 'application/json' );
 						$request->set_body( (string) wp_json_encode( 'pages' === $item['rest'] ? $item['params'] : EditableTsx::reissue( $item['id'], $item['params'] ) ) );
-						$answer = rest_do_request( $request );
+						self::$live_document = isset( $item['document'] ) ? $item['id'] : null;
+						try {
+							$answer = rest_do_request( $request );
+						} finally {
+							self::$live_document = null;
+						}
 						if ( $answer->is_error() ) {
 							$error = $answer->as_error();
 							throw new HttpError( $answer->get_status(), (string) $error->get_error_code(), $error->get_error_message() );
+						}
+						if ( isset( $item['document'] ) ) {
+							update_post_meta( $item['id'], Coediting::DOCUMENT, wp_slash( $item['document'] ) );
 						}
 					}
 					$left = array();
@@ -525,10 +639,41 @@ final class PageReviews {
 							'left'  => $left,
 						)
 					);
+					self::carry_on( $id, $items, $left );
 				}
 			)
 		);
 		self::mutate( $id, static fn () => EditableTsx::leased( $rows, $publish ) );
+	}
+
+	/**
+	 * Versions that continued from the published one have its text already. They were made to the copy that
+	 * it replaced, so from now on they are changes to what it left.
+	 *
+	 * @param array<int, string> $left
+	 */
+	private static function carry_on( int $id, array $published, array $left ): void {
+		$bases = array_column( $published, 'base', 'id' );
+		$line  = array( $id );
+		foreach ( array_reverse( self::numbered() ) as $post ) {
+			$info = self::info( $post->ID );
+			if ( ! in_array( $info['after'] ?? null, $line, true ) ) {
+				continue;
+			}
+			$line[] = $post->ID;
+			foreach ( 'ready' === $info['state'] ? self::items( $post->ID ) : array() as $item ) {
+				if ( ( $bases[ $item['id'] ] ?? null ) !== $item['base'] ) {
+					continue;
+				}
+				$next = array(
+					'base'   => $left[ $item['id'] ],
+					'before' => array_intersect_key( EditableTsx::readable( get_post( $item['id'] ) ), $item['shown'] ),
+				) + $item;
+				if ( $next['base'] !== $item['base'] && ! update_post_meta( $post->ID, self::ITEM, wp_slash( $next ), $item ) ) {
+					throw self::write_failed();
+				}
+			}
+		}
 	}
 
 	/** Serialize changes to the same review, including the last held save racing with seal. */

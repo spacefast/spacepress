@@ -6,6 +6,8 @@ import { __ } from '@wordpress/i18n';
 import { home, page as pageIcon } from '@wordpress/icons';
 import type { PageSwitcher } from '../pages/use-page-switcher';
 import type { Page } from '../pages/workspace';
+import { FacesOn } from '../together/people';
+import type { Person } from '../together/use-people';
 import { useStudio } from './context';
 import { blockSections, drawnSections, type Named } from './names';
 import { UnsavedDot } from './page-frame';
@@ -35,7 +37,8 @@ function useSections( body: HTMLElement | null, height: number | undefined ): Se
 }
 
 /** The pages, and the sections of the open one. */
-export function Outline( { switcher, homePath, body, height, open, reveal, close, region }: {
+export function Outline( { people, switcher, homePath, body, height, open, reveal, close, region }: {
+	people: Person[];
 	switcher: PageSwitcher;
 	homePath?: string;
 	body: HTMLElement | null;
@@ -65,6 +68,7 @@ export function Outline( { switcher, homePath, body, height, open, reveal, close
 						<button type="button" aria-current={ page.key === key ? 'page' : undefined } aria-busy={ opening === page.key } onClick={ () => open( page, index ) }>
 							<Icon icon={ page.path !== null && page.path === homePath ? home : pageIcon } size={ 16 } />
 							<span>{ page.title }</span>
+							<FacesOn people={ people } page={ page.key } />
 							{ unsaved.has( page.key ) && <UnsavedDot /> }
 						</button>
 						{ page.key === key && sections.length > 0 && (

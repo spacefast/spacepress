@@ -6,6 +6,8 @@ import { addAction } from '@wordpress/hooks';
 import { __, sprintf } from '@wordpress/i18n';
 import { store as noticesStore } from '@wordpress/notices';
 import { seenRecords } from '../pages/workspace';
+import { coedited } from '../together/rooms';
+import { textOf } from '../together/settle';
 import { heldKey, NAMES, sameText, withToken } from './held';
 import type { Change } from './use-versions';
 
@@ -52,6 +54,16 @@ const titles = ( records: Kept[] ) => records.map( ( { title } ) => `“${ title
 /** Whether the document already says all of this, as after a save whose answer never came. */
 const says = ( row: Row, data: Kept[ 'data' ] ) => Object.entries( data ).every( ( [ key, value ] ) => key === 'content' ? sameText( raw( row.content ), value ) : JSON.stringify( raw( row[ key ] ) ) === JSON.stringify( value ) );
 
+/** Whether the page that people edit together has these words. They come back over its own channel, a moment later. */
+async function returned( registry: Registry, { name, id, data }: Kept ) {
+	for ( const until = performance.now() + 5000; ; ) {
+		const now = registry.select( coreStore ).getEditedEntityRecord( 'postType', name, id ) as Row | false;
+		if ( now && says( { ...now, content: textOf( registry, name, id, now.content, true ) }, data ) ) return true;
+		if ( performance.now() > until ) return false;
+		await new Promise( ( resolve ) => setTimeout( resolve, 250 ) );
+	}
+}
+
 /** Splits a backup by what the documents are now. A change to a copy that is gone must not replace the new one. */
 async function sort( registry: Registry, { records, build }: Backup, now: { build: string | null; versionOf: ( key: string ) => number | null } ) {
 	const core = registry.resolveSelect( coreStore );
@@ -62,6 +74,11 @@ async function sort( registry: Registry, { records, build }: Backup, now: { buil
 		const row = await core.getEntityRecord( 'postType', shared ? 'sp_tsx_page' : record.name, shared ? record.page! : record.id ).catch( () => undefined ) as Row & { tsxShared?: Row[] } | undefined;
 		const text = shared ? row?.tsxShared?.find( ( { id } ) => Number( id ) === record.id ) : row;
 		if ( text && says( text, record.data ) ) continue;
+		if ( coedited( record.name ) ) {
+			// This tab's copy would replace what others wrote since. Its words can be copied.
+			if ( ! await returned( registry, record ) ) old.push( record );
+			continue;
+		}
 		const same = !! text && record.build === undefined && build === now.build && record.version === now.versionOf( keyOf( record ) ) && record.base === ( shared ? text._rev : text.sp_base );
 		( same && ! registry.select( coreStore ).hasEditsForEntityRecord( 'postType', record.name, record.id ) ? fresh : old ).push( record );
 	}

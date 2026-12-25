@@ -32,8 +32,10 @@ export type StudioHost = {
 	setField: ( field: Chosen | null ) => void;
 	whole: Whole;
 	setWhole: ( whole: Whole ) => void;
+	/** Where the notes panel has room for Gutenberg's list, while it is open. */
+	notesRoom: HTMLElement | null;
 };
 
-const none: StudioHost = { on: false, available: false, body: null, links: [], report: () => {}, showStudio: () => {}, setField: () => {}, whole: null, setWhole: () => {} };
+const none: StudioHost = { on: false, available: false, body: null, links: [], report: () => {}, showStudio: () => {}, setField: () => {}, whole: null, setWhole: () => {}, notesRoom: null };
 export const StudioContext = createContext< StudioHost >( none );
 export const useStudio = () => useContext( StudioContext );

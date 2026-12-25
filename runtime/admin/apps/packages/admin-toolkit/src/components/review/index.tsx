@@ -16,6 +16,10 @@ export type ReviewItem = {
 	changes: { before: string | null; after: string | null }[];
 	/** How many changes the list leaves out. */
 	more: number;
+	/** Open notes of editors on it. */
+	notes?: number;
+	/** Only where notes are attached differs. */
+	marks?: boolean;
 };
 export type Review = { id: number; title: string; state: 'ready' | 'published' | 'closed'; author: string; createdAt: string; outdated: boolean; items: ReviewItem[] };
 
@@ -80,7 +84,7 @@ export function useReview( id: string ) {
 export function ReviewItems( { items, open, current, busy }: { items: ReviewItem[]; open?: ( link: string ) => void; current?: string; busy?: boolean } ) {
 	return (
 		<ul className="spacepress-review-items">
-			{ items.map( ( { id, title, link, shared, where, stale, changes, more } ) => (
+			{ items.map( ( { id, title, link, shared, where, stale, changes, more, marks } ) => (
 				<li key={ id }>
 					{ open && link ? <Button variant="link" disabled={ busy } aria-current={ link === current ? 'page' : undefined } onClick={ () => open( link ) }>{ title }</Button> : <strong>{ title }</strong> }
 					{ shared && <p className="spacepress-review-items__shared">{ __( 'Shared content. It changes on every page that shows it.', 'spacepress-admin' ) }
@@ -88,7 +92,7 @@ export function ReviewItems( { items, open, current, busy }: { items: ReviewItem
 					{ stale && <p className="spacepress-review-items__stale">{ __( 'Saved by someone since. Open the page and make this change again.', 'spacepress-admin' ) }</p> }
 					{ changes.map( ( { before, after }, index ) => <p key={ index }>{ before && <del>{ before }</del> } { after && <ins>{ after }</ins> }</p> ) }
 					{ more > 0 && <p className="spacepress-review-items__more">{ sprintf( /* translators: %d: number of changes. */ _n( '%d more change is not listed. Look at the page to see it.', '%d more changes are not listed. Look at the page to see them.', more, 'spacepress-admin' ), more ) }</p> }
-					{ changes.length === 0 && <p>{ __( 'The layout changes. The text is the same.', 'spacepress-admin' ) }</p> }
+					{ changes.length === 0 && <p>{ marks ? __( 'Only where notes are attached changes. Visitors see no difference.', 'spacepress-admin' ) : __( 'The layout changes. The text is the same.', 'spacepress-admin' ) }</p> }
 				</li>
 			) ) }
 		</ul>

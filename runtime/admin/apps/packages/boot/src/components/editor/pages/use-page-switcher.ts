@@ -7,27 +7,15 @@ import { __, sprintf } from '@wordpress/i18n';
 import { store as noticesStore } from '@wordpress/notices';
 import { useNavigate } from '@wordpress/route';
 import { errorMessage, useRouter } from '@spacepress-admin/admin-toolkit';
+import { coedited, onUndone } from '../together/rooms';
 import { switchable, usePages, useUnsavedPages } from './use-pages';
 import { joinWorkspace, keepSnapshot, onPageSwitch, pageKey, seenRecords, takeSnapshot, type EditedRecord, type OpenPage, type Page } from './workspace';
 
 const baseOf = ( saved: unknown ) => saved && typeof saved === 'object' && 'sp_base' in saved ? String( saved.sp_base ) : undefined;
 
-declare global {
-	interface Window {
-		__experimentalEnableRealTimeCollaboration?: boolean;
-	}
-}
-
-/**
- * Whether Gutenberg lets several people edit a page of this type at once. Then a colleague's typing
- * changes a page out of sight too, and each save has everyone's text, so neither rule below applies.
- */
-const coedited = ( postType: string ) => {
-	const alone: unknown = window._wpCollaborationDisabledPostTypes;
-	return !! window.__experimentalEnableRealTimeCollaboration && ! ( Array.isArray( alone ) && alone.includes( postType ) );
-};
-
-// A save says which copy its edits were made to, so it cannot replace what someone saved since.
+// A save says which copy its edits were made to, so it cannot replace what someone saved since. Where
+// several people edit a page at once, a colleague's typing changes it out of sight too, and each save has
+// everyone's text. There a version names the copy itself.
 apiFetch.use( ( options, next ) => {
 	const id = /^\/?wp\/v2\/pages\/(\d+)(?=\?|$)/.exec( options.path ?? '' )?.[ 1 ];
 	const base = id && ! coedited( 'page' ) && [ 'POST', 'PUT', 'PATCH' ].includes( ( options.method ?? 'GET' ).toUpperCase() ) && seenRecords.get( 'page/' + id )?.base;
@@ -134,17 +122,26 @@ export function usePageSwitcher( current: OpenPage, body: HTMLElement | null, ha
 		const record: unknown = enabled && select( coreStore ).getEntityRecord( 'postType', postType, postId );
 		return record && typeof record === 'object' && 'tsxShared' in record && Array.isArray( record.tsxShared ) ? record.tsxShared as { id: number }[] : undefined;
 	}, [ enabled, postType, postId ] );
+	const reveal = ( target: OpenPage ) => {
+		const title = pages.find( ( page ) => page.key === pageKey( target.postType, target.postId ) )?.title;
+		void show( target ).then( () => {
+			if ( title ) void createInfoNotice( sprintf( /* translators: %s: page title. */ __( 'Showing the change on %s', 'spacepress-admin' ), title ), { type: 'snackbar', id: 'sp-undo-page' } );
+		} );
+	};
+	const undone = useRef( reveal );
+	undone.current = reveal;
+	// A page that several people edit has a history of its own, which has only this person's steps.
+	useEffect( () => enabled ? onUndone( ( changed ) => {
+		const [ postType, postId ] = changed.split( '/' );
+		if ( changed !== key && switchable( postType ) ) undone.current( { postType, postId } );
+	} ) : undefined, [ enabled, key ] );
 	useOffscreenHistory( enabled, ( record ) => {
 		if ( record.name === 'sp_tsx_text' && shared?.some( ( { id } ) => id === Number( record.id ) ) ) return true;
 		const page = pageOf( record );
 		return ! page || pageKey( page.postType, page.postId ) === key;
 	}, ( record ) => {
 		const target = pageOf( record );
-		if ( ! target ) return;
-		const title = pages.find( ( page ) => page.key === pageKey( target.postType, target.postId ) )?.title;
-		void show( target ).then( () => {
-			if ( title ) void createInfoNotice( sprintf( /* translators: %s: page title. */ __( 'Showing the change on %s', 'spacepress-admin' ), title ), { type: 'snackbar', id: 'sp-undo-page' } );
-		} );
+		if ( target ) reveal( target );
 	} );
 
 	return { ...list, enabled, unsaved, key, opening, open, capture };

@@ -1,6 +1,6 @@
 // The visual editor on tests/fixtures/visual-editor, for the browser tests of the studio.
 import assert from 'node:assert/strict';
-import { cp, mkdtemp, rm } from 'node:fs/promises';
+import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect as playwrightExpect, root, serveApp, signIn } from './serve-app.mjs';
@@ -11,12 +11,13 @@ export const paragraph = (text) => `<!-- wp:paragraph --><p>${text}</p><!-- /wp:
 export const section = (title, text) => `<!-- wp:group {"style":{"spacing":{"padding":{"top":"48px","bottom":"48px"}}},"layout":{"type":"default"}} --><div class="wp-block-group" style="padding-top:48px;padding-bottom:48px"><!-- wp:heading --><h2 class="wp-block-heading">${title}</h2><!-- /wp:heading -->${paragraph(text)}</div><!-- /wp:group -->`;
 export const picture = (src, alt) => `<!-- wp:image --><figure class="wp-block-image"><img src="${src}" alt="${alt}"/></figure><!-- /wp:image -->`;
 
-/** Serves the fixture and signs in. `extra` is PHP for the site's offline plugin. */
-export async function openStudio(t, extra = '') {
+/** Serves the fixture and signs in. `extra` is PHP for the site's offline plugin, and `config` the app's own. */
+export async function openStudio(t, extra = '', config = null) {
   const temp = await mkdtemp(join(tmpdir(), 'sp-visual-editor-'));
   t.after(() => rm(temp, { recursive: true, force: true }));
   const app = join(temp, 'project');
   await cp(join(root, 'tests/fixtures/visual-editor'), app, { recursive: true });
+  if (config) await writeFile(join(app, 'spacepress.config.ts'), config);
   const { url, browser } = await serveApp(t, app,
     "<?php add_filter('pre_http_request', static fn () => new WP_Error('offline'));" + extra);
   const setup = await browser.newContext();

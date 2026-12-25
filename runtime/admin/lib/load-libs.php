@@ -86,6 +86,7 @@ require_once __DIR__ . '/users.php';
 require_once __DIR__ . '/inplace.php';
 require_once __DIR__ . '/new-from-page.php';
 require_once __DIR__ . '/reviews.php';
+require_once __DIR__ . '/together.php';
 
 // Classic wp-admin pages framed in SpacePress Admin (/classic/<slug>), and developer mode.
 require_once __DIR__ . '/classic-route.php';

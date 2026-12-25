@@ -4,8 +4,11 @@ import { Button, Modal, Notice, TextControl } from '@wordpress/components';
 import { store as coreStore } from '@wordpress/core-data';
 import { useDispatch, useRegistry, useSelect } from '@wordpress/data';
 import { __, _n, sprintf } from '@wordpress/i18n';
+import { store as noticesStore } from '@wordpress/notices';
 import { useNavigate } from '@wordpress/route';
 import { errorMessage } from '@spacepress-admin/admin-toolkit';
+import { coedited } from '../together/rooms';
+import { textOf } from '../together/settle';
 import { seenRecords } from './workspace';
 
 type Change = { name: string; key: number | string; title: string };
@@ -18,6 +21,7 @@ const REVIEWS = '/spacepress-admin/v1/reviews';
 export function ShareReview( { close }: { close: () => void } ) {
 	const registry = useRegistry();
 	const navigate = useNavigate();
+	const { createSuccessNotice } = useDispatch( noticesStore );
 	const { clearEntityRecordEdits } = useDispatch( coreStore );
 	const dirty = useSelect( ( select ) => select( coreStore ).__experimentalGetDirtyEntityRecords(), [] );
 	const changes: Change[] = dirty.flatMap( ( { kind, name, key, title } ) =>
@@ -36,20 +40,25 @@ export function ShareReview( { close }: { close: () => void } ) {
 			const { id } = await apiFetch< { id: number } >( { path: REVIEWS, method: 'POST', data: { title: title.trim() } } );
 			for ( const { name, key } of changes ) {
 				const edits = core.getEntityRecordNonTransientEdits( 'postType', name, key ) as Edits;
-				const { content } = edits;
 				// Gutenberg writes blocks out as text only when they are sent.
-				const data = typeof content === 'function' ? { ...edits, content: ( content as ( record: unknown ) => string )( core.getEditedEntityRecord( 'postType', name, key ) ) } : edits;
+				const data = 'content' in edits ? { ...edits, content: textOf( registry, name, key, edits.content, coedited( name ) ) } : edits;
 				await apiFetch( { path: `/wp/v2/${ PATHS[ name ] }/${ key }`, method: 'POST', data: { ...data, sp_review: id } } );
 			}
 			await apiFetch( { path: `${ REVIEWS }/${ id }/seal`, method: 'POST', data: { count: changes.length } } );
 			// In one step, and not one that Undo could have made.
 			registry.batch( () => {
 				for ( const { name, key } of changes ) {
+					// Others still have these changes on their page. Here they stay too.
+					if ( coedited( name ) ) continue;
 					seenRecords.delete( name + '/' + key );
 					void clearEntityRecordEdits( 'postType', name, key );
 				}
 			} );
 			close();
+			if ( changes.some( ( { name } ) => coedited( name ) ) ) {
+				void createSuccessNotice( __( 'Shared for review. The pages stay open here with your changes.', 'spacepress-admin' ), { type: 'snackbar' } );
+				return;
+			}
 			// The leave prompt goes by the last render.
 			await new Promise( ( resolve ) => setTimeout( resolve ) );
 			await navigate( { to: '/reviews/' + id } );

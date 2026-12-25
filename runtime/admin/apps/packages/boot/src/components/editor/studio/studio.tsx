@@ -5,7 +5,7 @@ import { useViewportMatch } from '@wordpress/compose';
 import { store as coreStore } from '@wordpress/core-data';
 import { useDispatch, useRegistry, useSelect } from '@wordpress/data';
 import { addFilter, removeFilter } from '@wordpress/hooks';
-import { __ } from '@wordpress/i18n';
+import { __, sprintf } from '@wordpress/i18n';
 import { lineSolid, pages as pagesIcon, plus } from '@wordpress/icons';
 import { unlock } from '@spacepress-admin/admin-toolkit';
 import { ShareReview } from '../pages/share-review';
@@ -16,6 +16,14 @@ import { Back } from './back';
 import { BlockTools } from './block-tools';
 import { Boards } from './boards';
 import { useCanvasFrame } from './canvas-frame';
+import { ChatPages } from '../together/chat-pages';
+import { NotesPanel } from '../together/notes-panel';
+import { Pointers } from '../together/pointers';
+import { useFollow } from '../together/use-follow';
+import { NOTES, useNotes } from '../together/use-notes';
+import { inkOn, usePeople } from '../together/use-people';
+import { usePointer } from '../together/use-pointer';
+import { store as spAdminStore } from '../../../store';
 import { StudioContext, type Canvas, type Chosen, type Whole } from './context';
 import { Header } from './header';
 import { Inspector } from './inspector';
@@ -57,7 +65,12 @@ export function Studio( { postType, postId, isPreview, entityEditorPath, childre
 	const mounted = canvas?.postType === postType && canvas.postId === postId ? canvas : null;
 	const body = mounted?.body ?? null;
 	const switcher = usePageSwitcher( { postType, postId }, body, !! mounted?.layout, isPreview, entityEditorPath );
-	const versions = useVersions( switcher.enabled );
+	const news = useRef< () => void >( () => {} );
+	const presence = usePeople( { on: switcher.enabled, postType, postId, onVersions: useCallback( () => news.current(), [] ) } );
+	const { people } = presence;
+	const versions = useVersions( switcher.enabled, { page: { postType, postId }, access: presence.access, others: people.length > 0 } );
+	const { sync } = versions;
+	news.current = () => void sync().catch( () => {} );
 	// A page that was never saved has nothing for a version to be compared with. Gutenberg creates it.
 	const creating = useSelect( ( select ) => {
 		const record = switcher.enabled && select( coreStore ).getEntityRecord( 'postType', postType, postId ) as { status?: string } | undefined;
@@ -79,6 +92,8 @@ export function Studio( { postType, postId, isPreview, entityEditorPath, childre
 	const [ outline, setOutline ] = useState( false );
 	const [ previewing, setPreviewing ] = useState< Page | null >( null );
 	const [ sharing, setSharing ] = useState( false );
+	const [ choosing, setChoosing ] = useState( false );
+	const [ notesRoom, setNotesRoom ] = useState< HTMLElement | null >( null );
 	const [ field, setField ] = useState< Chosen | null >( null );
 	const [ whole, setWhole ] = useState< Whole >( null );
 	/** A page alone has moved aside for the settings of a block. */
@@ -117,7 +132,7 @@ export function Studio( { postType, postId, isPreview, entityEditorPath, childre
 	const sidebar = useSelect( ( select ) => ( select( interfaceStore ) as unknown as Sidebar ).getActiveComplementaryArea( 'core' ), [] );
 	const closed = useRef< string | null >( null );
 	useLayoutEffect( () => {
-		if ( ! on || ! sidebar ) return;
+		if ( ! on || ! sidebar || sidebar === NOTES ) return;
 		closed.current = sidebar;
 		( registry.dispatch( interfaceStore ) as unknown as SidebarActions ).disableComplementaryArea( 'core' );
 	}, [ on, sidebar, registry ] );
@@ -248,6 +263,13 @@ export function Studio( { postType, postId, isPreview, entityEditorPath, childre
 		reselect( visit );
 	}, [ live, body, key, index, all, still, land, reselect, hush ] );
 	useEarly( { on: on && stage.editable && ! previewing, live, page: key, stage: area, body } );
+	const editing = live && stage.editable && ! previewing;
+	const me = useSelect( ( select ) => ( select( coreStore ).getCurrentUser() as { id?: number } | undefined )?.id, [] );
+	const notes = useNotes( { on: on && ! previewing, postType, postId, body: live ? body : null } );
+	const comments = useSelect( ( select ) => !! select( spAdminStore ).getDashboardContext()?.page_comments, [] );
+	const near = people.some( ( person ) => person.here );
+	usePointer( { on: editing && near, page: key, body, stage: area } );
+	const follow = useFollow( { people: on && ! previewing ? people : [], me, switcher, body: live ? body : null, live, stage, index } );
 	const open = ( page: Page, at: number, place?: number ) => {
 		remember();
 		// One page alone opens where it was left. In the row, someone points at the place.
@@ -347,19 +369,19 @@ export function Studio( { postType, postId, isPreview, entityEditorPath, childre
 
 	const report = useCallback( ( next: Canvas ) => setCanvas( next ), [] );
 	const links = useMemo( () => pages.flatMap( ( page ) => page.path === null ? [] : [ page.link ] ), [ pages ] );
-	const host = useMemo( () => ( { on, available, body, links, report, showStudio, setField, whole, setWhole } ), [ on, available, body, links, report, showStudio, whole ] );
-	const editing = live && stage.editable && ! previewing;
+	const host = useMemo( () => ( { on, available, body, links, report, showStudio, setField, whole, setWhole, notesRoom: on ? notesRoom : null } ), [ on, available, body, links, report, showStudio, whole, notesRoom ] );
 	return (
 		<StudioContext.Provider value={ host }>
 			<div className={ on ? 'studio' : 'studio-off' } data-narrow={ narrow || undefined } data-previewing={ previewing ? '' : undefined }
 				style={ { '--top': TOP + 'px', '--w': width, '--gap': GAP, '--count': all ? Math.max( 1, pages.length ) : 1, '--tall': tallest, '--tail': stage.tail + 'px' } as CSSProperties }>
 				{ on && <Header back={ <Back postType={ postType } /> } previewing={ !! previewing } setPreviewing={ ( next ) => { if ( next === !! previewing ) return; if ( next ) preview( current ); else editPreviewed(); } }
 					phone={ phone } setPhone={ setPhone } outline={ outline } setOutline={ setOutline } all={ all } setAll={ setAll } many={ pages.length > 1 } narrow={ narrow } versions={ versions }
-					liveUrl={ current && current.path !== null ? current.link : undefined } shareable={ versions.unsaved } share={ () => setSharing( true ) }
+					liveUrl={ current && current.path !== null ? current.link : undefined } shareable={ versions.unsaved && ! versions.hold } share={ () => setSharing( true ) }
+					people={ people } pages={ pages } follow={ follow } notes={ notes } chat={ () => setChoosing( true ) }
 					openTools={ () => openTools( registry.select( blockStore ).getSelectedBlockClientId() ? 'edit-post/block' : 'edit-post/document' ) } /> }
 				<div ref={ stage.setStage } className={ on ? 'studio-stage' : 'studio-off' } inert={ on && previewing ? 'true' : undefined } onPointerDown={ on ? pan : undefined }>
 					<div className={ on ? 'studio-row-of-pages' : 'studio-off' }>
-						{ on && <Boards switcher={ switcher } homePath={ homePath } stage={ stage } all={ all } width={ width } live={ live } editorHeight={ live ? frame.height : undefined } copyOf={ copyOf }
+						{ on && <Boards switcher={ switcher } homePath={ homePath } stage={ stage } all={ all } width={ width } live={ live } editorHeight={ live ? frame.height : undefined } copyOf={ copyOf } people={ people }
 							onHeight={ onHeight } open={ open } preview={ preview } openTools={ () => openTools( 'edit-post/document' ) } /> }
 						<div className={ on ? 'studio-editor' : 'studio-off' } data-live={ live || undefined } inert={ on && ! editing ? 'true' : undefined }
 							style={ on ? { '--i': all ? index : 0, '--h': frame.height ?? 640 } as CSSProperties : undefined }>
@@ -368,12 +390,15 @@ export function Studio( { postType, postId, isPreview, entityEditorPath, childre
 						{ editing && body && ! narrow && <BlockTools body={ body } index={ all ? index : 0 } height={ frame.height } /> }
 					</div>
 				</div>
-				{ on && outline && ! previewing && <Outline switcher={ switcher } homePath={ homePath } body={ live ? body : null } height={ frame.height } region={ outlineRegion } close={ closeOutline } open={ open } reveal={ ( at ) => {
+				{ on && outline && ! previewing && <Outline people={ people } switcher={ switcher } homePath={ homePath } body={ live ? body : null } height={ frame.height } region={ outlineRegion } close={ closeOutline } open={ open } reveal={ ( at ) => {
 					show( index, at );
 					// On a phone the list covers what it just showed.
 					if ( narrow ) setOutline( false );
 				} } /> }
-				{ editing && body && <Inspector index={ all ? index : 0 } body={ body } height={ frame.height } locked={ !! mounted?.locked } field={ field } narrow={ narrow } /> }
+				{ on && ! previewing && live && body && area && near && <Pointers page={ key } body={ body } stage={ area } me={ me } /> }
+				{ on && ! previewing && <NotesPanel notes={ notes } room={ setNotesRoom } comments={ comments && current && current.path !== null ? current.link + '#spacefastPanel=comments' : null } /> }
+				{ on && follow.following && <div className="studio-following" role="status" style={ { '--person': follow.following.color, '--person-ink': inkOn( follow.following.color ) } as CSSProperties }><button type="button" onClick={ () => follow.follow( null ) }>{ sprintf( /* translators: %s: name. */ __( 'Following %s. Stop', 'spacepress-admin' ), follow.following.name ) }</button></div> }
+				{ editing && body && ! notes.open && <Inspector index={ all ? index : 0 } body={ body } height={ frame.height } locked={ !! mounted?.locked } field={ field } narrow={ narrow } /> }
 				{ on && previewing && <Preview key={ previewing.key } switcher={ switcher } start={ previewing } from={ start.current } shown={ inPreview } phone={ phone } copyOf={ copyOf } exit={ () => setPreviewing( null ) } /> }
 				{ on && ! previewing && (
 					<div role="group" aria-label={ __( 'Zoom', 'spacepress-admin' ) } className="studio-pill studio-zoom">
@@ -383,8 +408,9 @@ export function Studio( { postType, postId, isPreview, entityEditorPath, childre
 						{ pages.length > 1 && <Tool icon={ pagesIcon } label={ all ? __( 'Edit one page', 'spacepress-admin' ) : __( 'Show all pages', 'spacepress-admin' ) } pressed={ all } onClick={ () => setAll( ! all ) } /> }
 					</div>
 				) }
-				{ on && <Notices /> }
-				{ on && versions.reviewing !== null && <PublishReview key={ versions.reviewing } id={ versions.reviewing } versions={ versions } close={ versions.closeReview } look={ look } /> }
+				{ on && <Notices versions={ versions } /> }
+				{ on && versions.reviewing !== null && <PublishReview key={ versions.reviewing.id } id={ versions.reviewing.id } versions={ versions } close={ versions.closeReview } look={ look } /> }
+				{ choosing && <ChatPages versions={ versions } close={ () => setChoosing( false ) } /> }
 				{ sharing && <ShareReview close={ () => setSharing( false ) } /> }
 			</div>
 		</StudioContext.Provider>

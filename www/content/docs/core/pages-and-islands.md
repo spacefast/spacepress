@@ -949,6 +949,24 @@ them back, unless the page or the code of the site has changed since. Signing ou
 **Share for review**, in the same menu, moves the unsaved changes to a review that anyone who can edit all of
 its pages can preview and publish.
 
+#### Edit with other people
+
+With [collaborative editing](/docs/operations/admin#enable-experimental-collaborative-editing) on, people who
+can edit a page see each other's text, selections and pointers on it as they work. Their faces are in the
+toolbar and beside the page they have open. Choose one to go to that person or to follow them. Following ends
+when you click, scroll or type. Undo takes back only your own changes.
+
+- **Saving.** Everyone sees who saved the latest version. If the connection drops, you can keep typing.
+  **Save Version** comes back once the others have your changes.
+- **Publishing.** **Publish** makes the version you reviewed live. Changes made since then stay unsaved, and
+  the review says that they are there.
+- **Notes.** Select a block or some words and choose **Notes**. Only people who can edit the page see notes,
+  their replies and mentions. If the block is removed, the note asks for a new location. Open notes do not
+  stop you from publishing.
+
+Pages written in React, and shared text, are edited by one person at a time. If someone saves such a page while
+you have changes to it, the editor asks which one to keep. Notes work there too.
+
 ## Components from npm packages
 
 An installed package can ship `.tsx` components, both server components and

@@ -7,6 +7,8 @@ import { useMemo, StrictMode } from 'react';
 import { unlock } from '@spacepress-admin/admin-toolkit';
 import { useSelect, dispatch } from '@wordpress/data';
 import '@wordpress/theme';
+// Core-data asks once who carries shared documents, with the first record of any screen.
+import '../editor/together/rooms';
 import { getRouter, loadAdminModule } from './router';
 import { configureSite } from '../../site';
 import { configureEmbed } from '../../embed';

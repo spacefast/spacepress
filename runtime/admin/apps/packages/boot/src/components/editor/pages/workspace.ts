@@ -109,8 +109,8 @@ export function keepSnapshot( key: string, edits: unknown ) {
 }
 
 // Selection and the editor's own controls are not part of the page.
-const CONTROLS = 'script, style[data-studio], .block-list-appender, .block-editor-block-list__insertion-point, .components-placeholder, .components-spinner, [data-rich-text-placeholder]';
-const STATES = [ 'is-selected', 'has-child-selected', 'is-highlighted', 'is-hovered', 'is-focused', 'is-typing' ];
+const CONTROLS = 'script, style[data-studio], .block-list-appender, .block-editor-block-list__insertion-point, .components-placeholder, .components-spinner, [data-rich-text-placeholder], .collaborators-overlay-full';
+const STATES = [ 'is-selected', 'has-child-selected', 'is-highlighted', 'is-hovered', 'is-focused', 'is-typing', 'is-collaborator-selected' ];
 
 /** A copy without scripts. `urlOf` answers for a block that shows its link as plain text while it is edited. */
 export function takeSnapshot( key: string, body: HTMLElement, edits: unknown, urlOf: ( clientId: string ) => string | undefined ) {
@@ -132,6 +132,8 @@ export function takeSnapshot( key: string, body: HTMLElement, edits: unknown, ur
 		link.append( ...Array.from( label.childNodes ) );
 		label.replaceWith( link );
 	}
+	// The words that a note is about are marked for editors only.
+	for ( const node of root.querySelectorAll( 'mark.wp-note' ) ) node.replaceWith( ...Array.from( node.childNodes ) );
 	for ( const node of root.querySelectorAll( 'a[data-sp-href]' ) ) node.setAttribute( 'href', node.getAttribute( 'data-sp-href' ) ?? '' );
 	// The editor names its fields for a screen reader. A visitor hears their text.
 	for ( const node of root.querySelectorAll( '[data-sp-edit], [data-sp-edit-url], [data-sp-edit-media], [contenteditable]' ) ) {
@@ -139,7 +141,7 @@ export function takeSnapshot( key: string, body: HTMLElement, edits: unknown, ur
 	}
 	for ( const node of root.querySelectorAll( '*' ) ) {
 		for ( const { name } of Array.from( node.attributes ) ) {
-			if ( name === 'contenteditable' || name === 'inert' || name === 'data-studio-chosen' || name === 'draggable' || name === 'tabindex' || name === 'role' && node.getAttribute( name ) === 'textbox' ||
+			if ( name === 'contenteditable' || name === 'inert' || name === 'data-studio-chosen' || name === 'data-studio-noted' || name === 'draggable' || name === 'tabindex' || name === 'role' && node.getAttribute( name ) === 'textbox' ||
 				name.startsWith( 'data-sp-edit' ) || name.startsWith( 'on' ) ) node.removeAttribute( name );
 		}
 	}

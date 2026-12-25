@@ -21,6 +21,7 @@ import { InteractExit, useCanvasMode } from './canvas-mode';
 import { inPages } from './pages/workspace';
 import { withStudio } from './studio';
 import { useStudio } from './studio/context';
+import { NotesSlot } from './together/notes-slot';
 import './style.scss';
 import { useNavigateToEntity } from './use-navigate-to-entity';
 import useIconLabelsPreference from './use-icon-labels-preference';
@@ -221,6 +222,7 @@ function SiteEditor( {
 						slot={ slot } interact={ canvas.mode === 'interact' } />
 				) ) }
 				<PreferencesModal />
+				{ ! isPreview && <NotesSlot /> }
 			</Editor>
 			{ canvas.fixed && <RevisionTextNotice /> }
 			{ canvas.mode === 'interact' && <InteractExit body={ body } exit={ canvas.exit } /> }

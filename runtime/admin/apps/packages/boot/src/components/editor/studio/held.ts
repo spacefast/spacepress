@@ -6,13 +6,15 @@ import type { useRegistry } from '@wordpress/data';
 type Registry = ReturnType< typeof useRegistry >;
 type Params = Record< string, unknown >;
 /** What a saved version keeps for one document, as the save that made it was sent. */
-export type HeldItem = { id: number; rest: string; params: Params | null; stale: boolean; title: string; /** Names the saved copy that the changes were made to. */ base: string };
+export type HeldItem = { id: number; rest: string; params: Params | null; stale: boolean; title: string; /** The shared document that the text was written from. */ document?: string; /** Names the saved copy that the changes were made to. */ base: string };
 type Row = Record< string, unknown > & { id?: number };
 
 export const REST: Record< string, string > = { page: 'pages', sp_tsx_page: 'sp-tsx-pages', sp_tsx_text: 'sp-tsx-text' };
 export const NAMES = Object.fromEntries( Object.entries( REST ).map( ( [ name, rest ] ) => [ rest, name ] ) );
 const SAVED = /^\/?wp\/v2\/(pages|sp-tsx-pages|sp-tsx-text)(?:\/(\d+))?(?=\?|$)/;
 const TOKEN = /"_rev":"(?:[^"\\]|\\.)*"/;
+/** Where Gutenberg keeps the document that people edit together. */
+export const DOCUMENT = '_crdt_document';
 const TEXTS = [ 'title', 'content', 'excerpt' ];
 
 const held = new Map< string, HeldItem >();
@@ -30,6 +32,8 @@ function overlay< Value extends Row >( name: string, row: Value ): Value {
 	if ( name === 'sp_tsx_page' && Array.isArray( row?.tsxShared ) ) next.tsxShared = ( row.tsxShared as Row[] ).map( ( shared ) => overlay( 'sp_tsx_text', shared ) );
 	if ( ! item?.params ) return next as Value;
 	const { _rev } = item.params;
+	// Gutenberg opens the document with the text, and types nothing a second time.
+	if ( item.document && row.meta && typeof row.meta === 'object' && DOCUMENT in row.meta ) next.meta = { ...row.meta, [ DOCUMENT ]: item.document };
 	for ( const [ key, value ] of Object.entries( item.params ) ) {
 		if ( TEXTS.includes( key ) && name !== 'sp_tsx_text' ) {
 			if ( ! ( key in row ) ) continue;
@@ -55,7 +59,7 @@ function settle( name: string, item: HeldItem, sent: Params, saved: Row ) {
 // While the studio is open, a page is read with the text of its saved version. Text goes out only when
 // someone saves that text: a save of anything else never takes the version's text along.
 apiFetch.use( ( options, next ) => {
-	const match = held.size ? SAVED.exec( options.path ?? '' ) : null;
+	const match = held.size && ! ( options as { bare?: boolean } ).bare ? SAVED.exec( options.path ?? '' ) : null;
 	if ( ! match ) return next( options );
 	const name = NAMES[ match[ 1 ] ];
 	const method = ( options.method ?? 'GET' ).toUpperCase();
@@ -112,3 +116,6 @@ export function release( registry?: Registry ) {
 		);
 	}
 }
+
+/** A document as visitors have it, without the version's text over it. */
+export const liveRow = ( { rest, id }: Pick< HeldItem, 'rest' | 'id' > ) => apiFetch< Row >( { path: `/wp/v2/${ rest }/${ id }?context=edit`, ...{ bare: true } } );

@@ -8,6 +8,7 @@ type Mode = 'caret' | 'block' | 'pointer';
 const GAP = 8;
 /** A second click has to find what the first one found, so nothing moves before it can have come. */
 const PAUSE = 340;
+const PANELS = '.studio-inspector, .studio-notes';
 const TOASTS = '.spacepress-admin-notices__snackbar .components-snackbar';
 
 const boxesOf = ( selector: string, root: ParentNode = document ) => Array.from( root.querySelectorAll( selector ), ( node ) => node.getBoundingClientRect() ).filter( ( { height } ) => height > 0 );
@@ -23,13 +24,13 @@ function windowEnd() {
 export function clearRoom( stage: HTMLElement, sides: { left: number; right: number }, narrow: boolean ): Box {
 	const root = stage.parentElement!;
 	const area = stage.getBoundingClientRect();
-	const low = narrow ? boxesOf( '.studio-inspector', root ) : [];
+	const low = narrow ? boxesOf( PANELS, root ) : [];
 	low.push( ...[ ...boxesOf( '.studio-zoom', root ), ...boxesOf( TOASTS ) ].filter( ( box ) => box.left < sides.right + GAP && box.right > sides.left - GAP ) );
 	return {
 		top: Math.max( area.top, ...boxesOf( '.studio-header > .studio-pill, .studio-save, .studio-modes, .studio-notices > div', root ).map( ( { bottom } ) => bottom ) ) + GAP,
 		bottom: Math.min( area.bottom, windowEnd(), ...low.map( ( { top } ) => top ) ) - GAP,
 		left: Math.max( area.left, ...( narrow ? [] : boxesOf( '.studio-outline', root ) ).map( ( { right } ) => right ) ) + GAP,
-		right: Math.min( area.right, ...( narrow ? [] : boxesOf( '.studio-inspector', root ) ).map( ( { left } ) => left ) ) - GAP,
+		right: Math.min( area.right, ...( narrow ? [] : boxesOf( PANELS, root ) ).map( ( { left } ) => left ) ) - GAP,
 	};
 }
 
@@ -163,7 +164,7 @@ export function useClear( { on, stage, body, narrow, makeRoom }: {
 		const state = now.current;
 		const again = () => {
 			const { narrow: small } = latest.current;
-			const sheet = small ? boxesOf( '.studio-inspector', root )[ 0 ] : undefined;
+			const sheet = small ? boxesOf( PANELS, root )[ 0 ] : undefined;
 			const pill = boxesOf( '.studio-zoom', root )[ 0 ];
 			const keyboard = Math.max( 0, window.innerHeight - windowEnd() );
 			root.toggleAttribute( 'data-keyboard', keyboard > 80 );
@@ -176,7 +177,7 @@ export function useClear( { on, stage, body, narrow, makeRoom }: {
 			ask( clicked && ! small ? 'pointer' : typing && ! clicked ? 'caret' : 'block', clicked ? PAUSE : 30 );
 		};
 		const sizes = new ResizeObserver( again );
-		const watch = () => { sizes.disconnect(); for ( const node of root.querySelectorAll( ':scope > .studio-inspector, :scope > .studio-zoom, :scope > .studio-header' ) ) sizes.observe( node ); };
+		const watch = () => { sizes.disconnect(); for ( const node of root.querySelectorAll( ':scope > .studio-inspector, :scope > .studio-notes, :scope > .studio-zoom, :scope > .studio-header' ) ) sizes.observe( node ); };
 		const parts = new MutationObserver( watch );
 		parts.observe( root, { childList: true } );
 		watch();

@@ -7,6 +7,8 @@ import { external, home, link as linkIcon, moreVertical, play, settings } from '
 import { store as noticesStore } from '@wordpress/notices';
 import type { PageSwitcher } from '../pages/use-page-switcher';
 import type { Page } from '../pages/workspace';
+import { FacesOn } from '../together/people';
+import type { Person } from '../together/use-people';
 import { PageFrame, UnsavedDot, type PageCopy } from './page-frame';
 import { followHeight, WINDOW } from './canvas-frame';
 import type { Stage } from './use-stage';
@@ -48,13 +50,14 @@ type BoardProps = {
 	editorHeight?: number;
 	editable: boolean;
 	unsaved: boolean;
+	people: Person[];
 	onHeight: ( key: string, height: number ) => void;
 	open: ( at: number ) => void;
 	preview: () => void;
 	openTools?: () => void;
 };
 
-function Board( { page, index, copy, home: isHome, width, active, editorHeight, editable, unsaved, onHeight, open, preview, openTools }: BoardProps ) {
+function Board( { page, index, copy, home: isHome, width, active, editorHeight, editable, unsaved, people, onHeight, open, preview, openTools }: BoardProps ) {
 	const [ measured, setMeasured ] = useState( WINDOW );
 	const stop = useRef< () => void >( undefined );
 	useEffect( () => () => stop.current?.(), [] );
@@ -66,6 +69,7 @@ function Board( { page, index, copy, home: isHome, width, active, editorHeight, 
 				{ isHome && <Icon icon={ home } size={ 15 } /> }
 				<span className="studio-board__name">{ page.title }</span>
 				{ unsaved && <UnsavedDot /> }
+				<FacesOn people={ people } page={ page.key } />
 				{ page.path === null && <span className="studio-board__status">{ page.status === 'future' ? __( 'Scheduled', 'spacepress-admin' ) : __( 'Draft', 'spacepress-admin' ) }</span> }
 				<PageTools page={ page } preview={ preview } openTools={ active ? openTools : undefined } />
 			</header>
@@ -83,7 +87,7 @@ function Board( { page, index, copy, home: isHome, width, active, editorHeight, 
 }
 
 /** The pages beside each other, or the open one alone. */
-export function Boards( { switcher, homePath, stage, all, width, live, editorHeight, copyOf, onHeight, open, preview, openTools }: {
+export function Boards( { switcher, homePath, stage, all, width, live, editorHeight, copyOf, people, onHeight, open, preview, openTools }: {
 	switcher: PageSwitcher;
 	homePath?: string;
 	stage: Stage;
@@ -93,6 +97,7 @@ export function Boards( { switcher, homePath, stage, all, width, live, editorHei
 	live: boolean;
 	editorHeight?: number;
 	copyOf: ( page: Page ) => PageCopy;
+	people: Person[];
 	onHeight: ( key: string, height: number ) => void;
 	open: ( page: Page, index: number, at: number ) => void;
 	preview: ( page: Page ) => void;
@@ -108,7 +113,7 @@ export function Boards( { switcher, homePath, stage, all, width, live, editorHei
 	return <>
 		{ pages.map( ( page, index ) => ( all || page.key === key ) && (
 			<Board key={ page.key } page={ page } index={ all ? index : 0 } copy={ shown( page ) } home={ page.path !== null && page.path === homePath } width={ width } active={ page.key === key }
-				editorHeight={ page.key === key ? editorHeight : undefined } editable={ stage.editable } unsaved={ unsaved.has( page.key ) }
+				editorHeight={ page.key === key ? editorHeight : undefined } editable={ stage.editable } unsaved={ unsaved.has( page.key ) } people={ people }
 				onHeight={ onHeight } open={ ( place ) => open( page, index, place ) } preview={ () => preview( page ) } openTools={ openTools } />
 		) ) }
 	</>;

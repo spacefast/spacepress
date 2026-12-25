@@ -12,6 +12,9 @@ require __DIR__ . '/harness.php';
 
 use SpacePress\Wp\AppRouter;
 use SpacePress\Wp\EditableTsx;
+use SpacePress\Wp\EditorPresence;
+use SpacePress\Wp\NoteAnchors;
+use SpacePress\Wp\PageReviews;
 use SpacePress\Wp\Purges;
 
 $admin = var_export( dirname( __DIR__, 2 ) . '/runtime/admin/lib/', true ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_export -- Writes a path into the fixture.
@@ -271,5 +274,78 @@ $figure = static fn ( string $alt ): string => "<!-- wp:image --><figure class=\
 $GLOBALS['wpdb']->update( $GLOBALS['wpdb']->posts, array( 'post_content' => $figure( 'A harbor' ) ), array( 'ID' => $long ) );
 clean_post_cache( $long );
 eq( 'So is a new description of a picture', $rest( 'GET', "$mine/" . $share( array( array( "/wp/v2/pages/$long", array( 'content' => $figure( 'A pier' ) ) ) ) ) )->get_data()['items'][0]['changes'], array( array( 'before' => 'A harbor', 'after' => 'A pier' ) ) );
+
+// Several people who save versions: each says which one it goes on from, so nobody replaces another's unseen.
+$code       = static fn ( WP_REST_Response $answer ): array => array( $answer->get_status(), $answer->get_data()['code'] ?? null );
+$save_after = static function ( int $post, string $text, int $after ) use ( $rest, $mine ): array {
+	$made = $rest( 'POST', $mine, array( 'version' => true ) )->get_data()['id'];
+	$rest( 'POST', "/wp/v2/pages/$post", array( 'content' => $text, 'sp_review' => $made ) );
+	return array( $made, $rest( 'POST', "$mine/$made/seal", array( 'count' => 1, 'after' => $after ) ) );
+};
+foreach ( $versions()['versions'] as $row ) {
+	if ( 'ready' === $row['state'] ) {
+		$rest( 'POST', "$mine/{$row['id']}/close" );
+	}
+}
+$slip          = $make( 'Slipway', '<p>Dry</p>' );
+$before_stamp  = EditorPresence::here( 'tab-of-admin', $slip )['versions'];
+[ $first, $a ] = $save_after( $slip, '<p>Damp</p>', 0 );
+eq( 'The first of a line follows none', $a->get_status(), 200 );
+check( 'Open editors are told that there is another version', EditorPresence::here( 'tab-of-admin', $slip )['versions'] !== $before_stamp );
+[ $late, $a ] = $save_after( $slip, '<p>Dusty</p>', 0 );
+eq( 'Somebody who had not seen it cannot be next', $code( $a ), array( 409, 'version_moved' ) );
+eq( 'And took no number', array( $versions()['draft']['id'], in_array( $late, array_column( $versions()['versions'], 'id' ), true ) ), array( $first, false ) );
+$rest( 'POST', "$mine/$late/close" );
+[ $second, $a ] = $save_after( $slip, '<p>Wet</p>', $first );
+eq( 'Going on from it is fine', array( $a->get_status(), $versions()['versions'][0]['after'], $versions()['versions'][0]['pages'] ), array( 200, $first, array( 'Slipway' ) ) );
+$rest( 'POST', "$mine/$first/publish" );
+eq( 'Publishing the first leaves the later one publishable', array( $body( $slip ), $versions()['draft']['id'], $versions()['draft']['items'][0]['stale'] ), array( '<p>Damp</p>', $second, false ) );
+eq( 'Its review is then about what is left to change', $rest( 'GET', "$mine/$second" )->get_data()['items'][0]['changes'], array( array( 'before' => 'Damp', 'after' => 'Wet' ) ) );
+eq( 'And it publishes', $code( $rest( 'POST', "$mine/$second/publish" ) ), array( 200, null ) );
+[ $third ] = $save_after( $slip, '<p>Flooded</p>', 0 );
+$rest( 'POST', "/wp/v2/pages/$slip", array( 'content' => '<p>Rebuilt</p>' ) );
+eq( 'Somebody\'s save from elsewhere is still never replaced', $code( $rest( 'POST', "$mine/$third/publish" ) ), array( 409, 'review_stale' ) );
+$rest( 'POST', "$mine/$third/close" );
+
+// The author can choose pages of a version for a chat. That is told to nobody else, and gives no access.
+$slip_two   = $make( 'Slipway two', '<p>Dry</p>' );
+$for_chat   = $version( array( array( "/wp/v2/pages/$slip", array( 'content' => '<p>For the chat</p>' ) ), array( "/wp/v2/pages/$slip_two", array( 'content' => '<p>Not for it</p>' ) ) ) );
+eq( 'A page that is not in the version cannot be chosen', array( $code( $rest( 'POST', "$mine/$for_chat/chat", array( 'pages' => array( $slip, $ferry ) ) ) ), $versions()['versions'][0]['chat'] ), array( array( 200, null ), array( $slip ) ) );
+eq( 'The chat card shows the choice', array_column( PageReviews::saved_version()['pages'], 'chosen', 'title' ), array( 'Slipway' => true ) );
+$site->actAs( 'editor' );
+eq( 'Another editor is not told of it', array( $versions()['versions'][0]['mine'], array_key_exists( 'chat', $versions()['versions'][0] ) ), array( false, false ) );
+eq( 'Nor may they choose', $code( $rest( 'POST', "$mine/$for_chat/chat", array( 'pages' => array( $slip_two ) ) ) ), array( 403, 'review_forbidden' ) );
+$site->actAs( 'admin' );
+
+// Editors' notes: counted in a review, their words and places nowhere else.
+$noted = '<!-- wp:paragraph {"metadata":{"noteId":[7]}} --><p>Low <mark class="wp-note">tide</mark> and <mark class="has-inline-color">ebb</mark></p><!-- /wp:paragraph -->';
+$plain = '<!-- wp:paragraph --><p>Low tide and <mark class="has-inline-color">ebb</mark></p><!-- /wp:paragraph -->';
+eq( 'Text without its notes keeps other marks', NoteAnchors::without( $noted ), $plain );
+eq( 'And everything else a block says about itself', NoteAnchors::without( '<!-- wp:spacer {"height":"9px","metadata":{"name":"Gap","noteId":[1,2]}} /-->' ), '<!-- wp:spacer {"height":"9px","metadata":{"name":"Gap"}} /-->' );
+eq( 'Text that has none is not touched', NoteAnchors::without( '<!--  wp:paragraph   {"a": 1}  -->' ), '<!--  wp:paragraph   {"a": 1}  -->' );
+$pier = $make( 'Pier', $plain );
+foreach ( array( 'hold', 'approve' ) as $state ) {
+	wp_insert_comment( array( 'comment_post_ID' => $pier, 'comment_type' => 'note', 'comment_approved' => $state === 'hold' ? '0' : '1', 'comment_content' => 'Secret remark', 'user_id' => get_current_user_id() ) );
+}
+$seen_notes = $rest( 'GET', "$mine/" . $version( array( array( "/wp/v2/pages/$pier", array( 'content' => $noted ) ) ) ) );
+eq( 'A review counts open notes, and says when only their places differ', array( $seen_notes->get_data()['items'][0]['notes'], $seen_notes->get_data()['items'][0]['marks'], $seen_notes->get_data()['items'][0]['changes'] ), array( 1, true, array() ) );
+check( 'Without their words', ! str_contains( wp_json_encode( $seen_notes->get_data() ) . wp_json_encode( PageReviews::saved_version() ), 'Secret remark' ) );
+
+// Who has a page open is told to those who may edit it.
+EditorPresence::here( 'tab-of-admin', $slip );
+$site->actAs( 'editor' );
+eq( 'Editors of a page hear of each other', array_column( EditorPresence::here( 'tab-of-editor', $slip )['people'], 'page', 'tab' ), array( 'tab-of-admin' => "page/$slip" ) );
+$no_slip = static fn ( array $caps, string $cap, int $user, array $given ): array => 'edit_post' === $cap && $slip === ( $given[0] ?? 0 ) && $user === $site->userId( 'editor' ) ? array( 'do_not_allow' ) : $caps;
+add_filter( 'map_meta_cap', $no_slip, 10, 4 );
+$lost = EditorPresence::here( 'tab-of-editor', $slip );
+eq( 'Someone who may not edit it any more hears nothing', array( $lost['allowed'], $lost['people'] ), array( false, array() ) );
+eq( 'Nor on another page', EditorPresence::here( 'tab-of-editor', $slip_two )['people'], array() );
+$site->actAs( 'admin' );
+eq( 'And is not named on it', array_column( EditorPresence::here( 'tab-of-admin', $slip )['people'], 'page' ), array( "page/$slip_two" ) );
+remove_filter( 'map_meta_cap', $no_slip, 10 );
+EditorPresence::here( 'tab-of-admin', 0 );
+$site->actAs( 'editor' );
+eq( 'A closed editor is gone', EditorPresence::here( 'tab-of-editor', $slip )['people'], array() );
+$site->actAs( 'admin' );
 
 finish( 'page_reviews' );

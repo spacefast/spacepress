@@ -118,6 +118,11 @@ const STYLES = `
 	.is-root-container [data-studio-chosen][data-sp-shared] { outline-color: var(--wp-block-synced-color) !important; }
 	/* The picture or text that was chosen says more than the frame of the whole section. */
 	.is-root-container .is-selected:has([data-studio-chosen]) { outline: 0 !important; }
+	/* Notes have a panel of their own. The page keeps its width while they are open. */
+	:root:root { padding-inline-end: 0 !important; min-height: 0 !important; }
+	/* A name over a caret covers the line above it. The studio puts a face in the margin. */
+	.collaborators-overlay-user-label, .collaborators-overlay-block-label-anchor { display: none !important; }
+	.is-root-container [data-studio-noted] { outline: calc(${ LINE } * 1.3) dashed var(--studio-blue) !important; outline-offset: calc(${ LINE } * 2) !important; }
 	::selection { background: rgb(47 98 214 / .22); }
 `;
 

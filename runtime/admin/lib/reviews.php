@@ -46,13 +46,18 @@ if ( class_exists( PageReviews::class ) ) {
 			$route(
 				'/reviews',
 				'POST',
-				static fn ( $request ) => array( 'id' => PageReviews::create( $request['title'], $request['version'] ) ),
+				static fn ( $request ) => array( 'id' => PageReviews::create( $request['title'], $request['version'], $request['together'] ) ),
 				array(
-					'title'   => array(
+					'title'    => array(
 						'type'    => 'string',
 						'default' => '',
 					),
-					'version' => array(
+					'version'  => array(
+						'type'    => 'boolean',
+						'default' => false,
+					),
+					// Whether other people edited these pages with whoever saves them.
+					'together' => array(
 						'type'    => 'boolean',
 						'default' => false,
 					),
@@ -62,14 +67,33 @@ if ( class_exists( PageReviews::class ) ) {
 			$route(
 				$one . '/seal',
 				'POST',
-				static fn ( $request ) => PageReviews::seal( (int) $request['id'], $request['count'] ),
+				static fn ( $request ) => PageReviews::seal( (int) $request['id'], $request['count'], $request['after'] ),
 				array(
 					'count' => array(
 						'type'     => 'integer',
 						'required' => true,
 					),
+					'after' => array(
+						'type'    => 'integer',
+						'minimum' => 0,
+					),
 				)
 			);
+			if ( is_callable( array( PageReviews::class, 'offer' ) ) ) {
+				$route(
+					$one . '/chat',
+					'POST',
+					static fn ( $request ) => PageReviews::offer( (int) $request['id'], $request['pages'] ),
+					array(
+						'pages' => array(
+							'type'     => 'array',
+							'items'    => array( 'type' => 'integer' ),
+							'maxItems' => 50,
+							'required' => true,
+						),
+					)
+				);
+			}
 			$route( $one . '/publish', 'POST', static fn ( $request ) => PageReviews::publish( (int) $request['id'] ) );
 			$route( $one . '/close', 'POST', static fn ( $request ) => PageReviews::close( (int) $request['id'] ) );
 		}

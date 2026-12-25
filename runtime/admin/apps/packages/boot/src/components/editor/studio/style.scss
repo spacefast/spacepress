@@ -154,6 +154,7 @@ body:has( .studio ) .block-editor-block-popover { display: none !important; }
 	background: #22c04b;
 
 	&:is( [data-state="unsaved"], [data-state="saved"] ) { background: #e39b18; }
+	&[data-state="held"] { background: var( --studio-soft ); }
 }
 
 .studio-split {
@@ -348,6 +349,106 @@ body:has( .studio ) .block-editor-block-popover { display: none !important; }
 	small { display: block; max-width: 220px; font-size: 11px; font-weight: 400; opacity: 0.75; }
 }
 
+// ---------------------------------------------------------------- people and notes
+
+.studio-face {
+	display: inline-grid;
+	place-items: center;
+	flex: none;
+	width: var( --size, 22px );
+	height: var( --size, 22px );
+	overflow: hidden;
+	border-radius: 50%;
+	background: var( --person );
+	color: var( --person-ink, #fff );
+	box-shadow: 0 0 0 1.5px var( --studio-paper ), 0 0 0 3px var( --person );
+	font: 600 calc( var( --size, 22px ) * 0.5 )/1 var( --sp-font-sans );
+	img { width: 100%; height: 100%; }
+}
+.studio-people {
+	@include quiet-button;
+	height: 27px;
+	padding-inline: 6px 8px;
+	border-radius: 14px;
+	.studio-face + .studio-face { margin-inline-start: -4px; }
+	small { margin-inline-start: 6px; color: var( --studio-soft ); }
+	&:hover, &[aria-expanded="true"] { background: var( --studio-quiet ); }
+}
+.studio-faces { display: inline-flex; align-items: center; gap: 5px; padding-inline: 4px; small { color: var( --studio-soft ); } }
+.studio-notes-button {
+	position: relative;
+	small { position: absolute; inset: 0 -1px auto auto; min-width: 13px; padding-inline: 3px; border-radius: 7px; background: var( --studio-blue ); color: #fff; font: 600 9px/13px var( --sp-font-sans ); }
+}
+
+.studio-others { position: absolute; inset: 0; z-index: 3; overflow: hidden; pointer-events: none; [hidden] { display: none; } }
+.studio-pointer {
+	position: absolute;
+	inset: 0 auto auto 0;
+	svg { display: block; margin: -1px 0 0 -1px; overflow: visible; filter: drop-shadow( 0 1.5px 3px rgb( 0 0 0 / 0.24 ) ); fill: var( --person ); }
+	&[data-resting] { opacity: 0.48; }
+	&[data-kind="touch"] svg { display: none; }
+	&[data-kind="touch"]::before { content: ""; position: absolute; width: 26px; height: 26px; margin: -13px 0 0 -13px; border-radius: 50%; background: var( --person ); opacity: 0.4; }
+}
+.studio-pointer__name, .studio-beside__name { max-width: 18ch; overflow: hidden; padding-inline: 8px; background: var( --person ); color: var( --person-ink ); font: 600 11px/20px var( --sp-font-sans ); text-overflow: ellipsis; white-space: nowrap; }
+.studio-pointer__name {
+	position: absolute;
+	inset: 15px auto auto 12px;
+	border-radius: 3px 10px 10px 10px;
+	opacity: 0;
+	transition: opacity 0.18s;
+	[data-named] > & { opacity: 1; }
+	[data-side~="above"] > & { inset-block-start: -21px; border-radius: 10px 10px 10px 3px; }
+	[data-side~="left"] > & { inset-inline: auto 6px; border-radius: 10px 3px 10px 10px; }
+	[data-side="above left"] > & { border-radius: 10px 10px 3px 10px; }
+}
+.studio-beside {
+	position: absolute;
+	inset: 0 auto auto 0;
+	display: flex;
+	align-items: center;
+	&[data-kind="bar"] { width: 3px; border-radius: 2px; background: var( --person ); > * { display: none; } }
+	.studio-face { --size: 18px; }
+}
+.studio-beside__name { margin-inline-start: 5px; max-width: 58px; border-radius: 10px; opacity: 0; transition: opacity 0.18s; [data-named] > & { opacity: 1; } }
+.studio-their-field { position: absolute; inset: 0 auto auto 0; border: 1.5px solid var( --person ); border-radius: 3px; }
+.studio-following {
+	position: absolute;
+	inset: 0;
+	z-index: 4;
+	border: 2px solid var( --person );
+	pointer-events: none;
+	button { @include quiet-button; position: absolute; inset-block-end: 12px; inset-inline-start: 50%; height: 28px; padding-inline: 14px; border-radius: 14px; background: var( --person ); color: var( --person-ink ); font-weight: 600; transform: translateX( -50% ); pointer-events: auto; }
+}
+@media ( prefers-reduced-motion: reduce ) { .studio-pointer__name, .studio-beside__name { transition: none; } }
+
+.studio-notes {
+	inset-inline-end: 10px;
+	inset-block-end: 10px;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	width: 235px;
+	padding: 8px;
+	overflow: hidden;
+
+	> header { display: flex; align-items: center; justify-content: space-between; gap: 6px; strong { padding-inline-start: 6px; font-weight: 500; } }
+	p { margin: 0; }
+	.studio-hint { max-width: none; padding-block: 2px; }
+	.studio-segments { flex: 1; border-radius: 14px; background: var( --studio-quiet ); button { height: 25px; padding-inline: 6px; &[aria-pressed="true"] { background: var( --studio-paper ); } } }
+}
+.studio-notes__comments { display: grid; justify-items: start; gap: 10px; padding: 6px; .studio-action { gap: 6px; svg { fill: currentColor; } } }
+.studio-notes__room { flex: 1; min-height: 0; margin-inline: -8px; margin-block-end: -8px; overflow: auto; }
+.studio-add-note .components-button.components-menu-item__button { width: 100%; min-height: 32px; justify-content: center; border-radius: 16px; background: var( --studio-quiet ); font: 500 13px/1 var( --sp-font-sans ); .components-menu-item__shortcut { display: none; } .components-menu-item__item { min-width: 0; margin: 0; } &:hover { background: var( --studio-pressed ); } }
+// Gutenberg's list, without the frame that it has beside its own canvas.
+.studio-notes__room .interface-complementary-area__fill { width: auto !important; height: auto; }
+.studio-notes__room .interface-complementary-area { width: auto; height: auto; overflow: visible; background: transparent; .components-panel { background: transparent; } }
+.studio-notes__room .components-panel__header:has( .interface-complementary-area-header__title ) { display: none; }
+.studio-notes__room .editor-collab-sidebar-panel { height: auto; padding: 8px; overflow: visible; }
+
+.studio-chat { p { max-width: 46ch; } .components-checkbox-control { margin-block-end: 10px; } footer { display: flex; justify-content: flex-end; gap: 8px; margin-block-start: 18px; } &.components-modal__frame { width: min( 480px, 100% ); } }
+
+.studio-sidebar-room { height: 100%; }
+
 // ---------------------------------------------------------------- panels
 
 .studio-panel {
@@ -393,7 +494,7 @@ body:has( .studio ) .block-editor-block-popover { display: none !important; }
 		text-align: start;
 
 		svg { flex: none; fill: currentColor; }
-		span:not( .spacepress-unsaved-dot ) { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+		> span:not( .spacepress-unsaved-dot, .studio-faces ) { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 		&:hover { background: var( --studio-quiet ); }
 		&[aria-current="page"] { background: var( --studio-pressed ); }
 	}
@@ -667,6 +768,8 @@ body:has( .studio ) .block-editor-block-popover { display: none !important; }
 		&:focus-visible { outline: 1.5px solid var( --studio-blue ); outline-offset: -1.5px; }
 		svg { width: 18px; height: 18px; margin: 0 4px 0 0; }
 	}
+	.components-menu-group__label { white-space: normal; }
+	.components-menu-group:has( .components-menu-item__info ) { width: 250px; .components-button.components-menu-item__button { height: auto; text-align: start; } .components-menu-item__info { white-space: normal; } }
 	.components-menu-item__item { white-space: nowrap; }
 	.components-menu-item__info-wrapper { margin: 0; }
 	.components-menu-item__info { margin: 1px 0 0; color: var( --studio-soft ); font-size: 11.5px; }
@@ -752,5 +855,16 @@ body:has( .studio ) .spacepress-admin-notices__snackbar {
 		.studio-sheet-toggle { transform: rotate( 180deg ); }
 		&[data-open] .studio-sheet-toggle { transform: none; }
 	}
-	.studio:is( :has( .studio-inspector ), [data-keyboard] ) .studio-zoom { display: none; }
+	.studio-notes {
+		inset: auto 0 var( --studio-keyboard, 0px );
+		width: auto;
+		height: 52%;
+		max-height: 52%;
+		padding-block-end: env( safe-area-inset-bottom );
+		border-radius: 18px 18px 0 0;
+		z-index: 6;
+		[data-keyboard] & { height: 46dvh; }
+	}
+	.studio-people { padding-inline: 4px; .studio-face:nth-of-type( n + 3 ) { display: none; } }
+	.studio:is( :has( .studio-inspector ), :has( .studio-notes ), [data-keyboard] ) .studio-zoom { display: none; }
 }

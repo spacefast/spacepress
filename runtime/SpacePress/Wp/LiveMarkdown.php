@@ -131,6 +131,7 @@ final class LiveMarkdown {
 	 * reads never fail.
 	 */
 	public static function from_blocks( string $blocks, ?bool &$lossless = null ): string {
+		$blocks = NoteAnchors::without( $blocks );
 		try {
 			$markdown = Markdown::fromBlocks( $blocks );
 			$lossless = true;

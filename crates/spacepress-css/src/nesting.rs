@@ -1,98 +1,68 @@
-//! How long a stylesheet gets when its nested rules are written out for browsers without nesting.
+//! Nested rules: what they take when written out for browsers without nesting, and moving rules
+//! into another.
 
-use crate::{
-    Refusal,
-    prepare::{Held, Read},
-};
+use crate::{Budget, prepare::Held};
 use lightningcss::{
+    printer::{Printer, PrinterOptions},
     rules::{CssRule, CssRuleList, Location},
-    selector::{Combinator, Component, Selector, SelectorList},
-    stylesheet::PrinterOptions,
+    selector::{Combinator, Component, Selector},
     traits::ToCss,
 };
+use std::fmt;
 
-/// Each `&` becomes the selector around it, so 26 nested `& & { }` would be 369 MB.
-const MAX_SELECTORS: usize = 8 * 1024 * 1024;
-
-/// The selectors of a bundle's nested rules, as long as they are when written out.
-pub(crate) struct Nesting {
-    total: usize,
+/// Counts what a stylesheet prints, and stops it when the budget is empty.
+pub(crate) struct Count<'a> {
+    /// What may be printed without the budget.
+    pub free: &'a mut usize,
+    pub budget: &'a mut Budget,
+    pub held: &'a Held,
     /// What a module's class name gets longer by.
-    class_prefix: usize,
+    pub class_prefix: usize,
 }
 
-impl Nesting {
-    pub fn new(class_prefix: usize) -> Self {
-        Nesting { total: 0, class_prefix }
-    }
-
-    /// Adds rules that are printed once, and refuses more than [`MAX_SELECTORS`] bytes in all.
-    pub fn add(&mut self, rules: &CssRuleList<'static>, held: &Held, texts: &[Read]) -> Result<(), Refusal> {
-        self.rules(rules, None, held).map_err(|loc| Refusal {
-            at: texts[loc.source_index as usize].at(loc.line, loc.column),
-            message: format!(
-                "the selectors of these nested rules take more than {} MB without nesting",
-                MAX_SELECTORS / 1024 / 1024
-            ),
-            help: "nest fewer rules in each other, or write `&` once in a selector",
-        })
-    }
-
-    /// `around` is the length of the selector around `rules`.
-    fn rules(&mut self, rules: &CssRuleList<'static>, around: Option<usize>, held: &Held) -> Result<(), Location> {
+impl Count<'_> {
+    /// The error is the rule that is too much.
+    pub fn rules(&mut self, rules: &CssRuleList<'static>) -> Result<(), Location> {
+        let mut place = Location {
+            source_index: 0,
+            line: 0,
+            column: 1,
+        };
         for rule in &rules.0 {
-            let (rules, around) = match rule {
-                CssRule::Style(style) => {
-                    let length = self.length(&style.selectors, around, held);
-                    if around.is_some() {
-                        self.count(length, style.loc)?;
+            match rule {
+                CssRule::Media(rule) => self.rules(&rule.rules)?,
+                CssRule::Supports(rule) => self.rules(&rule.rules)?,
+                CssRule::Container(rule) => self.rules(&rule.rules)?,
+                CssRule::LayerBlock(rule) => self.rules(&rule.rules)?,
+                rule => {
+                    place = match rule {
+                        CssRule::Style(rule) => rule.loc,
+                        CssRule::Scope(rule) => rule.loc,
+                        CssRule::StartingStyle(rule) => rule.loc,
+                        _ => place,
+                    };
+                    let options = PrinterOptions {
+                        minify: true,
+                        targets: crate::TARGETS,
+                        ..Default::default()
+                    };
+                    if rule.to_css(&mut Printer::new(self, options)).is_err() && self.budget.is_empty() {
+                        return Err(place);
                     }
-                    (&style.rules, Some(length))
                 }
-                // Declarations after a nested rule get a rule of their own.
-                CssRule::NestedDeclarations(rule) => {
-                    self.count(around.unwrap_or(0), rule.loc)?;
-                    continue;
-                }
-                CssRule::Scope(rule) => {
-                    let mut root = around;
-                    for list in [&rule.scope_start, &rule.scope_end].into_iter().flatten() {
-                        let length = self.length(list, root, held);
-                        self.count(length, rule.loc)?;
-                        root = Some(length);
-                    }
-                    // `&` is the scope's root in here, and printed as `:scope`.
-                    (&rule.rules, None)
-                }
-                CssRule::Media(rule) => (&rule.rules, around),
-                CssRule::Supports(rule) => (&rule.rules, around),
-                CssRule::Container(rule) => (&rule.rules, around),
-                CssRule::LayerBlock(rule) => (&rule.rules, around),
-                CssRule::StartingStyle(rule) => (&rule.rules, around),
-                CssRule::MozDocument(rule) => (&rule.rules, around),
-                _ => continue,
-            };
-            self.rules(rules, around, held)?;
+            }
         }
         Ok(())
     }
+}
 
-    fn count(&mut self, length: usize, loc: Location) -> Result<(), Location> {
-        self.total = self.total.saturating_add(length);
-        if self.total > MAX_SELECTORS { Err(loc) } else { Ok(()) }
-    }
-
-    fn length(&self, list: &SelectorList<'static>, around: Option<usize>, held: &Held) -> usize {
-        list.0.iter().fold(0, |total, selector| {
-            // Alone, a selector prints its `&`, wherever one is.
-            let css = selector.to_css_string(PrinterOptions::default()).unwrap_or_default();
-            let count = |c: u8| css.bytes().filter(|b| *b == c).count();
-            let nested = count(b'&').saturating_mul(around.unwrap_or(0).saturating_add(":is()".len()));
-            let classes = count(b'.') * self.class_prefix;
-            total
-                .saturating_add(held.restore(&css).len() + classes + 1)
-                .saturating_add(nested)
-        })
+impl fmt::Write for Count<'_> {
+    fn write_str(&mut self, css: &str) -> fmt::Result {
+        let class = if css == "." { self.class_prefix } else { 0 };
+        let bytes = css.len() + class + self.held.longer(css);
+        let paid = bytes.saturating_sub(*self.free);
+        *self.free = self.free.saturating_sub(bytes);
+        if self.budget.has(paid) { Ok(()) } else { Err(fmt::Error) }
     }
 }
 

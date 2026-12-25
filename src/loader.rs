@@ -477,6 +477,8 @@ pub struct Program {
     discover_styles: bool,
     /// What the stylesheets it reads have that browsers skip.
     pub(crate) warnings: Vec<(Span, String)>,
+    /// What the stylesheets may still repeat.
+    css_budget: spacepress_css::Budget,
 }
 
 /// One `sp/wp-hooks/` file: `sp/wp-hooks/<hook>.ts`, or `sp/wp-hooks/<hook>/<file>.ts`.
@@ -1165,6 +1167,7 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, assets: Frontend) -> std::resu
         frontend,
         discover_styles,
         warnings: Vec::new(),
+        css_budget: Default::default(),
         modules: Vec::new(),
         resolved: HashMap::new(),
         entry: 0,
@@ -1402,7 +1405,8 @@ fn load_with_styles(fs: Rc<dyn Fs>, entry: &Path, assets: Frontend) -> std::resu
     }
     if diagnostics.is_empty() {
         // Name CSS module classes before any import of one is bound.
-        let renamed = crate::assets::finish(&mut program.assets).map_err(|refused| vec![refused])?;
+        let renamed =
+            crate::assets::finish(&mut program.assets, &mut program.css_budget).map_err(|refused| vec![refused])?;
         let missed = missed_animations(&program, &renamed);
         program.warnings.extend(missed);
         Ok(program)
@@ -2160,30 +2164,29 @@ fn load_asset(
     let id = push_asset_module(program, file, path.to_path_buf(), asset);
     // Two modules may compose each other's classes, so this one is registered first.
     for composition in composes {
-        for composed in composition.names {
-            let spacepress_css::Composed::From { class, href, in_file } = composed else {
-                continue;
-            };
-            let span = css_span(composition.at);
-            let target = resolve_css(fs, program, &in_file, &href, span)?;
-            if crate::assets::kind(&target) != Some(crate::assets::Kind::CssModule) {
-                return Err(Diag::new(span, format!("`composes` can't read \"{href}\""))
-                    .help("name a `.module.css` file, or write `from global` for a class in a plain stylesheet")
-                    .code(diag::Code::Import));
-            }
-            let other = load_asset(fs, &target, crate::assets::Kind::CssModule, program, by_path, span)?;
-            let defined = program.assets[&other].sheet.as_ref();
-            if !defined.is_some_and(|sheet| sheet.classes.contains(&class)) {
-                return Err(
-                    Diag::new(span, format!("\"{href}\" doesn't define the class `{class}`"))
-                        .help("check the class name in that module")
-                        .code(diag::Code::Import),
-                );
-            }
-            let asset = program.assets.get_mut(&id).expect("registered above");
-            let composes = crate::assets::Composes { module: other, span };
-            asset.composes_from.insert((in_file, href), composes);
+        let spacepress_css::From::File { href, in_file } = composition.from else {
+            continue;
+        };
+        let span = css_span(composition.at);
+        let target = resolve_css(fs, program, &in_file, &href, span)?;
+        if crate::assets::kind(&target) != Some(crate::assets::Kind::CssModule) {
+            return Err(Diag::new(span, format!("`composes` can't read \"{href}\""))
+                .help("name a `.module.css` file, or write `from global` for a class in a plain stylesheet")
+                .code(diag::Code::Import));
         }
+        let other = load_asset(fs, &target, crate::assets::Kind::CssModule, program, by_path, span)?;
+        let defined = program.assets[&other].sheet.as_ref();
+        let missing = |class: &&String| !defined.is_some_and(|sheet| sheet.classes.contains(*class));
+        if let Some(class) = composition.names.iter().find(missing) {
+            return Err(
+                Diag::new(span, format!("\"{href}\" doesn't define the class `{class}`"))
+                    .help("check the class name in that module")
+                    .code(diag::Code::Import),
+            );
+        }
+        let asset = program.assets.get_mut(&id).expect("registered above");
+        let composes = crate::assets::Composes { module: other, span };
+        asset.composes_from.insert((in_file, href), composes);
     }
     Ok(id)
 }
@@ -2194,6 +2197,12 @@ pub(crate) fn css_span(at: spacepress_css::At) -> Span {
         start: at.offset as u32,
         end: at.offset as u32 + 1,
     }
+}
+
+pub(crate) fn css_refusal(refusal: spacepress_css::Refusal) -> Diag {
+    Diag::new(css_span(refusal.at), refusal.message)
+        .help(refusal.help)
+        .code(diag::Code::Import)
 }
 
 /// The stylesheet `href` names in the stylesheet `from`: a file beside it, or an installed package's.
@@ -2262,14 +2271,10 @@ fn bundle_css(
     let source = host.read(path, span)?;
     let file = source.file;
     let sheet = spacepress_css::bundle(&mut host, source, module)?;
+    let warnings = sheet.warnings.iter();
+    let warnings = warnings.map(|warning| (css_span(warning.at), warning.message.clone()));
+    host.program.warnings.extend(warnings);
     let inlined = host.inlined;
-    for warning in &sheet.warnings {
-        let warning = (css_span(warning.at), warning.message.clone());
-        // Each stylesheet that imports a file reads it.
-        if !has_warning(program, &warning) {
-            program.warnings.push(warning);
-        }
-    }
     // One preload per `@font-face`, preferring woff2.
     let mut preloads: Vec<crate::assets::FontPreload> = Vec::new();
     for face in &sheet.font_faces {
@@ -2298,34 +2303,27 @@ fn bundle_css(
     })
 }
 
-fn has_warning(program: &Program, warning: &(Span, String)) -> bool {
-    let place = |span: Span| (diag::position(span, &program.root), span.start);
-    program
-        .warnings
-        .iter()
-        .any(|known| known.1 == warning.1 && place(known.0) == place(warning.0))
-}
-
 /// Inline styles that name an animation as its module wrote it, when the output has another name.
 fn missed_animations(program: &Program, renamed: &[crate::assets::RenamedKeyframes]) -> Vec<(Span, String)> {
     use crate::ir::{ExprKind, Prop, PropKey};
     let mut found = Vec::new();
-    if renamed.is_empty() {
-        return found;
+    let mut by_sheet: HashMap<usize, Vec<&crate::assets::RenamedKeyframes>> = HashMap::new();
+    for keyframes in renamed {
+        by_sheet.entry(keyframes.module).or_default().push(keyframes);
+    }
+    // In order, so a build always warns the same way.
+    let imports: std::collections::BTreeSet<_> = program.resolved.iter().map(|((from, _), to)| (*from, *to)).collect();
+    let mut by_module: HashMap<usize, Vec<&crate::assets::RenamedKeyframes>> = HashMap::new();
+    for (from, to) in imports {
+        by_module
+            .entry(from)
+            .or_default()
+            .extend(by_sheet.get(&to).into_iter().flatten().copied());
     }
     for module in &program.modules {
-        let imported: Vec<_> = renamed
-            .iter()
-            .filter(|keyframes| {
-                program
-                    .resolved
-                    .iter()
-                    .any(|((from, _), to)| *from == module.id && *to == keyframes.module)
-            })
-            .collect();
-        if imported.is_empty() {
+        let Some(imported) = by_module.get(&module.id).filter(|imported| !imported.is_empty()) else {
             continue;
-        }
+        };
         let mut check = |e: &Expr| {
             let ExprKind::Object(props) = &e.kind else { return };
             for prop in props {
@@ -2388,9 +2386,11 @@ impl spacepress_css::Host for CssFiles<'_> {
     type Error = Diag;
 
     fn refuse(refusal: spacepress_css::Refusal) -> Diag {
-        Diag::new(css_span(refusal.at), refusal.message)
-            .help(refusal.help)
-            .code(diag::Code::Import)
+        css_refusal(refusal)
+    }
+
+    fn budget(&mut self) -> &mut spacepress_css::Budget {
+        &mut self.program.css_budget
     }
 
     fn import(&mut self, from: &Path, href: &str, at: spacepress_css::At) -> Result<spacepress_css::Source> {

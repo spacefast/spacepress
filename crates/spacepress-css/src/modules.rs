@@ -6,7 +6,7 @@ use lightningcss::{
     properties::{
         Property, PropertyId,
         animation::AnimationName,
-        css_modules::{Composes, Specifier},
+        css_modules::Specifier,
         custom::{Token, TokenList, TokenOrValue},
     },
     rules::{CssRule, CssRuleList, keyframes::KeyframesName},
@@ -17,11 +17,7 @@ use lightningcss::{
     visitor::{Visit, VisitTypes, Visitor},
 };
 use parcel_selectors::parser::NthOfSelectorData;
-use std::{
-    collections::HashMap,
-    convert::Infallible,
-    path::{Path, PathBuf},
-};
+use std::{collections::HashMap, convert::Infallible, path::PathBuf};
 
 /// The output name of each class and `@keyframes` rule. A name that isn't here stays as written.
 #[derive(Debug, Clone, Default)]
@@ -30,27 +26,25 @@ pub struct Names {
     pub keyframes: HashMap<String, String>,
 }
 
-/// `.class { composes: ... }`.
+/// `.a, .b { composes: c d from "./other.module.css" }`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Composition {
-    pub class: String,
-    pub names: Vec<Composed>,
+    pub classes: Vec<String>,
+    /// The classes it adds to each of those.
+    pub names: IndexSet<String>,
+    pub from: From,
     pub at: At,
 }
 
-/// A class that `composes` adds.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum Composed {
-    /// From the same file.
-    Local(String),
+/// Where the classes that `composes` names are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum From {
+    /// In the same module.
+    Module,
     /// `from global`: used as written.
-    Global(String),
+    Global,
     /// `from "<href>"`, written in the file `in_file`.
-    From {
-        class: String,
-        href: String,
-        in_file: PathBuf,
-    },
+    File { href: String, in_file: PathBuf },
 }
 
 #[derive(Clone, Copy)]
@@ -200,7 +194,7 @@ fn walk(sheet: &mut StyleSheet<'static>, rename: impl FnMut(Name, &str) -> Optio
 #[derive(Default)]
 pub(crate) struct Locals {
     /// Of a module only.
-    pub classes: Vec<String>,
+    pub classes: IndexSet<String>,
     pub keyframes: Vec<Keyframes>,
 }
 
@@ -237,7 +231,7 @@ pub(crate) fn locals(sheet: &mut StyleSheet<'static>, module: bool) -> Locals {
     });
     Locals {
         keyframes: keyframes.collect(),
-        classes: classes.into_iter().collect(),
+        classes,
     }
 }
 
@@ -251,16 +245,12 @@ pub(crate) fn rename(sheet: &mut StyleSheet<'static>, names: &Names) {
     });
 }
 
-/// What the class names of a program's `composes` may take, written out for each class.
-pub const MAX_COMPOSED: usize = 8 * 1024 * 1024;
-
 /// Removes every `composes` declaration and returns what each asks for.
 pub(crate) fn take_composes(sheet: &mut StyleSheet<'static>, texts: &[Read]) -> Result<Vec<Composition>, Refusal> {
     let mut visitor = TakeComposes {
         texts,
         nested: false,
         found: Vec::new(),
-        size: 0,
     };
     sheet.visit(&mut visitor)?;
     Ok(visitor.found)
@@ -270,8 +260,6 @@ struct TakeComposes<'a> {
     texts: &'a [Read],
     nested: bool,
     found: Vec<Composition>,
-    /// The bytes of the names found, each once for every class that composes it.
-    size: usize,
 }
 
 impl<'i> Visitor<'i> for TakeComposes<'_> {
@@ -327,23 +315,19 @@ impl<'i> Visitor<'i> for TakeComposes<'_> {
                         help: "move it to the class's own rule, or list both classes on the element: `className={`${styles.a} ${styles.b}`}`",
                     });
                 };
-                let names: usize = composes.names.iter().map(|name| name.0.len() + 1).sum();
-                self.size = self.size.saturating_add(names.saturating_mul(classes.len()));
-                if self.size > MAX_COMPOSED {
-                    return Err(Refusal {
-                        at: place,
-                        message: format!(
-                            "the classes here compose more than {} MB of names",
-                            MAX_COMPOSED / 1024 / 1024
-                        ),
-                        help: "compose one class that has the shared rules",
-                    });
-                }
-                self.found.extend(classes.into_iter().map(|class| Composition {
-                    class,
-                    names: composed(composes, &read.path),
+                self.found.push(Composition {
+                    classes,
+                    names: composes.names.iter().map(|name| name.0.to_string()).collect(),
+                    from: match &composes.from {
+                        None | Some(Specifier::SourceIndex(_)) => From::Module,
+                        Some(Specifier::Global) => From::Global,
+                        Some(Specifier::File(href)) => From::File {
+                            href: href.to_string(),
+                            in_file: read.path.clone(),
+                        },
+                    },
                     at: place,
-                }));
+                });
             }
             list.retain(|property| !matches!(property, Property::Composes(_)));
         }
@@ -362,23 +346,4 @@ fn single_class(selector: &Selector<'_>) -> Option<String> {
         (Component::NonTSPseudoClass(PseudoClass::Local { selector }), None) => single_class(selector),
         _ => None,
     }
-}
-
-fn composed(composes: &Composes<'_>, path: &Path) -> Vec<Composed> {
-    composes
-        .names
-        .iter()
-        .map(|name| {
-            let class = name.0.to_string();
-            match &composes.from {
-                None | Some(Specifier::SourceIndex(_)) => Composed::Local(class),
-                Some(Specifier::Global) => Composed::Global(class),
-                Some(Specifier::File(href)) => Composed::From {
-                    class,
-                    href: href.to_string(),
-                    in_file: path.to_path_buf(),
-                },
-            }
-        })
-        .collect()
 }

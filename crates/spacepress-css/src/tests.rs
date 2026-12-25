@@ -1,4 +1,4 @@
-use crate::{At, Composed, Host, Names, Refusal, Source, Stylesheet, bundle};
+use crate::{At, Budget, From, Host, Names, Refusal, Source, Stylesheet, bundle};
 use std::path::Path;
 
 /// A project in memory. `url(...)` files and emitted stylesheets are recorded.
@@ -6,6 +6,7 @@ use std::path::Path;
 struct Files {
     files: Vec<(&'static str, &'static str)>,
     emitted: Vec<(String, String)>,
+    budget: Budget,
 }
 
 impl Files {
@@ -50,12 +51,17 @@ impl Host for Files {
         self.emitted.push((name.clone(), css));
         Ok(name)
     }
+
+    fn budget(&mut self) -> &mut Budget {
+        &mut self.budget
+    }
 }
 
 fn read(files: &[(&'static str, &'static str)], module: bool) -> (Files, Result<Stylesheet, Refusal>) {
     let mut host = Files {
         files: files.to_vec(),
-        emitted: Vec::new(),
+        budget: Budget::small(),
+        ..Files::default()
     };
     let entry = host.source(Path::new(files[0].0)).unwrap();
     let sheet = bundle(&mut host, entry, module);
@@ -80,7 +86,8 @@ fn warned(text: &'static str) -> (String, Vec<&'static str>) {
         assert!(place.starts_with(quoted), "{text}: {quoted} at {place}");
         &place[..quoted.len()]
     });
-    (sheet.css(&Names::default()), places.collect())
+    let places = places.collect();
+    (sheet.css(&Names::default()), places)
 }
 
 /// A module's CSS with every class and animation prefixed `x_`.
@@ -91,7 +98,7 @@ fn scoped(text: &'static str) -> (Vec<String>, String) {
         classes: sheet.classes.iter().map(prefix).collect(),
         keyframes: sheet.keyframes.iter().map(|k| prefix(&k.name)).collect(),
     };
-    (sheet.classes.clone(), sheet.css(&names))
+    (sheet.classes.iter().cloned().collect(), sheet.css(&names))
 }
 
 #[test]
@@ -271,18 +278,21 @@ fn composes_is_reported_and_left_out_of_the_css() {
         true,
     );
     let sheet = sheet.unwrap();
-    assert_eq!(sheet.composes.len(), 6);
-    assert_eq!(sheet.composes[0].class, "card");
-    assert_eq!(sheet.composes[0].names, [Composed::Local("base".into())]);
-    assert_eq!(
-        sheet.composes[2].names,
-        ["lift", "shade"].map(|class| Composed::From {
-            class: class.into(),
-            href: "./fx.module.css".into(),
-            in_file: "a.css".into(),
-        })
-    );
-    assert_eq!(sheet.composes[4].names, [Composed::Global("wp-card".into())]);
+    let from = From::File {
+        href: "./fx.module.css".into(),
+        in_file: "a.css".into(),
+    };
+    let expected = [
+        (vec!["base"], From::Module),
+        (vec!["lift", "shade"], from),
+        (vec!["wp-card"], From::Global),
+    ];
+    assert_eq!(sheet.composes.len(), expected.len());
+    for (composition, (names, from)) in sheet.composes.iter().zip(expected) {
+        assert_eq!(composition.classes, ["card", "tile"]);
+        assert!(composition.names.iter().eq(names), "{composition:?}");
+        assert_eq!(composition.from, from);
+    }
     assert_eq!(sheet.css(&Names::default()), ".base{top:0}.card,.tile{color:red}");
 }
 
@@ -479,7 +489,7 @@ fn inlines_a_late_import_where_it_is() {
     };
     let inlined = |text| {
         let sheet = read(&files(text), false).1.unwrap();
-        (sheet.css(&Names::default()), sheet.warnings)
+        (sheet.clone().css(&Names::default()), sheet.warnings)
     };
     let (out, warnings) = inlined(".a { top: 0 }\n@import \"./b.css\" print;\n.c { top: 1px }");
     assert_eq!(
@@ -573,16 +583,16 @@ fn nested_rules_that_grow_without_end_are_refused() {
         format!(".a {{\n{}top: 0{}", "& & {\n".repeat(depth), "}".repeat(depth + 1)).leak()
     };
     let (message, offset) = refused(nested(26), false);
-    assert!(message.contains("8 MB without nesting"), "{message}");
-    let text = nested(26);
-    assert!(text[offset..].starts_with("& & {") && offset > 100, "{offset}");
+    assert!(message.starts_with("this rule grows"), "{message}");
+    // The rule around them all.
+    assert_eq!(offset, 0);
     assert!(css(nested(10)).len() < 10_000);
     // Each level writes the list around it twice.
     let list = format!(".a, .b {{{}top: 0{}", "&.c, &.d {".repeat(24), "}".repeat(25)).leak();
-    assert!(refused(list, false).0.contains("without nesting"));
+    assert!(refused(list, false).0.starts_with("this rule grows"));
 
     let implicit = format!(".a, .b {{{}top: 0{}", ".c, .d {".repeat(26), "}".repeat(27)).leak();
-    assert!(refused(implicit, false).0.contains("without nesting"));
+    assert!(refused(implicit, false).0.starts_with("this rule grows"));
     // The deepest that is read, on a test's stack of 2 MB.
     css(format!("{}top: 0{}", ".a {".repeat(64), "}".repeat(64)).leak());
     css(format!(".a {{ width: {}1px{} }}", "calc(".repeat(63), ")".repeat(63)).leak());
@@ -669,7 +679,7 @@ fn a_class_that_only_composes_is_exported_without_an_empty_rule() {
         true,
     );
     let sheet = sheet.unwrap();
-    assert_eq!(sheet.classes, ["a", "b", "c", "d"]);
+    assert!(sheet.classes.iter().eq(["a", "b", "c", "d"]));
     let out = sheet.css(&Names::default());
     assert!(
         !out.contains(".a") && !out.contains(".c") && out.contains(".b{top:0}"),
@@ -819,17 +829,17 @@ fn a_selector_list_with_an_empty_item_is_read_as_browsers_do() {
 fn nested_rules_are_counted_wherever_they_are_printed() {
     let classes = |n: usize| (0..n).map(|i| format!(".c{i}")).collect::<Vec<_>>().join(",");
     let refusal = |files: &[(&'static str, &'static str)]| read(files, false).1.err().map(|refusal| refusal.message);
-    let limit = |message: Option<String>| message.is_some_and(|message| message.contains("8 MB without nesting"));
+    let limit = |message: Option<String>| message.is_some_and(|message| message.starts_with("this rule grows"));
 
     // Declarations after a nested rule get a rule of their own.
     let after = format!(
         "{} {{ {} }}",
         classes(2000),
-        "top: 0; @media all { left: 0 }".repeat(2000)
+        "top: 0; @media all { left: 0 }".repeat(200)
     )
     .leak();
     assert!(limit(refusal(&[("a.css", after)])));
-    let limits = format!("{} {{ {} }}", classes(2000), "@scope (&) { b { top: 0 } }".repeat(2000)).leak();
+    let limits = format!("{} {{ {} }}", classes(2000), "@scope (&) { b { top: 0 } }".repeat(200)).leak();
     assert!(limit(refusal(&[("a.css", limits)])));
     assert!(limit(refusal(&[(
         "a.css",
@@ -837,9 +847,9 @@ fn nested_rules_are_counted_wherever_they_are_printed() {
     )])));
 
     // One copy of this file is fine, and so is each of the copies.
-    let part = format!("{} {{ {} }}", classes(100), "&:hover { top: 0 }".repeat(300)).leak();
+    let part = format!("{} {{ {} }}", classes(100), "&:hover { top: 0 }".repeat(100)).leak();
     assert_eq!(refusal(&[("a.css", "@import \"./b.css\";"), ("b.css", part)]), None);
-    let many = (0..80).map(|i| format!("@import \"./b.css\" (min-width: {i}px);"));
+    let many = (0..40).map(|i| format!("@import \"./b.css\" (min-width: {i}px);"));
     let many: &'static str = many.collect::<String>().leak();
     assert!(limit(refusal(&[("a.css", many), ("b.css", part)])));
     let emitted: &'static str = format!("{many}@import \"https://fonts.example/a.css\";").leak();
@@ -849,24 +859,128 @@ fn nested_rules_are_counted_wherever_they_are_printed() {
 /// What the output adds to a selector counts too: a module's file name, and text kept as written.
 #[test]
 fn nested_rules_are_counted_as_long_as_they_are_printed() {
-    let text: &'static str = format!(".a{} {{ {} }}", " .a".repeat(300), "&:hover { top: 0 }".repeat(1000)).leak();
+    let text: &'static str = format!(".a{} {{ {} }}", " .a".repeat(10), "&:hover { top: 0 }".repeat(1000)).leak();
     let long: &'static str = format!("{}.module.css", "s".repeat(200)).leak();
     assert!(read(&[("a.module.css", text)], true).1.is_ok());
     let message = read(&[(long, text)], true).1.unwrap_err().message;
-    assert!(message.contains("without nesting"), "{message}");
+    assert!(message.starts_with("this rule grows"), "{message}");
 
     let kept = format!("li::part({})::before::marker", "a".repeat(20_000));
-    let text = format!("{kept} {{ {} }}", "&:hover { top: 0 }".repeat(1000)).leak();
-    assert!(refused(text, false).0.contains("without nesting"));
+    let text = format!("{kept} {{ {} }}", "&:hover { top: 0 }".repeat(100)).leak();
+    assert!(refused(text, false).0.starts_with("this rule grows"));
 }
 
+/// Each class got its own copy of the names, the href and the path.
 #[test]
-fn classes_that_all_compose_a_long_list_are_refused() {
-    let names = |separator: &str| (0..2000).map(|i| format!(".c{i}")).collect::<Vec<_>>().join(separator);
-    let composed = names(" ").replace('.', "");
-    let text = format!("{} {{ composes: {composed}; }}", names(",")).leak();
-    let (message, _) = refused(text, true);
-    assert!(message.contains("compose more than 8 MB of names"), "{message}");
+fn a_composes_that_classes_share_is_kept_once() {
+    let started = std::time::Instant::now();
+    let href = "./".repeat(1500) + "b.module.css";
+    let names: Vec<_> = (0..2000).map(|i| format!("c{i}")).collect();
+    let text = format!(
+        ".{} {{ composes: {} from \"{href}\" }}",
+        names.join(",."),
+        names.join(" ")
+    );
+    let sheet = read(&[("a.css", text.leak())], true).1.unwrap();
+    assert_eq!(sheet.composes.len(), 1);
+    assert_eq!(
+        (sheet.composes[0].classes.len(), sheet.composes[0].names.len()),
+        (2000, 2000)
+    );
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+}
+
+/// Lightning CSS reads a maths function again for each type it could have, at every level.
+#[test]
+fn deep_maths_is_kept_as_written() {
+    let started = std::time::Instant::now();
+    let deep = |open: &str, inside: &str, close: &str| open.repeat(40) + inside + &close.repeat(40);
+    for value in [
+        deep("calc(1px + ", "var(--a)", ")"),
+        deep("atan2(", "50%", ", 1)"),
+        deep("max(2px, ", "wrong", ")"),
+        deep("sin(", "calc(1 * 1px)", ")"),
+    ] {
+        let value = &*value.leak();
+        for text in [
+            format!(".a{{margin:{value}}}"),
+            format!(".a{{border:{value} solid red}}"),
+            format!("@media (min-width:{value}){{.a{{top:0}}}}"),
+            format!("@container (min-width:{value}){{.a{{top:0}}}}"),
+        ] {
+            let text = &*text.leak();
+            assert_eq!(css(text), text);
+        }
+    }
+    let text: &'static str = format!(
+        "@import \"./b.css\" (min-width:{});",
+        deep("calc(1px + ", "var(--a)", ")")
+    )
+    .leak();
+    let out = read(&[("a.css", text), ("b.css", ".b{top:0}")], false).1.unwrap();
+    assert!(out.css(&Names::default()).ends_with("{.b{top:0}}"));
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+
+    // Real CSS has a few levels, on several lines. A place after them stays right.
+    let text =
+        ".a { width: calc(1px +\n calc(2px +\n max(3px, min(4px, var(--b)))));\n background: url(./missing.png) }";
+    let (message, offset) = refused(text, false);
+    assert_eq!(message, "can't find ./missing.png");
+    assert!(text[offset..].starts_with("url("), "{}", &text[offset..]);
+}
+
+/// Lightning CSS panics for each of these.
+#[test]
+fn a_percentage_in_maths_is_kept_where_a_number_works_too() {
+    for text in [
+        ".a{scale:calc(1 + 50%)}",
+        ".a{opacity:abs(50%)}",
+        ".a{opacity:rem(50%, 3)}",
+        ".a{scale:clamp(1, 50%, 2)}",
+        ".a{color:rgb(min(1, 50%) 0 0)}",
+    ] {
+        assert_eq!(warned(text), (text.to_string(), vec![]));
+    }
+    assert_eq!(css(".a { width: calc(100% / 4) }"), ".a{width:25%}");
+}
+
+/// Many small files are as much as one large file.
+#[test]
+fn a_program_has_one_budget() {
+    let started = std::time::Instant::now();
+    let file = format!(".a {{ {}top: 0{}", "& & {".repeat(14), "}".repeat(15));
+    let mut host = Files {
+        budget: Budget::small(),
+        ..Files::default()
+    };
+    let refused = (0..40).find_map(|i| {
+        let source = Source {
+            file: i,
+            path: format!("{i}.css").into(),
+            text: file.clone(),
+        };
+        bundle(&mut host, source, false).err()
+    });
+    let refused = refused.expect("40 files are too much");
+    assert!(refused.message.starts_with("this rule grows"), "{}", refused.message);
+    assert!(refused.at.file > 5, "{:?}", refused.at);
+    assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
+}
+
+/// What isn't repeated takes nothing, however much it is.
+#[test]
+fn a_large_project_does_not_use_the_budget() {
+    let mut host = Files::default();
+    let text = ".card { color: red; &:hover { color: blue } .title & { top: 0 } }\n".repeat(2000);
+    for file in 0..20 {
+        let source = Source {
+            file,
+            path: format!("{file}.css").into(),
+            text: text.clone(),
+        };
+        bundle(&mut host, source, false).unwrap();
+    }
+    assert!(host.budget.has(Budget::SIZE));
 }
 
 #[test]
@@ -875,10 +989,10 @@ fn imports_that_grow_without_end_are_refused() {
     let twice =
         |i: usize| -> &'static str { format!("@import \"./{0}.css\"; @import \"./{0}.css\" print;", i + 1).leak() };
     let mut files: Vec<(&'static str, &'static str)> = (0..30).map(|i| (name(i), twice(i))).collect();
-    let comment: &'static str = format!("/*{}*/ .a {{ top: 0 }}", "-".repeat(1 << 20)).leak();
+    let comment: &'static str = format!("/*{}*/ .a {{ top: 0 }}", "-".repeat(1 << 14)).leak();
     files.push((name(30), comment));
     let message = read(&files, false).1.unwrap_err().message;
-    assert!(message.contains("the same files again and again"), "{message}");
+    assert!(message.starts_with("this `@import` reads a file again"), "{message}");
 
     let once = |i: usize| -> &'static str { format!("@import \"./{}.css\" print;", i + 1).leak() };
     let mut files: Vec<(&'static str, &'static str)> = (0..100).map(|i| (name(i), once(i))).collect();

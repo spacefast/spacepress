@@ -702,7 +702,10 @@ pub(crate) struct RenamedKeyframes {
 /// (`note_title2`). `@keyframes` keep the name they are written with, so an inline `style` can use
 /// it, unless another stylesheet has a different animation of that name and no custom property here
 /// mentions it. Returns the names that changed.
-pub(crate) fn finish(assets: &mut HashMap<usize, Asset>) -> Result<Vec<RenamedKeyframes>> {
+pub(crate) fn finish(
+    assets: &mut HashMap<usize, Asset>,
+    budget: &mut spacepress_css::Budget,
+) -> Result<Vec<RenamedKeyframes>> {
     let mut order: Vec<usize> = assets
         .iter()
         .filter(|(_, asset)| asset.sheet.is_some())
@@ -771,15 +774,14 @@ pub(crate) fn finish(assets: &mut HashMap<usize, Asset>) -> Result<Vec<RenamedKe
         names.insert(*id, spacepress_css::Names { classes, keyframes });
     }
 
-    let composes = compositions(assets);
-    let mut size = 0;
+    let composing = Composing::new(assets);
     let mut exports: Vec<(usize, IndexMap<String, String>)> = Vec::new();
     for id in order.iter().filter(|id| names.contains_key(id)) {
         let own = &names[id];
         let mut values = IndexMap::new();
         for name in assets[id].classes.keys() {
             let value = if own.classes.contains_key(name) {
-                compose(&composes, &names, *id, name, &mut size)?
+                composing.names(&names, *id, name, budget)?
             } else {
                 own.keyframes[name].clone()
             };
@@ -787,7 +789,7 @@ pub(crate) fn finish(assets: &mut HashMap<usize, Asset>) -> Result<Vec<RenamedKe
         }
         exports.push((*id, values));
     }
-    drop(composes);
+    drop(composing);
     for (id, classes) in exports {
         assets.get_mut(&id).expect("a named module").classes = classes;
     }
@@ -800,71 +802,75 @@ pub(crate) fn finish(assets: &mut HashMap<usize, Asset>) -> Result<Vec<RenamedKe
     Ok(renamed)
 }
 
-/// What a class composes, and where the module says so.
-enum Composed<'a> {
-    Class(usize, &'a str, Span),
-    Global(&'a str, Span),
+/// Which `composes` declarations each class has.
+struct Composing<'a> {
+    /// Each with the module that has the classes it names.
+    all: Vec<(&'a spacepress_css::Composition, Option<usize>)>,
+    /// By module and class, in source order.
+    of: HashMap<(usize, &'a str), Vec<usize>>,
 }
 
-/// What each class of each module composes, in source order.
-fn compositions(assets: &HashMap<usize, Asset>) -> HashMap<(usize, &str), Vec<Composed<'_>>> {
-    let mut all: HashMap<(usize, &str), Vec<Composed<'_>>> = HashMap::new();
-    for (id, asset) in assets {
-        for composition in asset.sheet.iter().flat_map(|sheet| &sheet.composes) {
-            let span = crate::loader::css_span(composition.at);
-            let names = composition.names.iter().map(|composed| match composed {
-                spacepress_css::Composed::Local(class) => Composed::Class(*id, class, span),
-                spacepress_css::Composed::Global(name) => Composed::Global(name, span),
-                spacepress_css::Composed::From { class, href, in_file } => {
-                    let other = asset.composes_from[&(in_file.clone(), href.clone())].module;
-                    Composed::Class(other, class, span)
+impl<'a> Composing<'a> {
+    fn new(assets: &'a HashMap<usize, Asset>) -> Self {
+        let mut all = Vec::new();
+        let mut of: HashMap<(usize, &str), Vec<usize>> = HashMap::new();
+        for (id, asset) in assets {
+            for composition in asset.sheet.iter().flat_map(|sheet| &sheet.composes) {
+                for class in &composition.classes {
+                    of.entry((*id, class)).or_default().push(all.len());
                 }
-            });
-            all.entry((*id, &composition.class)).or_default().extend(names);
-        }
-    }
-    all
-}
-
-/// The output names of `class` in module `id`: its own, then those of each class it composes. `size`
-/// counts the bytes of every class's names: in a chain, each class has all the names after it.
-fn compose<'a>(
-    composes: &HashMap<(usize, &'a str), Vec<Composed<'a>>>,
-    names: &'a HashMap<usize, spacepress_css::Names>,
-    id: usize,
-    class: &'a str,
-    size: &mut usize,
-) -> Result<String> {
-    const MAX: usize = spacepress_css::MAX_COMPOSED;
-    let mut out: IndexSet<&str> = IndexSet::new();
-    let mut seen = HashSet::new();
-    let start = Composed::Class(id, class, Span::default());
-    let mut next = vec![&start];
-    while let Some(composed) = next.pop() {
-        let (name, span) = match composed {
-            Composed::Global(name, span) => (*name, span),
-            Composed::Class(id, class, span) => {
-                let Some(name) = names.get(id).and_then(|names| names.classes.get(*class)) else {
-                    continue;
+                let module = match &composition.from {
+                    spacepress_css::From::Module => Some(*id),
+                    spacepress_css::From::Global => None,
+                    spacepress_css::From::File { href, in_file } => {
+                        Some(asset.composes_from[&(in_file.clone(), href.clone())].module)
+                    }
                 };
-                if !seen.insert((*id, *class)) {
-                    continue;
-                }
-                next.extend(composes.get(&(*id, *class)).into_iter().flatten().rev());
-                (name.as_str(), span)
+                all.push((composition, module));
             }
-        };
-        if out.insert(name) {
-            *size += name.len() + 1;
         }
-        if *size > MAX {
-            let message = format!("the classes compose more than {} MB of names in all", MAX / 1024 / 1024);
-            return Err(Diag::new(*span, message)
-                .help("compose one class that has the shared rules")
-                .code(crate::diag::Code::Import));
-        }
+        Composing { all, of }
     }
-    Ok(out.into_iter().collect::<Vec<_>>().join(" "))
+
+    /// The output names of `class` in module `id`: its own, then those of each class it composes. It
+    /// reads each declaration once, however many classes lead to it. In a chain, each class has the
+    /// names of all after it, so every name takes from the budget.
+    fn names<'n>(
+        &'n self,
+        names: &'n HashMap<usize, spacepress_css::Names>,
+        id: usize,
+        class: &'n str,
+        budget: &mut spacepress_css::Budget,
+    ) -> Result<String> {
+        let mut out = IndexSet::from([names[&id].classes[class].as_str()]);
+        let of = |id: usize, class: &'n str| self.of.get(&(id, class)).into_iter().flatten().rev();
+        let mut open: Vec<usize> = of(id, class).copied().collect();
+        // The names each declaration still has to give.
+        let mut rest = HashMap::new();
+        let mut seen = HashSet::from([(id, class)]);
+        while let Some(&at) = open.last() {
+            let (composition, module) = &self.all[at];
+            let Some(class) = rest.entry(at).or_insert_with(|| composition.names.iter()).next() else {
+                open.pop();
+                continue;
+            };
+            let output = match module {
+                Some(module) => names[module].classes[class].as_str(),
+                None => class,
+            };
+            // A name costs time too, however short it is.
+            budget
+                .take(output.len() + 32, spacepress_css::Growth::Composes, composition.at)
+                .map_err(crate::loader::css_refusal)?;
+            out.insert(output);
+            if let Some(module) = module
+                && seen.insert((*module, class))
+            {
+                open.extend(of(*module, class));
+            }
+        }
+        Ok(out.into_iter().collect::<Vec<_>>().join(" "))
+    }
 }
 
 /// The URL a stylesheet `@spacepress/frontend` builds has before its first build, followed by
@@ -1080,7 +1086,8 @@ fn visit_stylesheets(
 mod tests {
     use super::*;
 
-    struct NoFiles;
+    #[derive(Default)]
+    struct NoFiles(spacepress_css::Budget);
 
     impl spacepress_css::Host for NoFiles {
         type Error = spacepress_css::Refusal;
@@ -1105,6 +1112,10 @@ mod tests {
         fn emit(&mut self, _: &spacepress_css::Source, _: String) -> std::result::Result<String, Self::Error> {
             unreachable!()
         }
+
+        fn budget(&mut self) -> &mut spacepress_css::Budget {
+            &mut self.0
+        }
     }
 
     /// The finished assets of these stylesheets, in the order given.
@@ -1118,12 +1129,12 @@ mod tests {
                     path: source.into(),
                     text: text.to_string(),
                 };
-                let sheet = spacepress_css::bundle(&mut NoFiles, read, kind == Kind::CssModule).unwrap();
+                let sheet = spacepress_css::bundle(&mut NoFiles::default(), read, kind == Kind::CssModule).unwrap();
                 Asset::stylesheet(source, kind, sheet, Vec::new())
             })
             .enumerate()
             .collect();
-        finish(&mut assets).unwrap();
+        finish(&mut assets, &mut Default::default()).unwrap();
         std::array::from_fn(|id| assets.remove(&id).unwrap())
     }
 
@@ -1212,6 +1223,20 @@ mod tests {
         assert_eq!(b.classes["spin"], "spin2");
     }
 
+    fn composed(text: &str) -> Result<IndexMap<String, String>> {
+        let source = spacepress_css::Source {
+            file: 0,
+            path: "sp/app/a.module.css".into(),
+            text: text.to_string(),
+        };
+        let mut host = NoFiles::default();
+        let sheet = spacepress_css::bundle(&mut host, source, true).unwrap();
+        let asset = Asset::stylesheet("sp/app/a.module.css", Kind::CssModule, sheet, Vec::new());
+        let mut assets = HashMap::from([(0, asset)]);
+        finish(&mut assets, &mut host.0)?;
+        Ok(assets.remove(&0).unwrap().classes)
+    }
+
     /// Each class of a chain has the names of all after it.
     #[test]
     fn composed_names_that_grow_without_end_are_refused() {
@@ -1219,25 +1244,26 @@ mod tests {
             let rule = |i| format!(".c{i} {{ composes: c{}; }}\n", i + 1);
             (0..links).map(rule).collect::<String>() + &format!(".c{links} {{ top: 0 }}")
         };
-        let read = |links| {
-            let source = spacepress_css::Source {
-                file: 0,
-                path: "sp/app/a.module.css".into(),
-                text: chain(links),
-            };
-            let sheet = spacepress_css::bundle(&mut NoFiles, source, true).unwrap();
-            let asset = Asset::stylesheet("sp/app/a.module.css", Kind::CssModule, sheet, Vec::new());
-            HashMap::from([(0, asset)])
-        };
-        let mut short = read(100);
-        finish(&mut short).unwrap();
-        assert_eq!(short[&0].classes["c98"], "a_c98 a_c99 a_c100");
-        let refused = finish(&mut read(5000)).err().unwrap();
-        assert!(
-            refused.message.contains("more than 8 MB of names"),
-            "{}",
-            refused.message
-        );
+        assert_eq!(composed(&chain(100)).unwrap()["c98"], "a_c98 a_c99 a_c100");
+        let refused = composed(&chain(3000)).unwrap_err();
+        assert!(refused.message.starts_with("this `composes`"), "{}", refused.message);
+    }
+
+    /// Each class leads to every declaration. Reading one again for each of its classes took minutes.
+    #[test]
+    fn classes_that_compose_each_other_are_read_once() {
+        let started = std::time::Instant::now();
+        let classes = (0..1000).map(|i| format!("c{i}")).collect::<Vec<_>>();
+        let circle = composed(&format!(
+            ".{} {{ composes: {} }}",
+            classes.join(",."),
+            classes.join(" ")
+        ));
+        assert_eq!(circle.unwrap()["c7"].split(' ').count(), 1000);
+        assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+
+        let order = composed(".a { composes: b c } .b { composes: d; composes: a } .c, .d { top: 0 }");
+        assert_eq!(order.unwrap()["a"], "a_a a_b a_d a_c");
     }
 
     #[test]

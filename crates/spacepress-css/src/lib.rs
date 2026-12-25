@@ -5,6 +5,7 @@
 //! class names, `:global()`, `:local()` and `composes`. [`Stylesheet::css`] prints the result for
 //! the browsers in [`TARGETS`].
 
+mod budget;
 mod bundle;
 mod modules;
 mod nesting;
@@ -14,8 +15,11 @@ mod prepare;
 mod tests;
 mod text;
 
+pub use budget::{Budget, Growth};
 pub use bundle::{Host, Source, bundle};
-pub use modules::{Composed, Composition, MAX_COMPOSED, Names};
+pub use modules::{Composition, From, Names};
+
+use indexmap::IndexSet;
 
 use lightningcss::{
     stylesheet::{PrinterOptions, StyleSheet},
@@ -86,7 +90,7 @@ pub struct Stylesheet {
     sheet: StyleSheet<'static>,
     held: prepare::Held,
     /// A CSS module's class names, in source order.
-    pub classes: Vec<String>,
+    pub classes: IndexSet<String>,
     /// The `@keyframes` rules, in source order.
     pub keyframes: Vec<Keyframes>,
     /// Names a custom property uses, like `fade` in `--enter: fade 1s`. Whoever reads the property
@@ -102,8 +106,8 @@ pub struct Stylesheet {
 
 impl Stylesheet {
     /// The CSS without whitespace, with classes and keyframes renamed by `names`.
-    pub fn css(&self, names: &Names) -> String {
-        let mut sheet = self.sheet.clone();
+    pub fn css(self, names: &Names) -> String {
+        let mut sheet = self.sheet;
         modules::rename(&mut sheet, names);
         print(sheet, &self.held)
     }

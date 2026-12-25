@@ -1,10 +1,10 @@
 //! Reading a stylesheet and everything it imports into one rule list.
 
 use crate::{
-    At, Refusal, Stylesheet, Warning,
-    modules::{self, Composed},
-    nesting::{self, Nesting},
-    prepare::{Held, LateImport, Prepared, Read, held_number, prepare},
+    At, Budget, Growth, Refusal, Stylesheet, Warning,
+    modules::{self, From},
+    nesting::{self, Count},
+    prepare::{Held, LateImport, Prepared, Read, held_number, prepare, tokens},
 };
 use lightningcss::{
     css_modules,
@@ -50,20 +50,20 @@ pub trait Host {
     /// before every other rule, so a local stylesheet ahead of a remote one can't be inlined.
     fn emit(&mut self, source: &Source, css: String) -> Result<String, Self::Error>;
 
+    /// The program's budget, the same one for every stylesheet.
+    fn budget(&mut self) -> &mut Budget;
+
     /// How messages name a file.
     fn name(&self, path: &Path) -> String {
         path.display().to_string()
     }
 }
 
-/// What a bundle may read of files it has read before. Two files that each import the next one twice
-/// double with every pair.
-const MAX_REPEATED: usize = 8 * 1024 * 1024;
-
 /// Bundles `source` and its local imports. `module` reads it as a CSS module.
 pub fn bundle<H: Host>(host: &mut H, source: Source, module: bool) -> Result<Stylesheet, H::Error> {
     // Hosts put the file's name before a class.
-    let prefix = source.path.file_stem().filter(|_| module).map_or(0, |stem| stem.len());
+    let class_prefix = source.path.file_stem().filter(|_| module).map_or(0, |stem| stem.len());
+    let first = host.budget().first(&source.path);
     let mut bundler = Bundler {
         host,
         module,
@@ -74,16 +74,12 @@ pub fn bundle<H: Host>(host: &mut H, source: Source, module: bool) -> Result<Sty
         held: Held::default(),
         mentioned: HashSet::new(),
         warnings: Vec::new(),
-        seen: HashSet::from([source.path.clone()]),
-        repeated: 0,
-        nesting: Nesting::new(prefix),
+        free: 0,
+        class_prefix,
     };
-    let (rules, _) = bundler.read(source, 0, true)?;
+    let (rules, _) = bundler.read(source, 0, first)?;
     let mut sheet = printable(rules);
-    bundler
-        .nesting
-        .add(&sheet.rules, &bundler.held, &bundler.texts)
-        .map_err(H::refuse)?;
+    bundler.count(&sheet)?;
     let Bundler {
         texts,
         font_faces,
@@ -110,18 +106,13 @@ pub fn bundle<H: Host>(host: &mut H, source: Source, module: bool) -> Result<Sty
         .filter(|name| mentioned.contains(*name))
         .cloned()
         .collect();
-    let defined: HashSet<&String> = classes.iter().collect();
-    for composition in &composes {
-        for composed in &composition.names {
-            if let Composed::Local(name) = composed
-                && !defined.contains(name)
-            {
-                return Err(H::refuse(Refusal {
-                    at: composition.at,
-                    message: format!("`composes: {name}` names a class this module doesn't define"),
-                    help: "define the class here, or say where it is: `composes: name from \"./other.module.css\"` or `from global`",
-                }));
-            }
+    for composition in composes.iter().filter(|composition| composition.from == From::Module) {
+        if let Some(name) = composition.names.iter().find(|name| !classes.contains(*name)) {
+            return Err(H::refuse(Refusal {
+                at: composition.at,
+                message: format!("`composes: {name}` names a class this module doesn't define"),
+                help: "define the class here, or say where it is: `composes: name from \"./other.module.css\"` or `from global`",
+            }));
         }
     }
     Ok(Stylesheet {
@@ -151,11 +142,9 @@ struct Bundler<'h, H> {
     /// Every name in a custom property.
     mentioned: HashSet<String>,
     warnings: Vec<Warning>,
-    /// Every file read.
-    seen: HashSet<PathBuf>,
-    /// The bytes read again.
-    repeated: usize,
-    nesting: Nesting,
+    /// What it may print before that counts as growth: twice what it read.
+    free: usize,
+    class_prefix: usize,
 }
 
 enum Import {
@@ -170,9 +159,11 @@ enum Import {
 
 impl<H: Host> Bundler<'_, H> {
     /// A stylesheet's rules with its local imports inlined, and whether any remote `@import` is left.
-    /// `depth` is how many blocks and imports are around it. Only the `first` time gives warnings.
+    /// `depth` is how many blocks and imports are around it. Only the program's `first` time gives
+    /// warnings.
     fn read(&mut self, source: Source, depth: usize, first: bool) -> Result<(Vec<CssRule<'static>>, bool), H::Error> {
         let index = self.texts.len();
+        self.free += 2 * source.text.len();
         let Prepared { read, late, warnings } =
             prepare(&source, depth, self.module, &mut self.held, &mut self.mentioned).map_err(H::refuse)?;
         let mut sheet = parse(&read, index as u32, self.module).map_err(H::refuse)?;
@@ -278,9 +269,7 @@ impl<H: Host> Bundler<'_, H> {
                                 help: "put the remote `@import` first, or in a plain stylesheet",
                             }));
                         }
-                        self.nesting
-                            .add(&sheet.rules, &self.held, &self.texts)
-                            .map_err(H::refuse)?;
+                        self.count(&sheet)?;
                         rule.url = self.host.emit(&source, crate::print(sheet, &self.held))?.into();
                         out.push(CssRule::Import(rule));
                     } else {
@@ -291,6 +280,20 @@ impl<H: Host> Bundler<'_, H> {
         }
         out.extend(own);
         Ok((out, last_remote.is_some()))
+    }
+
+    /// Takes what `sheet` grows by from the budget.
+    fn count(&mut self, sheet: &StyleSheet<'static>) -> Result<(), H::Error> {
+        let mut count = Count {
+            free: &mut self.free,
+            budget: self.host.budget(),
+            held: &self.held,
+            class_prefix: self.class_prefix,
+        };
+        count.rules(&sheet.rules).map_err(|loc| {
+            let at = self.texts[loc.source_index as usize].at(loc.line, loc.column);
+            H::refuse(Budget::refusal(Growth::Nesting, at))
+        })
     }
 
     /// Finds and reads the local stylesheet `rule` names in `from`, inside `depth` blocks.
@@ -310,19 +313,12 @@ impl<H: Host> Bundler<'_, H> {
                 help: "remove the cycle between the imported stylesheets",
             }));
         }
-        let first = self.seen.insert(child.path.clone());
+        let first = self.host.budget().first(&child.path);
         if !first {
-            self.repeated += child.text.len();
-            if self.repeated > MAX_REPEATED {
-                return Err(H::refuse(Refusal {
-                    at,
-                    message: format!(
-                        "this stylesheet imports the same files again and again, more than {} MB in all",
-                        MAX_REPEATED / 1024 / 1024
-                    ),
-                    help: "import each file once, in the stylesheet that needs it first",
-                }));
-            }
+            // In memory, a token takes far more than its text. An empty file isn't free either.
+            let bytes = child.text.len().max(8 * tokens(&child.text)) + 512;
+            let budget = self.host.budget();
+            budget.take(bytes, Growth::Import, at).map_err(H::refuse)?;
         }
         // Each condition becomes a block.
         let conditions = [
@@ -331,7 +327,8 @@ impl<H: Host> Bundler<'_, H> {
             !rule.media.media_queries.is_empty(),
         ];
         let depth = depth + 1 + conditions.into_iter().filter(|condition| *condition).count();
-        let (rules, remote) = self.read(child.clone(), depth, first)?;
+        let (mut rules, remote) = self.read(child.clone(), depth, first)?;
+        rules.shrink_to_fit();
         Ok((child, rules, remote))
     }
 }

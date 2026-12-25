@@ -31,6 +31,12 @@ use std::{
 /// Brackets inside brackets. Lightning CSS reads each level on the stack, and npm packages use 11.
 const MAX_DEPTH: usize = 64;
 
+/// The functions that Lightning CSS reads as maths.
+const MATHS: [&str; 21] = [
+    "calc", "min", "max", "clamp", "round", "mod", "rem", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "pow",
+    "sqrt", "hypot", "log", "exp", "abs", "sign",
+];
+
 /// Around the number of a held text. Unicode reserves both for a program's own use, and CSS allows
 /// them in a name.
 const MARK: (char, char) = ('\u{fdd0}', '\u{fdd1}');
@@ -49,8 +55,17 @@ struct HeldText {
 impl Held {
     /// The name that stands in for `text`.
     fn hold(&mut self, around: (&'static str, &'static str), text: String) -> String {
+        let text = self.restore(&text);
         self.0.push(HeldText { around, text });
         format!("{}{}{}", MARK.0, self.0.len() - 1, MARK.1)
+    }
+
+    /// How much longer `css` gets.
+    pub(crate) fn longer(&self, css: &str) -> usize {
+        css.match_indices(MARK.0)
+            .filter_map(|(i, _)| self.0.get(held_number(&css[i..])?))
+            .map(|held| held.text.len())
+            .sum()
     }
 
     pub(crate) fn restore(&self, css: &str) -> String {
@@ -185,10 +200,12 @@ pub(crate) fn prepare(
         help: "nest fewer rules, functions or imports in each other",
     };
     let missing = missing_end(&source.text, &read_all(&source.text, depth).map_err(too_deep)?);
-    let text = source.text.clone() + &missing;
+    let mut text = source.text.clone() + &missing;
+    let lines = lines(&text);
+    hold_deep_maths(&mut text, held);
     let mut writer = Writer {
         source: &text,
-        lines: lines(&text),
+        lines,
         file,
         module,
         tokens: read_all(&text, depth).map_err(too_deep)?,
@@ -213,6 +230,58 @@ pub(crate) fn prepare(
             writer.pieces,
         ),
     })
+}
+
+/// Holds each maths function that has more than three levels. Lightning CSS reads the inside of
+/// one again for every type it could have, so each level doubles the work. The name that stands in
+/// has the length of the function, and places after it stay right.
+fn hold_deep_maths(text: &mut String, held: &mut Held) {
+    let tokens = read_all(text, 0).unwrap_or_default();
+    let is_maths = |token: &Token<'_>| matches!(token, Token::Function(name) if MATHS.iter().any(|maths| name.eq_ignore_ascii_case(maths)));
+    let mut deep = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        let close = tokens[i].close;
+        if !is_maths(&tokens[i].token) {
+            i += 1;
+            continue;
+        }
+        // Where each level that is open ends.
+        let mut open = Vec::new();
+        for (at, token) in tokens[..close].iter().enumerate().skip(i) {
+            while open.last().is_some_and(|end| *end < at) {
+                open.pop();
+            }
+            if is_maths(&token.token) || token.token == Token::ParenthesisBlock {
+                open.push(token.close);
+            }
+            // It tries five types, not two.
+            if matches!(&token.token, Token::Function(name) if name.eq_ignore_ascii_case("atan2")) {
+                open.push(token.close);
+            }
+            if open.len() > 3 {
+                deep.push(tokens[i].start..tokens[close].end);
+                break;
+            }
+        }
+        i = close + 1;
+    }
+    drop(tokens);
+    for range in deep {
+        let number = held.0.len();
+        let width = range.len() - MARK.0.len_utf8() - MARK.1.len_utf8();
+        let name = format!("{}{number:0width$}{}", MARK.0, MARK.1);
+        // One too short for a name can't be deep.
+        if name.len() == range.len() {
+            held.hold(("", ""), text[range.clone()].to_string());
+            text.replace_range(range, &name);
+        }
+    }
+}
+
+/// How many tokens a file has.
+pub(crate) fn tokens(css: &str) -> usize {
+    read_all(css, 0).map_or(0, |tokens| tokens.len())
 }
 
 fn read_all(css: &str, depth: usize) -> Result<Vec<CssToken<'_>>, usize> {
@@ -340,7 +409,8 @@ enum Order {
 #[derive(Clone, Copy, PartialEq)]
 enum Reads {
     Fully,
-    NumbersAsPixels,
+    /// Something else than browsers, or not at all.
+    Wrong,
     Never,
 }
 
@@ -542,7 +612,9 @@ impl<'i> Writer<'_, 'i> {
         let at = self.at(range.start);
         // Enough to find it, without a whole block.
         let block = self.find(range.clone(), |token| *token == Token::CurlyBracketBlock);
-        let mut css = self.written(range.start..block.unwrap_or(range.end));
+        let mut css = self
+            .held
+            .restore(&self.written(range.start..block.unwrap_or(range.end)));
         if let Some((end, _)) = css.char_indices().nth(60) {
             css.truncate(end);
             css.push('…');
@@ -618,6 +690,27 @@ impl<'i> Writer<'_, 'i> {
         numbers.enumerate().any(|(nth, i)| {
             let (before, after) = text.split_at(self.tokens[i].end - start);
             nth == 64 || self.printed(&css(&format!("{before}px{after}")), place).as_ref() == Some(&read)
+        })
+    }
+
+    /// Whether a maths function has a percentage that Lightning CSS can't make one number of. It
+    /// panics for one where a property takes either, like `scale: calc(1 + 50%)`.
+    fn mixes_percentages(&self, range: Range<usize>) -> bool {
+        let scales = |i: Option<usize>| i.is_some_and(|i| matches!(self.token(i), Token::Delim('*' | '/')));
+        range.clone().any(|i| {
+            let Token::Function(name) = self.token(i) else {
+                return false;
+            };
+            let inside = i + 1..self.tokens[i].close;
+            let has = |wanted: &dyn Fn(usize) -> bool| inside.clone().any(wanted);
+            MATHS.iter().any(|maths| name.eq_ignore_ascii_case(maths))
+                && has(&|i| matches!(self.token(i), Token::Percentage { .. }))
+                && (["abs", "sign"].iter().any(|alone| name.eq_ignore_ascii_case(alone))
+                    || has(&|i| {
+                        matches!(self.token(i), Token::Number { .. })
+                            && !scales(inside.clone().take(i - inside.start).rfind(|i| !self.is_space(*i)))
+                            && !scales(self.solid(i + 1..inside.end))
+                    }))
         })
     }
 
@@ -954,10 +1047,12 @@ impl<'i> Writer<'_, 'i> {
         let text = self.slice(range.clone());
         let known = self.declarations.get(text).copied();
         let reads = known.unwrap_or_else(|| {
-            if !self.reads(text, Place::Style) {
+            if !custom && self.mixes_percentages(range.clone()) {
+                Reads::Wrong
+            } else if !self.reads(text, Place::Style) {
                 Reads::Never
             } else if !custom && self.takes_numbers_for_pixels(range.clone(), Place::Style, |text| text.to_string()) {
-                Reads::NumbersAsPixels
+                Reads::Wrong
             } else {
                 Reads::Fully
             }
@@ -967,10 +1062,10 @@ impl<'i> Writer<'_, 'i> {
             self.warn(range, why::VALUE);
         } else if custom {
             self.custom_property(range, colon);
-        } else if reads == Reads::NumbersAsPixels {
-            // A browser wants a unit. As a name, the number keeps the whole value as written.
+        } else if reads == Reads::Wrong {
+            // As names, the numbers keep the whole value as written.
             for i in range {
-                if is_number(self.token(i)) {
+                if is_number(self.token(i)) || matches!(self.token(i), Token::Percentage { .. }) {
                     self.hold(i, ("", ""), self.slice(i..i + 1).to_string());
                 } else {
                     self.copy(i..i + 1);

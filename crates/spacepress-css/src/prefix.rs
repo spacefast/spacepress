@@ -20,7 +20,10 @@ use lightningcss::{
     visit_types,
     visitor::{Visit, VisitTypes, Visitor},
 };
-use std::{collections::HashSet, convert::Infallible};
+use std::{
+    collections::{HashMap, HashSet},
+    convert::Infallible,
+};
 
 pub(crate) fn add(sheet: &mut StyleSheet<'static>) {
     let mut lists = TransitionLists { found: false };
@@ -81,12 +84,12 @@ impl Visitor<'static> for Prefixes {
         for list in [&mut block.declarations, &mut block.important_declarations] {
             // An author who wrote a `-webkit-` declaration, the only prefix the targets need, chose
             // its value. A prefixed shorthand after their prefixed longhand would reset it.
-            let written: Vec<(usize, String)> = list
-                .iter()
-                .enumerate()
-                .filter(|(_, property)| property.property_id().prefix().contains(VendorPrefix::WebKit))
-                .map(|(at, property)| (at, property.property_id().name().to_string()))
-                .collect();
+            let mut written: HashMap<String, usize> = HashMap::new();
+            for (at, property) in list.iter().enumerate() {
+                if property.property_id().prefix().contains(VendorPrefix::WebKit) {
+                    written.entry(property.property_id().name().to_string()).or_insert(at);
+                }
+            }
             *list = std::mem::take(list)
                 .into_iter()
                 .enumerate()
@@ -97,7 +100,7 @@ impl Visitor<'static> for Prefixes {
                         || name == "transition-property"
                         || (name == "transition" && self.transition_lists)
                         || matches!(&property, Property::Transition(list, _) if !merges(list))
-                        || written.iter().any(|(place, w)| {
+                        || written.iter().any(|(w, place)| {
                             w.strip_prefix(name)
                                 .is_some_and(|rest| rest.is_empty() || (rest.starts_with('-') && *place < at))
                         });

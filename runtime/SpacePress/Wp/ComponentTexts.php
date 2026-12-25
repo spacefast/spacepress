@@ -692,7 +692,8 @@ trait ComponentTexts {
 	 * A document as it is stored. Before this runtime, nothing kept its text from a reader who is not
 	 * shown it, and such a runtime can serve the site again. It prints and searches the content and the
 	 * excerpt, but no protected meta. So the text goes there, and the document and its revisions name it.
-	 * The same text keeps its name, or every save would add a revision.
+	 * The text a document has keeps its name, or every save would add a revision. An older text gets a new
+	 * one: someone can delete the last revision that names it while someone else restores it.
 	 *
 	 * @param int $id The document, also for one of its revisions.
 	 */
@@ -701,8 +702,9 @@ trait ComponentTexts {
 		if ( ! is_array( $files ) ) {
 			return $content;
 		}
-		$name = array_search( $files, self::copies( $id ), true );
-		if ( false === $name ) {
+		$post = get_post( $id );
+		$name = self::named( self::TEXT_TYPE === $post->post_type ? $post->post_content : $post->post_excerpt );
+		if ( null === $name || ( self::copies( $id )[ $name ] ?? null ) !== $files ) {
 			// It says nothing about the text, unlike a hash that a guess can be checked against.
 			$name = bin2hex( random_bytes( 16 ) );
 			$this->plugin->connection()->touchPost( $id );
@@ -713,6 +715,13 @@ trait ComponentTexts {
 		}
 
 		return get_comment_delimited_block_content( self::TEXT_BLOCK, array( self::STORED => $name ), '' );
+	}
+
+	/** The name in a stored document or revision. */
+	private static function named( string $content ): ?string {
+		$name = ( new \WP_Block_Parser() )->parse( $content )[0]['attrs'][ self::STORED ] ?? null;
+
+		return is_string( $name ) ? $name : null;
 	}
 
 	/** The copies kept for a document and its revisions, by name. */
@@ -744,9 +753,9 @@ trait ComponentTexts {
 
 	/** Whether this copy names texts that the document does not have. */
 	private static function gone( string $content, int $id ): bool {
-		$name = ( new \WP_Block_Parser() )->parse( $content )[0]['attrs'][ self::STORED ] ?? null;
+		$name = self::named( $content );
 
-		return is_string( $name ) && ! isset( self::copies( $id )[ $name ] );
+		return null !== $name && ! isset( self::copies( $id )[ $name ] );
 	}
 
 	/** The copy that nothing names any more goes, after core deleted a revision or wrote over a post, as over an autosave. */
@@ -759,8 +768,8 @@ trait ComponentTexts {
 			return;
 		}
 		$part = self::POST_TYPE === get_post_type( $parent ) ? 'post_excerpt' : 'post_content';
-		$name = ( new \WP_Block_Parser() )->parse( $post->$part )[0]['attrs'][ self::STORED ] ?? null;
-		if ( ! is_string( $name ) || ! isset( self::copies( $parent )[ $name ] ) ) {
+		$name = self::named( $post->$part );
+		if ( null === $name || ! isset( self::copies( $parent )[ $name ] ) ) {
 			return;
 		}
 		$wpdb = $this->plugin->connection()->wpdb();

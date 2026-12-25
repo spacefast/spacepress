@@ -449,12 +449,13 @@ $plain = "post_content LIKE '%Zebra%' OR post_content LIKE '%Quokka%' OR post_co
 eq( 'No document and no revision holds component text itself', $GLOBALS['wpdb']->get_col( "SELECT ID FROM {$GLOBALS['wpdb']->posts} WHERE $plain" ), array() );
 check( 'All three name it', str_contains( $copied( get_post( $tale )->post_excerpt ), 'Zebra note' ) && str_contains( $copied( get_post( $ids[0] )->post_content ), 'Zebra margin' ) && str_contains( $copied( get_post( $ids[1] )->post_content ), 'Quokka plan' ) );
 $steps = count( wp_get_post_revisions( $tale ) );
+$held  = get_post_meta( $tale, '_sp_tsx_texts' );
 eq( 'The same text saved again', $page_save( $tale, $read( $tale ), array( $note => 'Zebra note' ) )->get_status(), 200 );
 eq( 'Is no new step in the history', count( wp_get_post_revisions( $tale ) ), $steps );
+eq( 'And no new copy', get_post_meta( $tale, '_sp_tsx_texts' ), $held );
 $rows = get_post_meta( $tale, '_sp_tsx_texts' );
 $open( '/story/' );
 eq( 'Opening the page adds no copy', get_post_meta( $tale, '_sp_tsx_texts' ), $rows );
-eq( 'And each is there once', count( array_unique( array_map( static fn ( string $row ): string => (string) wp_json_encode( json_decode( $row, true )[1] ), $rows ) ) ), count( $rows ) );
 // A reference counts in its own document only.
 $noted  = array_key_first( wp_get_post_revisions( $tale ) );
 $foreign = get_post( $tale )->post_excerpt;
@@ -499,6 +500,22 @@ foreach ( $rows as $row ) {
 }
 wp_restore_post_revision( $noted );
 eq( 'With them back, so is the history', $live( $story, 'text_1' ), 'Zebra note' );
+// Someone else deletes the last revision that has a text, while it is being restored.
+eq( 'A text for one revision', $page_save( $tale, $read( $tale ), array( $note => 'Zebra crossed' ) )->get_status(), 200 );
+eq( 'And another after it', $page_save( $tale, $read( $tale ), array( $note => 'Zebra note' ) )->get_status(), 200 );
+$crossed = array_filter( wp_get_post_revisions( $tale ), static fn ( WP_Post $old ): bool => str_contains( $copied( $old->post_excerpt ), 'Zebra crossed' ) );
+eq( 'Only one has it', count( $crossed ), 1 );
+$delete = static function ( array $data ) use ( &$delete, $crossed ): array {
+	if ( 'sp_tsx_page' === $data['post_type'] ) {
+		remove_filter( 'wp_insert_post_data', $delete, PHP_INT_MAX );
+		wp_delete_post_revision( array_key_first( $crossed ) );
+	}
+	return $data;
+};
+add_filter( 'wp_insert_post_data', $delete, PHP_INT_MAX );
+wp_restore_post_revision( array_key_first( $crossed ) );
+eq( 'The revision is gone, and its text is back', array( get_post( array_key_first( $crossed ) ), $live( $story, 'text_1' ), str_contains( $copied( get_post( $tale )->post_excerpt ), 'Zebra crossed' ) ), array( null, 'Zebra crossed', true ) );
+eq( 'And changes again', $page_save( $tale, $read( $tale ), array( $note => 'Zebra note' ) )->get_status(), 200 );
 // The text goes with the last revision that has it.
 eq( 'Another text', $page_save( $tale, $read( $tale ), array( $note => 'Zebra once' ) )->get_status(), 200 );
 eq( 'And the first one again', $page_save( $tale, $read( $tale ), array( $note => 'Zebra note' ) )->get_status(), 200 );

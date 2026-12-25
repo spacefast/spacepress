@@ -1,7 +1,7 @@
 //! Reading a stylesheet and everything it imports into one rule list.
 
 use crate::{
-    At, Budget, Growth, Refusal, Stylesheet, Warning,
+    At, Budget, Growth, Keyframes, Refusal, Stylesheet, Warning,
     modules::{self, From},
     nesting::{self, Count},
     prepare::{Held, LateImport, MAX_DEPTH, Prepared, Read, held_number, prepare, tokens, too_deep},
@@ -121,8 +121,12 @@ pub fn bundle<H: Host>(host: &mut H, source: Source, module: bool) -> Result<Sty
         .collect();
     let mut borrowed = mentioned;
     borrowed.extend(animations);
-    for keyframes in keyframes.iter().filter(|keyframes| keyframes.always) {
-        borrowed.remove(&keyframes.name);
+    for Keyframes { name, always, .. } in &keyframes {
+        if *always {
+            borrowed.remove(name);
+        } else {
+            borrowed.insert(name.clone());
+        }
     }
     for composition in composes.iter().filter(|composition| composition.from == From::Module) {
         if let Some(name) = composition.names.iter().find(|name| !classes.contains(*name)) {
@@ -158,7 +162,7 @@ struct Bundler<'h, H> {
     font_faces: Vec<Vec<String>>,
     notices: Vec<CowArcStr<'static>>,
     held: Held,
-    /// Every name in a custom property.
+    /// Every name in a custom property, and every animation a file that isn't inlined uses.
     mentioned: HashSet<String>,
     warnings: Vec<Warning>,
     /// What it may print before that counts as growth: twice what it read.
@@ -300,8 +304,11 @@ impl<H: Host> Bundler<'_, H> {
                     let ahead = last_remote.is_some_and(|last| position < last);
                     if ahead || (remote && (conditional || position > 0)) {
                         let mut sheet = printable(rules);
+                        let modules::Locals {
+                            classes, animations, ..
+                        } = modules::locals(&mut sheet, self.module);
                         // The emitted file isn't part of the module, so nothing would rename these.
-                        if self.module && !modules::locals(&mut sheet, true).classes.is_empty() {
+                        if !classes.is_empty() {
                             return Err(H::refuse(Refusal {
                                 at: At {
                                     file: source.file,
@@ -314,6 +321,7 @@ impl<H: Host> Bundler<'_, H> {
                                 help: "put the remote `@import` first, or in a plain stylesheet",
                             }));
                         }
+                        self.mentioned.extend(animations);
                         self.count(&sheet)?;
                         rule.url = self.host.emit(&source, crate::print(sheet, &self.held))?.into();
                         out.push(CssRule::Import(rule));

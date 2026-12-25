@@ -671,11 +671,29 @@ fn animation_names_are_found_wherever_a_value_can_hold_one() {
         "@keyframes --fade { to { top: 0 } } .a { animation: --fade var(--time) } .b { animation-name: var(--name, --fade) }",
     );
     assert_eq!(out.matches("x_--fade").count(), 3, "{out}");
+    let (_, out) =
+        scoped("@keyframes --fade { to { top: 0 } } .a { animation-name: if(style(--fade: 1): --fade; else: none) }");
+    assert!(
+        out.contains("style(--fade:") && out.matches("x_--fade").count() == 2,
+        "{out}"
+    );
     let (_, sheet) = read(
         &[(
             "a.css",
             "@keyframes fade { to { opacity: 0 } } .a { --enter: fade 1s; --other: spin }",
         )],
+        true,
+    );
+    assert_eq!(sheet.unwrap().pinned, ["fade"]);
+    // Nothing renames what a file that isn't inlined uses.
+    let (_, sheet) = read(
+        &[
+            (
+                "a.css",
+                "@import \"./b.css\"; @import url(\"https://example.com/c.css\"); @keyframes fade { to { opacity: 0 } }",
+            ),
+            ("b.css", "body { animation: fade 1s }"),
+        ],
         true,
     );
     assert_eq!(sheet.unwrap().pinned, ["fade"]);

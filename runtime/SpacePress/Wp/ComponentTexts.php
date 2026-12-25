@@ -161,6 +161,11 @@ trait ComponentTexts {
 		if ( ( self::TEXT_BLOCK === $block[0]['blockName'] ) !== ( 'post_excerpt' === $part || self::TEXT_TYPE === $document->post_type ) ) {
 			return $clean;
 		}
+		$name = self::TEXT_BLOCK === $block[0]['blockName'] ? self::named( trim( $clean ) ) : null;
+		if ( null !== $name && self::named( trim( $sent ) ) === $name ) {
+			// It holds no text to put back, and its texts in its place would be a change.
+			return get_comment_delimited_block_content( self::TEXT_BLOCK, array( self::STORED => $name ), '' );
+		}
 		$known = array( $attrs( $document->$part ) );
 		foreach ( wp_get_post_revisions( $document->ID ) as $revision ) {
 			$known[] = $attrs( $revision->$part );

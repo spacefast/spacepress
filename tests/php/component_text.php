@@ -546,6 +546,38 @@ $newer = static function ( string $file, string $key, string $text ) use ( $opti
 			$GLOBALS['wpdb']->update( $GLOBALS['wpdb']->posts, array( $part => $own ), array( 'ID' => $document ) );
 			clean_post_cache( $document );
 		}
+		// A write that hands back the copy the document has, or none, changes no text, whatever a plugin adds to it.
+		$hook = 'post_content' === $part ? 'content_save_pre' : 'excerpt_save_pre';
+		$adds = array(
+			'nothing'          => null,
+			'a line after it'  => static fn ( string $text ): string => $text . "\n",
+			'a line before it' => static fn ( string $text ): string => "\n" . $text,
+			'an attribute'     => static fn ( string $text ): string => str_replace( '} /-->', wp_slash( ',"' ) . 'more' . wp_slash( '":"x"' ) . '} /-->', $text ),
+		);
+		foreach ( $adds as $what => $add ) {
+			foreach ( array( 'only a title' => array( 'post_title' => 'x' ), 'empty content' => array( $part => '' ) ) as $with => $write ) {
+				$newer( $file, $key, 'Zebra newer' );
+				null === $add || add_filter( $hook, $add, 5 );
+				wp_update_post( array( 'ID' => $document ) + $write );
+				null === $add || remove_filter( $hook, $add, 5 );
+				eq( "A write with $with keeps the newer text of $file when a plugin adds $what", array( $live( $file, $key ), str_contains( $copied( get_post( $document )->$part ), 'Zebra newer' ) ), array( 'Zebra newer', true ) );
+				check( "Nothing of the plugin is stored: $with, $what", ! str_contains( get_post( $document )->$part, 'more' ) );
+				$newer( $file, $key, $was );
+				$GLOBALS['wpdb']->update( $GLOBALS['wpdb']->posts, array( $part => $own ), array( 'ID' => $document ) );
+				clean_post_cache( $document );
+				delete_post_meta( $document, '_sp_tsx_texts' );
+				foreach ( $all as $row ) {
+					add_post_meta( $document, '_sp_tsx_texts', wp_slash( $row ) );
+				}
+			}
+		}
+		add_filter( $hook, $adds['a line after it'], 5 );
+		wp_restore_post_revision( $old[0]->ID );
+		remove_filter( $hook, $adds['a line after it'], 5 );
+		eq( "An older text of $file still comes back then", $live( $file, $key ), 'Zebra older' );
+		$newer( $file, $key, $was );
+		$GLOBALS['wpdb']->update( $GLOBALS['wpdb']->posts, array( $part => $own ), array( 'ID' => $document ) );
+		clean_post_cache( $document );
 	}
 } )();
 // Someone else deletes the last revision that has a text, while it is being restored.

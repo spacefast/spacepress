@@ -232,9 +232,9 @@ function instrument(t, component, name, seen = new Set()) {
           } else {
             // Editing a prop in "Hello {name}!" must preserve the surrounding text.
             marked = true;
-            const span = t.jsxIdentifier('span');
+            const piece = t.jsxIdentifier('sp-text'); // Not a span, which a site's own rules can style.
             const attrs = [attribute('data-sp-edit', resolve(segments, 'text')), tabIndex(segments, 'text')];
-            const wrapped = t.jsxElement(t.jsxOpeningElement(span, attrs), t.jsxClosingElement(span), [t.jsxExpressionContainer(child.expression)]);
+            const wrapped = t.jsxElement(t.jsxOpeningElement(piece, attrs), t.jsxClosingElement(piece), [t.jsxExpressionContainer(child.expression)]);
             child.expression = t.conditionalExpression(resolve(segments, 'text'), wrapped, child.expression);
           }
         }

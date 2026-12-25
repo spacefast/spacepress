@@ -4,7 +4,7 @@
 // and a click on one edits that prop in place:
 // - text: typed straight into the element that shows it, keeping the component's styles;
 // - a picture: picked from the Media Library;
-// - a link: its label typed in place, its URL in a popover;
+// - a link: its label typed in place, or with its address in a popover that also finds pages;
 // - a list item: moved, duplicated or removed from a popover, with "Add" after the last one.
 // Choices and switches are in the block toolbar, and every prop, nested ones too, is a field in the
 // sidebar: the fallback for props the preview doesn't show. A component that takes `children` holds
@@ -12,16 +12,33 @@
 (function (wp, inline) {
 	const { registerBlockType, getBlockType } = wp.blocks;
 	const { createElement: el, Fragment, useEffect, useLayoutEffect, useRef, useState, createPortal } = wp.element;
-	const { BlockControls, InnerBlocks, InspectorControls, MediaUpload, MediaUploadCheck, useBlockProps } = wp.blockEditor;
+	const { BlockControls, InnerBlocks, InspectorControls, LinkControl, MediaUpload, MediaUploadCheck, useBlockProps } = wp.blockEditor;
 	const { BaseControl, Button, Notice, PanelBody, Popover, SelectControl, Spinner, TextControl, ToggleControl, ToolbarButton, ToolbarDropdownMenu, ToolbarGroup, __experimentalVStack: VStack } = wp.components;
-	const { select, useSelect } = wp.data;
+	const { resolveSelect, select, useSelect } = wp.data;
 	const { __ } = wp.i18n;
 
-	// Keep the revision from the last successful read or save even when Undo restores earlier blocks.
+	// A page's block names the copy it was read from (`_rev`), and keeps that name after a save. A save
+	// goes out as that copy, or as what this tab's own saves made of it. The record can't tell: it may
+	// have been read again since, with a colleague's text that the canvas doesn't show.
+	const shown = new Map(); // The last copy each page's block named, by post.
 	if (Object.values(window.spContentBlocks || {}).some((spec) => spec.editableTsx)) {
-		wp.hooks.addFilter('editor.preSavePost', 'spacepress/tsx-revision', (edits) => {
-			const post = select('core/editor')?.getCurrentPost();
-			return post?.type === 'sp_tsx_page' && post.id === edits.id ? { ...edits, _rev: post._rev } : edits;
+		const saves = new Map();
+		wp.apiFetch.use((options, next) => {
+			const id = /^\/?wp\/v2\/sp-tsx-pages\/(\d+)(?=\?|$)/.exec(options.path ?? '')?.[1];
+			if (!id || !['POST', 'PUT', 'PATCH'].includes((options.method ?? 'GET').toUpperCase())) return next(options);
+			// Quotes in a text are escaped, so this only finds the attribute.
+			const read = /"_rev":("(?:[^"\\]|\\.)*")/.exec(options.data?.content?.raw ?? options.data?.content ?? '')?.[1];
+			// A restored revision names no copy. It replaces the page as this tab last showed it.
+			const copy = read ? JSON.parse(read) : shown.get(Number(id)) ?? select('core').getEntityRecord('postType', 'sp_tsx_page', Number(id))?._rev;
+			if (!copy) return next(options);
+			const _rev = saves.get(copy) ?? copy;
+			return next({ ...options, data: { ...options.data, _rev } }).then((saved) => {
+				if (saved?._rev) {
+					for (const [from, to] of saves) if (to === _rev) saves.set(from, saved._rev);
+					saves.set(_rev, saved._rev);
+				}
+				return saved;
+			});
 		});
 	}
 
@@ -107,7 +124,7 @@
 	// toolbar and inspector in agreement about which choices can be cleared.
 	function settings(spec, attributes, setAttributes, view) {
 		const fields = Object.entries(spec.fields || {});
-		if (!fields.length) {
+		if (!fields.length && !spec.held?.length) {
 			return null;
 		}
 		const toolbar = [];
@@ -136,7 +153,7 @@
 		});
 		// SpacePress Admin groups the fields by page section.
 		const grouped = wp.hooks.applyFilters('spacepress.blockFields', null, {
-			fields: spec.fields, sections: spec.sections, required: spec.required, values: attributes, createItem: inline.empty, ...view,
+			fields: spec.fields, sections: spec.sections, required: spec.required, held: spec.held, values: attributes, createItem: inline.empty, ...view,
 		});
 		return el(
 			Fragment,
@@ -153,12 +170,18 @@
 		const [state, setState] = useState({ html: null, error: false, renders: 0 });
 		const [attempt, setAttempt] = useState(0);
 		const key = JSON.stringify(attributes);
+		// The attributes the canvas shows. Leaving a text as it was needs no new preview.
+		const shown = useRef(null);
 		useEffect(() => {
-			if (paused) {
+			if (paused || shown.current === key) {
 				return undefined;
 			}
 			let live = true;
-			const failed = () => live && setState((s) => ({ ...s, error: true }));
+			const failed = () => {
+				if (!live) return;
+				shown.current = null;
+				setState((s) => ({ ...s, error: true }));
+			};
 			const timer = setTimeout(() => {
 				const postId = select('core/editor') && select('core/editor').getCurrentPostId ? select('core/editor').getCurrentPostId() : undefined;
 				wp.apiFetch({
@@ -170,8 +193,9 @@
 					if (typeof html !== 'string' || !html.trim()) {
 						failed();
 					} else if (live) {
+						shown.current = key;
 						// Undo can bring back the same HTML over text the browser has changed.
-						setState((s) => ({ html, error: false, renders: s.renders + 1 }));
+						setState((s) => ({ html, key, error: false, renders: s.renders + 1 }));
 					}
 				}, failed);
 			}, state.html === null ? 0 : 300);
@@ -182,7 +206,12 @@
 		}, [name, key, paused, attempt]);
 		return {
 			...state,
+			/** The browser changed the canvas itself. */
+			touched() {
+				shown.current = null;
+			},
 			retry() {
+				shown.current = null;
 				setState((s) => ({ ...s, error: false }));
 				setAttempt((n) => n + 1);
 			},
@@ -217,9 +246,64 @@
 			!currentTarget.closest('.is-preview-mode');
 	}
 
-	function edit(name, spec) {
-		const fields = spec.fields || {};
-		return function Edit({ attributes, setAttributes, isSelected, clientId, adapter }) {
+	/** Names the type of each page found by search, such as Page, where Gutenberg would show its slug. */
+	async function nameTypes(found) {
+		const types = await resolveSelect('core').getPostTypes({ per_page: -1 }).catch(() => null);
+		return found.map((entry) => ({ ...entry, typeLabel: types?.find((type) => type.slug === entry.type)?.labels?.singular_name }));
+	}
+
+	/**
+	 * A page of this site by its path, which holds on every copy of the site. A site below another
+	 * site's root keeps the whole address: `<Link>` adds that root to a path and a plain `<a>` doesn't.
+	 * So does a path that starts with two slashes, which alone would name another site.
+	 */
+	function siteAddress(url, home) {
+		const origin = home?.replace(/\/$/, '');
+		const path = origin && new URL(origin).pathname === '/' && url.startsWith(origin + '/') ? url.slice(origin.length) : '';
+		return path && !/^\/[/\\]/.test(path) ? path : url;
+	}
+
+	const FIELD = '[data-sp-edit], [data-sp-edit-media], [data-sp-edit-url]';
+	const pathOf = ({ dataset }) => dataset.spEdit ?? dataset.spEditMedia ?? dataset.spEditUrl;
+
+	/** Whether an element of a new preview takes the place of an element of the last one. */
+	function sameElement(a, b) {
+		const shows = (element) => pathOf(element) ?? element.textContent;
+		return a.localName === b.localName && shows(a) === shows(b);
+	}
+
+	/** The field that holds a link's label, when the link shows just one. */
+	function labelOf(link) {
+		const labels = [link, ...link.querySelectorAll('[data-sp-edit]')].filter((node) => node.hasAttribute('data-sp-edit'));
+		return labels.length === 1 ? labels[0].dataset.spEdit : undefined;
+	}
+
+	/** Whether `path` may be in another list item after a change: one that moved, or took its place. */
+	function movedItem(path, fields, before, after) {
+		return inline.lists(path, fields).some(([list, index]) => {
+			const [old, now] = [before, after].map((attributes) => (inline.get(attributes, list) || []).map((entry) => JSON.stringify(entry)));
+			// An edit of the item itself leaves the others as they were.
+			return old[index] !== now[index] && (old.length !== now.length || old.some((entry, i) => i !== index && entry !== now[i]));
+		});
+	}
+
+	/** Names the shared content a text belongs to, and the other pages a change shows on. */
+	function SharedNote({ shared, live }) {
+		const [open, setOpen] = useState(false);
+		const many = shared.pages.length > 1;
+		const mark = { color: 'var(--wp-block-synced-color, #7a00df)', fontWeight: 500 };
+		return el('div', { style: { padding: '8px 12px', width: 'max-content', maxWidth: 320 } },
+			el('p', { role: live ? 'status' : undefined, style: { margin: 0 } }, el('span', { style: mark }, shared.name), ' · ',
+				many ? el(Button, { variant: 'link', 'aria-expanded': open, onClick: () => setOpen(!open) }, shared.where) : shared.where),
+			many && open
+				? el('ul', { 'aria-label': shared.where, tabIndex: 0, style: { margin: '4px 0 0', padding: 0, listStyle: 'none', maxHeight: 160, overflow: 'auto' } }, shared.pages.map((path) => el('li', { key: path, style: { margin: 0 } }, path)))
+				: null
+		);
+	}
+
+	function edit(name, base) {
+		return function Edit({ attributes, setAttributes, isSelected, clientId, adapter, spec = base }) {
+			const fields = spec.fields || {};
 			const blockProps = useBlockProps({ className: adapter ? 'sp-react-island-block' : 'sp-inline-block' });
 			const mounted = useRef(null);
 			const container = useRef(null);
@@ -228,7 +312,15 @@
 			const [item, setItem] = useState(null);
 			const [slot, setSlot] = useState(null);
 			const [active, setActive] = useState(null);
+			// The element whose text was clicked, when that is set in the page's code.
+			const [locked, setLocked] = useState(null);
+			// The shared text that was clicked.
+			const [shared, setShared] = useState(null);
 			const media = useRef({ open: null, path: null });
+			// The address as last typed in the open popover.
+			const typedAddress = useRef(null);
+			// The link that gets the focus back once a preview shows it again.
+			const returning = useRef(null);
 			// Gutenberg adds editor-only attributes such as __revisionDiffStatus. The REST
 			// renderer accepts only registered properties, even when comparing revisions.
 			const props = Object.fromEntries(Object.entries(attributes).filter(([key]) => Object.hasOwn(spec.attributes || {}, key)));
@@ -258,25 +350,114 @@
 			const update = (path, value) =>
 				setAttributes(inline.change(latest.current, path, value === '' || value === undefined ? inline.cleared(fields, path, spec.required) : value, spec.required));
 
+			// The props the canvas shows, then each change since. An island shows a change at once.
+			const changes = useRef([props]);
+			useLayoutEffect(() => {
+				const old = changes.current.at(-1);
+				changes.current = adapter ? [props] : [...changes.current, props];
+				// The sidebar and Undo can move the item a popover belongs to.
+				const stay = (current) => (current && [current.path, current.label].some((path) => path && movedItem(path, fields, old, props)) ? null : current);
+				setLink(stay);
+				setItem(stay);
+			}, [attributes]);
+
+			const sharedBy = (path) => fields[path?.split('.')[0]]?.shared;
+
+			function movedSinceShown(path) {
+				const [name] = path.split('.');
+				const value = (entry) => JSON.stringify(entry[name]);
+				// Undo can bring the list back to what the canvas shows.
+				const since = changes.current.slice(changes.current.findLastIndex((entry) => value(entry) === value(changes.current[0])));
+				return since.some((now, i) => i && movedItem(path, fields, since[i - 1], now));
+			}
+
+			// Selecting the block again starts without the last popover.
+			useEffect(() => {
+				if (isSelected) return;
+				returning.current = null;
+				setLink(null);
+				setItem(null);
+				setLocked(null);
+				setShared(null);
+			}, [isSelected]);
+
+			// With the panel closed, as on a phone, list items are edited beside the element.
+			const panel = useSelect((read) => wp.hooks.hasFilter('spacepress.blockFields', 'spacepress/editor') &&
+				read('core/interface')?.getActiveComplementaryArea('core') === 'edit-post/block', []);
+
+			// A click leaves the focus in the canvas, where the popovers it opened never hear Escape.
+			useEffect(() => {
+				// The sidebar shows an item's fields itself, without a box.
+				if (!link && !(item && !panel) && !locked && !shared) return;
+				const doc = container.current.ownerDocument;
+				const escape = (event) => {
+					// A box that has the focus closes itself, and gives the focus back.
+					if (event.key !== 'Escape' || event.isComposing || event.target.closest?.('.components-popover')) return;
+					// The text being typed ends with the same key.
+					if (!event.target.isContentEditable) {
+						event.preventDefault();
+						event.stopPropagation();
+					}
+					setLink(null);
+					setItem(null);
+					setLocked(null);
+					setShared(null);
+				};
+				doc.addEventListener('keydown', escape, true);
+				return () => doc.removeEventListener('keydown', escape, true);
+			}, [link, item, locked, shared, panel]);
+
 			// The preview's HTML is placed by hand, so React never re-renders over a prop being typed.
 			useLayoutEffect(() => {
 				const node = container.current;
 				if (adapter || !node || preview.html === null) {
 					return;
 				}
+				changes.current = changes.current.slice(changes.current.findLastIndex((entry) => JSON.stringify(entry) === preview.key));
 				// Annotated in an inert template first, so no marked URL is ever fetched.
 				const template = node.ownerDocument.createElement('template');
 				template.innerHTML = preview.html;
 				inline.annotate(template.content, fields, latest.current);
+				// The elements in use, to find again among the new ones.
+				const alike = (old) => Array.from(node.querySelectorAll(old.localName)).filter((other) => sameElement(old, other));
+				const again = (old) => {
+					const nth = old ? alike(old).indexOf(old) : -1;
+					return () => (nth < 0 ? null : alike(old)[nth] ?? null);
+				};
+				const doc = node.ownerDocument;
+				const nextLocked = again(locked);
+				const nextFocus = again(doc.hasFocus() ? doc.activeElement : null);
+				const box = link?.anchor.getBoundingClientRect();
 				node.replaceChildren(template.content);
+				setLocked(nextLocked());
+				for (const target of node.querySelectorAll(FIELD)) {
+					target.toggleAttribute('data-sp-shared', sharedBy(pathOf(target))?.alone === false);
+				}
+				setShared((current) => {
+					const anchor = current && Array.from(node.querySelectorAll(FIELD)).find((target) => pathOf(target) === current.path);
+					return anchor ? { path: current.path, anchor } : null;
+				});
 				for (const target of node.querySelectorAll('[data-sp-edit]')) {
 					target.setAttribute('tabindex', '0');
 					target.setAttribute('role', 'textbox');
 					target.setAttribute('aria-label', (inline.field(fields, target.getAttribute('data-sp-edit')) || {}).label || '');
 				}
+				nextFocus()?.focus({ preventScroll: true });
 				setSlot(node.querySelector('[data-sp-children]'));
 				setItem((current) => (current && node.querySelector('[data-sp-edit-item="' + current.path + '"]') ? { path: current.path, anchor: node.querySelector('[data-sp-edit-item="' + current.path + '"]') } : null));
-				setLink((current) => (current && node.querySelector('[data-sp-edit-url="' + current.path + '"]') ? { path: current.path, anchor: node.querySelector('[data-sp-edit-url="' + current.path + '"]') } : null));
+				setLink((current) => {
+					const anchor = current && node.querySelector('[data-sp-edit-url="' + current.path + '"]');
+					// An emptied label is still this link's, though the preview has no text to mark.
+					if (anchor) return { ...current, anchor, label: labelOf(anchor) ?? (current.label && !inline.get(latest.current, current.label) ? current.label : undefined) };
+					// A component can leave out a link without a label. Keep the place while a new one is typed.
+					return current && document.activeElement?.closest('.sp-inline-link') ? { ...current, anchor: { getBoundingClientRect: () => box, contextElement: node } } : null;
+				});
+				if (returning.current) {
+					const back = node.querySelector('[data-sp-edit-url="' + returning.current + '"]');
+					const moved = [document, doc].some(({ activeElement }) => activeElement && !['BODY', 'IFRAME'].includes(activeElement.tagName));
+					if (back && !moved) back.focus({ preventScroll: true });
+					if (back || moved) returning.current = null;
+				}
 			}, [preview.renders]);
 
 			function startText(target, pointer) {
@@ -305,23 +486,23 @@
 				// Only typing changes the prop: focusing and leaving it stores nothing, so a preview
 				// that shows the text differently from the stored value can never overwrite it.
 				// Once typed, every change is stored, typing back to the start included.
-				const start = target.textContent;
-				let typedOnce = false;
+				let last = target.textContent;
+				const store = () => {
+					if (target.textContent === last) return;
+					last = target.textContent;
+					update(path, last);
+				};
 				const end = () => {
 					target.removeEventListener('blur', end);
 					target.removeEventListener('input', typed);
 					target.removeEventListener('keydown', key);
 					target.removeAttribute('contenteditable');
-					if (typedOnce || target.textContent !== start) {
-						update(path, target.textContent);
-					}
+					store();
 					setEditing(null);
 				};
 				const typed = () => {
-					if (typedOnce || target.textContent !== start) {
-						typedOnce = true;
-						update(path, target.textContent);
-					}
+					preview.touched();
+					store();
 				};
 				const key = (event) => {
 					// One prop is one line of text: Enter and Escape finish the edit.
@@ -329,6 +510,10 @@
 						event.stopPropagation();
 						event.preventDefault();
 						target.blur();
+					} else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') {
+						// Undo changes the stored text, which the canvas shows once typing has ended.
+						target.blur();
+						target.focus();
 					}
 				};
 				target.addEventListener('blur', end);
@@ -342,6 +527,8 @@
 				if (!target || !target.closest) {
 					return;
 				}
+				returning.current = null;
+				typedAddress.current = null;
 				if (adapter) {
 					// Capture outside the app root so clicking a label inside a
 					// button selects the block without running the app's handler.
@@ -363,19 +550,32 @@
 				const path = text?.dataset.spEdit || picture?.dataset.spEditMedia || url?.dataset.spEditUrl;
 				const entry = adapter && path && inline.lists(path, fields).at(-1);
 				const itemPath = entry ? entry.join('.') : owner?.dataset.spEditItem;
+				// The canvas still shows the item where it was, so this path is another item's by now.
+				if ([path, itemPath, url?.dataset.spEditUrl, url && labelOf(url)].some((at) => at && movedSinceShown(at))) {
+					setShared(null);
+					setLink(null);
+					setItem(null);
+					return;
+				}
 				const chosen = path || itemPath || target.closest('[data-sp-edit-source]')?.dataset.spEditSource;
 				// On a React page, other text is set in the code, or is a field the preview could not mark.
 				const shown = spec.editableTsx ? Array.from(target.childNodes, (node) => (node.nodeType === 3 ? node.nodeValue : '')).join('').trim() : '';
 				const same = shown ? Object.keys(fields).filter((key) => latest.current[key] === shown) : [];
-				setActive(chosen ? { path: chosen } : same.length === 1 ? { path: same[0] } : shown && !same.length ? { path: null } : null);
+				const fixed = !chosen && !!shown && !same.length;
+				setActive(chosen ? { path: chosen } : same.length === 1 ? { path: same[0] } : fixed ? { path: null } : null);
+				setLocked(fixed ? target : null);
+				setShared(sharedBy(chosen) ? { path: chosen, anchor: text || picture || url || owner || target } : null);
 				setItem(itemPath ? { path: itemPath, anchor: owner?.dataset.spEditItem === itemPath ? owner : target } : null);
-				setLink(url ? { path: url.dataset.spEditUrl, anchor: url } : null);
+				// From the keyboard, the popover takes the focus when it has all of the link's text.
+				const label = url && labelOf(url);
+				const keyboard = event.type === 'keydown' && !!url && (!!label || !text);
+				setLink(url ? { path: url.dataset.spEditUrl, label, anchor: url, keyboard } : null);
 				if (picture && media.current.open) {
 					media.current.path = picture.getAttribute('data-sp-edit-media');
 					media.current.open();
 					return;
 				}
-				if (text) {
+				if (text && !keyboard) {
 					startText(text, event);
 				}
 			}
@@ -396,6 +596,24 @@
 					(event.key !== 'Tab' && event.target.matches?.('input, textarea, select'))) event.preventDefault();
 			}
 
+			const home = useSelect((read) => (isSelected ? read('core')?.getEntityRecord?.('root', '__unstableBase')?.home : undefined), [isSelected]);
+			function changeAddress({ url }) {
+				// Pressing Enter on an untouched `docs/intro.md` gives it back as a web address.
+				const stored = inline.get(latest.current, link.path);
+				const untouched = (typedAddress.current ?? stored) === stored && url === 'https://' + stored;
+				typedAddress.current = null;
+				if (!untouched) update(link.path, siteAddress(url, home));
+			}
+
+			function closeLink() {
+				// A new preview replaced the element that Gutenberg would give the focus back to.
+				if (link.keyboard && document.activeElement?.closest('.sp-inline-link')) {
+					if (link.anchor.focus) link.anchor.focus();
+					else returning.current = link.path;
+				}
+				setLink(null);
+			}
+
 			/** Brings the first element that shows one of these fields into view and marks it briefly. */
 			function onReveal(keys) {
 				const shown = (value) => value && keys.includes(value.split('.')[0]);
@@ -408,9 +626,6 @@
 				setTimeout(() => target.removeAttribute('data-sp-revealed'), 1600);
 			}
 
-			// With the panel closed, as on a phone, links and list items are edited beside the element.
-			const panel = useSelect((read) => wp.hooks.hasFilter('spacepress.blockFields', 'spacepress/editor') &&
-				read('core/interface')?.getActiveComplementaryArea('core') === 'edit-post/block', []);
 			const listPath = item && item.path.slice(0, item.path.lastIndexOf('.'));
 			const index = item ? Number(item.path.slice(item.path.lastIndexOf('.') + 1)) : -1;
 			const list = item ? inline.get(attributes, listPath) || [] : [];
@@ -418,6 +633,7 @@
 			const setList = (next) => {
 				update(listPath, next);
 				setItem(null);
+				setLink(null);
 			};
 
 			return el(
@@ -468,11 +684,48 @@
 						: preview.html === null ? el(Spinner) : null,
 					spec.children ? (slot ? createPortal(el(InnerBlocks), slot) : adapter || (preview.html === null && !preview.error) ? null : el(InnerBlocks)) : null
 				),
-				!panel && isSelected && link && link.anchor && link.anchor.isConnected
+				isSelected && link && link.anchor.isConnected !== false
 					? el(
 							Popover,
-							{ anchor: link.anchor, placement: 'bottom-start', onClose: () => setLink(null), focusOnMount: false, className: 'sp-inline-link' },
-							el('div', { style: { padding: 8, minWidth: 260 } }, el(TextControl, { label: __('Link'), type: 'url', value: inline.get(attributes, link.path) ?? '', onChange: (v) => update(link.path, v) }))
+							{ key: link.path, anchor: link.anchor, placement: 'bottom-start', shift: true, onClose: closeLink, focusOnMount: link.keyboard ? 'firstElement' : false, className: 'sp-inline-link' },
+							sharedBy(link.path) ? el(SharedNote, { shared: sharedBy(link.path), live: !panel }) : null,
+							link.label
+								? el('div', { style: { padding: '16px 16px 0' } },
+										el(TextControl, { label: __('Text'), value: inline.get(attributes, link.label) ?? '', onChange: (value) => update(link.label, value), __next40pxDefaultSize: true }))
+								: null,
+							el(LinkControl, {
+								value: { url: inline.get(attributes, link.path) ?? '' },
+								settings: [],
+								transformSuggestions: nameTypes,
+								onInputChange: (value) => {
+									typedAddress.current = value;
+								},
+								onCancel: () => {
+									typedAddress.current = null;
+								},
+								onChange: changeAddress,
+								onRemove: inline.cleared(fields, link.path, spec.required) === undefined
+									? () => {
+											update(link.path, undefined);
+											setLink(null);
+										}
+									: undefined,
+							})
+						)
+					: null,
+				isSelected && locked && locked.isConnected
+					? el(
+							Popover,
+							{ anchor: locked, placement: 'top-start', shift: true, onClose: () => setLocked(null), focusOnMount: false, className: 'sp-inline-note' },
+							el('p', { role: panel ? undefined : 'status', style: { margin: 0, padding: '8px 12px', width: 'max-content', maxWidth: 280 } }, __('This text is set in the page’s code.'))
+						)
+					: null,
+				isSelected && !link && shared && shared.anchor.isConnected && sharedBy(shared.path)
+					? el(
+							Popover,
+							// A list item's own buttons are above it when the panel is closed.
+							{ key: shared.path, anchor: shared.anchor, placement: !panel && item ? 'bottom-start' : 'top-start', shift: true, onClose: () => setShared(null), focusOnMount: false, className: 'sp-inline-shared' },
+							el(SharedNote, { shared: sharedBy(shared.path), live: !panel })
 						)
 					: null,
 				!panel && isSelected && item && item.anchor && item.anchor.isConnected && listField
@@ -491,6 +744,18 @@
 						)
 					: null
 			);
+		};
+	}
+
+	/** A React page also edits the text of its component files. */
+	function pageEdit(name, spec) {
+		const Edit = edit(name, spec);
+		return function PageEdit(props) {
+			const { _rev } = props.attributes;
+			useEffect(() => {
+				if (_rev) shown.set(Number(select('core/editor').getCurrentPostId()), _rev);
+			}, [_rev]);
+			return el(Edit, { ...props, ...window.spComponentText.useComponentText(spec, props.attributes, props.setAttributes) });
 		};
 	}
 
@@ -571,7 +836,7 @@
 			category: 'design',
 			attributes,
 			supports: spec.supports || { html: false },
-			edit: spec.reactIsland ? reactEdit(name, spec) : edit(name, spec),
+			edit: spec.reactIsland ? reactEdit(name, spec) : spec.editableTsx ? pageEdit(name, spec) : edit(name, spec),
 			deprecated: spec.reactIsland ? [{ attributes, save: saveContent }] : [],
 			// Tier 3 React island blocks serialize static SSR HTML on save() for frontend hydrateRoot();
 			// Server TSX dynamic blocks render on the server and save only inner blocks.

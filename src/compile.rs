@@ -663,7 +663,9 @@ pub struct Compiler<'a, 'p> {
     /// Each registered content block component closure → `(block_name, component_key)`.
     block_components: &'a HashMap<usize, (String, String)>,
     /// The literal / list read in a page's JSX and its editable schema entry.
-    editable_fields: HashMap<Span, (&'a str, &'a crate::editable_tsx::EditableField)>,
+    editable_fields: HashMap<Span, EditableText<'a>>,
+    /// Reads of an object's property that can show its text, and whether it goes straight into the markup.
+    copy_reads: HashMap<Span, bool>,
     type_aliases: HashMap<(usize, String), TypeAlias>,
     duplicate_type_aliases: HashSet<(usize, String)>,
     annotation_depth: usize,
@@ -773,6 +775,17 @@ pub struct RouteEffects {
     pub literal_markup: HashSet<String>,
     /// Functions that render a paged `<CollectionLoop>`: their routes answer `?page=N`.
     pub paged: HashSet<String>,
+    /// Text of component files each function can show.
+    pub texts: HashMap<String, HashSet<crate::editable_tsx::components::FieldRef>>,
+}
+
+/// A literal an editor can change.
+#[derive(Clone, Copy)]
+struct EditableText<'a> {
+    /// The page's route, or the component file.
+    owner: &'a str,
+    field: &'a crate::editable_tsx::EditableField,
+    component: Option<crate::editable_tsx::components::FieldRef>,
 }
 
 fn literal_markup(f: &Func, layout: bool) -> bool {
@@ -870,6 +883,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             collect_aliases(&m.body, m.id, &mut type_aliases, &mut duplicate_type_aliases);
         }
         let mut editable_fields = HashMap::new();
+        let mut copy_reads = HashMap::new();
         if let Some(app) = &schema.app {
             for page in app.editable_tsx.values() {
                 for field in &page.fields {
@@ -879,8 +893,35 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         start,
                         end,
                     };
-                    editable_fields.insert(span, (page.route.as_str(), field));
+                    let owner = page.route.as_str();
+                    editable_fields.insert(
+                        span,
+                        EditableText {
+                            owner,
+                            field,
+                            component: None,
+                        },
+                    );
                 }
+            }
+            for (index, component) in app.editable_components.files.values().enumerate() {
+                let span = |(start, end)| Span {
+                    file: component.file_id,
+                    start,
+                    end,
+                };
+                for (at, field) in component.fields.iter().enumerate() {
+                    let text = EditableText {
+                        owner: &component.owner,
+                        field,
+                        component: Some((index, at)),
+                    };
+                    editable_fields.insert(span(field.expr_span), text);
+                }
+            }
+            for (&file, reads) in &app.editable_components.reads {
+                let span = |(start, end)| Span { file, start, end };
+                copy_reads.extend(reads.iter().map(|&(at, shown)| (span(at), shown)));
             }
         }
         Compiler {
@@ -893,6 +934,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             job_values: &ext.job_values,
             block_components: &ext.block_components,
             editable_fields,
+            copy_reads,
             type_aliases,
             duplicate_type_aliases,
             annotation_depth: 0,
@@ -5286,8 +5328,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
             ExprKind::Jsx(jsx) => self.jsx(jsx, span)?,
             ExprKind::Yield { arg, delegate } => self.yield_expr(arg.as_deref(), *delegate, span)?,
             ExprKind::As(x, ann) => {
-                let v = self.expr(x)?;
                 let module = self.fx().module;
+                let v = self.expr(x)?;
                 let t = self.resolve_runtime_ann(ann, module)?;
                 if classes::wire_type(&t) != t && !assignable(&v.ty, &t) {
                     return err(
@@ -5331,12 +5373,24 @@ impl<'a, 'p> Compiler<'a, 'p> {
         };
         // A mapped list is instrumented at its sole JSX reference. Its declaration
         // remains a regular TypeScript value, including for module-level constants.
-        let out = if let Some(&(route, field)) = self.editable_fields.get(&span) {
-            let args = format!("{}, {}", php_str(route), php_str(&field.key));
+        // A browser component's script has the original text, so its server render does too.
+        let out = if let Some(&EditableText {
+            owner,
+            field,
+            component,
+        }) = self.editable_fields.get(&span).filter(|_| self.client.is_none())
+        {
+            if let Some(component) = component {
+                let current = self.current.clone();
+                self.route_effects.texts.entry(current).or_default().insert(component);
+            }
+            let args = format!("{}, {}", php_str(owner), php_str(&field.key));
             let default = &out.php;
             let php = match field.syntax {
                 crate::editable_tsx::EditableSyntax::ArrayLiteral => {
-                    format!("\\SpacePress\\Wp\\EditableTsx::list({args}, {default})")
+                    // A component can test what it takes.
+                    let shown = !field.prop;
+                    format!("\\SpacePress\\Wp\\EditableTsx::list({args}, {default}, {shown})")
                 }
                 // Shown as is, so emptied text keeps its mark in the editor.
                 crate::editable_tsx::EditableSyntax::JsxText | crate::editable_tsx::EditableSyntax::JsxString => {
@@ -5348,6 +5402,27 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 _ => format!("\\SpacePress\\Wp\\EditableTsx::attr({args}, {default})"),
             };
             Out::atom(php, out.ty)
+        } else if let ExprKind::Member { obj, prop, .. } = &e.kind
+            && out.ty.non_null().is_str()
+            && self.client.is_none()
+            && self
+                .schema
+                .app
+                .as_ref()
+                .is_some_and(|app| app.editable_components.names.contains(prop))
+            && let Some(&shown) = self.copy_reads.get(&span)
+            && let Ok(object) = self.attempt(|this| this.expr(obj))
+        {
+            // The object says which literal it holds: one read can show several languages.
+            Out::atom(
+                format!(
+                    "\\SpacePress\\Wp\\EditableTsx::copy({}, {}, {}, {shown})",
+                    object.php,
+                    php_str(prop),
+                    out.php
+                ),
+                out.ty,
+            )
         } else {
             out
         };
@@ -6152,6 +6227,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     None => inferred_binding_type(&ty_of_data(data), member),
                 };
                 let ty = self.effects.captured_data_type(data, &ty);
+                self.note_copy(data, &mut HashSet::new());
                 Ok(Out::atom(self.captured_data(data)?, ty))
             }
         }
@@ -6297,6 +6373,44 @@ impl<'a, 'p> Compiler<'a, 'p> {
         Ok(format!("\\SpacePressApp\\{name}()"))
     }
 
+    /// Editable texts an object holds itself, by property.
+    fn copy_fields(&self, value: &Value) -> Vec<(String, EditableText<'a>)> {
+        let Value::Object(object) = value else {
+            return Vec::new();
+        };
+        let keys = object.borrow();
+        let texts = keys.iter().filter(|(_, v)| matches!(v, Value::Str(_)));
+        texts
+            .filter_map(|(key, _)| {
+                let text = self.editable_fields.get(&self.ev.key_span(value, key)?)?;
+                text.component.map(|_| (key.clone(), *text))
+            })
+            .collect()
+    }
+
+    /// The function being compiled can show any text of this object.
+    fn note_copy(&mut self, value: &Value, seen: &mut HashSet<usize>) {
+        if self.copy_reads.is_empty() || !crate::eval::ptr_of(value).is_some_and(|ptr| seen.insert(ptr)) {
+            return;
+        }
+        for (_, text) in self.copy_fields(value) {
+            let current = self.current.clone();
+            self.route_effects
+                .texts
+                .entry(current)
+                .or_default()
+                .extend(text.component);
+        }
+        let inner: Vec<Value> = match value {
+            Value::Object(o) => o.borrow().values().cloned().collect(),
+            Value::Array(a) => a.borrow().iter().cloned().collect(),
+            _ => Vec::new(),
+        };
+        for value in &inner {
+            self.note_copy(value, seen);
+        }
+    }
+
     fn captured_data(&mut self, value: &Value) -> Result<String> {
         let owner = self.owner();
         let (key, array) = match value {
@@ -6341,6 +6455,21 @@ impl<'a, 'p> Compiler<'a, 'p> {
         for (key, value) in fields {
             let value = self.captured_data(&value)?;
             let _ = writeln!(body, "\t\t$value->{storage}[{key}] = {value};");
+        }
+        let copy = self.copy_fields(value);
+        if let Some((_, first)) = copy.first() {
+            // Spreading objects of two files into one keeps the first file's texts editable.
+            let keys: Vec<String> = copy
+                .iter()
+                .filter(|(_, text)| text.owner == first.owner)
+                .map(|(key, text)| format!("{} => {}", php_str(key), php_str(&text.field.key)))
+                .collect();
+            let _ = writeln!(
+                body,
+                "\t\t$value->copy = [{}, [{}]];",
+                php_str(first.owner),
+                keys.join(", ")
+            );
         }
         if self.ev.is_module_namespace(value) {
             body.push_str("\t\t$value->freeze();\n");
@@ -6669,6 +6798,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
             self.route_effects.private.extend(added.private);
             self.route_effects.paged.extend(added.paged);
             self.route_effects.literal_markup.extend(added.literal_markup);
+            for (name, texts) in added.texts {
+                self.route_effects.texts.entry(name).or_default().extend(texts);
+            }
         }
         if built.is_err() {
             self.classes.retain(|k, _| classes.contains(k));

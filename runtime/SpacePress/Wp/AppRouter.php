@@ -2038,6 +2038,17 @@ final class AppRouter {
 	 * @return array{0: array<string, mixed>, 1: string}
 	 */
 	private function render( ?array $page, array $layouts, JsObject $props, bool $wrap = true ): array {
+		$restore = \SpacePress\Assets::preload_checkpoint();
+		return EditableTsx::with_edits(
+			function () use ( $restore, $page, $layouts, $props, $wrap ): array {
+				$restore();
+				\SpacePress\Render\Live::forget_captured();
+				return $this->render_once( $page, $layouts, $props, $wrap );
+			}
+		);
+	}
+
+	private function render_once( ?array $page, array $layouts, JsObject $props, bool $wrap ): array {
 		Navigation::reset();
 		\SpacePress\Render\Forms::reset();
 		Feeds::reset();
@@ -2157,6 +2168,27 @@ final class AppRouter {
 		return 'tsx' === ( $route['editing'] ?? null ) && $this->can_edit_tsx( $route['id'] ) ? $route['id'] : null;
 	}
 
+	/**
+	 * Whether the guards let this viewer open the page at this path, and only its code can change
+	 * it. The page isn't rendered, so it may still turn out not to be found. A page with a
+	 * parameter in its path shows data, and may have nothing at this path.
+	 */
+	public function edited_in_code( string $path, Viewer $viewer ): bool {
+		$route = $this->link_page( $path );
+		return 'code' === ( $route['editing'] ?? null ) && false === strpbrk( $route['pattern'], ':*' ) && $this->page_allowed( $route['guards'], $viewer );
+	}
+
+	public function route_id( string $path ): ?string {
+		return $this->link_page( $path )['id'] ?? null;
+	}
+
+	/** Whether this viewer may open the page at this path. */
+	public function may_open( string $path ): bool {
+		$route  = $this->link_page( $path );
+		$viewer = CoreAccess::viewer();
+		return null !== $route && null !== $viewer && $this->page_allowed( $route['guards'] ?? array(), $viewer );
+	}
+
 	public function can_edit_tsx( string $route_id ): bool {
 		$path = $this->app['editableTsx'][ $route_id ]['path'] ?? null;
 		if ( null === $path || null !== $this->plugin->unavailable() || null !== $this->plugin->schema->frontend()
@@ -2187,6 +2219,26 @@ final class AppRouter {
 			$props->p['search'] = $this->search( $file['search'] );
 		}
 		return Seam::asViewer( $viewer, static fn (): string => Html::child( Html::component( $fn( ... ), $props ) ) );
+	}
+
+	/** A whole page with a fixed path as this viewer gets it, to see what it shows and that it works. */
+	public function render_fixed_page( string $path, Viewer $viewer ): void {
+		$route = $this->link_page( $path );
+		$page  = $this->file( $route['page'] ?? null );
+		if ( null === $page ) {
+			return;
+		}
+		$this->plugin->app();
+		$props = self::page_props( array(), $viewer );
+		if ( isset( $page['search'] ) ) {
+			$props->p['search'] = $this->search( $page['search'] );
+		}
+		$restore = \SpacePress\Assets::preload_checkpoint();
+		try {
+			Seam::asViewer( $viewer, fn (): array => \SpacePress\Render\CollectionLoop::within( null, array(), fn (): array => $this->render( $page, $this->layouts( $route ), $props ), $props->p['search'] ?? null, $page['search'] ?? array() ) );
+		} finally {
+			$restore();
+		}
 	}
 
 	/** Render the surrounding layout as the editor, without running the page or its metadata. */

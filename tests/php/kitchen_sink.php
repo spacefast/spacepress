@@ -235,7 +235,7 @@ check( 'an edit outside the tracked fields leaves it tested', str_contains( visi
 $site->call( 'PATCH', "/recipes/$recipeId", array( 'title' => 'Weekday sourdough loaf' ), as: 'host' );
 check( 'a new title makes the test out of date', str_contains( visit( '/recipes/weekday-sourdough/' )[1], 'Changed since we last tested it' ) );
 $editable = $site->plugin()->schema->app()['editableTsx'] ?? array();
-eq( 'the page editor offers the static search page and not contact, which opts out', array( isset( $editable['find'] ), isset( $editable['contact'] ) ), array( true, false ) );
+eq( 'the page editor offers the page that opts in and not contact', array( $editable['find']['open'] ?? null, $editable['contact']['open'] ?? null ), array( true, false ) );
 
 [$status, $feed] = visit( '/journal/feed/rss2/' );
 check( 'the journal feed ends its excerpt with the excerpt_more hook', 200 === $status && str_contains( $feed, 'keep reading on the journal.' ), array( $status, substr( $feed, 0, 600 ) ) );

@@ -545,6 +545,11 @@ fn description(site: &str, base: &str, listed: &[String], report: &Report, confl
             report.conflicts.len().max(conflicts.len())
         ));
     }
+    // The project is in another folder on every run, which must not change the text.
+    let folder = report.project().to_string_lossy();
+    for note in &report.notes {
+        s.push_str(&format!("\n**Note:** {}\n", note.replace(&*folder, ".")));
+    }
     s.push_str(&format!(
         "\nEach run of `spacepress sync --pr` builds this branch again from `{base}` and the site and adds one commit, so \
          edit content on `{base}` or on the site, not here. A commit on this branch that `spacepress sync` didn't make stops \
@@ -595,6 +600,17 @@ mod tests {
         assert_eq!(host_segment("https://docs.example.test/"), "docs.example.test");
         assert_eq!(host_segment("http://127.0.0.1:8080/blog"), "127.0.0.1-8080");
         assert_eq!(host_segment("not a url"), "site");
+    }
+
+    #[test]
+    fn the_description_carries_the_notes_of_the_run() {
+        let mut report = Report::new(Path::new("/tmp/run-1/w"));
+        report.note("The edits weren't type-checked: /tmp/run-1/w/sp/a.ts".into());
+        let text = description("https://example.test", "main", &[], &report, &[]);
+        assert!(
+            text.contains("**Note:** The edits weren't type-checked: ./sp/a.ts\n"),
+            "{text}"
+        );
     }
 
     #[test]

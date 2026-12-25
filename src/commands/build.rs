@@ -776,7 +776,7 @@ fn remove_empty_dirs(dir: &Path) -> std::io::Result<bool> {
     Ok(empty)
 }
 
-fn check_source(project: &Path, frozen: bool) -> Result<Built, Vec<Diag>> {
+pub(crate) fn check_source(project: &Path, frozen: bool) -> Result<Built, Vec<Diag>> {
     let entry = project.join(layout::CONFIG);
     if !entry.is_file() {
         return build(project, frozen); // Generated Markdown site.

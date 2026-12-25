@@ -3670,7 +3670,7 @@ fn resolve_with(fs: &dyn Fs, from: &Path, spec: &str, span: Span, conditions: Co
     resolve_source(fs, &base, spec, span)
 }
 
-fn resolve_source(fs: &dyn Fs, base: &Path, spec: &str, span: Span) -> Result<PathBuf> {
+pub(crate) fn resolve_source(fs: &dyn Fs, base: &Path, spec: &str, span: Span) -> Result<PathBuf> {
     // An explicit asset never names same-stem TypeScript (shop.css beside shop.ts).
     if crate::assets::kind(base).is_some() {
         if !fs.is_file(base) {

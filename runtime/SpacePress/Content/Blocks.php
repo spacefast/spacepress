@@ -52,9 +52,9 @@ final class Blocks {
 	private static array $registered = array();
 
 	/**
-	 * Each nested filter invocation owns its token until WordPress finishes sanitizing the block.
+	 * Each nested filter invocation owns its tokens until WordPress finishes sanitizing the block.
 	 *
-	 * @var list<?string>
+	 * @var list<?array<string, string>>
 	 */
 	private static array $kses_tokens = array();
 
@@ -190,7 +190,12 @@ final class Blocks {
 					}
 				}
 				wp_enqueue_script( 'spacepress-inline', plugins_url( 'sp/Content/client/inline.js', \SpacePress\Wp\Runtime::file() ), array(), null, true );
-				wp_enqueue_script( 'spacepress-content-blocks', plugins_url( 'sp/Content/client/blocks.js', \SpacePress\Wp\Runtime::file() ), array( 'spacepress-inline', 'wp-api-fetch', 'wp-blocks', 'wp-block-editor', 'wp-components', 'wp-data', 'wp-element', 'wp-hooks', 'wp-i18n', 'wp-url' ), null, true );
+				$client = array( 'spacepress-inline' );
+				if ( array() !== array_filter( array_column( $specs, 'editableTsx' ) ) ) {
+					$client[] = 'spacepress-component-text';
+					wp_enqueue_script( 'spacepress-component-text', plugins_url( 'sp/Content/client/shared.js', \SpacePress\Wp\Runtime::file() ), array( 'wp-api-fetch', 'wp-block-editor', 'wp-core-data', 'wp-data', 'wp-editor', 'wp-element', 'wp-hooks', 'wp-i18n', 'wp-notices', 'wp-url' ), null, true );
+				}
+				wp_enqueue_script( 'spacepress-content-blocks', plugins_url( 'sp/Content/client/blocks.js', \SpacePress\Wp\Runtime::file() ), array( ...$client, 'wp-api-fetch', 'wp-blocks', 'wp-block-editor', 'wp-components', 'wp-core-data', 'wp-data', 'wp-element', 'wp-hooks', 'wp-i18n', 'wp-url' ), null, true );
 				wp_add_inline_script( 'spacepress-content-blocks', 'window.spContentBlocks = ' . wp_json_encode( (object) $specs, JSON_HEX_TAG ) . ';', 'before' );
 			}
 		);
@@ -212,6 +217,7 @@ final class Blocks {
 			);
 			self::$registered[ $name ] = true;
 		}
+		self::$registered += array_fill_keys( array_keys( EditableTsx::text_block() ), true );
 		if ( array() !== self::$registered ) {
 			// Both KSES parsers sanitize block attributes inside wp_filter_post_kses.
 			foreach ( array( 'content_save_pre', 'excerpt_save_pre', 'content_filtered_save_pre' ) as $hook ) {
@@ -349,9 +355,51 @@ final class Blocks {
 		return $out;
 	}
 
+	/** The path that a mark holds. */
+	public static function marked_path( string $mark ): string {
+		$digits = array_flip( self::DIGITS );
+		$bits   = array();
+		foreach ( mb_str_split( $mark, 1, 'UTF-8' ) as $char ) {
+			if ( isset( $digits[ $char ] ) ) {
+				$bits[] = $digits[ $char ];
+			}
+		}
+		$path = '';
+		foreach ( array_chunk( $bits, 4 ) as $byte ) {
+			$path .= chr( array_reduce( $byte, static fn ( int $sum, int $bit ): int => $sum * 4 + $bit, 0 ) );
+		}
+
+		return $path;
+	}
+
 	/** Rendered HTML without the marks. */
 	public static function unmark( string $html ): string {
 		return (string) preg_replace( '/\x{2063}[' . implode( '', self::DIGITS ) . ']*\x{2062}?|\x{2064}/u', '', $html );
+	}
+
+	/**
+	 * Rendered HTML with only the marks whose path starts with this nonce, without the nonce. Any other
+	 * mark was in the page's data.
+	 */
+	public static function own_marks( string $html, string $nonce ): string {
+		$digits = '[' . implode( '', self::DIGITS ) . ']*';
+		$prefix = substr( self::mark( 'x', array( 'kind' => 'url' ), $nonce ), 1 + strlen( "\u{2063}" ), -strlen( "\u{2064}" ) );
+		$open   = array();
+
+		return (string) preg_replace_callback(
+			"/\u{2063}($digits)([\u{2062}\u{2064}]?)|\u{2064}|\u{2062}/u",
+			static function ( array $token ) use ( $prefix, &$open ): string {
+				if ( ! isset( $token[1] ) ) {
+					return "\u{2064}" === $token[0] && true === array_pop( $open ) ? $token[0] : '';
+				}
+				$own = '' !== $token[2] && str_starts_with( $token[1], $prefix );
+				if ( "\u{2062}" === $token[2] ) {
+					$open[] = $own;
+				}
+				return $own ? "\u{2063}" . substr( $token[1], strlen( $prefix ) ) . $token[2] : '';
+			},
+			$html
+		);
 	}
 
 	/** Whether `$content` starts with Gutenberg's saved top-level wrapper for this exact React island. */
@@ -815,7 +863,7 @@ final class Blocks {
 		return false;
 	}
 
-	/** Mask plain ampersands only in declared attributes of our own blocks. */
+	/** Keep plain text in declared attributes of our own blocks from being escaped as HTML. */
 	public static function capture_kses_attrs( mixed $content ): mixed {
 		self::$kses_tokens[] = null;
 		if ( ! is_string( $content ) || ! str_contains( $content, 'wp:' ) || ! has_filter( current_filter(), 'wp_filter_post_kses', 10 ) ) {
@@ -831,7 +879,7 @@ final class Blocks {
 		if ( ! $has_owned ) {
 			return $content;
 		}
-		$all = self::all() + EditableTsx::blocks();
+		$all = self::all() + EditableTsx::blocks() + EditableTsx::text_block();
 		if ( array() === $all ) {
 			return $content;
 		}
@@ -839,69 +887,79 @@ final class Blocks {
 		$normalized = str_contains( $normalized, '--->' )
 			? (string) preg_replace_callback( '%<!--(.*?)--->%', static fn ( array $m ): string => '<!--' . rtrim( $m[1], '-' ) . '-->', $normalized )
 			: $normalized;
-		$token      = '__SP_AMP_' . bin2hex( random_bytes( 16 ) ) . '__';
-		$changed    = false;
-		$blocks     = self::mask_kses_amps( parse_blocks( $normalized ), $all, $token, $changed );
-		if ( ! $changed ) {
+		$tokens     = array();
+		$blocks     = self::mask_kses_text( parse_blocks( $normalized ), $all, $tokens );
+		if ( array() === $tokens ) {
 			return $content;
 		}
-		self::$kses_tokens[ array_key_last( self::$kses_tokens ) ] = $token;
+		self::$kses_tokens[ array_key_last( self::$kses_tokens ) ] = $tokens;
 		return wp_slash( serialize_blocks( $blocks ) );
 	}
 
-	/** Restore only our token, leaving every other change made by WordPress intact. */
+	/** Restore only our tokens, leaving every other change made by WordPress intact. */
 	public static function restore_kses_attrs( mixed $content ): mixed {
-		$token = array_pop( self::$kses_tokens );
-		if ( null === $token || ! is_string( $content ) ) {
+		$tokens = array_pop( self::$kses_tokens );
+		if ( null === $tokens || ! is_string( $content ) ) {
 			return $content;
 		}
-		return str_replace( $token, wp_slash( '\u0026' ), $content );
+		// As the block serializer writes them, without the brackets and quotes around the value.
+		return strtr( $content, array_map( static fn ( string $text ): string => wp_slash( substr( serialize_block_attributes( array( $text ) ), 2, -2 ) ), $tokens ) );
 	}
 
 	/**
-	 * @param list<array>          $blocks
-	 * @param array<string, array> $all
+	 * @param list<array>           $blocks
+	 * @param array<string, array>  $all
+	 * @param array<string, string> $tokens Token → the text it stands for.
 	 * @return list<array>
 	 */
-	private static function mask_kses_amps( array $blocks, array $all, string $token, bool &$changed ): array {
+	private static function mask_kses_text( array $blocks, array $all, array &$tokens ): array {
 		foreach ( $blocks as $i => $block ) {
 			$name = $block['blockName'] ?? null;
 			if ( is_string( $name ) && isset( self::$registered[ $name ], $all[ $name ] ) && is_array( $block['attrs'] ?? null ) ) {
-				$declared = $all[ $name ]['attributes'] ?? array();
-				foreach ( $block['attrs'] as $key => $value ) {
-					if ( isset( $declared[ $key ] ) ) {
-						$blocks[ $i ]['attrs'][ $key ] = self::mask_amps_value( $value, $token, $changed );
-					}
+				foreach ( array_intersect_key( $block['attrs'], $all[ $name ]['attributes'] ?? array() ) as $key => $value ) {
+					$blocks[ $i ]['attrs'][ $key ] = self::mask_text( $value, $tokens );
 				}
 			}
 			if ( array() !== ( $block['innerBlocks'] ?? array() ) ) {
-				$blocks[ $i ]['innerBlocks'] = self::mask_kses_amps( $block['innerBlocks'], $all, $token, $changed );
+				$blocks[ $i ]['innerBlocks'] = self::mask_kses_text( $block['innerBlocks'], $all, $tokens );
 			}
 		}
 		return $blocks;
 	}
 
-	private static function mask_amps_value( mixed $value, string $token, bool &$changed ): mixed {
-		if ( is_string( $value ) ) {
-			if ( str_contains( $value, '&' ) ) {
-				// Without `<`, no HTML tag or URL attribute can exist, so every `&` is plain text.
-				// When `<` is present, leave named and numeric (with or without `;`) character
-				// references unmasked so `wp_kses()` still catches entity-obfuscated protocols.
-				$replaced = str_contains( $value, '<' )
-					? (string) preg_replace( '/&(?![A-Za-z][A-Za-z0-9]*;|#[0-9]+;?|#[xX][0-9a-fA-F]+;?)/', $token, $value )
-					: str_replace( '&', $token, $value );
-				if ( $replaced !== $value ) {
-					$changed = true;
-				}
-				return $replaced;
+	private static function mask_text( mixed $value, array &$tokens ): mixed {
+		if ( is_array( $value ) ) {
+			$masked = array();
+			foreach ( $value as $key => $item ) {
+				$masked[ is_string( $key ) ? self::mask_text( $key, $tokens ) : $key ] = self::mask_text( $item, $tokens );
 			}
+			return $masked;
+		}
+		if ( ! is_string( $value ) || false === strpbrk( $value, '&<>' ) ) {
 			return $value;
 		}
-		if ( is_array( $value ) ) {
-			foreach ( $value as $k => $v ) {
-				$value[ $k ] = self::mask_amps_value( $v, $token, $changed );
-			}
+		// A tag starts with `<` and one of these. Without one, every `<`, `>` and `&` is plain text. What
+		// follows the value, or a control character that KSES removes, could still complete one.
+		if ( 1 !== preg_match( '~<(?:[a-z/!?]|\z)|[\x00-\x08\x0b\x0c\x0e-\x1f]~i', $value ) ) {
+			return self::kses_token( $value, $tokens );
 		}
-		return $value;
+		// Leave named and numeric (with or without `;`) character references unmasked so `wp_kses()`
+		// still catches entity-obfuscated protocols.
+		return (string) preg_replace_callback(
+			'/&(?![A-Za-z][A-Za-z0-9]*;|#[0-9]+;?|#[xX][0-9a-fA-F]+;?)/',
+			static function () use ( &$tokens ): string {
+				return self::kses_token( '&', $tokens );
+			},
+			$value
+		);
+	}
+
+	private static function kses_token( string $text, array &$tokens ): string {
+		$known = array_search( $text, $tokens, true );
+		if ( false === $known ) {
+			$known            = '__SP_TEXT_' . bin2hex( random_bytes( 16 ) ) . '__';
+			$tokens[ $known ] = $text;
+		}
+		return $known;
 	}
 }

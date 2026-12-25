@@ -637,6 +637,9 @@ pub(crate) fn build_with_options(
     if !diagnostics.is_empty() {
         return Err(diagnostics);
     }
+    if let Some(app) = &mut schema.app {
+        crate::editable_tsx::components::settle(app, &route_effects.texts, &route_calls);
+    }
     let clashes = route_plan::build(&mut schema, &route_effects, &route_calls);
     if !clashes.is_empty() {
         return Err(clashes

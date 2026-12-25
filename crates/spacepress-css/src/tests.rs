@@ -701,6 +701,8 @@ fn animation_names_are_found_wherever_a_value_can_hold_one() {
     for rule in [
         "@property --enter { syntax: \"*\"; inherits: false; initial-value: fade 1s }",
         "@function --enter() { result: fade 1s }",
+        "@media print { @function --enter() { result: fade 1s } }",
+        "@apply --enter(fade 1s);",
     ] {
         let text = format!("{rule} @keyframes fade {{ to {{ opacity: 0 }} }}").leak();
         assert_eq!(read(&[("a.css", text)], true).1.unwrap().pinned, ["fade"], "{rule}");
@@ -718,12 +720,17 @@ fn animation_names_are_found_wherever_a_value_can_hold_one() {
     );
     let sheet = sheet.unwrap();
     assert!(sheet.emitted.contains("fade2") && !sheet.borrowed.contains("fade2"));
-    // A layer isn't an animation.
-    let (_, sheet) = read(
-        &[("a.css", "@layer reset, fade; @keyframes fade { to { opacity: 0 } }")],
-        true,
-    );
-    assert!(sheet.unwrap().pinned.is_empty());
+    // These names are no animation's.
+    for rule in [
+        "@layer reset, fade;",
+        "@view-transition { navigation: auto; types: fade }",
+        "@font-feature-values Font One { @styleset { fade: 12 } }",
+        "@counter-style fade { system: cyclic; symbols: \"-\" }",
+    ] {
+        let text = format!("{rule} @keyframes fade {{ to {{ opacity: 0 }} }}").leak();
+        let sheet = read(&[("a.css", text)], true).1.unwrap();
+        assert!(sheet.pinned.is_empty() && !sheet.borrowed.contains("fade"), "{rule}");
+    }
 }
 
 #[test]

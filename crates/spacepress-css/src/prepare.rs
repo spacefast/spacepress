@@ -180,6 +180,31 @@ pub(crate) struct LateImport {
     pub depth: usize,
 }
 
+/// The at-rules whose own words are never the name of an animation. In another one, such as `@property` or
+/// `@function`, a word can be, and nothing renames it there.
+const WITHOUT_ANIMATIONS: [&str; 20] = [
+    "charset",
+    "container",
+    "counter-style",
+    "custom-media",
+    "document",
+    "font-face",
+    "font-feature-values",
+    "font-palette-values",
+    "import",
+    "keyframes",
+    "layer",
+    "media",
+    "namespace",
+    "page",
+    "position-try",
+    "scope",
+    "starting-style",
+    "supports",
+    "view-transition",
+    "viewport",
+];
+
 pub(crate) struct Prepared {
     pub read: Read,
     /// By the number in the name of the rule that marks the place.
@@ -190,7 +215,7 @@ pub(crate) struct Prepared {
 }
 
 /// Reads `source`, which has `depth` blocks and imports around it. `mentioned` gets every name in a custom property
-/// and in an at-rule kept as tokens.
+/// and in an at-rule that can name an animation.
 pub(crate) fn prepare(
     source: &Source,
     depth: usize,
@@ -1202,6 +1227,9 @@ impl<'i> Writer<'_, 'i> {
         let block = (stop < end && *self.token(stop) == Token::CurlyBracketBlock).then_some(stop);
         let next = if stop < end { self.after(stop) } else { end };
         let whole = start..next;
+        if place != Place::Declarations && !WITHOUT_ANIMATIONS.contains(&unprefixed(&name)) {
+            self.mention(whole.clone());
+        }
         let rules = match place {
             Place::Style | Place::Scope => place,
             _ if name == "scope" => Place::Scope,
@@ -1241,10 +1269,6 @@ impl<'i> Writer<'_, 'i> {
             }
             ("keyframes", Some(block)) => self.checked(whole, block, place, Place::Keyframes)?,
             ("font-face" | "page" | "counter-style" | "position-try" | "viewport" | "property", Some(block)) => {
-                // The initial value can hold an animation.
-                if name == "property" {
-                    self.mention(whole.clone());
-                }
                 self.checked(whole, block, place, Place::Declarations)?
             }
             // It never became CSS, and Lightning CSS would make it work.
@@ -1269,10 +1293,6 @@ impl<'i> Writer<'_, 'i> {
                     return Err(Refusal { at, message, help });
                 }
                 if self.reads(css, place) {
-                    // Such as `@function`, whose result can hold an animation. `@layer a, b;` can't.
-                    if block.is_some() {
-                        self.mention(whole.clone());
-                    }
                     self.copy(whole);
                 } else {
                     self.unknown_rule(whole, place);
@@ -1330,7 +1350,6 @@ impl<'i> Writer<'_, 'i> {
     /// false when it can't read those either.
     fn renamed(&mut self, whole: Range<usize>, place: Place) -> bool {
         let start = self.text.len();
-        self.mention(whole.clone());
         let name = self.slice(whole.start..whole.start + 1)[1..].to_string();
         self.write(whole.start, "@");
         self.hold(whole.start, ("", ""), name);

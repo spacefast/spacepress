@@ -19,6 +19,41 @@ from a visitor. An answer that read a header or a cookie is never stored in a pa
 The router decodes an address before it compares it. Next.js answers 404 at `/%6Dembers` when `/members` has a check;
 SpacePress runs the check there. That is the stricter of the two.
 
+## One address
+
+Three reviews found the same kind of fault. The proxy decided about one address, and another was shown. `Host: x?` turned
+the path into a part of the query, for the proxy alone. `/members//notes` was another page to the rules than to the
+router when a live region was asked for. Each fix closed one form of it.
+
+`SpacePress\Wp\Address` is now the only place that reads a path, a query or a host. Rules, the matcher, the proxy, the
+router, closed files, live regions, Markdown copies, prebuilt files, caches and lists take this object and not text, so
+new code can't bring a reading of its own. PHP stops with a type error where it tries.
+
+- An address that two readers could take for different ones isn't `clear`: one with `//`, `.` or `..` as a folder, a
+  backslash, `#`, a control character, a `%` without two digits after it, `%00`, or bytes that aren't UTF-8. An app with
+  rules answers 400 there. Repeated slashes and backslashes in a request still get Next.js's redirect first. Next.js
+  answers 404 or 308 for some of the others.
+- The host has to be a name or an IP address with an optional port. Anything else is 400 in an app with rules, also two
+  `Host` headers, an empty one, and a name with letters outside ASCII, which browsers send as `xn--…`.
+- Before the proxy runs, the URL made for it is parsed as its own code will parse it. Path, query and host must be
+  exactly those that will be shown, or the answer is 400. An address that a rewrite makes is checked in the same way.
+
+An app without rules keeps the addresses it had.
+
+The proxy gets the real query, because it is the app's own code: `?token=` used to reach it as `[redacted]`, so sign-in
+links broke. One name is left out, `__`, the secret of a Spacefast share link, as in `req.query`. It goes along with a
+rewrite or a redirect to the same site. `route.ts` handlers still get the redacted `req.url`.
+
+What someone writes in WordPress has more addresses than its own. `/PLAN/`, `/?pagename=plan`, a search, a feed, core's
+REST API and an oEmbed answer all showed a page whose address the proxy keeps closed. They now ask the rules for the
+page's own address. Lists leave out what a visitor without cookies may not open, also for one who may. Whoever may edit
+the page still finds it. SpacePress's own data API and core's comments follow their access rules and not the proxy, and
+the number of results that REST counts can include a page it leaves out.
+
+2,500 generated requests at every way into a closed page found none open, on PHP's own server and behind nginx 1.24 and
+1.29. The same sweep found 99 in 900 before. Against Next.js 16.4.5, only visitors who had passed the check got more
+here, such as a page at `/m%65mbers`, where Next.js answers 404.
+
 ## Public files behind a proxy
 
 A web server sends a file in `public/` by itself, at its own address and at one under `/wp-content/`, where no rule
@@ -92,7 +127,16 @@ or to `headers()`, and `x-forwarded-*` is filled in when no server in front has 
 
 `request.clone()` returned the request itself, so what a proxy did to the copy showed in the original. It now gives a
 copy with its own headers and a body that can be read once per copy. As in Next.js, it is a plain `Request`, without
-`cookies` and `nextUrl`. 600 generated proxies were asked with random headers here and in Next.js 16.4.5, and no visitor
+`cookies` and `nextUrl`.
+
+nginx drops a header whose name has an underscore. PHP gives `x_vip` and `x-vip` one name, so rules and proxies leave out
+the first as well. Behind php-fpm the web server has to do that, as nginx does by default.
+
+Hosts such as Vercel, Netlify and Cloudflare add headers that a visitor can't forge there. On another host anyone can
+send them. The import refuses a proxy that reads one of a certain host. For `x-real-ip` and `x-forwarded-for`, which a
+new host may set as well, and for code outside the proxy, it prints a note with the line.
+
+600 generated proxies were asked with random headers here and in Next.js 16.4.5, and no visitor
 got a closed file or page here that Next.js kept from them.
 
 ## What a cache may keep
@@ -142,6 +186,11 @@ prove that, since both can agree that a day is in the past. So a package's code 
 throws whenever something is done with it, and an ordinary one in the second. If the first run ends, nothing used it. The
 message names the package that asked. The app's own code is refused at once, as before.
 
+A package can ask what kind of value it has without using it, and take another way in the first run
+(`typeof now === "number" && now > end`). So when a package asked for the time or chance, two more runs follow: one in
+the year 9999 and one now, with other random values. The second run is in 2001. An answer that depends on a date
+between those differs in one of them.
+
 A few packages do use such a value, without it reaching an answer: lodash's guard against calls in quick succession, the
 time limit of vscode-textmate, the marks some packages make of `Math.random()`, the number of threads fast-glob takes,
 and debug's list of variables. Each is allowed at exactly that call. This is a list of code that was read, so another
@@ -153,9 +202,12 @@ This needs Node 22.15. Handlers with `force-static` still run with the build's o
 
 A layout may only become part of the page when it shows its children to everyone, since the import can't carry over one
 that doesn't. The rule is that the children are always shown, without a condition. A name in the markup is followed to
-what it is in its scope, so a local `Suspense` isn't React's. Refused as well: a loop that may not end, code that can
-throw for some requests, and `hidden`, `popover` or a `style` with a value that isn't constant. A class name made from the
+what it is in its scope, so a local `Suspense` isn't React's. Refused as well: a loop that may not end, code
+that the import sees can throw for some requests, and `hidden`, `popover` or a `style` with a value that isn't constant. A class name made from the
 request is allowed. It can hide something on the screen, but the text was sent either way, in Next.js too.
+
+The import can't see every way to throw. A layout that throws all the same keeps its page closed: the answer is 500 and
+has none of the page's content.
 
 ## Built-in methods PHP lacks
 

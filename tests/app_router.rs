@@ -5996,7 +5996,7 @@ fn pages_answer_with_a_react_component_php_renders_as_nothing() {
             ),
             (
                 "sp/components/Apple.tsx",
-                "import Zebra from \"./Zebra\";\nexport function Apple() { return <div>Wrapper<Zebra /></div>; }\n",
+                "/** @jsxImportSource react */\nimport Zebra from \"./Zebra\";\nexport function Apple() { return <div>Wrapper<Zebra /></div>; }\n",
             ),
             (
                 "sp/components/Stage.tsx",

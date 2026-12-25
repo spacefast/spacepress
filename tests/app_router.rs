@@ -6074,7 +6074,7 @@ fn live_forms_draw_over_an_update() {
                 ["B|B|Save B|Delete B?", "C|C|Save C|Delete C?", "D|new|Save D|Delete D?"], "Reply to D",
                 ["A|A|Save A|Delete A?", "C|C|Save C|Delete C?", "D|new|Save D|Delete D?"], "Reply to D",
             ],
-            "a Disclosure someone has opened": ["Reply to D", "B", "for B", true, "D|new|Save D|Delete D?"],
+            "a Disclosure someone has opened": ["Reply to C", "B", "for B", true, "D|new|Save D|Delete D?"],
             "a text whose record goes to another list": ["", "", "for B"],
             "another page's content after Back, Forward and a failed poll": ["Room 2", "2"],
             "an open dialog about the newest record, and one in a row without a key": [["Sure? Delete C? C"], ["B  B"]],
@@ -6083,6 +6083,10 @@ fn live_forms_draw_over_an_update() {
             "typing in a row whose place changes": [["hello you", true]],
             "a dialog only the newest row has": [["for C", true]],
             "a text whose form goes while a record with the same forms comes": "",
+            "an Edit someone types in, and its button goes": [["Edit B mine true"], "Edit+Delete,Edit+Delete,Edit+Delete", "Edit+Delete,Delete,Edit+Delete"],
+            "a question that becomes the opposite one": [["Close B?  true"], "Reopen xB?"],
+            "a reply, and a component goes to the row that comes": [["Reply to C mine true"], "0001", "Reply to C"],
+            "a reply, and a row with a link comes": ["Reply to C mine true"],
             "fields named like something of their form": ["D,D,D", "E,E,E"],
         })
     );
@@ -6253,6 +6257,10 @@ export function Reply({ to }: { to: string }) {
             r#"<Live id="named"><ul>{all.map((s) => <li key={s.id}>{s.name}</li>)}</ul><form action={rename} className="named"><Target to={all.at(-1)?.id ?? 0} /><textarea name="name" /><button type="submit">Reply</button></form></Live>"#,
         ),
         (
+            "noted",
+            r#"<Live id="noted"><ul>{all.map((s) => <li key={s.id}>{s.name}</li>)}</ul>{all.map((s) => <div key={s.id} className="noted"><Disclosure summary="Note"><Reply to={s.name} /></Disclosure></div>)}</Live>"#,
+        ),
+        (
             "drawer",
             r#"<Live id="drawer"><ul>{all.map((s) => <li key={s.id}>{s.name}</li>)}</ul><Drawer><p className="inner">{all.length}</p></Drawer></Live>"#,
         ),
@@ -6284,6 +6292,7 @@ import {{ Target }} from "../../components/Target";
 "#,
                 if name == "two" { "Link, " } else { "" },
                 match name {
+                    "noted" => "import { Disclosure } from \"spacepress/ui\";\nimport { Reply } from \"../../components/Reply\";\n",
                     "drawer" => "import { Drawer } from \"../../components/Drawer\";\n",
                     "mixed" => "import { Counter } from \"../../components/Counter\";\nimport { Reply } from \"../../components/Reply\";\n",
                     "still" => "import { Dialog } from \"../../components/Dialog\";\nimport { Rating } from \"../../components/Rating\";\n",
@@ -6324,6 +6333,7 @@ import {{ Target }} from "../../components/Target";
             "rows matched by their place, then sent and updated": [["B clicked 2: mine", "C clicked 2: ", "D2 clicked 2: "], ["B2 clicked 3: mine", "C clicked 3: for C", "D2 clicked 3: "]],
             "a component's text, when a form in its region is sent": "mine",
             "the latest three, then a link and Back": [3, ["B Save B", "C Save C", "D Save D"], true, true],
+            "a note typed in a component in a Disclosure, and a rename": ["mine!", "Reply to B", 3],
             "a component that names the record": ["A,B,C,D,for E", "A,B,C,D,for E"],
         })
     );

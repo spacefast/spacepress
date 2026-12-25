@@ -628,6 +628,43 @@ const submits = async () => {
     await now("xA,B,C,D");
     return page.$$eval(".votes [name=name]", (all) => all.map((el) => el.value).join(""));
   }));
+  // Opens `trigger` on /held, types if there is a field, runs `change`, and says what each open dialog is then: its
+  // title, its text and whether it is still about the record it was opened for. Then closes it.
+  const held = async (page, id, trigger, change, names, selector) => {
+    await page.goto(`${url}/held`, { waitUntil: "networkidle" });
+    await page.locator(trigger.at).nth(trigger.nth ?? 0).click();
+    const dialog = page.locator(".sp-modal-backdrop:visible");
+    const field = dialog.locator("[name=name]");
+    if (await field.count()) await field.fill("mine");
+    await change();
+    await settled(page, names);
+    await page.waitForFunction(([selector, n]) => document.querySelectorAll(selector).length === n, [selector, names.split(",").length], { timeout: 10000 });
+    await page.evaluate(() => globalThis[Symbol.for("sp/forms")].live);
+    await page.waitForTimeout(200);
+    const seen = await page.$$eval(".sp-modal-backdrop:not([hidden])", (all, id) => all.map((el) => `${el.querySelector(".sp-modal-title").textContent} ${el.querySelector("[name=name]")?.value ?? ""} ${Number(el.querySelector("[name=id]").value) === id}`), id);
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(400);
+    return seen;
+  };
+  await scenario("an Edit someone types in, and its button goes", async (page, [, b]) => {
+    const seen = await held(page, b, { at: ".admin:nth-of-type(2) .sp-modal-trigger" }, () => rename(b, "xB"), "A,xB,C", ".admin");
+    const buttons = () => page.$$eval(".admin", (all) => all.map((el) => [...el.querySelectorAll(".sp-modal-trigger")].map((button) => button.textContent).join("+")).join());
+    const kept = await buttons();
+    await page.locator(".admin").nth(1).locator(".sp-modal-trigger").first().click();
+    await page.fill(".sp-modal-backdrop:visible [name=name]", "");
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(400);
+    return [seen, kept, await buttons()];
+  });
+  await scenario("a question that becomes the opposite one", async (page, [, b]) => {
+    const seen = await held(page, b, { at: ".swap .sp-modal-trigger", nth: 1 }, () => rename(b, "xB"), "A,xB,C", ".swap");
+    return [seen, await page.locator(".swap .sp-modal-title").nth(1).textContent()];
+  });
+  await scenario("a reply, and a component goes to the row that comes", async (page, [, , c]) => {
+    const seen = await held(page, c, { at: ".copied .sp-modal-trigger" }, () => write({ op: "add", name: "D" }), "A,B,C,D", ".beside");
+    return [seen, await page.$$eval(".beside", (all) => all.map((el) => el.querySelectorAll("button").length).join("")), await page.textContent(".copied .sp-modal-title")];
+  });
+  await scenario("a reply, and a row with a link comes", (page, [, , c]) => held(page, c, { at: ".with-link .sp-modal-trigger" }, () => write({ op: "add", name: "D" }), "A,B,C,D", ".linked"));
   await scenario("fields named like something of their form", async (page, [a]) => {
     const last = () => page.$$eval(".last", (all) => all.map((el) => el.textContent).join());
     await write({ op: "add", name: "D" });
@@ -773,6 +810,18 @@ const react = async () => {
     await page.waitForSelector(".onward");
     const back = await seen();
     return [length, before.map((row) => row.replace(/ \d+$/, "")), String(after) === String(before), String(back) === String(before)];
+  });
+  await scenario("a note typed in a component in a Disclosure, and a rename", async (page, [, b]) => {
+    await page.goto(`${url}/noted`, { waitUntil: "networkidle" });
+    await page.waitForFunction(() => document.querySelectorAll(".own textarea").length === 3);
+    await page.locator(".noted .sp-disclosure-trigger").nth(1).click();
+    await page.locator(".own textarea").nth(1).fill("mine");
+    await rename(b, "B2");
+    await settled(page, "A,B2,C");
+    await page.waitForTimeout(200);
+    await page.keyboard.type("!");
+    const typed = await page.locator(".own textarea").nth(1).inputValue();
+    return [typed, await page.locator(".own button").nth(1).textContent(), await page.locator(".own").count()];
   });
   const named = {};
   for (const [form, at] of [[".target", path], [".named", "/named"]]) await scenario("a component that names the record", async (page) => {

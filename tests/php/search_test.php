@@ -309,10 +309,8 @@ wp_set_current_user( 0 );
 eq( 'two touching paragraphs are two words: the second one is found', $list( 'posts', 'sencha', 'ed' ), array( $touching['id'] ) );
 wp_set_current_user( 1 );
 $db->delete( 'posts', array( 'id' => $touching['id'] ) );
-wp_set_current_user( 0 );
 // A restore brings back the entries the delete removed: a post kind, a table kind deleted on its own,
 // and one that was deleted and comes back with the item it references.
-wp_set_current_user( 1 );
 $db->restore( 'posts', array( 'id' => $touching['id'] ) );
 eq( 'a restored post is found again', $list( 'posts', 'sencha', 'ed' ), array( $touching['id'] ) );
 $reply = $db->insert(
@@ -871,7 +869,7 @@ check( 'once migrated, the check runs and records the shape', $plugin->migrated(
 
 // The shape an older runtime recorded, before a restore wrote entries: each kind is rebuilt once.
 $recorded = get_option( 'sp_search_shape' );
-update_option( 'sp_search_shape', array_map( static fn ( array $kind ): array => $kind['fields'] ?? $kind, $recorded ), false );
+update_option( 'sp_search_shape', array_map( static fn ( array $kind ): array => $kind['fields'], $recorded ), false );
 $wp->exec( 'DELETE FROM `{prefix}sp__jobs` WHERE `job` = ?', array( \SpacePress\Search\Index::JOB ) );
 \SpacePress\Search\Index::reindexChanged();
 $queued = array_column( array_map( static fn ( array $j ): array => json_decode( $j['input'], true ), $jobs() ), 'kind' );

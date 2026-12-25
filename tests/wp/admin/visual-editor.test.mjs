@@ -1,73 +1,16 @@
 // Run after cargo build and installing the admin's Playwright Chromium.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cp, mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { expect as playwrightExpect, root, serveApp, signIn } from './serve-app.mjs';
+import { expect as playwrightExpect } from './serve-app.mjs';
+import { openStudio } from './studio.mjs';
 
 // Each page switch mounts a new Gutenberg canvas. Use the same deadline for its
 // contents as for the navigation actions, including when several editors open together.
 const expect = playwrightExpect.configure({ timeout: 20000 });
 
 test('edit several pages in one editor', { concurrency: true }, async (t) => {
-  const temp = await mkdtemp(join(tmpdir(), 'sp-visual-editor-'));
-  t.after(() => rm(temp, { recursive: true, force: true }));
-  const app = join(temp, 'project');
-  await cp(join(root, 'tests/fixtures/visual-editor'), app, { recursive: true });
-  const { url, browser } = await serveApp(t, app,
-    "<?php add_filter('pre_http_request', static fn () => new WP_Error('offline'));");
-  const setup = await browser.newContext();
-  const login = await setup.newPage();
-  await login.goto(url + '/');
-  await signIn(login, 'admin');
-  await login.locator('#wp-submit').click();
-  await login.waitForURL(url + '/');
-  const storageState = await setup.storageState();
-  await setup.close();
-  const ids = await (await fetch(url + '/wp-json/wp/v2/pages?per_page=20&_fields=id,link')).json();
-  const home = ids.find(({ link }) => new URL(link).pathname === '/').id;
+  const { url, home, browser, storageState, editor } = await openStudio(t);
 
-  /** Each case has its own editor. */
-  async function editor(options = {}) {
-    const context = await browser.newContext({ storageState, viewport: { width: 1440, height: 900 }, ...options });
-    const page = await context.newPage();
-    page.setDefaultTimeout(20000);
-    const errors = [];
-    page.on('pageerror', (error) => errors.push(error.message));
-    await page.goto(url + '/wp-admin/new/types/page/edit/' + home);
-    const canvas = page.frameLocator('iframe[name="editor-canvas"]');
-    const heading = canvas.locator('.opening h2');
-    await expect(heading).toHaveText('Two days among the terns', { timeout: 40000 });
-    await expect(page.locator('.studio-editor[data-live]')).toBeVisible();
-    return {
-      page, canvas, heading, saturday: canvas.locator('.sessions h2'),
-      button: (name) => page.getByRole('button', { name, exact: true }),
-      /** Opens another page from the outline. */
-      async open(name) {
-        const toggle = page.getByRole('button', { name: 'Pages and sections', exact: true });
-        if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
-        await page.getByRole('navigation', { name: 'Pages and sections' }).getByRole('button', { name }).first().click();
-      },
-      /** The menu under the site's name. */
-      async menu(name) {
-        await page.getByRole('group', { name: 'Space', exact: true }).locator('[aria-haspopup]').click();
-        await page.getByRole('menuitem', { name }).click();
-      },
-      async type(field, value) {
-        await field.click();
-        await field.fill(value);
-        await field.press('Enter');
-        await expect(field).toHaveText(value);
-      },
-      async close() {
-        assert.deepEqual(errors, []);
-        await context.close();
-      },
-    };
-  }
-
-  // These save nothing, so they can share the pages.
   await Promise.all([
     t.test('unsaved edits and one history cover every page, one by one and on the canvas', async () => {
       const { page, heading, saturday, button, open, type, close } = await editor();
@@ -85,13 +28,13 @@ test('edit several pages in one editor', { concurrency: true }, async (t) => {
       await expect(saturday).toHaveText('Saturday on the marsh');
 
       await button('Show all pages').click();
-      await expect(page.getByRole('button', { name: /^Edit (Home|Guides|Programme|Getting Here)$/ })).toHaveCount(4);
+      await expect(page.getByRole('button', { name: /^Edit (Home|Crew|Guides|Programme|Getting Here)$/ })).toHaveCount(5);
       const other = page.frameLocator('.studio-board iframe[title="Home"]');
       await expect(other.locator('.opening h2')).toHaveText('Terns and tides');
       await expect(page.locator('.studio-board > header [aria-label="Unsaved changes"]')).toHaveCount(2);
       // Every page stands in one row from the same line, and is as tall as it is.
       const boxes = () => page.locator('.studio-board__sheet').evaluateAll((all) => all.map((node) => { const { top, bottom, right } = node.getBoundingClientRect(); return { top: Math.round(top), height: Math.round(bottom - top), right }; }));
-      await expect.poll(async () => { const all = await boxes(); return all.length === 4 && new Set(all.map(({ top }) => top)).size === 1 && all.every(({ height, right }) => height > 80 && right <= 1440) && new Set(all.map(({ height }) => height)).size > 1; }).toBe(true);
+      await expect.poll(async () => { const all = await boxes(); return all.length === 5 && new Set(all.map(({ top }) => top)).size === 1 && all.every(({ height, right }) => height > 80 && right <= 1440) && new Set(all.map(({ height }) => height)).size > 1; }).toBe(true);
       await button('Edit Home').click();
       await expect(heading).toHaveText('Terns and tides');
       // A React page that nobody has opened gets its document now. It comes into view all the same.
@@ -390,7 +333,7 @@ test('edit several pages in one editor', { concurrency: true }, async (t) => {
     const settings = page.getByRole('complementary', { name: 'Selected block' });
     const sections = canvas.locator('.wp-block-group');
     const order = () => canvas.locator('h2.wp-block-heading').allTextContents();
-    const version = page.getByRole('button', { name: /^Version \d+, / });
+    const version = page.getByRole('group', { name: 'Version', exact: true }).getByRole('button').first();
     await edit(id);
 
     // The second section is dragged over the first.
@@ -401,11 +344,9 @@ test('edit several pages in one editor', { concurrency: true }, async (t) => {
     await page.mouse.move(handle.x + 8, handle.y + 8);
     await page.mouse.down();
     await page.mouse.move(first.x + 80, first.y + 40, { steps: 12 });
-    await expect(async () => {
-      await page.mouse.move(first.x + 80 + Math.random() * 4, first.y + 8);
-      await expect(page.locator('.studio-drop')).toBeVisible({ timeout: 300 });
-      assert.equal(await page.evaluate(() => window.wp.data.select('core/block-editor').getBlockInsertionPoint().index), 0);
-    }).toPass({ timeout: 10000 });
+    await page.mouse.move(first.x + 80, first.y + 8);
+    await expect(page.locator('.studio-chip')).toHaveText(/Before “First”/);
+    await expect(page.locator('.studio-drop')).toBeVisible();
     await page.mouse.up();
     await expect.poll(order).toEqual(['Second', 'First']);
 
@@ -441,7 +382,7 @@ test('edit several pages in one editor', { concurrency: true }, async (t) => {
 
     await button('Save Version').click();
     await expect(page.getByText(/^Saved Version \d+\./).first()).toBeVisible();
-    await expect(version).toHaveAccessibleName(/Saved, not published/);
+    await expect(version).toHaveAccessibleName(/^Saved privately\. Version \d+ is private\./);
     assert.equal(await page.evaluate(() => window.wp.data.select('core').__experimentalGetDirtyEntityRecords().length), 0);
     assert.doesNotMatch(await visitor(), /Seats are free/);
     assert.doesNotMatch(await visitor(other.link), /at night/);
@@ -461,20 +402,22 @@ test('edit several pages in one editor', { concurrency: true }, async (t) => {
     await expect(added).toHaveText('Seats are free.');
 
     // A colleague saves a version of their own. Publishing asks to look at it first.
-    const number = Number(/\d+/.exec(await version.textContent())[0]);
+    const number = Number(/\d+/.exec(await version.getAttribute('aria-label'))[0]);
     const { id: theirs } = await api({ path: '/spacepress-admin/v1/reviews', method: 'POST', data: { version: true } });
     await api({ path: '/wp/v2/pages/' + other.id, method: 'POST', data: { title: 'Pier, theirs', sp_review: theirs } });
     await api({ path: `/spacepress-admin/v1/reviews/${theirs}/seal`, method: 'POST', data: { count: 1 } });
-    const publish = async () => {
-      await button('More ways to save').click();
-      await page.getByRole('menuitem', { name: `Publish Version ${number}`, exact: true }).click();
-    };
-    await publish();
+    const dialog = page.getByRole('dialog', { name: `Publish Version ${number}?` });
+    await button('Review & publish').click();
     await expect(page.getByText(`Version ${number + 1} was saved by`, { exact: false }).first()).toBeVisible();
+    await expect(dialog).toHaveCount(0);
+    await button('Review & publish').click();
+    // Every page of the version is there before anything goes live.
+    await expect(dialog.getByRole('listitem')).toHaveCount(2);
+    await expect(dialog.getByRole('listitem').filter({ hasText: 'Pier' }).locator('ins')).toHaveText('Lamps at night');
     assert.doesNotMatch(await visitor(), /Seats are free/);
-    await publish();
+    await dialog.getByRole('button', { name: 'Publish', exact: true }).click();
     await expect(page.getByText(`Version ${number} is live`, { exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: `Version ${number}, What visitors see` })).toBeVisible();
+    await expect(version).toHaveAccessibleName(`Live. Version ${number} is what visitors see.`);
     const live = await visitor();
     assert.match(live, /Seats are free/);
     assert.match(live, /border-radius:24px/);

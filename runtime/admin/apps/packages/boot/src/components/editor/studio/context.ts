@@ -13,6 +13,11 @@ export type Canvas = {
 	deck: boolean;
 };
 
+/** The part of a component that was chosen, and what the section around it is called. */
+export type Chosen = { label: string; section?: string };
+/** What the settings show instead of the part that was clicked: its section, or all of the component. */
+export type Whole = 'section' | 'all' | null;
+
 export type StudioHost = {
 	/** Whether the studio's controls replace Gutenberg's. */
 	on: boolean;
@@ -24,12 +29,11 @@ export type StudioHost = {
 	report: ( canvas: Canvas ) => void;
 	showStudio: () => void;
 	/** Names the part of a component that was chosen on the page. */
-	setField: ( label: string | null ) => void;
-	/** Whether the selected component itself was chosen, and not the part of it that was clicked. */
-	whole: boolean;
-	setWhole: ( whole: boolean ) => void;
+	setField: ( field: Chosen | null ) => void;
+	whole: Whole;
+	setWhole: ( whole: Whole ) => void;
 };
 
-const none: StudioHost = { on: false, available: false, body: null, links: [], report: () => {}, showStudio: () => {}, setField: () => {}, whole: false, setWhole: () => {} };
+const none: StudioHost = { on: false, available: false, body: null, links: [], report: () => {}, showStudio: () => {}, setField: () => {}, whole: null, setWhole: () => {} };
 export const StudioContext = createContext< StudioHost >( none );
 export const useStudio = () => useContext( StudioContext );

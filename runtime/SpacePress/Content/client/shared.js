@@ -6,7 +6,7 @@
 	const TYPE = 'sp_tsx_text';
 	const PATH = /^\/?wp\/v2\/sp-tsx-text(?:\/(\d+))?(?=[/?]|$)/;
 	const { useEffect, useMemo, useRef } = wp.element;
-	const { dispatch, select, useSelect } = wp.data;
+	const { dispatch, resolveSelect, select, useSelect } = wp.data;
 	const { __, _n, sprintf } = wp.i18n;
 	/** Pages opened since this document loaded. Another page can have saved their shared text since. */
 	const opened = new Set();
@@ -149,7 +149,8 @@
 			// Typing in one field is one step to undo, as it is in a block.
 			const now = Date.now();
 			const keys = Object.keys(next).join();
-			const isCached = last.current.keys === keys && now - last.current.at < 1000;
+			// So is a picture that changes together with its description.
+			const isCached = now - last.current.at < (last.current.keys === keys ? 1000 : 20);
 			last.current = { keys, at: now };
 			for (const [record, values] of edits) edit(record, values, { isCached });
 		}
@@ -162,5 +163,20 @@
 		if (bases.has(id)) Object.assign(bases.get(id), { rev, old: undefined });
 	}
 
-	window.spComponentText = { useComponentText, edit, became, page: (id) => bases.get(id)?.page };
+	/** What someone needs to bring back the edits of a record after a reload. */
+	function origin(id) {
+		return { rev: started(id), page: pageOf(id) };
+	}
+
+	/** Brings back edits that a tab lost, made on `page` to the copy `rev`. Says no once the text is another copy. */
+	async function restore(id, page, rev, values, options) {
+		const given = (await resolveSelect('core').getEntityRecord('postType', 'sp_tsx_page', page))?.tsxShared?.find((record) => record.id === id);
+		if (!given || given._rev !== rev) return false;
+		if (!select('core').hasEntityRecord('postType', TYPE, id)) receive([given]);
+		bases.set(id, { rev, old: undefined, known: new Set(), page });
+		dispatch('core').editEntityRecord('postType', TYPE, id, values, options);
+		return true;
+	}
+
+	window.spComponentText = { useComponentText, edit, became, origin, restore, page: (id) => bases.get(id)?.page };
 })(window.wp);

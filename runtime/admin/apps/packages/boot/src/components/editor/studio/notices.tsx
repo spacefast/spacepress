@@ -8,7 +8,9 @@ type Notice = { id: string; type: string; status: string; content: string; isDis
 
 /** What Gutenberg says above its canvas, which has no room here. */
 export function Notices() {
-	const notices = useSelect( ( select ) => select( noticesStore ).getNotices() as Notice[], [] ).filter( ( { type } ) => type !== 'snackbar' );
+	const notices = useSelect( ( select ) => select( noticesStore ).getNotices() as Notice[], [] ).filter( ( { type } ) => type !== 'snackbar' )
+		// One question about lost changes is enough. The studio's own is about every page.
+		.filter( ( { id }, _index, all ) => id !== 'wpEditorAutosaveRestore' || ! all.some( ( other ) => other.id === 'studio-recovery' ) );
 	const { removeNotice } = useDispatch( noticesStore );
 	if ( ! notices.length ) return null;
 	return (

@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import type { Place } from '../studio/place';
 
 /** A document the page switcher can open. A React page has no post until someone opens it. */
 export type Page = {
@@ -46,7 +47,7 @@ export function updateSession( next: Partial< Session > ) {
 // Pages opened from the switcher share core-data's edits and its undo history, and the
 // save panel lists them together. Moving between them is not leaving.
 const routes = new Set< string >();
-let beforeSwitch: ( () => void ) | undefined;
+const beforeSwitch = new Set< () => void >();
 
 export function joinWorkspace( ...pathnames: string[] ) {
 	for ( const pathname of pathnames ) routes.add( pathname );
@@ -60,16 +61,14 @@ export const inWorkspace = ( pathname: string ) => routes.has( pathname );
 /** Whether a navigation, Back and Forward too, keeps the edits in the same editor. */
 export function isPageSwitch( current: string, next: string ) {
 	if ( ! routes.has( current ) || ! routes.has( next ) ) return false;
-	beforeSwitch?.();
+	for ( const tell of beforeSwitch ) tell();
 	return true;
 }
 
 /** Runs while the page being left is still on the canvas. */
 export function onPageSwitch( callback: () => void ) {
-	beforeSwitch = callback;
-	return () => {
-		if ( beforeSwitch === callback ) beforeSwitch = undefined;
-	};
+	beforeSwitch.add( callback );
+	return () => { beforeSwitch.delete( callback ); };
 }
 
 let saveAll: ( () => Promise< boolean > ) | undefined;
@@ -87,7 +86,12 @@ export function onSaveAll( callback: () => Promise< boolean > ) {
 /** Every record edited in this session, also after it was saved: Undo can still reach it. */
 export const seenRecords = new Map< string, SeenRecord >();
 
+/** Where someone was on a page: what stood at the top, and the selected block by its position and name. */
+export type Visit = { place: Place; block?: { path: number[]; name: string; text?: { key: string; start: number; end: number } } };
+export const visits = new Map< string, Visit >();
+
 export function leaveWorkspace() {
+	visits.clear();
 	routes.clear();
 	seenRecords.clear();
 	snapshots.clear();

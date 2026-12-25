@@ -7,9 +7,10 @@ jest.mock( '@wordpress/api-fetch' );
 jest.mock( '@wordpress/route', () => ( { useParams: () => ( { id: mockId } ) } ) );
 jest.mock( '@spacepress-admin/admin-toolkit', () => ( {
 	Page: ( { title, subTitle, actions, children }: Record< string, React.ReactNode > ) => <main><h1>{ title }</h1><p>{ subTitle }</p>{ actions }{ children }</main>,
-	errorMessage: ( error: { message?: string }, fallback: string ) => error.message ?? fallback,
+	...jest.requireActual< object >( '../../../packages/admin-toolkit/src/components/review' ),
 } ) );
 jest.mock( '../style.scss', () => ( {} ) );
+jest.mock( '../../../packages/admin-toolkit/src/components/review/style.scss', () => ( {} ) );
 
 type Call = { path: string; method?: string; resolve: ( value: unknown ) => void; reject: ( error: unknown ) => void };
 let calls: Call[] = [];
@@ -21,7 +22,7 @@ beforeEach( () => {
 } );
 const review = ( id: number, more = {} ) => ( {
 	id, title: `Review ${ id }`, state: 'ready', author: 'Ada', createdAt: '2027-01-04T10:00:00.000Z', outdated: false,
-	items: [ { id: 1, title: 'Ferry', shared: false, link: `http://localhost/ferry-${ id }/`, stale: false, changes: [ { before: 'Two boats', after: 'Three boats' } ] } ], ...more,
+	items: [ { id: 1, title: 'Ferry', shared: false, where: null, more: 0, link: `http://localhost/ferry-${ id }/`, stale: false, changes: [ { before: 'Two boats', after: 'Three boats' } ] } ], ...more,
 } );
 const settle = ( run: () => void ) => act( async () => { run(); } );
 // Notices are also read out from a region that nobody sees.
@@ -71,6 +72,17 @@ it( 'says the result is unknown until it has been read', async () => {
 	await settle( () => calls[ 3 ].resolve( review( 7, { state: 'published' } ) ) );
 	expect( seen( /not known yet/ ) ).toBeNull();
 	expect( screen.getByText( /^Published\. Shared by Ada/ ) ).toBeInTheDocument();
+	expect( calls.filter( ( { method } ) => method === 'POST' ) ).toHaveLength( 1 );
+} );
+
+it( 'sends one publication for a double-click, and tells where shared text shows and what is not listed', async () => {
+	render( <Stage /> );
+	const items = [ { ...review( 7 ).items[ 0 ], title: 'Closing banner', shared: true, where: { pages: [ '/story/', '/plain/' ], more: true }, more: 3 } ];
+	await settle( () => calls[ 0 ].resolve( review( 7, { items } ) ) );
+	expect( screen.getByText( /Also on \/story\/, \/plain\/ and more\./ ) ).toBeInTheDocument();
+	expect( screen.getByText( /3 more changes are not listed/ ) ).toBeInTheDocument();
+	const publish = button( 'Publish all changes' )!;
+	act( () => { publish.click(); publish.click(); } );
 	expect( calls.filter( ( { method } ) => method === 'POST' ) ).toHaveLength( 1 );
 } );
 

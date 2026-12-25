@@ -476,6 +476,9 @@ importers:
       '@wordpress/a11y':
         specifier: 5.4.1
         version: 5.4.1
+      '@wordpress/api-fetch':
+        specifier: 8.4.1
+        version: 8.4.1
       '@wordpress/base-styles':
         specifier: 15.3.1
         version: 15.3.1
@@ -1774,9 +1777,6 @@ importers:
       '@spacepress-admin/admin-toolkit':
         specifier: workspace:*
         version: link:../../packages/admin-toolkit
-      '@wordpress/api-fetch':
-        specifier: 8.4.1
-        version: 8.4.1
       '@wordpress/components':
         specifier: 45.2.1
         version: 45.2.1(@emotion/is-prop-valid@1.4.0)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)

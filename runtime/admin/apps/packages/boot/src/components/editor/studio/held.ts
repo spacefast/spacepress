@@ -10,7 +10,7 @@ export type HeldItem = { id: number; rest: string; params: Params | null; stale:
 type Row = Record< string, unknown > & { id?: number };
 
 export const REST: Record< string, string > = { page: 'pages', sp_tsx_page: 'sp-tsx-pages', sp_tsx_text: 'sp-tsx-text' };
-const NAMES = Object.fromEntries( Object.entries( REST ).map( ( [ name, rest ] ) => [ rest, name ] ) );
+export const NAMES = Object.fromEntries( Object.entries( REST ).map( ( [ name, rest ] ) => [ rest, name ] ) );
 const SAVED = /^\/?wp\/v2\/(pages|sp-tsx-pages|sp-tsx-text)(?:\/(\d+))?(?=\?|$)/;
 const TOKEN = /"_rev":"(?:[^"\\]|\\.)*"/;
 const TEXTS = [ 'title', 'content', 'excerpt' ];
@@ -41,7 +41,7 @@ function overlay< Value extends Row >( name: string, row: Value ): Value {
 }
 
 const clean = ( content: string ) => serialize( parse( content.replace( TOKEN, '"_rev":""' ) ) );
-const sameText = ( a: unknown, b: unknown ) => typeof a === 'string' && typeof b === 'string' && ( a === b || clean( a ) === clean( b ) );
+export const sameText = ( a: unknown, b: unknown ) => typeof a === 'string' && typeof b === 'string' && ( a === b || clean( a ) === clean( b ) );
 
 /** What an ordinary save left of a held document. The parts it sent are the live text now. */
 function settle( name: string, item: HeldItem, sent: Params, saved: Row ) {

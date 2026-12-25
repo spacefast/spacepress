@@ -9,22 +9,29 @@ import { __ } from '@wordpress/i18n';
 import { lineSolid, pages as pagesIcon, plus } from '@wordpress/icons';
 import { unlock } from '@spacepress-admin/admin-toolkit';
 import { ShareReview } from '../pages/share-review';
+import { slashed } from '../pages/use-pages';
 import { usePageSwitcher } from '../pages/use-page-switcher';
-import { onSaveAll, snapshotOf, updateSession, useSession, type Page } from '../pages/workspace';
+import { onSaveAll, snapshotOf, updateSession, useSession, visits, type Page } from '../pages/workspace';
 import { Back } from './back';
 import { BlockTools } from './block-tools';
 import { Boards } from './boards';
 import { useCanvasFrame } from './canvas-frame';
-import { StudioContext, type Canvas } from './context';
+import { StudioContext, type Canvas, type Chosen, type Whole } from './context';
 import { Header } from './header';
 import { Inspector } from './inspector';
 import { Notices } from './notices';
 import { Outline } from './outline';
 import type { PageCopy } from './page-frame';
+import { placeAt, topOf, type Place } from './place';
 import { Preview } from './preview';
+import { PublishReview } from './publish-review';
+import { useRecovery } from './recovery';
 import { Tool } from './ui';
+import { useClear } from './use-clear';
+import { useEarly } from './use-early';
 import { DESKTOP, GAP, PHONE, TOP, useStage } from './use-stage';
 import { useVersions } from './use-versions';
+import { useVisits } from './use-visits';
 import './style.scss';
 
 // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment -- unlock() returns untyped private APIs
@@ -72,10 +79,12 @@ export function Studio( { postType, postId, isPreview, entityEditorPath, childre
 	const [ outline, setOutline ] = useState( false );
 	const [ previewing, setPreviewing ] = useState< Page | null >( null );
 	const [ sharing, setSharing ] = useState( false );
-	const [ field, setField ] = useState< string | null >( null );
-	const [ whole, setWhole ] = useState( false );
+	const [ field, setField ] = useState< Chosen | null >( null );
+	const [ whole, setWhole ] = useState< Whole >( null );
+	/** A page alone has moved aside for the settings of a block. */
+	const [ aside, setAside ] = useState( false );
 	const width = phone ? PHONE : DESKTOP;
-	const stage = useStage( { count: Math.max( 1, pages.length ), width, all, outline: outline && ! previewing, narrow } );
+	const stage = useStage( { count: Math.max( 1, pages.length ), width, all, outline: outline && ! previewing, narrow, aside } );
 	const frame = useCanvasFrame( body, key, !! mounted?.layout, on );
 	const [ heights, setHeights ] = useState< Record< string, number > >( {} );
 	const onHeight = useCallback( ( page: string, height: number ) => setHeights( ( now ) => now[ page ] === height ? now : { ...now, [ page ]: height } ), [] );
@@ -127,6 +136,7 @@ export function Studio( { postType, postId, isPreview, entityEditorPath, childre
 		if ( ! narrow ) setTimeout( () => void enableComplementaryArea( 'core', area ) );
 	};
 	const { reload, save } = versions;
+	useRecovery( { ready: on && versions.ready, build: versions.build, draft: versions.draft, collect: versions.collect } );
 	const showStudio = useCallback( () => {
 		setTools( false );
 		// A page can have been saved with Gutenberg's own button.
@@ -153,7 +163,7 @@ export function Studio( { postType, postId, isPreview, entityEditorPath, childre
 	useEffect( () => on ? onSaveAll( save ) : undefined, [ on, save ] );
 
 	// Lines keep their width on the screen at every zoom.
-	const { zoom, stage: area, wheel, show } = stage;
+	const { zoom, stage: area, wheel, show, land } = stage;
 	useEffect( () => {
 		const root = body?.ownerDocument.documentElement;
 		root?.style.setProperty( '--studio-line', 1.5 / zoom + 'px' );
@@ -173,11 +183,13 @@ export function Studio( { postType, postId, isPreview, entityEditorPath, childre
 
 	// Undo, Back and links can open another page too. Bring it into view as the outline does.
 	const shown = useRef( key );
+	/** Where to arrive on a page that is on its way to the canvas. */
+	const arrival = useRef< { key: string; place: Place } | null >( null );
 	useLayoutEffect( () => {
 		if ( shown.current === key || ! listed ) return;
 		shown.current = key;
-		if ( on ) show( index );
-	}, [ key, index, listed, on, show ] );
+		if ( on ) show( index, arrival.current?.key === key || all ? undefined : visits.get( key )?.place.y, true );
+	}, [ key, index, listed, on, show, all ] );
 	// The editor can be opened at a block, as from Edit beside it on the page.
 	const revealed = useRef< string | null >( null );
 	const live = on && frame.ready && frame.height !== undefined && ( listed || ! all );
@@ -196,22 +208,129 @@ export function Studio( { postType, postId, isPreview, entityEditorPath, childre
 		const element = id && blocks.getBlockOrder().length > 1 ? body.querySelector( `[data-block="${ id }"]` ) : null;
 		if ( element ) show( index, element.getBoundingClientRect().top );
 	}, [ live, body, key, index, registry, show ] );
+	const { remember, reselect } = useVisits( { on, live, page: key, body, stage } );
+	const [ still, setStill ] = useState( false );
+	const makeRoom = useCallback( () => {
+		if ( all || narrow || aside ) return false;
+		setAside( true );
+		return true;
+	}, [ all, narrow, aside ] );
+	const hush = useClear( { on: live && stage.editable && ! previewing, stage: area, body, narrow, makeRoom } );
+	const chosen = useSelect( ( select ) => !! select( blockStore ).getSelectedBlockClientId(), [] );
+	// The page goes back to the middle once nothing is chosen, and not while someone chooses the next thing.
+	useEffect( () => {
+		if ( chosen || ! aside ) return;
+		const timer = setTimeout( () => setAside( false ), 600 );
+		return () => clearTimeout( timer );
+	}, [ chosen, aside ] );
+
+	// A page comes back at the part someone left, with what was selected there.
+	const settled = useRef< string | null >( null );
+	useLayoutEffect( () => {
+		if ( ! live || ! body ) {
+			settled.current = null;
+			return;
+		}
+		if ( settled.current === key ) return;
+		settled.current = key;
+		const asked = arrival.current?.key === key ? arrival.current.place : undefined;
+		arrival.current = null;
+		const visit = visits.get( key );
+		if ( asked ) {
+			revealed.current ??= key;
+			hush();
+			land( index, topOf( body.ownerDocument, asked ) );
+			return;
+		}
+		if ( ! visit || all ) return;
+		hush();
+		land( index, topOf( body.ownerDocument, visit.place ) );
+		reselect( visit );
+	}, [ live, body, key, index, all, still, land, reselect, hush ] );
+	useEarly( { on: on && stage.editable && ! previewing, live, page: key, stage: area, body } );
 	const open = ( page: Page, at: number, place?: number ) => {
+		remember();
+		// One page alone opens where it was left. In the row, someone points at the place.
 		show( at, place );
+		if ( narrow ) setOutline( false );
 		if ( page.key === key ) return;
-		shown.current = page.id === null ? shown.current : page.key;
+		shown.current = page.id === null || ! all ? shown.current : page.key;
 		void switcher.open( page );
 	};
 	const setAll = ( next: boolean ) => {
 		capture();
+		remember();
+		const place = live && body && stage.editable ? placeAt( body.ownerDocument, stage.at() ) : visits.get( key )?.place;
 		stage.reset();
 		updateSession( { canvas: next } );
+		// The row starts with all of it in view. One page starts where someone was.
+		if ( ! next && place ) {
+			arrival.current = { key, place };
+			settled.current = null;
+			setStill( ( now ) => ! now );
+		}
 	};
 	const preview = ( page: Page | undefined ) => {
 		if ( ! page ) return;
 		capture();
+		remember();
+		start.current = page.key === key && live && body ? placeAt( body.ownerDocument, stage.at() ) : visits.get( page.key )?.place ?? null;
 		setPreviewing( page );
 	};
+	const start = useRef< Place | null >( null );
+	const inPreview = useRef< ( () => { page: Page; place: Place | null } ) | null >( null );
+	/** Edits what the preview shows, at the same part of the page. */
+	const editPreviewed = () => {
+		const at = inPreview.current?.();
+		setPreviewing( null );
+		if ( ! at ) return;
+		const { page, place } = at;
+		if ( page.key === key ) {
+			if ( place && body ) land( index, topOf( body.ownerDocument, place ) );
+			hush();
+			return;
+		}
+		if ( place ) arrival.current = { key: page.key, place };
+		void switcher.open( page );
+	};
+	/** Shows a page of the version that is about to be published. */
+	const look = ( link: string ) => {
+		const path = new URL( link, window.location.origin ).pathname;
+		preview( pages.find( ( page ) => page.path !== null && slashed( page.path ) === slashed( path ) ) ?? current );
+	};
+
+	/** Zooms at what is selected, so that it does not leave the window. */
+	const zoomBy = ( by: 1 | -1 ) => {
+		const id = registry.select( blockStore ).getSelectedBlockClientId();
+		const element = live && body?.ownerDocument.defaultView?.frameElement;
+		const block = id && body?.querySelector( `[data-block="${ id }"]` )?.getBoundingClientRect();
+		const box = area?.getBoundingClientRect();
+		if ( ! element || ! block || ! box ) return stage.step( by );
+		const outer = element.getBoundingClientRect();
+		const point = { x: outer.left - box.left + ( block.left + block.width / 2 ) * zoom, y: outer.top - box.top + ( block.top + Math.min( block.height, 80 ) / 2 ) * zoom };
+		stage.step( by, point.x > 0 && point.x < box.width && point.y > 0 && point.y < box.height ? point : undefined );
+	};
+	const outlineRegion = useRef< HTMLElement >( null );
+	const closeOutline = () => {
+		setOutline( false );
+		document.querySelector< HTMLElement >( '[data-studio-outline]' )?.focus();
+	};
+	// On a phone the list covers the page. A press beside it closes it, as it does a menu.
+	useEffect( () => {
+		if ( ! outline || ! narrow ) return;
+		outlineRegion.current?.querySelector< HTMLElement >( '[aria-current]' )?.focus( { preventScroll: true } );
+		const away = ( event: Event ) => {
+			const target = event.target as Element;
+			if ( ! outlineRegion.current?.contains( target ) && ! target.closest?.( '[data-studio-outline]' ) ) setOutline( false );
+		};
+		const doc = body?.ownerDocument;
+		document.addEventListener( 'pointerdown', away, true );
+		doc?.addEventListener( 'pointerdown', away, true );
+		return () => {
+			document.removeEventListener( 'pointerdown', away, true );
+			doc?.removeEventListener( 'pointerdown', away, true );
+		};
+	}, [ outline, narrow, body ] );
 
 	/** Drags the empty workspace. */
 	const pan = ( event: React.PointerEvent< HTMLElement > ) => {
@@ -234,8 +353,8 @@ export function Studio( { postType, postId, isPreview, entityEditorPath, childre
 		<StudioContext.Provider value={ host }>
 			<div className={ on ? 'studio' : 'studio-off' } data-narrow={ narrow || undefined } data-previewing={ previewing ? '' : undefined }
 				style={ { '--top': TOP + 'px', '--w': width, '--gap': GAP, '--count': all ? Math.max( 1, pages.length ) : 1, '--tall': tallest, '--tail': stage.tail + 'px' } as CSSProperties }>
-				{ on && <Header back={ <Back postType={ postType } /> } previewing={ !! previewing } setPreviewing={ ( next ) => next ? preview( current ) : setPreviewing( null ) }
-					phone={ phone } setPhone={ setPhone } outline={ outline } setOutline={ setOutline } all={ all } setAll={ setAll } many={ pages.length > 1 } versions={ versions }
+				{ on && <Header back={ <Back postType={ postType } /> } previewing={ !! previewing } setPreviewing={ ( next ) => { if ( next === !! previewing ) return; if ( next ) preview( current ); else editPreviewed(); } }
+					phone={ phone } setPhone={ setPhone } outline={ outline } setOutline={ setOutline } all={ all } setAll={ setAll } many={ pages.length > 1 } narrow={ narrow } versions={ versions }
 					liveUrl={ current && current.path !== null ? current.link : undefined } shareable={ versions.unsaved } share={ () => setSharing( true ) }
 					openTools={ () => openTools( registry.select( blockStore ).getSelectedBlockClientId() ? 'edit-post/block' : 'edit-post/document' ) } /> }
 				<div ref={ stage.setStage } className={ on ? 'studio-stage' : 'studio-off' } inert={ on && previewing ? 'true' : undefined } onPointerDown={ on ? pan : undefined }>
@@ -249,22 +368,23 @@ export function Studio( { postType, postId, isPreview, entityEditorPath, childre
 						{ editing && body && <BlockTools body={ body } index={ all ? index : 0 } height={ frame.height } /> }
 					</div>
 				</div>
-				{ on && outline && ! previewing && <Outline switcher={ switcher } homePath={ homePath } body={ live ? body : null } height={ frame.height } open={ open } reveal={ ( at ) => {
+				{ on && outline && ! previewing && <Outline switcher={ switcher } homePath={ homePath } body={ live ? body : null } height={ frame.height } region={ outlineRegion } close={ closeOutline } open={ open } reveal={ ( at ) => {
 					show( index, at );
 					// On a phone the list covers what it just showed.
 					if ( narrow ) setOutline( false );
 				} } /> }
 				{ editing && body && <Inspector body={ body } height={ frame.height } locked={ !! mounted?.locked } field={ field } narrow={ narrow } /> }
-				{ on && previewing && <Preview key={ previewing.key } switcher={ switcher } start={ previewing } phone={ phone } copyOf={ copyOf } exit={ () => setPreviewing( null ) } /> }
+				{ on && previewing && <Preview key={ previewing.key } switcher={ switcher } start={ previewing } from={ start.current } shown={ inPreview } phone={ phone } copyOf={ copyOf } exit={ () => setPreviewing( null ) } /> }
 				{ on && ! previewing && (
 					<div role="group" aria-label={ __( 'Zoom', 'spacepress-admin' ) } className="studio-pill studio-zoom">
-						<Tool icon={ lineSolid } label={ __( 'Zoom out', 'spacepress-admin' ) } onClick={ () => stage.step( -1 ) } />
+						<Tool icon={ lineSolid } label={ __( 'Zoom out', 'spacepress-admin' ) } onClick={ () => zoomBy( -1 ) } />
 						<button type="button" className="studio-text" aria-label={ __( 'Fit to the window', 'spacepress-admin' ) } onClick={ stage.fit }>{ Math.round( zoom * 100 ) }%</button>
-						<Tool icon={ plus } label={ __( 'Zoom in', 'spacepress-admin' ) } onClick={ () => stage.step( 1 ) } />
+						<Tool icon={ plus } label={ __( 'Zoom in', 'spacepress-admin' ) } onClick={ () => zoomBy( 1 ) } />
 						{ pages.length > 1 && <Tool icon={ pagesIcon } label={ all ? __( 'Edit one page', 'spacepress-admin' ) : __( 'Show all pages', 'spacepress-admin' ) } pressed={ all } onClick={ () => setAll( ! all ) } /> }
 					</div>
 				) }
 				{ on && <Notices /> }
+				{ on && versions.reviewing !== null && <PublishReview key={ versions.reviewing } id={ versions.reviewing } versions={ versions } close={ versions.closeReview } look={ look } /> }
 				{ sharing && <ShareReview close={ () => setSharing( false ) } /> }
 			</div>
 		</StudioContext.Provider>

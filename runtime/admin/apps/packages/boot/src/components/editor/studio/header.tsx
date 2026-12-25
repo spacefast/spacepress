@@ -18,23 +18,28 @@ function Menu( { label, children }: { label: string; children: ReactNode } ) {
 
 const labelOf = ( number: number ) => sprintf( /* translators: %d: version number. */ __( 'Version %d', 'spacepress-admin' ), number );
 
-function VersionPill( { versions, liveUrl }: { versions: VersionState; liveUrl?: string } ) {
+function VersionPill( { versions, liveUrl, narrow }: { versions: VersionState; liveUrl?: string; narrow: boolean } ) {
 	const navigate = useNavigate();
 	const { draft, live, unsaved, versions: rows } = versions;
 	const number = draft?.number ?? live;
 	const state = unsaved ? 'unsaved' : draft ? 'saved' : 'live';
-	const label = number ? labelOf( number ) : __( 'Live', 'spacepress-admin' );
-	const info = {
-		unsaved: __( 'Unsaved changes', 'spacepress-admin' ),
-		saved: __( 'Saved, not published', 'spacepress-admin' ),
-		live: __( 'What visitors see', 'spacepress-admin' ),
+	const label = {
+		unsaved: __( 'Unsaved', 'spacepress-admin' ),
+		saved: __( 'Saved privately', 'spacepress-admin' ),
+		live: __( 'Live', 'spacepress-admin' ),
 	}[ state ];
+	const info = {
+		unsaved: draft ? sprintf( /* translators: %d: version number. */ __( 'Changed since Version %d. Visitors see the live pages.', 'spacepress-admin' ), draft.number ) : __( 'Only you see these changes.', 'spacepress-admin' ),
+		saved: sprintf( /* translators: %d: version number. */ __( 'Version %d is private. Visitors see the live pages.', 'spacepress-admin' ), number ?? 0 ),
+		live: number ? sprintf( /* translators: %d: version number. */ __( 'Version %d is what visitors see.', 'spacepress-admin' ), number ) : __( 'This is what visitors see.', 'spacepress-admin' ),
+	}[ state ];
+	const viewLive = () => window.open( liveUrl, '_blank', 'noopener' );
 	return (
 		<Pill label={ __( 'Version', 'spacepress-admin' ) } className="studio-version">
 			<Dropdown popoverProps={ { ...MENU, placement: 'bottom-end' } }
 				renderToggle={ ( { isOpen, onToggle } ) => (
-					<button type="button" className="studio-text" onClick={ onToggle } aria-haspopup="true" aria-expanded={ isOpen } aria-label={ `${ label }, ${ info }` }>
-						<i className="studio-status" data-state={ state } />{ label }<Icon icon={ chevronDown } size={ 16 } />
+					<button type="button" className="studio-text" onClick={ onToggle } aria-haspopup="true" aria-expanded={ isOpen } aria-label={ `${ label }. ${ info }` }>
+						<i className="studio-status" data-state={ state } /><span>{ narrow && state === 'saved' ? __( 'Private', 'spacepress-admin' ) : label }</span><Icon icon={ chevronDown } size={ 16 } />
 					</button>
 				) }
 				renderContent={ ( { onClose } ) => (
@@ -44,11 +49,12 @@ function VersionPill( { versions, liveUrl }: { versions: VersionState; liveUrl?:
 								<MenuItem key={ row.id } info={ [ row.number === live ? __( 'Live', 'spacepress-admin' ) : row.state === 'published' ? __( 'Published earlier', 'spacepress-admin' ) : __( 'Not published', 'spacepress-admin' ), row.author, new Date( row.createdAt ).toLocaleString( undefined, { dateStyle: 'medium', timeStyle: 'short' } ) ].filter( Boolean ).join( ', ' ) }
 									onClick={ () => { onClose(); void navigate( { to: '/reviews/' + row.id } ); } }>{ labelOf( row.number ) }</MenuItem>
 							) ) }
+							{ narrow && liveUrl && <MenuItem icon={ external } iconPosition="left" onClick={ () => { onClose(); viewLive(); } }>{ __( 'View live page', 'spacepress-admin' ) }</MenuItem> }
 							{ ! rows.length && <p className="studio-hint">{ __( 'Save a version to keep changes to several pages without showing them to visitors.', 'spacepress-admin' ) }</p> }
 						</MenuGroup>
 					</Menu>
 				) } />
-			{ liveUrl && <Tool icon={ seen } label={ __( 'View live page', 'spacepress-admin' ) } onClick={ () => window.open( liveUrl, '_blank', 'noopener' ) } /> }
+			{ liveUrl && ! narrow && <Tool icon={ seen } label={ __( 'View live page', 'spacepress-admin' ) } onClick={ viewLive } /> }
 		</Pill>
 	);
 }
@@ -56,12 +62,12 @@ function VersionPill( { versions, liveUrl }: { versions: VersionState; liveUrl?:
 function SavePill( { versions, homeUrl }: { versions: VersionState; homeUrl?: string } ) {
 	const { undo, redo } = useDispatch( coreStore );
 	const { hasUndo, hasRedo } = useSelect( ( select ) => ( { hasUndo: select( coreStore ).hasUndo(), hasRedo: select( coreStore ).hasRedo() } ), [] );
-	const { unsaved, busy, draft, announced, save, publish, dismiss } = versions;
+	const { unsaved, busy, draft, announced, save, review, dismiss } = versions;
 	const pill = useRef< HTMLDivElement >( null );
 	const open = useRef< HTMLButtonElement >( null );
 	useEffect( () => { if ( announced ) open.current?.focus( { preventScroll: true } ); }, [ announced ] );
 	const label = busy === 'save' ? __( 'Saving', 'spacepress-admin' ) : busy === 'publish' ? __( 'Publishing', 'spacepress-admin' )
-		: unsaved ? __( 'Save Version', 'spacepress-admin' ) : draft ? __( 'Saved', 'spacepress-admin' )
+		: unsaved ? __( 'Save Version', 'spacepress-admin' ) : draft ? __( 'Review & publish', 'spacepress-admin' )
 			: announced ? __( 'Live', 'spacepress-admin' ) : __( 'Save Version', 'spacepress-admin' );
 	const openLive = () => homeUrl && window.open( homeUrl, '_blank', 'noopener' );
 	return (
@@ -70,16 +76,17 @@ function SavePill( { versions, homeUrl }: { versions: VersionState; homeUrl?: st
 				<Tool icon={ undoIcon } label={ __( 'Undo', 'spacepress-admin' ) } disabled={ ! hasUndo } onClick={ () => void undo() } />
 				<Tool icon={ redoIcon } label={ __( 'Redo', 'spacepress-admin' ) } disabled={ ! hasRedo } onClick={ () => void redo() } />
 				<span className="studio-rule" />
-				<div className="studio-split" data-state={ busy || unsaved ? 'on' : draft ? 'saved' : announced ? 'live' : undefined }>
-					<button type="button" aria-busy={ !! busy } disabled={ !! busy || ( ! unsaved && ( !! draft || ! announced ) ) }
-						onClick={ () => unsaved ? void save() : openLive() }>{ label }</button>
+				<div className="studio-split" data-state={ busy || unsaved || draft ? 'on' : announced ? 'live' : undefined }>
+					<button type="button" aria-busy={ !! busy } disabled={ !! busy || ( ! unsaved && ! draft && ! announced ) }
+						// A second click of a double-click must not go on to the next step.
+						onClick={ ( event ) => { if ( event.detail < 2 ) { if ( unsaved ) void save(); else if ( draft ) void review(); else openLive(); } } }>{ label }</button>
 					<Dropdown popoverProps={ { ...MENU, placement: 'bottom-end' } }
 						renderToggle={ ( { isOpen, onToggle } ) => (
 							<button type="button" aria-label={ __( 'More ways to save', 'spacepress-admin' ) } aria-haspopup="true" aria-expanded={ isOpen } disabled={ !! busy } onClick={ onToggle }><Icon icon={ chevronDown } size={ 16 } /></button>
 						) }
 						renderContent={ ( { onClose } ) => (
 							<Menu label={ __( 'More ways to save', 'spacepress-admin' ) }>
-								<MenuItem icon={ arrowUp } iconPosition="left" disabled={ ! unsaved && ! draft } onClick={ () => { onClose(); void publish(); } }>{ draft && ! unsaved ? sprintf( /* translators: %d: version number. */ __( 'Publish Version %d', 'spacepress-admin' ), draft.number ) : __( 'Save & Publish', 'spacepress-admin' ) }</MenuItem>
+								<MenuItem icon={ arrowUp } iconPosition="left" disabled={ ! unsaved && ! draft } onClick={ () => { onClose(); void review(); } }>{ unsaved ? __( 'Save and review to publish', 'spacepress-admin' ) : __( 'Review & publish', 'spacepress-admin' ) }</MenuItem>
 								<MenuItem icon={ external } iconPosition="left" disabled={ ! homeUrl } onClick={ () => { onClose(); openLive(); } }>{ __( 'Open Live Space', 'spacepress-admin' ) }</MenuItem>
 							</Menu>
 						) } />
@@ -98,7 +105,7 @@ function SavePill( { versions, homeUrl }: { versions: VersionState; homeUrl?: st
 	);
 }
 
-export function Header( { back, previewing, setPreviewing, phone, setPhone, outline, setOutline, all, setAll, many, versions, liveUrl, shareable, share: openShare, openTools }: {
+export function Header( { back, previewing, setPreviewing, phone, setPhone, outline, setOutline, all, setAll, many, narrow, versions, liveUrl, shareable, share: openShare, openTools }: {
 	back: ReactNode;
 	previewing: boolean;
 	setPreviewing: ( on: boolean ) => void;
@@ -110,6 +117,7 @@ export function Header( { back, previewing, setPreviewing, phone, setPhone, outl
 	setAll: ( on: boolean ) => void;
 	/** Whether the site has more than one page. */
 	many: boolean;
+	narrow: boolean;
 	versions: VersionState;
 	liveUrl?: string;
 	shareable: boolean;
@@ -139,7 +147,7 @@ export function Header( { back, previewing, setPreviewing, phone, setPhone, outl
 							</Menu>
 						);
 					} } />
-				<Tool icon={ drawerLeft } label={ __( 'Pages and sections', 'spacepress-admin' ) } pressed={ outline } disabled={ previewing } onClick={ () => setOutline( ! outline ) } />
+				<Tool icon={ drawerLeft } label={ __( 'Pages and sections', 'spacepress-admin' ) } pressed={ outline } data-studio-outline disabled={ previewing } onClick={ () => setOutline( ! outline ) } />
 			</Pill>
 			<div className="studio-modes">
 				<Pill label={ __( 'Mode', 'spacepress-admin' ) }>
@@ -152,7 +160,7 @@ export function Header( { back, previewing, setPreviewing, phone, setPhone, outl
 				</Pill>
 			</div>
 			<span className="studio-space-between" />
-			{ versions.supported && <VersionPill versions={ versions } liveUrl={ liveUrl } /> }
+			{ versions.supported && <VersionPill versions={ versions } liveUrl={ liveUrl } narrow={ narrow } /> }
 			<SavePill versions={ versions } homeUrl={ site?.home } />
 		</header>
 	);

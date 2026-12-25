@@ -289,7 +289,7 @@ final class PageReviews {
 	 * published. For its author alone, and only while they may still edit every document in it. Anyone
 	 * else is told nothing, not even that there is one.
 	 *
-	 * @return ?array{id: int, number: int, state: string, savedAt: string, pages: list<array>}
+	 * @return ?array{id: int, number: int, state: string, savedAt: string, publishedAt?: string, pages: list<array>}
 	 */
 	public static function saved_version(): ?array {
 		if ( ! is_user_logged_in() || null !== AgentScope::current() || ! current_user_can( 'edit_pages' ) ) {
@@ -317,7 +317,8 @@ final class PageReviews {
 			'number'  => (int) get_post_meta( $found->ID, self::NUMBER, true ),
 			'state'   => 'ready' === $info['state'] ? 'private' : 'published',
 			'savedAt' => $info['createdAt'],
-			'pages'   => array_map(
+		) + ( 'published' === $info['state'] ? array( 'publishedAt' => gmdate( 'Y-m-d\TH:i:s\Z', (int) $info['at'] ) ) : array() ) + array(
+			'pages' => array_map(
 				static function ( array $item ) use ( $info ): array {
 					$told = self::told( $item, $info['state'] );
 					$path = null === $told['link'] ? null : wp_parse_url( $told['link'], PHP_URL_PATH );
@@ -348,7 +349,6 @@ final class PageReviews {
 			'id'     => $post->ID,
 			'title'  => $shared ? ( EditableTsx::shared_name( $post->ID ) ?? __( 'Shared content' ) ) : ( $item['shown']['post_title'] ?? $post->post_title ),
 			'shared' => $shared,
-			'where'  => $shared && $page instanceof \WP_Post ? EditableTsx::shown_on( $post->ID, $page->ID, $item['before'], $item['shown'] ) : null,
 			'link'   => $page instanceof \WP_Post ? self::link( $page ) : null,
 			'stale'  => 'ready' === $state && Rev::page( $post ) !== $item['base'],
 		) + SavedChanges::between( $post, $item['before'], $item['shown'], $page, self::CHANGES );
@@ -437,7 +437,12 @@ final class PageReviews {
 			'author'    => $info['name'],
 			'createdAt' => $info['createdAt'],
 			'outdated'  => 'ready' === $info['state'] && RevisionVersions::current() !== $info['version'],
-			'items'     => array_map( static fn ( array $item ): array => self::told( $item, $info['state'] ), self::items( $id ) ),
+			'items'     => array_map(
+				static fn ( array $item ): array => self::told( $item, $info['state'] ) + array(
+					'where' => 'sp-tsx-text' === $item['rest'] ? EditableTsx::shown_on( $item['id'], (int) ( $item['params']['sp_page'] ?? 0 ), $item['before'], $item['shown'] ) : null,
+				),
+				self::items( $id )
+			),
 		);
 	}
 

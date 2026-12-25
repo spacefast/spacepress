@@ -82,6 +82,7 @@ function sp_admin_name_base( WP_REST_Response $response, WP_Post $post, WP_REST_
 if ( is_callable( array( Rev::class, 'page' ) ) ) {
 	add_filter( 'rest_pre_insert_page', 'sp_admin_check_base', 10, 2 );
 	add_filter( 'rest_prepare_page', 'sp_admin_name_base', 10, 3 );
+	add_filter( 'rest_prepare_' . EditableTsx::POST_TYPE, 'sp_admin_name_base', 10, 3 );
 }
 
 /** Resolve each editor independently, including navigation within the admin app. */

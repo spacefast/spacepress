@@ -211,6 +211,7 @@ eq( 'Only the latest version counts', array( $version()['number'], array_column(
 eq( 'It is published', $send( 'POST', "/spacepress-admin/v1/reviews/$next/publish" )->get_status(), 200 );
 $public = $saves( '/pier/' );
 eq( 'And says so, with what it changed', array( $version()['id'], $version()['state'], $version()['pages'][0]['stale'], $version()['pages'][0]['changes'] ), array( $next, 'published', false, array( array( 'before' => 'No lamps', 'after' => 'Ten lamps' ) ) ) );
+check( 'With the time it went live, no earlier than the save of its page', strtotime( $version()['publishedAt'] ) >= strtotime( $public[0]['savedAt'] ), $version() );
 eq( 'It is a save like any other from then on', count( $public ), count( $before ) + 1 );
 check( 'With its text on the page', str_contains( get_post( $pier )->post_content, 'Ten lamps' ) );
 // How a component's section looks is no text, in a review and in the history alike.

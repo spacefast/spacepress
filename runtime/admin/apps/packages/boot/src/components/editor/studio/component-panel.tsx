@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { SectionFields, type SectionFieldsProps } from '@spacepress/admin-ui';
+import { SectionFields, describeSection, type SectionFieldsProps } from '@spacepress/admin-ui';
+import { useRegistry } from '@wordpress/data';
 import { __, sprintf } from '@wordpress/i18n';
 import { arrowDown, arrowUp, copy, trash } from '@wordpress/icons';
 import { useStudio } from './context';
-import { PictureRows, Pictures } from './pictures';
+import { PictureRows, Pictures, replacePicture } from './pictures';
 import { Segments, Tool } from './ui';
 
 type Fields = Omit< SectionFieldsProps, 'renderMedia' >;
@@ -12,9 +13,12 @@ const at = ( value: unknown, path: string ) => path.split( '.' ).reduce< unknown
 const fieldAt = ( fields: Fields[ 'fields' ], path: string ) => path.split( '.' ).reduce< Field | undefined >( ( field, key ) => field?.kind === 'list' ? field.item : field?.fields?.[ key ], { kind: 'object', fields } );
 
 /** The description that goes with a picture: `picture` has `pictureAlt`, `image.url` has `image.alt`. */
-function altOf( { fields, values }: Fields, path: string ) {
+function altOf( { fields, values, sections }: Fields, path: string ) {
 	const alt = window.spInline?.alt?.( fields, path );
 	if ( alt ) return alt;
+	// The pieces of one image in the code of a React page are on one line.
+	const beside = sections?.flat().find( ( line ) => line.includes( path ) )?.filter( ( key ) => fields[ key ]?.kind === 'text' && / alt$/i.test( fields[ key ].label ?? '' ) ) ?? [];
+	if ( beside.length === 1 ) return beside[ 0 ];
 	const parent = path.split( '.' ).slice( 0, -1 ).join( '.' );
 	const siblings = parent ? fieldAt( fields, parent )?.fields : fields;
 	const named = Object.entries( siblings ?? {} ).filter( ( [ key, field ] ) => field.kind === 'text' && /^(alt|description|describe)$/i.test( key ) && typeof at( values, [ parent, key ].filter( Boolean ).join( '.' ) ) !== 'object' );
@@ -90,22 +94,26 @@ function ItemRow( { path, props }: { path: string; props: Fields } ) {
 export function ComponentPanel( props: SectionFieldsProps & { body: HTMLElement | null } ) {
 	const { body, active: clicked, fields, values, onChange, ...rest } = props;
 	const { setField, whole, setWhole } = useStudio();
-	const active = whole ? null : clicked;
+	const registry = useRegistry();
+	const active = whole === 'all' ? null : clicked;
 	const [ picking, setPicking ] = useState< { path: string; choose: ( url: string ) => void; value: string } | null >( null );
 	const [ all, setAll ] = useState( false );
 	const last = useRef( clicked );
 	useEffect( () => {
-		if ( last.current !== clicked ) { setPicking( null ); setAll( false ); setWhole( false ); }
+		if ( last.current !== clicked ) { setPicking( null ); setAll( false ); setWhole( null ); }
 		last.current = clicked;
 	}, [ clicked, setWhole ] );
 	const path = active?.path ?? null;
 	const chosen = path ? fieldAt( fields, path ) : undefined;
 	const leaf = chosen && chosen.kind !== 'list' && chosen.kind !== 'object' ? chosen : undefined;
-	const label = leaf ? leaf.label ?? null : null;
+	const label = leaf && whole !== 'section' ? leaf.label ?? null : null;
+	// Every heading of a React page is called Heading. What it is part of tells them apart.
+	const around = ( props.sections?.length ?? 0 ) > 1 ? props.sections!.findIndex( ( lines ) => lines.flat().includes( path?.split( '.' )[ 0 ] ?? '' ) ) : -1;
+	const section = around < 0 ? undefined : describeSection( props.sections![ around ], fields, values, around ).title;
 	useEffect( () => {
-		setField( label );
+		setField( label === null ? null : { label, section } );
 		return () => setField( null );
-	}, [ setField, label ] );
+	}, [ setField, label, section ] );
 	// A new preview replaces the page's elements, so mark the chosen one after every change.
 	useEffect( () => {
 		if ( ! path || ! body ) return;
@@ -122,17 +130,28 @@ export function ComponentPanel( props: SectionFieldsProps & { body: HTMLElement 
 			for ( const element of body.querySelectorAll( '[data-studio-chosen]' ) ) element.removeAttribute( 'data-studio-chosen' );
 		};
 	}, [ path, body ] );
-	if ( picking ) return <Pictures value={ String( at( values, picking.path ) ?? picking.value ) } back={ () => setPicking( null ) } choose={ ( { url, alt } ) => {
-		picking.choose( url );
-		const described = altOf( props, picking.path );
-		if ( described && alt && ! at( values, described ) ) onChange( described, alt );
-	} } />;
+	// Pages have fields of the same name.
+	const pictureOf = ( of: string ) => window.location.search + of;
+	const textOf = ( of: string ) => String( at( values, of ) ?? '' );
+	const described = picking && altOf( props, picking.path );
+	if ( picking ) return <Pictures value={ textOf( picking.path ) || picking.value } back={ () => setPicking( null ) }
+		of={ described ? { at: pictureOf( picking.path ), alt: textOf( described ), describe: ( text ) => onChange( described, text ) } : undefined }
+		choose={ ( { url, alt } ) => {
+			const next = described && replacePicture( pictureOf( picking.path ), { url: textOf( picking.path ), alt: textOf( described ) }, { url, alt } );
+			if ( ! described || next === textOf( described ) ) return picking.choose( url );
+			// One step to undo. Two changes inside one list would each start from the list as it was.
+			const parent = picking.path.split( '.' ).slice( 0, -1 ).join( '.' );
+			const last = ( of: string ) => of.split( '.' ).at( -1 )!;
+			if ( parent ) return onChange( parent, { ...( at( values, parent ) as object ), [ last( picking.path ) ]: url, [ last( described ) ]: next } );
+			registry.batch( () => { onChange( picking.path, url ); onChange( described, next ); } );
+		} } />;
 	const pick = ( url: string, choose: ( url: string ) => void, of: string ) => setPicking( { path: of, choose, value: url } );
 	const list = <SectionFields { ...rest } active={ active } fields={ fields } values={ values } onChange={ onChange }
 		renderMedia={ ( { value, label, onSelect } ) => <PictureRows url={ value || undefined } replace={ () => pick( value, onSelect, label ) } /> } />;
 	const looks = Object.entries( fields ).filter( ( [ key, field ] ) => ( field.kind === 'choice' || field.kind === 'boolean' ) && key !== path );
 	const others = Object.keys( fields ).length - ( leaf ? 1 : looks.length );
 	// A page of a React app has an outline of its sections, which is a better start than a button.
+	if ( whole === 'section' && leaf ) return list;
 	if ( ! leaf && ( active?.path === null || ( props.sections?.length ?? 0 ) > 1 ) ) return list;
 	const alt = path && leaf?.kind === 'media' ? altOf( props, path ) : null;
 	const url = path && leaf?.kind === 'media' ? String( at( values, path ) ?? '' ) : '';
@@ -140,7 +159,7 @@ export function ComponentPanel( props: SectionFieldsProps & { body: HTMLElement 
 		<>
 			{ props.held?.length ? <p className="studio-hint">{ sprintf( /* translators: %s: names of shared content. */ __( 'Saved edits to %s wait, because its code changed before they were synced.', 'spacepress-admin' ), props.held.join( ', ' ) ) }</p> : null }
 			{ path && leaf && ( leaf.kind === 'media'
-				? <PictureRows url={ url || undefined } alt={ alt ? String( at( values, alt ) ?? '' ) : undefined } replace={ () => pick( url, ( next ) => onChange( path, next ), path ) } remove={ () => onChange( path, '' ) } describe={ alt ? ( text ) => onChange( alt, text ) : undefined } />
+				? <PictureRows at={ pictureOf( path ) } url={ url || undefined } alt={ alt ? String( at( values, alt ) ?? '' ) : undefined } replace={ () => pick( url, ( next ) => onChange( path, next ), path ) } remove={ () => onChange( path, '' ) } describe={ alt ? ( text ) => onChange( alt, text ) : undefined } />
 				: <FieldRow path={ path } field={ leaf } value={ at( values, path ) } change={ ( value ) => onChange( path, value ) } /> ) }
 			{ path && <ItemRow path={ path } props={ props } /> }
 			{ leaf?.shared && ! leaf.shared.alone && <SharedNote shared={ leaf.shared }>{ props.renderShared?.( leaf.shared ) }</SharedNote> }

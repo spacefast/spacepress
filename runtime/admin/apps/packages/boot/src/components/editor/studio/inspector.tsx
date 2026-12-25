@@ -7,17 +7,10 @@ import { __ } from '@wordpress/i18n';
 import { alignCenter, alignLeft, alignRight, arrowDown, arrowUp, chevronDown, copy, formatBold, formatItalic, link as linkIcon, trash } from '@wordpress/icons';
 import { FORMATS, SYMBOLS, faceOf, leadingIcon, styleAt, supportsOf, withStyle, wordsOf } from './block-style';
 import { Swatches, pageColors, toHex } from './colors';
-import { useStudio } from './context';
-import { PictureRows, Pictures, type Picture } from './pictures';
+import { useStudio, type Chosen } from './context';
+import { blockName, plain } from './names';
+import { PictureRows, Pictures, replacePicture, type Picture } from './pictures';
 import { Segments, Tool } from './ui';
-
-const NAMES: Record< string, () => string > = {
-	'core/paragraph': () => __( 'Text', 'spacepress-admin' ),
-	'core/image': () => __( 'Picture', 'spacepress-admin' ),
-	'core/buttons': () => __( 'Buttons', 'spacepress-admin' ),
-};
-/** `top`: whether the block stands on the page itself. A group there is a section of the page. */
-export const blockName = ( name: string | null, top = false ) => name === null ? '' : top && name === 'core/group' ? __( 'Section', 'spacepress-admin' ) : NAMES[ name ]?.() ?? getBlockType( name )?.title ?? name;
 
 type Attributes = Record< string, unknown > & { style?: Record< string, unknown > };
 
@@ -169,7 +162,7 @@ function Style( { clientId, name, attributes, body, height, choosePicture }: { c
 }
 
 /** The selected block: where it is, what can be done with it and how it looks. */
-export function Inspector( { body, height, locked, field, narrow }: { body: HTMLElement; height?: number; locked: boolean; field: string | null; narrow: boolean } ) {
+export function Inspector( { body, height, locked, field, narrow }: { body: HTMLElement; height?: number; locked: boolean; field: Chosen | null; narrow: boolean } ) {
 	const { selectBlock, clearSelectedBlock, moveBlocksUp, moveBlocksDown, duplicateBlocks, removeBlock, updateBlockAttributes } = useDispatch( blockStore );
 	const found = useSelect( ( select ) => {
 		const blocks = select( blockStore );
@@ -196,39 +189,10 @@ export function Inspector( { body, height, locked, field, narrow }: { body: HTML
 	const [ picking, setPicking ] = useState( false );
 	const [ opened, setOpened ] = useState( ! narrow );
 	const { setWhole } = useStudio();
-	useEffect( () => () => setWhole( false ), [ clientId, setWhole ] );
+	useEffect( () => () => setWhole( null ), [ clientId, setWhole ] );
 	useEffect( () => setPicking( false ), [ clientId ] );
 	// On a phone the settings stay out of the way until something on the page needs them.
 	useEffect( () => { if ( field ) setOpened( true ); }, [ field ] );
-	// The chosen block stays in sight when its settings open, or when it was chosen beside the page. A block
-	// that can be seen well enough stays where it is, and so does the page under someone who scrolls.
-	useEffect( () => {
-		const frame = body.ownerDocument.defaultView?.frameElement as HTMLElement | null | undefined;
-		const stage = document.querySelector( '.studio-stage' );
-		if ( ! clientId || ! frame || ! stage ) return;
-		const inspector = narrow ? stage.parentElement?.querySelector( '.studio-inspector' ) : null;
-		const reveal = () => {
-			const box = body.querySelector( `[data-block="${ clientId }"]` )?.getBoundingClientRect();
-			if ( ! box ) return;
-			const sheet = inspector?.getBoundingClientRect().top;
-			const outer = frame.getBoundingClientRect();
-			const scale = outer.width / ( frame.offsetWidth || 1 );
-			const from = narrow ? 104 : 62;
-			const room = ( sheet ?? stage.getBoundingClientRect().bottom ) - from - 24;
-			const top = outer.top + box.top * scale;
-			const height = Math.min( box.height * scale, room );
-			const seen = Math.min( top + height, from + room ) - Math.max( top, from );
-			if ( seen >= height - 2 ) return;
-			const still = narrow || window.matchMedia( '(prefers-reduced-motion: reduce)' ).matches;
-			stage.scrollBy( { top: top < from ? top - from : top + height - from - room, behavior: still ? 'instant' : 'smooth' } );
-		};
-		// A component's settings can arrive after the initial render and change the sheet's height.
-		const resize = new ResizeObserver( reveal );
-		if ( inspector ) resize.observe( inspector );
-		const turn = requestAnimationFrame( reveal );
-		return () => { cancelAnimationFrame( turn ); resize.disconnect(); };
-		// The rows depend on the part that was chosen, and the sheet on a phone is as tall as they are.
-	}, [ body, clientId, opened, field, narrow ] );
 	if ( ! found ) return null;
 	const { block } = found;
 	const { name } = block;
@@ -236,19 +200,21 @@ export function Inspector( { body, height, locked, field, narrow }: { body: HTML
 	const trail = parents.split( ' ' ).filter( Boolean ).map( ( parent: string ) => parent.split( '|' ) );
 	const component = !! window.spContentBlocks && Object.hasOwn( window.spContentBlocks, name );
 	const choose = ( { id, url, alt }: Picture ) => {
-		void updateBlockAttributes( block.clientId, name === 'core/image' ? { id, url, alt: String( attributes.alt || alt ) }
+		void updateBlockAttributes( block.clientId, name === 'core/image' ? { id, url, alt: replacePicture( block.clientId, { url: attributes.url as string, alt: plain( attributes.alt ) }, { url, alt } ) }
 			: { style: withStyle( attributes.style, [ 'background', 'backgroundImage' ], { id, url, source: 'file' } ) } );
 	};
+	const describe = ( alt: string ) => void updateBlockAttributes( block.clientId, { alt } );
 	const current = name === 'core/image' ? attributes.url : ( styleAt( attributes.style, [ 'background', 'backgroundImage' ] ) as { url?: string } | undefined )?.url;
 	return (
 		<aside className="studio-panel studio-inspector" data-open={ opened || undefined } aria-label={ __( 'Selected block', 'spacepress-admin' ) }>
-			{ picking ? <Pictures value={ current as string | undefined } choose={ choose } back={ () => setPicking( false ) } /> : <>
+			{ picking ? <Pictures value={ current as string | undefined } of={ name === 'core/image' ? { at: block.clientId, alt: plain( attributes.alt ), describe } : undefined } choose={ choose } back={ () => setPicking( false ) } /> : <>
 				<div className="studio-trail">
 					<nav aria-label={ __( 'Where the block is', 'spacepress-admin' ) }><ol>
 						{ [
 							<button key="page" type="button" onClick={ () => void clearSelectedBlock() }>{ __( 'Content', 'spacepress-admin' ) }</button>,
 							...trail.map( ( [ id, parent ] ) => <button key={ id } type="button" onClick={ () => void selectBlock( id, null ) }>{ blockName( parent, id === trail[ 0 ][ 0 ] ) }</button> ),
-							...( field ? [ <button key="block" type="button" onClick={ () => setWhole( true ) }>{ blockName( name, ! trail.length ) }</button>, field ] : [ blockName( name, ! trail.length ) ] ),
+							...( field ? [ <button key="block" type="button" onClick={ () => setWhole( 'all' ) }>{ blockName( name, ! trail.length ) }</button>,
+								...( field.section ? [ <button key="section" type="button" title={ field.section } onClick={ () => setWhole( 'section' ) }>{ field.section }</button> ] : [] ), field.label ] : [ blockName( name, ! trail.length ) ] ),
 						].slice( -3 ).map( ( crumb, at, shown ) => <li key={ at } aria-current={ at === shown.length - 1 ? 'true' : undefined }>{ crumb }</li> ) }
 					</ol></nav>
 					{ narrow && <Tool icon={ chevronDown } className="studio-sheet-toggle" label={ opened ? __( 'Hide settings', 'spacepress-admin' ) : __( 'Show settings', 'spacepress-admin' ) } aria-expanded={ opened } onClick={ () => setOpened( ! opened ) } /> }
@@ -260,8 +226,8 @@ export function Inspector( { body, height, locked, field, narrow }: { body: HTML
 					<Tool icon={ trash } label={ __( 'Remove', 'spacepress-admin' ) } disabled={ ! found.remove } onClick={ () => void removeBlock( block.clientId ) } />
 				</div> }
 				<div className="studio-settings">
-					{ name === 'core/image' && <div className="studio-group"><PictureRows url={ attributes.url as string | undefined } alt={ attributes.alt as string | undefined } replace={ () => setPicking( true ) }
-						remove={ () => void updateBlockAttributes( block.clientId, { id: undefined, url: undefined, alt: '' } ) } describe={ ( alt ) => void updateBlockAttributes( block.clientId, { alt } ) } /></div> }
+					{ name === 'core/image' && <div className="studio-group"><PictureRows at={ block.clientId } url={ attributes.url as string | undefined } alt={ attributes.alt as string | undefined } replace={ () => setPicking( true ) }
+						remove={ () => void updateBlockAttributes( block.clientId, { id: undefined, url: undefined, alt: '' } ) } describe={ describe } /></div> }
 					{ component && <div className="studio-group studio-fields"><InspectorControls.Slot /></div> }
 					{ found.free && ! locked && ! field && <Style key={ block.clientId } clientId={ block.clientId } name={ name } attributes={ attributes } body={ body } height={ height } choosePicture={ () => setPicking( true ) } /> }
 				</div>

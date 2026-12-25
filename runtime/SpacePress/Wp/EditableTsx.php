@@ -1226,7 +1226,10 @@ final class EditableTsx {
 		$key = $this->option( $route );
 
 		// Explicit autoload means an unopened route is a cache miss, not a query per page.
-		return isset( wp_load_alloptions()[ $key ] ) ? get_option( $key ) : array();
+		$entry = isset( wp_load_alloptions()[ $key ] ) ? get_option( $key ) : array();
+
+		// A database export can mask the value.
+		return is_array( $entry ) ? $entry : array();
 	}
 
 	/** `$route` can also be a component file ({@see ComponentTexts}). */

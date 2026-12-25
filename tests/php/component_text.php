@@ -1007,6 +1007,26 @@ $past = array_column( EditableTsx::changes( 0, true )['records'], null, 'file' )
 eq( 'The history of shared text has its name, a page\'s the page\'s', array( $past[ $plan ]['title'], $past[ $story ]['title'] ), array( 'Secret plan', get_post( $tale )->post_title ) );
 wp_set_current_user( $editor );
 
+// A copy of the site whose saved texts an export masked shows the texts of the code.
+$masked = array_filter( wp_load_alloptions(), static fn ( string $key ): bool => str_starts_with( $key, 'sp_words_tsx_' ), ARRAY_FILTER_USE_KEY );
+check( 'There are saved texts to mask', array() !== $masked );
+$forget_all = static function () use ( $self ): void {
+	( new ReflectionProperty( EditableTsx::class, 'values' ) )->setValue( $self, array() );
+	( new ReflectionProperty( EditableTsx::class, 'seen' ) )->setValue( $self, array() );
+};
+foreach ( array_keys( $masked ) as $key ) {
+	update_option( $key, '[redacted]', true );
+}
+$forget_all();
+check( 'Visitors get the page', str_contains( $visit( '/story/' ), '<h1>Story words</h1>' ) );
+$copy_id = $open( '/story/' );
+check( 'It opens for an editor', is_int( $copy_id ), $copy_id );
+eq( 'And saves', array( $page_save( $copy_id, $read( $copy_id ), array( $name( $story, 'heading_1' ) => 'Story on the copy' ) )->get_status(), $live( $story, 'heading_1' ) ), array( 200, 'Story on the copy' ) );
+foreach ( $masked as $key => $value ) {
+	update_option( $key, maybe_unserialize( $value ), true );
+}
+$forget_all();
+
 // One object with the texts of two files.
 $pair = $open( '/pair/' );
 $near = $name( 'lib/near.ts', 'copy_1' );

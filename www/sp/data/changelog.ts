@@ -175,7 +175,7 @@ export const releases: Release[] = [
       {
         topic: "References in tables",
         href: "/docs/reference/storage-migrations-revisions#migration-files",
-        text: "If a `table()` references a post, page, user or term, your next build adds one migration with an index for that field. Commit it. Loading the records of one post, and deleting a post, no longer reads the whole table.",
+        text: "If a `table()` references a post, page, user or term, your next build adds one migration with an index for that field. Commit it. A site with `SP_DISABLE_AUTO_MIGRATE` needs `wp spacepress migrate` after this update. Loading the records of one post, and deleting a post, no longer reads the whole table.",
       },
       {
         topic: "Browser caching",

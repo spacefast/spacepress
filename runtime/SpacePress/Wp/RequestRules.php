@@ -326,7 +326,7 @@ final class RequestRules {
 		}
 		// `/a%2Bb.pdf` and `/a+b.pdf` are one file.
 		$spellings[] = (string) preg_replace_callback( '/%(?:2[14678ABC]|3[ABD]|40)/i', static fn ( array $m ): string => rawurldecode( $m[0] ), $spellings[1] );
-		$spellings = array_unique( $spellings );
+		$spellings   = array_unique( $spellings );
 		if ( isset( $rule['path'] ) ) {
 			return in_array( $rule['path'], array_map( strtolower( ... ), $spellings ), true ) ? array() : null;
 		}

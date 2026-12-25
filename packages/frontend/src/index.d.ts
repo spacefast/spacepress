@@ -51,6 +51,10 @@ export interface ReactIslandEntry {
   ssr?: Record<string, string>;
   /** Keys of `ssr` whose HTML the browser draws again, since it depends on the time or on chance. */
   redraw?: string[];
+  /** Keys of `ssr` whose HTML holds only for an address without a query. */
+  query?: string[];
+  /** Names in the island's JSON whose values `ssr` has a key for without knowing them. */
+  live?: string[][];
   loading?: string;
 }
 
@@ -61,6 +65,8 @@ export function buildReactIslands(options?: {
   islands?: ReactIslandInput[];
   /** The app's pages, which the build runs to find what each island is given (`reactApp`). */
   pages?: { file: string; layouts: string[]; pattern: string; addresses?: string; missing?: boolean }[];
+  /** The app's sitemaps, which the build runs to find more addresses of its pages. */
+  sitemaps?: { file: string; path: string }[];
   /** Stylesheets that PHP pages use too, by path: the compiler's file, and its name for each class. */
   styles?: Record<string, { file: string; classes: Record<string, string> }>;
   logLevel?: "info" | "warn" | "error" | "silent";

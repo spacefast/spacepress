@@ -179,6 +179,23 @@ final class Islands {
 		return array( $there, null === $html ? null : strtr( $html, $fill ) );
 	}
 
+	/**
+	 * The key of the HTML that is the same whatever these names hold. Everything else in the island's JSON is in it.
+	 *
+	 * @param array<string, mixed> $props
+	 * @param list<string>         $names
+	 */
+	private static function live_key( array $props, array $names, bool $has_children ): ?string {
+		$data = array( 'json' ) === array_keys( $props ) && is_string( $props['json'] ) ? json_decode( $props['json'] ) : null;
+		if ( ! $data instanceof \stdClass ) {
+			return null;
+		}
+		foreach ( $names as $name ) {
+			$data->$name = "\0sp-unknown";
+		}
+		return self::reactSsrKey( array( 'json' => $data ), $has_children );
+	}
+
 	/** A long drawing is a file of its own, since schema.php is read for every request. */
 	private static function drawing( string $html ): ?string {
 		if ( 1 !== preg_match( '#^file:([0-9a-f]{16})$#D', $html, $file ) ) {
@@ -229,7 +246,17 @@ final class Islands {
 		if ( null === $ssr_html && is_array( $spec ) && is_array( $spec['ssr'] ?? null ) ) {
 			$key      = self::reactSsrKey( $data_props, $has_children );
 			[$found, $ssr_html] = self::drawn( $spec['ssr'], $key );
-			$redraw             = in_array( $found, $spec['redraw'] ?? array(), true );
+			foreach ( null === $ssr_html ? $spec['live'] ?? array() : array() as $names ) {
+				$key                = self::live_key( $data_props, $names, $has_children );
+				[$found, $ssr_html] = null === $key ? array( '', null ) : self::drawn( $spec['ssr'], $key );
+				if ( null !== $ssr_html ) {
+					break;
+				}
+			}
+			$redraw = in_array( $found, $spec['redraw'] ?? array(), true );
+			if ( in_array( $found, $spec['query'] ?? array(), true ) && Wp\AppRouter::queried() ) {
+				$ssr_html = null;
+			}
 		}
 		$effective_loading = $loading ?? ( is_string( $spec['loading'] ?? null ) ? $spec['loading'] : null );
 

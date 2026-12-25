@@ -732,6 +732,17 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
             if !island.redraw.is_empty() {
                 extra.push_str(&format!(", 'redraw' => [{}]", php_strs(&island.redraw)));
             }
+            if !island.query.is_empty() {
+                extra.push_str(&format!(", 'query' => [{}]", php_strs(&island.query)));
+            }
+            if !island.live.is_empty() {
+                let live: Vec<String> = island
+                    .live
+                    .iter()
+                    .map(|names| format!("[{}]", php_strs(names)))
+                    .collect();
+                extra.push_str(&format!(", 'live' => [{}]", live.join(", ")));
+            }
             if !island.styles.is_empty() {
                 extra.push_str(&format!(", 'styles' => [{}]", php_strs(&island.styles)));
             }
@@ -915,6 +926,18 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
             "        'notFound' => {},",
             app.not_found.as_ref().map(route).unwrap_or_else(|| "null".into())
         );
+        if !app.not_found_in.is_empty() {
+            let _ = writeln!(out, "        'notFoundIn' => [");
+            for (layout, found) in &app.not_found_in {
+                let _ = writeln!(
+                    out,
+                    "            {} => ['within' => true] + {},",
+                    php_str(layout),
+                    route(found)
+                );
+            }
+            let _ = writeln!(out, "        ],");
+        }
         let page_layout_php = match &app.page_layout {
             None => "null".into(),
             Some(pl) => {
@@ -922,13 +945,6 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                     .layouts
                     .iter()
                     .filter(|l| app.files.get(*l).and_then(|f| f.guard.as_ref()).is_some())
-        if !app.not_found_in.is_empty() {
-            let _ = writeln!(out, "        'notFoundIn' => [");
-            for (layout, found) in &app.not_found_in {
-                let _ = writeln!(out, "            {} => ['within' => true] + {},", php_str(layout), route(found));
-            }
-            let _ = writeln!(out, "        ],");
-        }
                     .map(|l| php_str(l))
                     .collect();
                 let preloads = if pl.preloads.is_empty() {

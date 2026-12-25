@@ -844,10 +844,12 @@ impl Program {
         if self.react_app != Some(crate::layout::ReactApp::Next) {
             return Default::default();
         }
-        let group = |file: &str| {
-            matches!(file.split('/').collect::<Vec<_>>()[..], ["app", folder, "layout.tsx"] if folder.starts_with('(') && folder.ends_with(')'))
-        };
-        let routes = self.app.routes.iter().filter(|route| route.kind == crate::app::RouteKind::Page);
+        let group = |file: &str| matches!(file.split('/').collect::<Vec<_>>()[..], ["app", folder, "layout.tsx"] if folder.starts_with('(') && folder.ends_with(')'));
+        let routes = self
+            .app
+            .routes
+            .iter()
+            .filter(|route| route.kind == crate::app::RouteKind::Page);
         routes
             .filter_map(|route| route.layouts.iter().find(|file| group(file)))
             .map(|layout| {
@@ -862,7 +864,8 @@ impl Program {
 /// The imported app's own sitemaps: they name addresses of its pages.
 #[cfg(feature = "cli")]
 fn app_sitemaps(program: &Program) -> Vec<serde_json::Value> {
-    let named = |pattern: &str| pattern.ends_with(".xml") && pattern.contains("sitemap") && !pattern.contains([':', '*']);
+    let named =
+        |pattern: &str| pattern.ends_with(".xml") && pattern.contains("sitemap") && !pattern.contains([':', '*']);
     let routes = program.app.routes.iter().filter(|_| program.react_app.is_some());
     routes
         .filter(|route| route.kind == crate::app::RouteKind::Handler && named(&route.pattern()))
@@ -913,6 +916,7 @@ pub(crate) fn frontend_inputs(project: &Path) -> std::result::Result<FrontendInp
         shared: serde_json::json!({
             "styles": crate::assets::shared_styles(&program),
             "pages": app_pages(&program, project),
+            "sitemaps": app_sitemaps(&program),
         }),
         styles: authored_styles(program),
     })

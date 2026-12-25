@@ -204,6 +204,11 @@ final class AppRouter {
 		return self::$here[1];
 	}
 
+	/** Whether the address has a query. {@see untag()} has taken a shared link's tags out by the time a page renders. */
+	public static function queried(): bool {
+		return str_contains( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), '?' );
+	}
+
 	/** @return array{0: ?string, 1: string, 2: array<string, string>} */
 	private static function locate(): array {
 		$path = self::$instance?->path();
@@ -1165,15 +1170,15 @@ final class AppRouter {
 		global $wp_query;
 		$wp_query->set_404();
 		$route  = $this->app['notFound'] ?? null;
+		// Next.js keeps the layout of the page's outermost route group around its 404 page.
+		foreach ( $from['layouts'] ?? array() as $layout ) {
+			$route = $this->app['notFoundIn'][ $layout ] ?? $route;
+		}
 		$viewer = CoreAccess::viewer() ?? new Viewer( null );
 		if ( ! is_array( $route ) ) {
 			if ( $sharedItemMiss ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				$uri                = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
 				$this->cacheControl = \SpacePress\Render\Cache::not_found_policy( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-		// Next.js keeps the layout of the page's outermost route group around its 404 page.
-		foreach ( $from['layouts'] ?? array() as $layout ) {
-			$route = $this->app['notFoundIn'][ $layout ] ?? $route;
-		}
 					! $this->rewritten_miss && null === $viewer->user && RoutePlan::requestAllowsSharing( $this->plugin )
 						&& ! \SpacePress\Render\Cache::visitorPrivate()
 						&& \SpacePress\Render\Cache::shareable( $uri, array() ),
@@ -1412,14 +1417,15 @@ final class AppRouter {
 			}
 			// A denied read acts like notFound(). The 404 layout can make the same read, so never retry it.
 			if ( 404 === $status ) {
+				if ( isset( $route['within'] ) ) {
+					$this->notFound(); // That layout was what found nothing.
+				}
 				$this->document( 404, array( 'title' => __( 'Page not found' ) ), '<h1>' . esc_html__( 'Page not found' ) . '</h1>' );
 			}
 			$this->notFound(
 				$error instanceof Halt && isset( $route['kind'] ) && null === $moved
-				&& $this->shareable_item_miss( $route, $params, $viewer, $uri )
-				if ( isset( $route['within'] ) ) {
-					$this->notFound(); // That layout was what found nothing.
-				}
+				&& $this->shareable_item_miss( $route, $params, $viewer, $uri ),
+				$route
 			);
 		} catch ( \Throwable $error ) {
 			$this->failed( $route, $error, $viewer, $params );

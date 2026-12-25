@@ -21,6 +21,7 @@ const PACKAGE: &[(&str, &str)] = &[
     ),
     ("src/index.mjs", include_str!("../packages/frontend/src/index.mjs")),
     ("src/draw.mjs", include_str!("../packages/frontend/src/draw.mjs")),
+    ("src/unknown.mjs", include_str!("../packages/frontend/src/unknown.mjs")),
     (
         "src/react-fields.mjs",
         include_str!("../packages/frontend/src/react-fields.mjs"),
@@ -761,6 +762,7 @@ fn react_islands_with(
         "islands": islands,
         "styles": shared["styles"],
         "pages": shared["pages"],
+        "sitemaps": shared["sitemaps"],
         "module": module.url()?,
     }))
     .expect("react island inputs are JSON");
@@ -770,7 +772,7 @@ fn react_islands_with(
 import { readFileSync } from 'node:fs';
 const payload = JSON.parse(readFileSync(0, 'utf8'));
 const { buildReactIslands } = await import(payload.module);
-await buildReactIslands({ root: process.cwd(), dir: payload.dir, islands: payload.islands, styles: payload.styles, pages: payload.pages, logLevel: 'warn' });
+await buildReactIslands({ root: process.cwd(), dir: payload.dir, islands: payload.islands, styles: payload.styles, pages: payload.pages, sitemaps: payload.sitemaps ?? [], logLevel: 'warn' });
 "#,
     )?;
     let (status, write) = run_with_stdin(node, &input, "the React islands build")?;

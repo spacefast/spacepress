@@ -99,8 +99,8 @@ These need your changes before the import can run:
 
 React components reach the first HTML in two ways:
 
-- **Known at build time.** The build renders an island to HTML when its props are fixed. That includes every page with `getStaticProps`.
-- **Known at request time.** A component that uses only `useState`, `useEffect` and `useRef` compiles to PHP, so its HTML has the request's data. Other components with request data appear once their JavaScript runs, and the report names each one.
+- **Known at build time.** The build renders an island to HTML when its props are fixed. That includes every page with `getStaticProps`. It finds the addresses of a page such as `app/blog/[slug]` in `generateStaticParams`, in the links on other pages and in the app's sitemap.
+- **Known at request time.** A component that uses only `useState`, `useEffect` and `useRef` compiles to PHP, so its HTML has the request's data. For other components with request data, the build renders the parts that are the same whatever the data is. The rest appears once their JavaScript runs. The build prints a line for each page where whole components wait, with the reason.
 
 Links and the router show the next page without loading a new document, as in Next.js, so what a component in the App Router's root layout holds stays. Each `pages/` page is its own island and starts `_app` again, so state kept there is lost when a visitor opens another page. An address that isn't one of the app's pages loads in full. A link with a query loads a new document, unless a page declares each of its names in `search`.
 

@@ -279,6 +279,11 @@ $drawings = array(
 		),
 		'redraw' => array( $key . '@/a/:slug' ),
 	),
+	'demo/Query' => array( 'ssr' => array( $key => '<b>no query</b>' ), 'query' => array( $key ) ),
+	'demo/Data'  => array(
+		'ssr'    => array( Islands::reactSsrKey( array( 'json' => new JsObject( array( 'a' => 1, 'count' => "\0sp-unknown" ) ) ), false ) => '<b>all but the count</b>' ),
+		'live'   => array( array( 'count' ) ),
+	),
 );
 mkdir( $dir . '/sp/app/drawn', 0777, true );
 file_put_contents( $dir . '/sp/app/drawn/' . $name . '.php', '<?php return ' . var_export( $long, true ) . ';' );
@@ -303,6 +308,20 @@ foreach ( array( '/a/javascript:alert(1)', '/a/"onload="x', '/a/<b>', "/a/x\n", 
 	check( 'a part that could mean something in HTML or a link is never filled in: ' . json_encode( $odd ), ! str_contains( $shown( 'demo/Menu', array( $odd, '/a/:slug', array( 'slug' => substr( $odd, 3 ) ) ) ), 'data-sp-ssr' ) );
 }
 check( 'without an address, a drawing that needs one isn\'t used', ! str_contains( $shown( 'demo/Menu' ), 'data-sp-ssr' ) );
+$data = static fn ( string $json, string $island = 'demo/Data' ): string => Html::child( Islands::react( $island, new JsObject( array( 'json' => $json ) ) ) );
+$here->setValue( null, array( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), array( null, '*', array() ) ) );
+foreach ( array( '{"a":1,"count":5}', '{"count":{"n":1},"a":1}', '{"a":1}' ) as $json ) {
+	check( "what doesn't depend on live data shows whatever that is: $json", str_contains( $data( $json ), '<b>all but the count</b>' ) );
+}
+foreach ( array( '{"a":2,"count":5}', '{"a":1,"count":5,"b":1}', '{"count":5}', '[1]', 'x' ) as $json ) {
+	check( "another fixed value gets no drawing: $json", ! str_contains( $data( $json ), 'data-sp-ssr' ) );
+}
+$asked                  = $_SERVER['REQUEST_URI'] ?? null;
+$_SERVER['REQUEST_URI'] = '/?tab=2';
+check( 'a drawing made without a query isn\'t used for an address with one', ! str_contains( $shown( 'demo/Query' ), 'data-sp-ssr' ) );
+$_SERVER['REQUEST_URI'] = '/';
+check( 'and is without one', str_contains( $shown( 'demo/Query' ), '<b>no query</b>' ) );
+$_SERVER['REQUEST_URI'] = $asked;
 $here->setValue( null, array( '/a/one', array( '/a/one', '/a/:slug', array( 'slug' => 'one' ) ) ) );
 $asked                  = $_SERVER['REQUEST_URI'] ?? null;
 $_SERVER['REQUEST_URI'] = '/b';

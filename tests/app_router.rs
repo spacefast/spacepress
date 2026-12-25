@@ -9407,7 +9407,10 @@ fn a_missing_page_keeps_the_layout_of_its_route_group() {
                 "sp/app/layout.tsx",
                 "import { headers } from \"spacepress/server\";\nimport type { ReactNode } from \"spacepress/app\";\nexport default function L({ children }: { children: ReactNode }) { return <main>[ROOT {children}]</main>; }\nexport async function metadata() { return { htmlClass: `theme-${headers().get(\"x-theme\") ?? \"none\"}` }; }\n",
             ),
-            ("sp/app/not-found.tsx", "export default function N() { return <p>gone</p>; }\n"),
+            (
+                "sp/app/not-found.tsx",
+                "export default function N() { return <p>gone</p>; }\n",
+            ),
             ("sp/app/(g)/layout.tsx", group.as_str()),
             ("sp/app/(g)/a/page.tsx", missing),
             ("sp/app/(g)/deep/layout.tsx", deep.as_str()),
@@ -9415,7 +9418,10 @@ fn a_missing_page_keeps_the_layout_of_its_route_group() {
             ("sp/app/plain/layout.tsx", plain.as_str()),
             ("sp/app/plain/page.tsx", missing),
             ("sp/app/(k)/layout.tsx", guard.as_str()),
-            ("sp/app/(k)/kept/page.tsx", "export default function P() { return <p>secret</p>; }\n"),
+            (
+                "sp/app/(k)/kept/page.tsx",
+                "export default function P() { return <p>secret</p>; }\n",
+            ),
         ];
         write_files(project.path(), &files);
         build(project.path());
@@ -9438,9 +9444,19 @@ fn a_missing_page_keeps_the_layout_of_its_route_group() {
     };
     assert_eq!(
         run(", reactApp: \"next\""),
-        ["ROOT GROUP gone", "ROOT GROUP gone", "ROOT gone", "ROOT gone", "ROOT gone"]
+        [
+            "ROOT GROUP gone",
+            "ROOT GROUP gone",
+            "ROOT gone",
+            "ROOT gone",
+            "ROOT gone"
+        ]
     );
-    assert_eq!(run(""), ["ROOT gone"; 5], "an app written for SpacePress keeps its 404 page");
+    assert_eq!(
+        run(""),
+        ["ROOT gone"; 5],
+        "an app written for SpacePress keeps its 404 page"
+    );
 }
 
 /// `app/proxy.ts` may be where an app checks who sees a page. A page it keeps closed must not leave by any other

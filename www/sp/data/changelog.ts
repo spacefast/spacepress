@@ -173,6 +173,11 @@ export const releases: Release[] = [
         text: "The compiler can omit unused columns across server helpers and branches. The runtime reuses prepared statements within a database session and invalidates them when the session changes.",
       },
       {
+        topic: "References in tables",
+        href: "/docs/reference/storage-migrations-revisions#migration-files",
+        text: "If a `table()` references a post, page, user or term, your next build adds one migration with an index for that field. Commit it. Loading the records of one post, and deleting a post, no longer reads the whole table.",
+      },
+      {
         topic: "Browser caching",
         href: "/docs/core/pages-and-islands#check-a-public-response",
         text: "Unchanged builds keep the same asset URLs. Test a public page with `If-None-Match` to check whether the browser can reuse its copy.",

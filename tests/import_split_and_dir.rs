@@ -1305,6 +1305,11 @@ fn check_types_what_a_react_island_renders_without_a_jsx_comment() {
         "sp/app/server/page.tsx",
         "import { Later, Members } from \"../../components/Server\";\nimport { Wrong } from \"../../components/Wrong\";\nexport default function Page() { return <main><Later /><Members /><Wrong /></main>; }\n",
     );
+    write(
+        root,
+        "sp/components/again.tsx",
+        "import { Later } from \"./Server\";\nconst Same = Later;\nexport const Again = Same;\n",
+    );
     let name_only = island("NAME } from \"./Server\"; import { useState", "{NAME}")
         .replace("useState }", "useState } from \"react\"");
     write(root, "sp/components/Wrong.tsx", &name_only);
@@ -1328,6 +1333,12 @@ fn check_types_what_a_react_island_renders_without_a_jsx_comment() {
             "sp/components/Server.tsx(",
             "requireAuth",
         ),
+        (
+            "Again } from \"./again\"; import { useState",
+            "<Again />",
+            "sp/components/Wrong.tsx(",
+            "`Again` is async",
+        ),
     ] {
         let source = island(import, body).replace("useState }", "useState } from \"react\"");
         write(root, "sp/components/Wrong.tsx", &source);
@@ -1343,6 +1354,22 @@ fn check_types_what_a_react_island_renders_without_a_jsx_comment() {
         .replace("useState }", "useState } from \"react\"");
     write(root, "sp/components/Wrong.tsx", &format!("// @ts-nocheck\n{source}"));
     cli_ok(&["check", root.to_str().unwrap()]);
+
+    // `@ts-ignore` covers the element below it, also over another comment. In a text it is no comment.
+    for (above, allowed) in [
+        (
+            "{\n    // @ts-ignore\n    // Not in the browser yet.\n    <Later />}",
+            true,
+        ),
+        ("{\"@ts-ignore\"}\n    <Later />", false),
+    ] {
+        let source = island("Later } from \"./Server\"; import { useState", above)
+            .replace("useState }", "useState } from \"react\"");
+        write(root, "sp/components/Wrong.tsx", &source);
+        let out = cli(&["check", root.to_str().unwrap()]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.success(), allowed, "{above}: {stderr}");
+    }
 
     // Working code that only looks like it: a parameter with the name of an async component, one that is
     // mentioned but not rendered, and a file whose types an island also imports.

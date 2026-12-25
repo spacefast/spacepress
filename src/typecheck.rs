@@ -19,8 +19,7 @@ use std::time::SystemTime;
 
 use serde_json::json;
 use tsrs_compiler::diagnosticwriter::{diagnostic_file, diagnostic_loc, write_flattened_diagnostic_message};
-use tsrs_core::P;
-use tsrs_core::tspath;
+use tsrs_core::{P, RESOLUTION_MODE_ESM, RESOLUTION_MODE_NONE, tspath};
 use tsrs_scanner::get_ecma_line_and_utf16_character_of_position;
 use tsrs_tsoptions::ParseConfigHost;
 use tsrs_vfs::{Entries, FS, FileInfo, FileMode};
@@ -322,15 +321,13 @@ fn run(
         None,
     );
     let mut options = tsrs_compiler::ProgramOptions::new(P::new(parsed), compiler_host);
-    let refused = Arc::default();
-    if let Some((files, islands)) = component_files {
-        jsx::configure(
-            &mut options,
-            files,
-            islands,
-            Arc::clone(&refused),
-            fs.use_case_sensitive_file_names(),
-        );
+    let mut islands = Vec::new();
+    let mut php = BTreeSet::new();
+    if let Some((files, found)) = component_files {
+        islands = found;
+        let native = files.iter().filter(|(_, runtime)| **runtime == BrowserRuntime::Php);
+        php.extend(native.map(|(key, _)| key.clone()));
+        jsx::configure(&mut options, files, fs.use_case_sensitive_file_names());
     }
     let ctx = tsrs_compiler::Context::default();
     let program = tsrs_compiler::new_program(&ctx, options).expect("the default context cannot be cancelled");
@@ -382,26 +379,42 @@ fn run(
             message: String::from_utf8_lossy(&message).trim_end().to_string(),
         });
     }
-    for refusal in refused.lock().expect("the resolver never panics").iter() {
-        let source = fs.read_file(&refusal.file).unwrap_or_default();
-        let before = source.get(..refusal.at as usize).unwrap_or_default();
-        let mut lines = before.rsplit('\n');
-        let line = lines.next().unwrap_or_default();
-        // As for TypeScript's own errors.
-        if lines.next().is_some_and(|above| above.contains("@ts-ignore")) {
+    let refusals = react_tree::refusals(
+        islands,
+        |name, file| {
+            let file = program.get_source_file(file)?;
+            let modes = [RESOLUTION_MODE_ESM, RESOLUTION_MODE_NONE];
+            let target = modes
+                .iter()
+                .find_map(|mode| program.get_resolved_module(file, name, *mode))?;
+            jsx::own_file(target)
+        },
+        |path| {
+            let file = program.get_source_file(path)?;
+            let unchecked = file.check_js_directive().is_some_and(|directive| !directive.enabled);
+            Some((file.text().to_string(), unchecked))
+        },
+        |path| php.contains(&overlay_key(path, case_sensitive)),
+    );
+    for refusal in refusals {
+        let Some(source) = program.get_source_file(&refusal.file) else {
+            continue;
+        };
+        if ignored(&source, refusal.at) {
             continue;
         }
+        let (line, column) = get_ecma_line_and_utf16_character_of_position(&*source, refusal.at);
         report.errors += 1;
         report.diagnostics.push(TypeDiagnostic {
             file: Some(
-                tspath::relative_path_from_path(&project, &refusal.file, case_sensitive)
+                tspath::relative_path_from_path(&project, source.file_name(), case_sensitive)
                     .unwrap_or_else(|| refusal.file.clone()),
             ),
-            line: Some(before.matches('\n').count() + 1),
-            column: Some(line.encode_utf16().count() + 1),
+            line: Some(line + 1),
+            column: Some(column as usize + 1),
             code: "SP1001".into(),
             severity: "error",
-            message: refusal.message.clone(),
+            message: refusal.message,
         });
     }
     // One command can check the project many times, and a program stays in memory until it is freed.
@@ -409,6 +422,35 @@ fn run(
     // SAFETY: `new_program` made this program, it shared nothing with another one, and the report holds copies.
     unsafe { tsrs_compiler::free_unshared_program(program) };
     report
+}
+
+/// Whether a `// @ts-ignore` that the checker found covers this position. As in TypeScript, only blank lines and
+/// line comments can stand between the two.
+fn ignored(source: &tsrs_ast::SourceFile, at: u32) -> bool {
+    let starts = tsrs_scanner::get_ecma_line_starts(source);
+    let line_of = |at| tsrs_scanner::compute_line_of_position(starts, at) as usize;
+    let directives: BTreeMap<_, _> = source
+        .comment_directives
+        .get()
+        .iter()
+        .map(|directive| {
+            let at = directive
+                .loc
+                .pos()
+                .expect_source("comment directives have source positions");
+            (line_of(at), directive.kind)
+        })
+        .collect();
+    for line in (0..line_of(at)).rev() {
+        if let Some(kind) = directives.get(&line) {
+            return *kind == tsrs_ast::CommentDirectiveKind::Ignore;
+        }
+        let text = source.text()[starts[line] as usize..starts[line + 1] as usize].trim();
+        if !text.is_empty() && !text.starts_with("//") {
+            return false;
+        }
+    }
+    false
 }
 
 struct Host {

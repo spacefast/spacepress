@@ -4,10 +4,8 @@ use oxc_allocator::Allocator;
 use oxc_ast::ast::Expression;
 use oxc_parser::Parser;
 use oxc_span::SourceType;
-use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
-use std::sync::{Arc, Mutex};
-
-use super::react_tree::{Refusal, refusals};
+use std::collections::{BTreeMap, btree_map::Entry};
+use std::sync::Arc;
 use tsrs_core::{P, RESOLUTION_MODE_ESM, ResolutionMode, tspath};
 use tsrs_module::{
     DefaultResolver, DiagAndArgs, ResolutionData, ResolvedModule, ResolvedProjectReference,
@@ -26,20 +24,12 @@ pub enum BrowserRuntime {
 pub(super) fn configure(
     options: &mut tsrs_compiler::ProgramOptions,
     files: BTreeMap<String, BrowserRuntime>,
-    islands: Vec<String>,
-    refused: Arc<Mutex<BTreeSet<Refusal>>>,
     case_sensitive: bool,
 ) {
     options.create_module_resolver = Some(Arc::new(move |opts| {
         let fs = opts.host.fs();
         let base = tsrs_module::new_resolver(opts);
         let mut files = files.clone();
-        *refused.lock().expect("the resolver never panics") = refusals(
-            islands.clone(),
-            |name, file| project_file(&base, name, file),
-            |path| fs.read_file(path),
-            |path| files.get(&super::overlay_key(path, case_sensitive)) == Some(&BrowserRuntime::Php),
-        );
         classify_dependencies(&mut files, &base, fs, case_sensitive);
         Box::new(JsxResolver {
             base,
@@ -49,12 +39,16 @@ pub(super) fn configure(
     }));
 }
 
-/// The file of the project's own code that `name` means in `file`. A linked workspace package resolves to its own
-/// folder, and is the project's code.
 fn project_file(resolver: &dyn Resolver, name: &str, file: &str) -> Option<String> {
     let (target, _) = resolver
         .resolve_module_name(name, file, RESOLUTION_MODE_ESM, None)
         .ok()?;
+    own_file(target)
+}
+
+/// The file an import leads to, when it is the project's own code. A linked workspace package resolves to its own
+/// folder, and is the project's code.
+pub(super) fn own_file(target: P<ResolvedModule>) -> Option<String> {
     let path = target.resolved_file_name;
     let own = target.is_resolved() && !path.contains("/node_modules/") && !tspath::is_declaration_file_name(path);
     own.then(|| path.to_string())

@@ -5,7 +5,7 @@ use oxc_allocator::Allocator;
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
-use oxc_span::{GetSpan, SourceType};
+use oxc_span::SourceType;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// One thing React can't render: the file as written, the byte offset in it, and why.
@@ -39,7 +39,7 @@ struct File {
     /// Exported name → specifier and the name there.
     passed: HashMap<String, (String, String)>,
     stars: Vec<String>,
-    /// `// @ts-nocheck` stands before its code.
+    /// Its author turned type checking off with `// @ts-nocheck`.
     unchecked: bool,
 }
 
@@ -146,21 +146,12 @@ impl File {
         }
     }
 
-    fn read(path: &str, source: &str) -> Option<File> {
+    fn read(path: &str, source: &str, unchecked: bool) -> Option<File> {
         let kind = SourceType::from_path(path).ok()?;
         let arena = Allocator::default();
         let program = Parser::new(&arena, source, kind).parse().program;
-        let code = program.directives.first().map(|first| first.span.start);
-        let code = code
-            .or(program.body.first().map(|first| first.span().start))
-            .unwrap_or(0);
-        let mut comments = program.comments.iter().take_while(|comment| comment.span.start < code);
         let mut file = File {
-            unchecked: comments.any(|comment| {
-                let text = comment.content_span().source_text(source);
-                text.trim_start_matches(['/', '*', ' ', '\t'])
-                    .starts_with("@ts-nocheck")
-            }),
+            unchecked,
             ..File::default()
         };
         for statement in &program.body {
@@ -241,10 +232,10 @@ struct Tree<Resolve, Read> {
     found: HashMap<Place, Option<Place>>,
 }
 
-impl<Resolve: Fn(&str, &str) -> Option<String>, Read: Fn(&str) -> Option<String>> Tree<Resolve, Read> {
+impl<Resolve: Fn(&str, &str) -> Option<String>, Read: Fn(&str) -> Option<(String, bool)>> Tree<Resolve, Read> {
     fn file(&mut self, path: &str) -> Option<&File> {
         if !self.files.contains_key(path) {
-            let file = (self.read)(path).and_then(|source| File::read(path, &source));
+            let file = (self.read)(path).and_then(|(source, unchecked)| File::read(path, &source, unchecked));
             self.files.insert(path.to_string(), file);
         }
         self.files[path].as_ref()
@@ -309,13 +300,13 @@ impl<Resolve: Fn(&str, &str) -> Option<String>, Read: Fn(&str) -> Option<String>
     }
 }
 
-/// The code of islands that React can't render. `resolve` answers a specifier's project file, `read` its text.
-/// `php` says whether a file has PHP's JSX: React's own types refuse `requireAuth` in the others. A file with
-/// `// @ts-nocheck` is left alone, with what it renders.
+/// The code of islands that React can't render. `resolve` answers a specifier's project file, and `read` its text and
+/// whether it has `// @ts-nocheck`: such a file is left alone, with what it renders. `php` says whether a file has
+/// PHP's JSX: React's own types refuse `requireAuth` in the others.
 pub(super) fn refusals(
     islands: Vec<String>,
     resolve: impl Fn(&str, &str) -> Option<String>,
-    read: impl Fn(&str) -> Option<String>,
+    read: impl Fn(&str) -> Option<(String, bool)>,
     php: impl Fn(&str) -> bool,
 ) -> BTreeSet<Refusal> {
     let mut tree = Tree {
@@ -373,7 +364,7 @@ pub(super) fn refusals(
                     file: path.clone(),
                     at,
                     message: format!(
-                        "`{tag}` is async, and React can't render an async component in the browser, so the island would stay empty. Load the data in the page and pass it as a prop, or pass `<{tag} />` to the island as `children`"
+                        "`{tag}` is async, and React doesn't support async components in the browser, so the island can stay empty. Load the data in the page and pass it as a prop, or pass `<{tag} />` to the island as `children`"
                     ),
                 });
             }

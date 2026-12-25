@@ -155,6 +155,85 @@ eq( 'A save of an older copy is refused, also within one second', array( get_pos
 eq( 'Visitors get no name of a copy', isset( rest_do_request( new WP_REST_Request( 'GET', '/wp/v2/pages/' . $native ) )->get_data()['sp_base'] ), false );
 eq( 'And changes nothing', get_post( $native )->post_title, 'Ferry times' );
 eq( 'Other clients save as before', $put( array( 'title' => 'Ferry' ) ), array( 200, null ) );
+// A version kept in the editor is its author's alone until it is published.
+require dirname( __DIR__, 2 ) . '/runtime/admin/lib/reviews.php';
+$GLOBALS['wp_rest_server'] = null;
+$pier   = wp_insert_post( array( 'post_type' => 'page', 'post_title' => 'Pier', 'post_name' => 'pier', 'post_status' => 'publish', 'post_content' => '<!-- wp:paragraph --><p>Two lamps</p><!-- /wp:paragraph -->' ) );
+$quay   = wp_insert_post( array( 'post_type' => 'page', 'post_title' => 'Quay', 'post_name' => 'quay', 'post_status' => 'publish', 'post_content' => '<!-- wp:paragraph --><p>Ropes</p><!-- /wp:paragraph -->' ) );
+$send   = static function ( string $method, string $path, array $params = array() ): WP_REST_Response {
+	$request = new WP_REST_Request( $method, $path );
+	$request->set_body_params( $params );
+	return rest_do_request( $request );
+};
+$keep   = static function ( array $texts ) use ( $send ): int {
+	$made = $send( 'POST', '/spacepress-admin/v1/reviews', array( 'version' => true ) )->get_data()['id'];
+	foreach ( $texts as $page_id => $words ) {
+		$send( 'POST', "/wp/v2/pages/$page_id", array( 'content' => "<!-- wp:paragraph --><p>$words</p><!-- /wp:paragraph -->", 'sp_review' => $made ) );
+	}
+	eq( 'The version is sealed', $send( 'POST', "/spacepress-admin/v1/reviews/$made/seal", array( 'count' => count( $texts ) ) )->get_status(), 200 );
+	return $made;
+};
+$private = static fn ( string $path ): ?array => $ask( $path )['current']['privateSave'] ?? null;
+$before  = $saves( '/pier/' );
+eq( 'Nothing private is told before there is something', isset( $ask( '/pier/' )['current']['privateSave'] ), false );
+$kept = $keep( array( $pier => 'Six lamps', $quay => 'Ropes and nets' ) );
+$told = $private( '/pier/' );
+eq( 'Its author reads what the version changes on this page', array( $told['id'], $told['version'], $told['changes'] ), array( $kept, 1, array( array( 'before' => 'Two lamps', 'after' => 'Six lamps' ) ) ) );
+check( 'With the time it was saved', 1 === preg_match( '/^\d{4}-\d\d-\d\dT[\d:.]+Z$/', $told['savedAt'] ), $told );
+eq( 'It is no save of the page', $saves( '/pier/' ), $before );
+eq( 'A page outside the version has none', $private( '/ferry/' ), null );
+$run->set_query_params( array( 'input' => '{"path":"/pier"}' ) );
+$answer = apply_filters( 'rest_post_dispatch', rest_do_request( $run ), rest_get_server(), $run );
+eq( 'The answer that has it is private too', array( $answer->get_headers()['Cache-Control'] ?? null, json_decode( wp_json_encode( $answer->get_data() ), true )['current']['privateSave']['id'] ?? null ), array( 'private, no-store', $kept ) );
+$owner = get_current_user_id();
+foreach ( array( 'admin', 'author', 'subscriber' ) as $other ) {
+	$site->actAs( $other );
+	$seen = (string) wp_json_encode( $ask( '/pier/' ) );
+	check( "$other learns nothing of it", ! str_contains( $seen, 'privateSave' ) && ! str_contains( $seen, 'Six lamps' ), $seen );
+}
+$site->actAs( null );
+eq( 'Nor does a visitor', is_wp_error( $ask( '/pier/' ) ), true );
+$site->actAs( 'editor' );
+eq( 'The same person still does', array( get_current_user_id(), null !== $private( '/pier/' ) ), array( $owner, true ) );
+$locked = static fn ( array $caps, string $cap, int $user, array $args ): array => 'edit_post' === $cap && $quay === (int) ( $args[0] ?? 0 ) ? array( 'do_not_allow' ) : $caps;
+add_filter( 'map_meta_cap', $locked, 10, 4 );
+eq( 'Losing one of its pages takes it from every page', $private( '/pier/' ), null );
+remove_filter( 'map_meta_cap', $locked, 10 );
+check( 'And it is back with the permission', null !== $private( '/pier/' ) );
+$GLOBALS['wpdb']->update( $GLOBALS['wpdb']->posts, array( 'post_content' => '<!-- wp:paragraph --><p>No lamps</p><!-- /wp:paragraph -->' ), array( 'ID' => $pier ) );
+clean_post_cache( $pier );
+eq( 'A page saved by someone since has no comparison to give', array( $private( '/pier/' )['id'], $private( '/pier/' )['changes'] ), array( $kept, null ) );
+$next = $keep( array( $pier => 'Ten lamps' ) );
+eq( 'Only the latest version counts', array( $private( '/pier/' )['version'], $private( '/quay/' ) ), array( 2, null ) );
+eq( 'It is published', $send( 'POST', "/spacepress-admin/v1/reviews/$next/publish" )->get_status(), 200 );
+$public = $saves( '/pier/' );
+check( 'And is a save like any other from then on', null === $private( '/pier/' ) && count( $public ) === count( $before ) + 1, $public );
+check( 'With its text on the page', str_contains( get_post( $pier )->post_content, 'Ten lamps' ) );
+// How a component's section looks is no text, in a review and in the history alike.
+$boards = wp_insert_post( array( 'post_type' => 'page', 'post_title' => 'Boards', 'post_name' => 'boards', 'post_status' => 'publish', 'post_content' => 'x' ) );
+$store  = static fn ( string $name, array $attrs ) => wp_update_post( wp_slash( array( 'ID' => $boards, 'post_content' => get_comment_delimited_block_content( $name, $attrs, '' ) ) ) );
+$look   = array( 'style' => array( 'color' => array( 'background' => '#536377' ), 'spacing' => array( 'padding' => array( 'left' => '60px' ) ) ), 'backgroundColor' => 'contrast', 'textColor' => 'base' );
+$step   = static function ( string $name, array $from, array $to ) use ( $store, $saves, $boards ): array {
+	$store( $name, $from );
+	$post    = get_post( $boards );
+	$preview = \SpacePress\Wp\SavedChanges::between( $post, array( 'post_content' => get_comment_delimited_block_content( $name, $to, '' ) ), $post );
+	$store( $name, $to );
+	$stored = $saves( '/boards/' )[0]['changes'];
+	eq( "A review and the history of $name agree", $preview, $stored );
+	return array_map( static fn ( array $change ): string => ( $change['before'] ?? '' ) . '>' . ( $change['after'] ?? '' ), $stored );
+};
+eq( 'New looks alone change no text', $step( 'journal/notice', array( 'title' => 'Tide' ), array( 'title' => 'Tide' ) + $look ), array() );
+eq( 'With a new text only that is told', $step( 'journal/notice', array( 'title' => 'Tide' ), array( 'title' => 'High tide' ) + $look ), array( 'Tide>High tide' ) );
+eq( 'A prop that has the name of a look is text', $step( 'journal/tinted', array( 'title' => 'Tide', 'backgroundColor' => 'sand' ), array( 'title' => 'Tide', 'backgroundColor' => 'slate' ) ), array( 'sand>slate' ) );
+eq( 'So is a field inside a prop', $step( 'journal/notice', array( 'title' => 'Tide', 'extra' => array( 'style' => 'calm' ) ), array( 'title' => 'Tide', 'extra' => array( 'style' => 'rough' ) ) ), array( 'calm>rough' ) );
+eq( 'And what a component nobody knows holds', $step( 'other/thing', array( 'style' => 'plain' ), array( 'style' => 'fancy' ) ), array( 'plain>fancy' ) );
+$notice = parse_blocks( get_comment_delimited_block_content( 'journal/notice', array( 'title' => 'Tide' ) + array( 'style' => array( 'border' => array( 'radius' => '9px' ), 'spacing' => array( 'padding' => array( 'left' => '60px' ) ) ) ), '' ) )[0];
+$drawn  = render_block( $notice );
+check( 'A visitor gets the looks on the section', 1 === preg_match( '/^<section[^>]*style="[^"]*border-radius:9px[^"]*"/', trim( $drawn ) ) && str_contains( $drawn, 'padding-left:60px' ), $drawn );
+$evil = parse_blocks( get_comment_delimited_block_content( 'journal/notice', array( 'title' => 'Tide', 'style' => array( 'border' => array( 'radius' => '1px;position:fixed;background:url(//evil.example)' ), 'color' => array( 'background' => '"><script>steal()</script>' ) ) ), '' ) )[0];
+$drawn = render_block( $evil );
+check( 'But nothing beyond them', ! str_contains( $drawn, '<script' ) && ! str_contains( $drawn, 'position:fixed' ) && ! str_contains( $drawn, 'evil.example' ), $drawn );
+eq( 'A stored tag keeps them', str_contains( \SpacePress\Content\Blocks::fromBlocks( array( $notice ), static fn ( string $text ): string => $text ), '"radius":"9px"' ), true );
 $studio = $describe( '/studio/' );
 eq( 'Discovering static TSX needs no backing post', array( $studio['editableTsx'] ?? false, $studio['current'] ), array( true, null ) );
 eq( 'Guarded TSX never creates editable fields', isset( $describe( '/staff/manual/' )['editableTsx'] ), false );

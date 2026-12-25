@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { compiler, expect, root, serveApp, signIn } from './serve-app.mjs';
+import { compiler, editingTools, expect, root, serveApp, signIn } from './serve-app.mjs';
 
 test('edit text of a shared component beside the page and sync it into its file', async (t) => {
   const temp = await mkdtemp(join(tmpdir(), 'sp-component-text-'));
@@ -76,6 +76,8 @@ test('edit text of a shared component beside the page and sync it into its file'
   await page.keyboard.press('Escape');
   await expect(note).toHaveCount(0);
 
+  // Gutenberg's own save panel is one step away. It saves for visitors at once.
+  await editingTools(host);
   // One undo history, and a panel that names what else the change touches.
   await edit(closing, 'Closing typed');
   await button('Undo').click();
@@ -99,6 +101,7 @@ test('edit text of a shared component beside the page and sync it into its file'
   const otherCanvas = otherHost.frameLocator('iframe[name="editor-canvas"]');
   const late = otherCanvas.locator('aside h2[data-sp-edit]');
   await expect(late).toHaveText('Closing words', { timeout: 40000 });
+  await editingTools(otherHost);
 
   await button('Save').first().click();
   let saved = written('sp-tsx-text');
@@ -115,7 +118,10 @@ test('edit text of a shared component beside the page and sync it into its file'
   await shows('/story/', 'Closing again');
 
   // Shared content has its own history. An earlier text comes back as an edit, which Undo takes away.
+  await button('Close editing tools').click();
+  await expect(host.locator('.studio-editor[data-live]')).toBeVisible();
   await closing.click();
+  await expect(section.getByText('Also on 4 other pages')).toBeVisible();
   await host.getByRole('button', { name: 'History of Closing banner', exact: true }).click();
   const versions = host.getByRole('menuitem');
   await expect(versions).toHaveCount(3);
@@ -150,6 +156,7 @@ test('edit text of a shared component beside the page and sync it into its file'
   await expect(storyHost.locator('.sp-inline-shared')).toHaveCount(0);
   await title.fill('Story typed');
   await title.press('Enter');
+  await editingTools(storyHost);
   const own = story.waitForResponse((res) => res.request().method() === 'POST' && /sp-tsx-pages\/\d+(\?|$)/.test(res.url()));
   await storyHost.getByRole('button', { name: 'Save', exact: true }).first().click();
   assert.equal((await own).status(), 200);
@@ -214,6 +221,7 @@ test('edit text of a shared component beside the page and sync it into its file'
     await field.fill(now);
     await field.press('Enter');
   }
+  await editingTools(mixedHost);
   await mixedHost.getByRole('button', { name: 'Save', exact: true }).first().click();
   const choices = mixedHost.locator('.entities-saved-states__panel');
   await expect(choices.getByRole('checkbox')).toHaveCount(2);

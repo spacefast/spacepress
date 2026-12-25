@@ -929,13 +929,18 @@ toolbar and the sidebar, and the heading and paragraph are ordinary blocks.
 
 ### Edit several pages together
 
-In SpacePress Admin, open a page and choose **Pages** to switch to another one. Unsaved changes, Undo and
-Save cover every page you opened. **Show all pages** puts them side by side. **View**, then **Preview
-changes** shows all of them with your unsaved text.
+In SpacePress Admin, open a page to edit it on the canvas. **Pages and sections** lists the other pages and
+the sections of the open one. **Show all pages** puts every page side by side. Unsaved changes and Undo cover
+every page you opened, and **Preview** shows all of them with your unsaved text.
 
-**View**, then **Share for review** keeps the text and layout changes in a review instead of saving them.
-Anyone who can edit all of its pages can preview the review and publish it. Every change is published or
-none is. If someone has saved one of the pages since, or a new build is live, nothing is published.
+**Save Version** keeps the text and layout changes to every page as one private, numbered version. Visitors
+still see the live pages, and the version is there when you open the editor again. **Save & Publish**, in the
+menu beside it, makes every change live or none. Nothing is published if someone has saved one of the pages
+since. A change to a page's settings, such as its address, is not part of a version. Make it under
+**Editing tools**, in the menu with the name of your site.
+
+**Share for review**, in the same menu, moves the unsaved changes to a review that anyone who can edit all of
+its pages can preview and publish.
 
 ## Components from npm packages
 

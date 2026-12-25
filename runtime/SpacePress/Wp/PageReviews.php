@@ -24,6 +24,10 @@ use SpacePress\Render\Cache;
  *
  * Only a title, content, excerpt and page text can be held. A review is never deleted: closing one keeps
  * what it held.
+ *
+ * A version is a review that the editor's Save Version makes: everything that differs from what visitors
+ * see, with a number of this site that no other version has. The editor opens the newest one that nobody
+ * has published, and keeps working from it.
  */
 final class PageReviews {
 
@@ -31,7 +35,9 @@ final class PageReviews {
 	public const PARAM      = 'sp_review';
 	private const ITEM      = '_sp_review_item';
 	private const STATE     = '_sp_review_state';
+	private const NUMBER    = '_sp_page_version';
 	private const ITEMS     = 50;
+	private const VERSIONS  = 20;
 	private const SAVES     = '#^/wp/v2/(pages|sp-tsx-pages|sp-tsx-text)/(\d+)/?$#';
 	private const TYPES     = array(
 		'pages'        => 'page',
@@ -69,7 +75,7 @@ final class PageReviews {
 	}
 
 	/** An open, empty review of this person's, which the editor's next saves fill. */
-	public static function create( string $title ): int {
+	public static function create( string $title, bool $version = false ): int {
 		self::person();
 		$title = mb_substr( trim( wp_strip_all_tags( $title ) ), 0, 200 );
 		$id    = wp_insert_post(
@@ -82,7 +88,7 @@ final class PageReviews {
 						array(
 							'state'   => 'open',
 							'version' => RevisionVersions::current(),
-						)
+						) + ( $version ? array( 'numbered' => true ) : array() )
 					),
 				),
 			),
@@ -197,8 +203,180 @@ final class PageReviews {
 				if ( $count < 1 || count( self::items( $id ) ) !== $count ) {
 					throw new HttpError( 409, 'review_incomplete', __( 'Some changes did not reach the review. Share them again.' ) );
 				}
+				if ( ! empty( $info['numbered'] ) ) {
+					self::number( $id );
+				}
 				self::change( $id, array( 'state' => 'ready' ) );
 			}
+		);
+	}
+
+	/** Two versions can be saved at once, so one lock for the site hands out the numbers. Versions are never deleted. */
+	private static function number( int $id ): void {
+		$db = Plugin::instance()?->connection() ?? throw self::closed();
+		Migrator::locked(
+			$db,
+			'page_versions',
+			static function () use ( $db, $id ): void {
+				$meta = $db->wpdb()->postmeta;
+				$last = $db->run( "SELECT MAX(CAST(meta_value AS UNSIGNED)) AS last FROM `$meta` WHERE meta_key = ?", array( self::NUMBER ) );
+				if ( ! add_post_meta( $id, self::NUMBER, 1 + (int) ( $last[0]['last'] ?? 0 ), true ) ) {
+					throw self::write_failed();
+				}
+			}
+		);
+	}
+
+	/**
+	 * The versions this person may open, newest first. `live` is the newest one whose every page still has
+	 * the text that publishing it left, and `draft` the newest one since that nobody has published.
+	 */
+	public static function versions(): array {
+		self::person();
+		$rows  = array();
+		$live  = null;
+		$draft = null;
+		$last  = 0;
+		foreach ( get_posts(
+			array(
+				'post_type'        => self::TYPE,
+				'post_status'      => 'private',
+				'posts_per_page'   => self::VERSIONS,
+				'meta_key'         => self::NUMBER, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- A bounded read of a private type.
+				'orderby'          => 'meta_value_num',
+				'order'            => 'DESC',
+				'suppress_filters' => true,
+			)
+		) as $post ) { // phpcs:ignore WordPressVIPMinimum.Performance.WPQueryParams.SuppressFilters_suppress_filters -- Private records of this class.
+			$info = self::info( $post->ID );
+			if ( ! in_array( $info['state'], array( 'ready', 'published', 'closed' ), true ) || ! self::may_open( $post->ID ) ) {
+				continue;
+			}
+			$number = (int) get_post_meta( $post->ID, self::NUMBER, true );
+			if ( 'published' === $info['state'] ) {
+				$last = max( $last, $number );
+				if ( null === $live && self::still_live( $info['left'] ?? array() ) ) {
+					$live = $number;
+				}
+			} elseif ( 'ready' === $info['state'] && null === $draft && 0 === $last ) {
+				$draft = $post->ID;
+			}
+			$rows[] = array(
+				'id'        => $post->ID,
+				'number'    => $number,
+				'state'     => $info['state'],
+				'author'    => $info['name'],
+				'createdAt' => $info['createdAt'],
+			);
+		}
+
+		return array(
+			'draft'    => null === $draft ? null : self::draft( $draft ),
+			'live'     => $live,
+			'versions' => $rows,
+		);
+	}
+
+	/**
+	 * What this person's latest version keeps of a page, while nobody has published it. For its author
+	 * alone, and only while they may still edit every document in it. Anyone else is told nothing, not even
+	 * that there is one.
+	 *
+	 * @return ?array{id: int, version: int, savedAt: string, changes: ?list<array{name?: string, before: ?string, after: ?string}>}
+	 */
+	public static function private_save( \WP_Post $page ): ?array {
+		if ( ! is_user_logged_in() || null !== AgentScope::current() || ! current_user_can( 'edit_pages' ) ) {
+			return null;
+		}
+		$found = get_posts(
+			array(
+				'post_type'        => self::TYPE,
+				'post_status'      => 'private',
+				'author'           => get_current_user_id(),
+				'posts_per_page'   => 1,
+				'meta_key'         => self::NUMBER, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- One row of a private type.
+				'orderby'          => 'meta_value_num',
+				'order'            => 'DESC',
+				'suppress_filters' => true, // phpcs:ignore WordPressVIPMinimum.Performance.WPQueryParams.SuppressFilters_suppress_filters -- A private record of this class.
+			)
+		)[0] ?? null;
+		if ( null === $found ) {
+			return null;
+		}
+		$info = self::info( $found->ID );
+		if ( 'ready' !== $info['state'] || get_current_user_id() !== $info['author'] || ! self::may_open( $found->ID ) ) {
+			return null;
+		}
+		$texts   = EditableTsx::POST_TYPE === $page->post_type ? EditableTsx::shared_documents( $page->ID ) : array();
+		$names   = array_map( static fn ( array $shared ): int => $shared[0]->ID, $texts );
+		$changes = null;
+		$on_page = false;
+		$unknown = false;
+		foreach ( self::items( $found->ID ) as $item ) {
+			$name = array_search( $item['id'], $names, true );
+			if ( $item['id'] !== $page->ID && false === $name ) {
+				continue;
+			}
+			$on_page = true;
+			$post    = get_post( $item['id'] );
+			if ( ! $post instanceof \WP_Post || Rev::page( $post ) !== $item['base'] ) {
+				$unknown = true; // Someone saved it since, so the difference is not only this person's.
+				continue;
+			}
+			foreach ( SavedChanges::between( $post, $item['shown'], $page ) as $change ) {
+				$changes[] = ( false === $name ? array() : array( 'name' => $name ) ) + $change;
+			}
+		}
+		return $on_page ? array(
+			'id'      => $found->ID,
+			'version' => (int) get_post_meta( $found->ID, self::NUMBER, true ),
+			'savedAt' => $info['createdAt'],
+			'changes' => $unknown ? null : $changes ?? array(),
+		) : null;
+	}
+
+	/** @param array<int, string> $left What publishing left of each page. */
+	private static function still_live( array $left ): bool {
+		foreach ( $left as $id => $copy ) {
+			$post = get_post( $id );
+			if ( ! $post instanceof \WP_Post || Rev::page( $post ) !== $copy ) {
+				return false;
+			}
+		}
+
+		return array() !== $left;
+	}
+
+	/** A version as the editor opens it again: each held save, issued anew for the copy it was made from. */
+	private static function draft( int $id ): array {
+		$info  = self::info( $id );
+		$items = array();
+		foreach ( self::items( $id ) as $item ) {
+			$post   = get_post( $item['id'] );
+			$stale  = ! $post instanceof \WP_Post || Rev::page( $post ) !== $item['base'];
+			$params = null;
+			if ( ! $stale ) {
+				try {
+					$params = 'pages' === $item['rest'] ? $item['params'] : EditableTsx::reissue( $item['id'], $item['params'] );
+				} catch ( HttpError ) {
+					$stale = true; // The code of the page has changed.
+				}
+			}
+			$items[] = array(
+				'id'     => $item['id'],
+				'rest'   => $item['rest'],
+				'title'  => EditableTsx::TEXT_TYPE === $post?->post_type ? ( EditableTsx::shared_name( $post->ID ) ?? __( 'Shared content' ) ) : ( $item['shown']['post_title'] ?? $post->post_title ?? '' ),
+				'base'   => $item['base'],
+				'params' => $params,
+				'stale'  => $stale,
+			);
+		}
+
+		return array(
+			'id'       => $id,
+			'number'   => (int) get_post_meta( $id, self::NUMBER, true ),
+			'outdated' => RevisionVersions::current() !== $info['version'],
+			'items'    => $items,
 		);
 	}
 
@@ -215,7 +393,7 @@ final class PageReviews {
 			)
 		) as $post ) { // phpcs:ignore WordPressVIPMinimum.Performance.WPQueryParams.SuppressFilters_suppress_filters -- Private records of this class.
 			$info = self::info( $post->ID );
-			if ( 'ready' === $info['state'] && self::may_open( $post->ID ) ) {
+			if ( 'ready' === $info['state'] && empty( $info['numbered'] ) && self::may_open( $post->ID ) ) {
 				$found[] = array(
 					'id'        => $post->ID,
 					'title'     => $post->post_title,
@@ -249,7 +427,8 @@ final class PageReviews {
 
 		return array(
 			'id'        => $id,
-			'title'     => get_post( $id )->post_title,
+			/* translators: %d: Version number. */
+			'title'     => empty( $info['numbered'] ) ? get_post( $id )->post_title : sprintf( __( 'Version %d' ), (int) get_post_meta( $id, self::NUMBER, true ) ),
 			'state'     => $info['state'],
 			'author'    => $info['name'],
 			'createdAt' => $info['createdAt'],
@@ -321,12 +500,18 @@ final class PageReviews {
 							throw new HttpError( $answer->get_status(), (string) $error->get_error_code(), $error->get_error_message() );
 						}
 					}
+					$left = array();
+					foreach ( $items as $item ) {
+						clean_post_cache( $item['id'] );
+						$left[ $item['id'] ] = Rev::page( get_post( $item['id'] ) );
+					}
 					self::change(
 						$id,
 						array(
 							'state' => 'published',
 							'by'    => get_current_user_id(),
 							'at'    => time(),
+							'left'  => $left,
 						)
 					);
 				}

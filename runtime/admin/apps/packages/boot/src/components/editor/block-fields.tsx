@@ -6,6 +6,8 @@ import { select } from '@wordpress/data';
 import { store as editorStore } from '@wordpress/editor';
 import { Button } from '@wordpress/ui';
 import { SharedVersions } from './revision-versions';
+import { ComponentPanel } from './studio/component-panel';
+import { useStudio } from './studio/context';
 
 type BlockFields = Omit< SectionFieldsProps, 'renderMedia' | 'renderShared' >;
 
@@ -31,6 +33,9 @@ addFilter( 'i18n.gettext_default', 'spacepress/editor', ( translation: string, t
 
 // The runtime's content-blocks script registers the blocks and owns their attributes.
 // It has its own controls for editors without SpacePress Admin.
-addFilter( 'spacepress.blockFields', 'spacepress/editor', ( _fallback: unknown, props: BlockFields ) => (
-	<SectionFields { ...props } renderMedia={ renderMedia } renderShared={ renderShared } />
-) );
+function Fields( props: BlockFields ) {
+	const { on, body } = useStudio();
+	const all = { ...props, renderMedia, renderShared };
+	return on ? <ComponentPanel { ...all } body={ body } /> : <SectionFields { ...all } />;
+}
+addFilter( 'spacepress.blockFields', 'spacepress/editor', ( _fallback: unknown, props: BlockFields ) => <Fields { ...props } /> );

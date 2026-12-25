@@ -128,7 +128,8 @@ final class SavedChanges {
 		foreach ( $blocks as $block ) {
 			$component = isset( $block['blockName'] ) && ! str_starts_with( $block['blockName'], 'core/' );
 			if ( $component ) {
-				$attrs = $block['attrs'] ?? array();
+				// How a section looks is not what it says.
+				$attrs = array_diff_key( $block['attrs'] ?? array(), array_flip( \SpacePress\Content\Blocks::looks_of( $block['blockName'] ) ) );
 				array_walk_recursive( $attrs, $walk );
 			} elseif ( is_string( $block['attrs']['url'] ?? null ) ) {
 				$texts[] = $block['attrs']['url'];

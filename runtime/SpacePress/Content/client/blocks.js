@@ -23,6 +23,12 @@
 	const shown = new Map(); // The last copy each page's block named, by post.
 	if (Object.values(window.spContentBlocks || {}).some((spec) => spec.editableTsx)) {
 		const saves = new Map();
+		const became = (from, to) => {
+			for (const [old, now] of saves) if (now === from) saves.set(old, to);
+			saves.set(from, to);
+		};
+		// SpacePress Admin publishes several pages in one request, so the save is not seen here.
+		window.spPageCopies = { became };
 		wp.apiFetch.use((options, next) => {
 			const id = /^\/?wp\/v2\/sp-tsx-pages\/(\d+)(?=\?|$)/.exec(options.path ?? '')?.[1];
 			if (!id || !['POST', 'PUT', 'PATCH'].includes((options.method ?? 'GET').toUpperCase())) return next(options);
@@ -34,8 +40,7 @@
 			const _rev = saves.get(copy) ?? copy;
 			return next({ ...options, data: { ...options.data, _rev } }).then((saved) => {
 				if (saved?._rev) {
-					for (const [from, to] of saves) if (to === _rev) saves.set(from, saved._rev);
-					saves.set(_rev, saved._rev);
+					became(_rev, saved._rev);
 				}
 				return saved;
 			});
@@ -323,7 +328,7 @@
 			const returning = useRef(null);
 			// Gutenberg adds editor-only attributes such as __revisionDiffStatus. The REST
 			// renderer accepts only registered properties, even when comparing revisions.
-			const props = Object.fromEntries(Object.entries(attributes).filter(([key]) => Object.hasOwn(spec.attributes || {}, key)));
+			const props = Object.fromEntries(Object.entries(attributes).filter(([key]) => Object.hasOwn(spec.attributes || {}, key) || (spec.styles || []).includes(key)));
 			const preview = usePreview(name, props, !!adapter || editing !== null);
 
 			// Keep the app's React root (and its state) across prop changes. While
@@ -383,7 +388,7 @@
 
 			// With the panel closed, as on a phone, list items are edited beside the element.
 			const panel = useSelect((read) => wp.hooks.hasFilter('spacepress.blockFields', 'spacepress/editor') &&
-				read('core/interface')?.getActiveComplementaryArea('core') === 'edit-post/block', []);
+				wp.hooks.applyFilters('spacepress.blockPanel', read('core/interface')?.getActiveComplementaryArea('core') === 'edit-post/block'), []);
 
 			// A click leaves the focus in the canvas, where the popovers it opened never hear Escape.
 			useEffect(() => {
@@ -570,7 +575,7 @@
 				const label = url && labelOf(url);
 				const keyboard = event.type === 'keydown' && !!url && (!!label || !text);
 				setLink(url ? { path: url.dataset.spEditUrl, label, anchor: url, keyboard } : null);
-				if (picture && media.current.open) {
+				if (picture && media.current.open && !wp.hooks.applyFilters('spacepress.pictureInPanel', false)) {
 					media.current.path = picture.getAttribute('data-sp-edit-media');
 					media.current.open();
 					return;

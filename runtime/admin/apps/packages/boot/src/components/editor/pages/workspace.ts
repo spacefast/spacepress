@@ -25,8 +25,8 @@ export const pageKey = ( postType: string, id: string | number ) => `${ postType
 
 // Gutenberg remounts when the editor moves between a WordPress page and a React page,
 // so what belongs to the session lives outside the components.
-type Session = { canvas: boolean; zoom: number | null };
-let session: Session = { canvas: false, zoom: null };
+type Session = { canvas: boolean };
+let session: Session = { canvas: false };
 const listeners = new Set< () => void >();
 
 function subscribe( listener: () => void ) {
@@ -72,6 +72,18 @@ export function onPageSwitch( callback: () => void ) {
 	};
 }
 
+let saveAll: ( () => Promise< boolean > ) | undefined;
+
+/** How the open editor saves everything at once, when that is not by saving each record. */
+export const saverOf = () => saveAll;
+
+export function onSaveAll( callback: () => Promise< boolean > ) {
+	saveAll = callback;
+	return () => {
+		if ( saveAll === callback ) saveAll = undefined;
+	};
+}
+
 /** Every record edited in this session, also after it was saved: Undo can still reach it. */
 export const seenRecords = new Map< string, SeenRecord >();
 
@@ -79,7 +91,7 @@ export function leaveWorkspace() {
 	routes.clear();
 	seenRecords.clear();
 	snapshots.clear();
-	updateSession( { canvas: false, zoom: null } );
+	updateSession( { canvas: false } );
 }
 
 /** The canvas of each page with pending edits, as it was when the editor moved on. */
@@ -93,13 +105,17 @@ export function keepSnapshot( key: string, edits: unknown ) {
 }
 
 // Selection and the editor's own controls are not part of the page.
-const CONTROLS = 'script, .block-list-appender, .block-editor-block-list__insertion-point, .components-placeholder, .components-spinner, [data-rich-text-placeholder]';
+const CONTROLS = 'script, style[data-studio], .block-list-appender, .block-editor-block-list__insertion-point, .components-placeholder, .components-spinner, [data-rich-text-placeholder]';
 const STATES = [ 'is-selected', 'has-child-selected', 'is-highlighted', 'is-hovered', 'is-focused', 'is-typing' ];
 
 /** A copy without scripts. `urlOf` answers for a block that shows its link as plain text while it is edited. */
 export function takeSnapshot( key: string, body: HTMLElement, edits: unknown, urlOf: ( clientId: string ) => string | undefined ) {
 	const doc = body.ownerDocument;
 	const root = doc.documentElement.cloneNode( true ) as HTMLElement;
+	// A sheet that is turned off is turned off in this document only. The copy would use it again.
+	const sheetsOf = ( node: ParentNode ) => Array.from( node.querySelectorAll< HTMLLinkElement | HTMLStyleElement >( 'link[rel="stylesheet"], style' ) );
+	const copies = sheetsOf( root );
+	sheetsOf( doc ).forEach( ( { sheet }, index ) => { if ( sheet?.disabled ) copies[ index ].remove(); } );
 	for ( const node of root.querySelectorAll( CONTROLS ) ) node.remove();
 	for ( const name of STATES ) for ( const node of root.querySelectorAll( '.' + name ) ) node.classList.remove( name );
 	for ( const node of root.querySelectorAll( '[data-block]' ) ) {
@@ -119,7 +135,7 @@ export function takeSnapshot( key: string, body: HTMLElement, edits: unknown, ur
 	}
 	for ( const node of root.querySelectorAll( '*' ) ) {
 		for ( const { name } of Array.from( node.attributes ) ) {
-			if ( name === 'contenteditable' || name === 'inert' || name === 'draggable' || name === 'tabindex' || name === 'role' && node.getAttribute( name ) === 'textbox' ||
+			if ( name === 'contenteditable' || name === 'inert' || name === 'data-studio-chosen' || name === 'draggable' || name === 'tabindex' || name === 'role' && node.getAttribute( name ) === 'textbox' ||
 				name.startsWith( 'data-sp-edit' ) || name.startsWith( 'on' ) ) node.removeAttribute( name );
 		}
 	}

@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { compiler, expect, root, serveApp, signIn } from './serve-app.mjs';
+import { compiler, editingTools, expect, root, serveApp, signIn } from './serve-app.mjs';
 
 test('import a React page, edit the mounted component and sync content without state', async (t) => {
   const temp = await mkdtemp(join(tmpdir(), 'sp-react-edit-'));
@@ -61,6 +61,8 @@ test('import a React page, edit the mounted component and sync content without s
   };
   const heading = canvas.locator('.sp-react-island-canvas h2[data-sp-edit]');
   await expect(heading).toHaveText('Field notes', { timeout: 30000 });
+  // The studio has no live components. Gutenberg's own tools do.
+  await editingTools(host);
   await mode('Content');
   await heading.click();
   await heading.fill('Edited report');

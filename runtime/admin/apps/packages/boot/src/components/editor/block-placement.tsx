@@ -8,7 +8,7 @@ import { __ } from '@wordpress/i18n';
 import { arrowDown, arrowUp, group, moveTo } from '@wordpress/icons';
 
 type Position = 'before' | 'inside' | 'after';
-type BlockSelectors = CurriedSelectorsOf< typeof blockStore >;
+export type BlockSelectors = CurriedSelectorsOf< typeof blockStore >;
 
 // Never cross an entity boundary (for example into a synced pattern).
 function movable( blocks: BlockSelectors, id: string ) {
@@ -18,7 +18,8 @@ function movable( blocks: BlockSelectors, id: string ) {
 		blocks.canMoveBlock( id );
 }
 
-function destination( blocks: BlockSelectors, target: string, source: string | null, position: Position ) {
+/** Where a block would go beside or inside another one, or null where it may not. */
+export function destination( blocks: BlockSelectors, target: string, source: string | null, position: Position ) {
 	const root = position === 'inside' ? target : blocks.getBlockRootClientId( target );
 	if ( root === null || blocks.getBlockEditingMode( target ) !== 'default' ||
 		blocks.getBlockEditingMode( root ) !== 'default' ||

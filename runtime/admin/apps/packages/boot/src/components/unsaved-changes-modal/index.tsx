@@ -19,7 +19,7 @@ import { error as errorIcon } from '@wordpress/icons';
 import { store as noticesStore } from '@wordpress/notices';
 import { useEffect, useRef, useState } from 'react';
 import { useUnsavedChanges } from '../../use-unsaved-changes';
-import { inWorkspace, isPageSwitch, leaveWorkspace } from '../editor/pages/workspace';
+import { inWorkspace, isPageSwitch, leaveWorkspace, saverOf } from '../editor/pages/workspace';
 
 const SAVE_ERROR_NOTICE = {
 	type: 'snackbar',
@@ -110,7 +110,7 @@ export default function UnsavedChangesModal() {
 	const discardLabel = __( 'Discard changes', 'spacepress-admin' );
 
 	const primaryActionLabel = isEntityValid
-		? __( 'Save changes', 'spacepress-admin' )
+		? saverOf() ? __( 'Save Version', 'spacepress-admin' ) : __( 'Save changes', 'spacepress-admin' )
 		: __( 'Continue editing', 'spacepress-admin' );
 
 	const showSaveError = ( message: string ) =>
@@ -179,6 +179,12 @@ export default function UnsavedChangesModal() {
 							shouldClearOnNavigationRef.current = false;
 							recordsToClearRef.current = [];
 							try {
+								const saver = saverOf();
+								if ( saver ) {
+									// It says itself why it could not save.
+									if ( await saver() ) void blocker.proceed();
+									return;
+								}
 								const results = await saveDirtyEntitiesSettled(
 									{
 										registry,

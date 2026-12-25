@@ -210,4 +210,46 @@ $site->actAs( 'admin' );
 eq( 'An administrator can publish the editor\'s change', $told( $rest( 'POST', "$mine/$react/publish" ) ), array( 200, null ) );
 check( 'And visitors see it', str_contains( $visitor( '/story/' ), 'A shorter story' ) );
 
+// Versions: reviews that the editor saves by itself, with a number of the site.
+$all_versions = '/spacepress-admin/v1/versions';
+$version      = static function ( array $saves ) use ( $rest, $mine ): int {
+	$made = $rest( 'POST', $mine, array( 'version' => true ) )->get_data()['id'];
+	foreach ( $saves as [ $path, $params ] ) {
+		$rest( 'POST', $path, $params + array( 'sp_review' => $made ) );
+	}
+	eq( 'The version is sealed', $rest( 'POST', "$mine/$made/seal", array( 'count' => count( $saves ) ) )->get_status(), 200 );
+	return $made;
+};
+$versions = static fn (): array => $rest( 'GET', $all_versions )->get_data();
+$lagoon   = $make( 'Lagoon', '<p>Calm</p>' );
+eq( 'Before the first version nothing is live by number', array( $versions()['live'], $versions()['draft'], $versions()['versions'] ), array( null, null, array() ) );
+$one = $version( array( array( "/wp/v2/pages/$lagoon", array( 'content' => '<p>Choppy</p>' ) ) ) );
+$now_saved = $versions();
+eq( 'The first version is a draft', array( $now_saved['draft']['number'], $now_saved['draft']['id'], $now_saved['live'] ), array( 1, $one, null ) );
+eq( 'With the save it keeps', array( $now_saved['draft']['items'][0]['params'], $now_saved['draft']['items'][0]['stale'] ), array( array( 'content' => '<p>Choppy</p>' ), false ) );
+check( 'Visitors see none of it', str_contains( $visitor( '/lagoon/' ), 'Calm' ) );
+check( 'It is not among the shared reviews', ! in_array( $one, array_column( $rest( 'GET', $mine )->get_data(), 'id' ), true ) );
+$site->actAs( 'subscriber' );
+eq( 'Someone who edits no pages is told nothing', $rest( 'GET', $all_versions )->get_status(), 403 );
+$site->actAs( 'admin' );
+$rest( 'POST', "/wp/v2/pages/$lagoon", array( 'menu_order' => 4 ) );
+eq( 'A change of a setting leaves the version as it was', $versions()['draft']['items'][0]['stale'], false );
+$two = $version( array( array( "/wp/v2/pages/$lagoon", array( 'content' => '<p>Rough</p>' ) ) ) );
+eq( 'The next number is new, and its version the draft', array( $versions()['draft']['number'], array_column( $versions()['versions'], 'number' ) ), array( 2, array( 2, 1 ) ) );
+eq( 'Publishing it', $told( $rest( 'POST', "$mine/$two/publish" ) ), array( 200, null ) );
+eq( 'Makes it live, with no draft left', array( $versions()['live'], $versions()['draft'] ), array( 2, null ) );
+check( 'For visitors too', str_contains( $visitor( '/lagoon/' ), 'Rough' ) );
+$rest( 'POST', "/wp/v2/pages/$lagoon", array( 'content' => '<p>Frozen</p>' ) );
+eq( 'A page saved since is no longer that version', $versions()['live'], null );
+$three = $version( array( array( "/wp/v2/pages/$lagoon", array( 'content' => '<p>Thawed</p>' ) ) ) );
+$rest( 'POST', "/wp/v2/pages/$lagoon", array( 'content' => '<p>Dredged</p>' ) );
+eq( 'A version whose page was saved elsewhere says so', array( $versions()['draft']['number'], $versions()['draft']['items'][0]['stale'], $versions()['draft']['items'][0]['params'] ), array( 3, true, null ) );
+eq( 'And cannot be published over it', $told( $rest( 'POST', "$mine/$three/publish" ) ), array( 409, 'review_stale' ) );
+$rest( 'POST', "$mine/$three/close" );
+eq( 'A closed version keeps its number', array( array_column( $versions()['versions'], 'state' )[0], $versions()['draft'] ), array( 'closed', null ) );
+$react_version = $version( array( array( "/wp/v2/sp-tsx-pages/$tale", $edit( $story(), $own, 'A version of the story' ) ) ) );
+$given_back    = $versions()['draft']['items'][0];
+check( 'A React page comes back with a name for the copy it changes', is_string( $given_back['params']['_rev'] ?? null ) && str_contains( $given_back['params']['content'], 'A version of the story' ), $given_back );
+eq( 'Numbers go on after a closed version', $versions()['draft']['number'], 4 );
+
 finish( 'page_reviews' );

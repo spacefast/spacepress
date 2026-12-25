@@ -38,16 +38,23 @@ if ( class_exists( PageReviews::class ) ) {
 					)
 				);
 			};
-			$one       = '/reviews/(?P<id>[1-9][0-9]*)';
+			if ( is_callable( array( PageReviews::class, 'versions' ) ) ) {
+				$route( '/versions', 'GET', static fn () => PageReviews::versions() );
+			}
+			$one = '/reviews/(?P<id>[1-9][0-9]*)';
 			$route( '/reviews', 'GET', static fn () => PageReviews::listed() );
 			$route(
 				'/reviews',
 				'POST',
-				static fn ( $request ) => array( 'id' => PageReviews::create( $request['title'] ) ),
+				static fn ( $request ) => array( 'id' => PageReviews::create( $request['title'], $request['version'] ) ),
 				array(
-					'title' => array(
+					'title'   => array(
 						'type'    => 'string',
 						'default' => '',
+					),
+					'version' => array(
+						'type'    => 'boolean',
+						'default' => false,
 					),
 				)
 			);

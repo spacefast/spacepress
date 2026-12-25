@@ -95,7 +95,9 @@ export function usePageSwitcher( current: OpenPage, body: HTMLElement | null, ha
 	const show = useCallback( async ( target: OpenPage ) => {
 		const to = entityEditorPath( target.postType, target.postId );
 		joinWorkspace( router.state.location.pathname, router.buildLocation( { to } ).pathname );
-		await navigate( { to } );
+		// A document transition covers the new canvas with a snapshot that takes the first click.
+		// The studio moves between pages itself, keeping the real editor interactive.
+		await navigate( { to, viewTransition: false } );
 	}, [ entityEditorPath, navigate, router ] );
 
 	const open = useCallback( async ( page: Page ) => {

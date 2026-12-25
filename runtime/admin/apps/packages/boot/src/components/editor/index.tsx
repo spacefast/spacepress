@@ -2,7 +2,7 @@ import clsx from 'clsx';
 import { IconButton } from '@wordpress/ui';
 import { arrowLeft, external, search } from '@wordpress/icons';
 import { reportEditor, requestNavigation, useNavigationHost } from '../../host-navigation';
-import { lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useNavigate, useLinkProps } from '@wordpress/route';
 import { unlock, SiteIconBackButton } from '@spacepress-admin/admin-toolkit';
 import { store as coreStore } from '@wordpress/core-data';
@@ -17,10 +17,9 @@ import './block-fields';
 import { LayoutImage } from './layout-images';
 import { PageNavigation, usePageCanvas } from './page-canvas';
 import { InteractExit, useCanvasMode } from './canvas-mode';
-import { PagePreview } from './pages/page-preview';
-import { PagesCanvas } from './pages/pages-canvas';
-import { usePageSwitcher } from './pages/use-page-switcher';
-import { inPages, useSession } from './pages/workspace';
+import { inPages } from './pages/workspace';
+import { withStudio } from './studio';
+import { useStudio } from './studio/context';
 import './style.scss';
 import { useNavigateToEntity } from './use-navigate-to-entity';
 import useIconLabelsPreference from './use-icon-labels-preference';
@@ -138,9 +137,8 @@ function SiteEditor( {
 	);
 	const { page, site, pageStyles, images, body, setBody, deck, styleRef, focusRef, revisionsRef } = usePageCanvas( postType, postId, isPreview );
 	const canvas = useCanvasMode( body, postType, postId, isPreview );
-	const switcher = usePageSwitcher( { postType, postId }, body, !! site?.layout, isPreview, entityEditorPath );
-	const { canvas: showsPages } = useSession();
-	const [ previewing, setPreviewing ] = useState( false );
+	const { report } = useStudio();
+	useEffect( () => report( { postType, postId, body: site ? body : null, layout: !! site?.layout, locked: canvas.mode === 'content', deck: !! page && deck } ), [ report, postType, postId, body, site, page, canvas.mode, deck ] );
 	const contentRef = useMergeRefs( [
 		styleRef,
 		focusRef,
@@ -212,8 +210,7 @@ function SiteEditor( {
 			>
 				{ ! isPreview && (
 					<BackButton>
-						<PageNavigation canvas={ canvas } page={ page } site={ site } pageStyles={ pageStyles } body={ body } deck={ deck }
-							switcher={ switcher } preview={ () => { switcher.capture(); setPreviewing( true ); } }>
+						<PageNavigation canvas={ canvas } page={ page } site={ site } pageStyles={ pageStyles } body={ body } deck={ deck }>
 							<EditorNavigation to={ backPath( postType, postId, editLink ) } />
 						</PageNavigation>
 					</BackButton>
@@ -224,9 +221,6 @@ function SiteEditor( {
 				) ) }
 				<PreferencesModal />
 			</Editor>
-			{ showsPages && body && switcher.enabled && switcher.pages.length > 1 && canvas.mode !== 'interact' &&
-				<PagesCanvas switcher={ switcher } body={ body } /> }
-			{ previewing && <PagePreview switcher={ switcher } exit={ () => setPreviewing( false ) } /> }
 			{ canvas.mode === 'interact' && <InteractExit body={ body } exit={ canvas.exit } /> }
 			<FullscreenMode isActive={ ! isPreview } />
 			{ isPreview && requestedEditLink !== null && (
@@ -256,4 +250,4 @@ const LazySiteEditor = lazy( async () => {
 	return { default: withStylesId( withEditor( BoundSiteEditor ) ) };
 } );
 
-export default LazySiteEditor;
+export default withStudio( LazySiteEditor );

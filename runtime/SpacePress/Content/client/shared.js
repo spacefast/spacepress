@@ -23,7 +23,8 @@
 	// The server gives a record's text only as a page shows it, and saves only the copy that was read.
 	wp.apiFetch.use((options, next) => {
 		const match = PATH.exec(options.path ?? '');
-		if (!match) return next(options);
+		// A saved version names the copy and the page of the texts it keeps itself.
+		if (!match || (options.data?.sp_review && options.data._rev && options.data.sp_page)) return next(options);
 		const page = pageOf(Number(match[1]));
 		if (!page) return next(options);
 		const method = (options.method ?? 'GET').toUpperCase();
@@ -156,5 +157,10 @@
 		return { spec: merged.spec, attributes: { ...attributes, ...merged.values }, setAttributes: change };
 	}
 
-	window.spComponentText = { useComponentText, edit, page: (id) => bases.get(id)?.page };
+	/** A save made elsewhere, as when several pages are published at once, left this copy. */
+	function became(id, rev) {
+		if (bases.has(id)) Object.assign(bases.get(id), { rev, old: undefined });
+	}
+
+	window.spComponentText = { useComponentText, edit, became, page: (id) => bases.get(id)?.page };
 })(window.wp);

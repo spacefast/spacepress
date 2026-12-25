@@ -18,6 +18,8 @@ declare global {
 			edit: ( record: number, texts: Record< string, unknown > ) => void;
 			/** The page on which a shared text was last changed. */
 			page?: ( record: number ) => number | undefined;
+			/** Names the copy that a save made elsewhere left of a record. */
+			became?: ( record: number, rev: string ) => void;
 		};
 	}
 }

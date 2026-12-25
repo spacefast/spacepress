@@ -105,6 +105,10 @@ final class Editing {
 			if ( null !== $saves ) {
 				$result['current']['saves'] = $saves;
 			}
+			$private = PageReviews::private_save( $post );
+			if ( null !== $private ) {
+				$result['current']['privateSave'] = $private;
+			}
 		}
 		return $result;
 	}

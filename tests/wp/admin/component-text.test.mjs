@@ -215,6 +215,7 @@ test('edit text of a shared component beside the page and sync it into its file'
   await expect(goneNotice).toHaveCount(0);
   await pastHost.getByRole('tab', { name: 'Page', exact: true }).click();
   await pastHost.getByRole('button', { name: /^Open revisions screen/ }).click();
+  await expect(pastHost.frameLocator('.editor-revisions-canvas__content iframe[name="editor-canvas"]').locator('main h1')).toBeVisible();
   await expect(goneNotice).toBeInViewport();
   assert.equal(await goneNotice.evaluate((node) => { const { left, top, width, height } = node.getBoundingClientRect(); return node.contains(document.elementFromPoint(left + width / 2, top + height / 2)); }), true);
   if (process.env.SP_COMPONENT_SHOT) await past.screenshot({ path: process.env.SP_COMPONENT_SHOT + '.gone.png', animations: 'disabled' });

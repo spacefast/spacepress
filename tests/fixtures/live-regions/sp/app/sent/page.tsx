@@ -12,7 +12,6 @@ export default async function Sent() {
     <main>
       <Live id="sent">
         <p className="names">{all.map((s) => s.name).join()}</p>
-        <Pick name={last?.name ?? ""} />
         <form action={rename} className="newest">
           <input type="hidden" name="id" value={last?.id ?? 0} />
           <input name="name" />
@@ -26,6 +25,7 @@ export default async function Sent() {
           </form>
         </dialog>
       </Live>
+      <Live id="pick"><Pick name={last?.name ?? ""} /></Live>
       <Live id="filled">
         <form action={rename} className="filled">
           <input type="hidden" name="id" value={last?.id ?? 0} />

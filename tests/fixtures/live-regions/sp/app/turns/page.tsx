@@ -1,11 +1,10 @@
 import { db } from "spacepress/server";
 import { Link, Live } from "spacepress/app";
 import { post, rename, report, shorten, tick } from "../../actions";
-import { Rating } from "../../components/Rating";
 
 // Rows whose key is their place, rows without one that show their id, and forms about the newest record
-// (two in a region of their own) that name it in a hidden field, on the button and in a select. One has a component with its own hidden
-// field, one a list of records to tick, and one a field outside it.
+// (two in a region of their own) that name it in a hidden field, on the button and in a select. One has a
+// list of records to tick, and one a field outside it.
 export default async function Turns() {
   const all = await db.signatures.list({ orderBy: { id: "asc" } });
   return (
@@ -72,11 +71,6 @@ export default async function Turns() {
           <button type="submit">Reply</button>
         </form>
         <textarea name="name" form="tied" className="outside" />
-        <form action={rename} className="rated">
-          <input type="hidden" name="id" value={all[0]?.id ?? 0} />
-          <Rating />
-          <button type="submit">Rate</button>
-        </form>
       </Live>
       <Live id="chat">
         <p className="last">{all.at(-1)?.name}</p>

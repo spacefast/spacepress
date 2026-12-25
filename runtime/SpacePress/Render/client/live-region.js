@@ -28,12 +28,15 @@ let islandEpoch = 0;
 // They hold no client state: their address, fields and text are the server's, so they are patched
 // like any other element.
 const isRouterElement = (el) => el.getAttribute("data-wp-interactive") === "sp/router";
-const REACT = "[data-sp-react-island]";
-const COMPONENTS = `[data-wp-interactive]:not([data-wp-interactive="sp/router"]), ${REACT}`;
-// Disclosure, Modal, Tabs, CopyButton and ThemeToggle (Render/Ui.php) hold only whether they are open and the
-// like. What is in them is the server's, unlike in `OWN`, the components that draw their own.
-const UI = '[data-wp-interactive="spacepress/ui"]';
-const OWN = `[data-wp-interactive]:not([data-wp-interactive="sp/router"], ${UI})`;
+const COMPONENTS = '[data-wp-interactive]:not([data-wp-interactive="sp/router"]), [data-sp-react-island]';
+// A region that has had a component in it. Only the component knows what the visitor did with it, so such a
+// region is patched by place, as if its rows had no `key` (Render/Live.php leaves it out there), and its links
+// and forms stay as they are until WordPress's router draws them.
+const mixed = new Set();
+const isMixed = (id, ...roots) => {
+  if (roots.some((root) => root.querySelector(COMPONENTS))) mixed.add(id);
+  return mixed.has(id);
+};
 const FORM_ERROR = "data-sp-form-error"; // router.js's message on a form it couldn't send
 const RUNTIME_FIELD = /^_(sp_|wp)/;
 
@@ -41,7 +44,6 @@ const RUNTIME_FIELD = /^_(sp_|wp)/;
 const elementsOf = (form) => [...Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, "elements").get.call(form)];
 const closest = (el, selector) => Element.prototype.closest.call(el, selector);
 const parentOf = (el) => Object.getOwnPropertyDescriptor(Node.prototype, "parentElement").get.call(el);
-const slotsOf = (...components) => components.map((root) => [...root.querySelectorAll("sp-slot")].find((slot) => closest(slot, REACT) === root));
 const childrenOf = (root) => [...Object.getOwnPropertyDescriptor(Node.prototype, "childNodes").get.call(root)].filter((node) => node.nodeType === 1);
 const HIDES = /^(childNodes|classList|cloneNode|contains|firstChild|getAttribute|hasAttribute|insertBefore|isConnected|localName|namespaceURI|nextSibling|nodeType|nodeValue|parentElement|parentNode|querySelector|querySelectorAll|removeAttribute|removeChild|replaceWith|setAttribute|tagName)$/;
 // Whether the patch can work on `form`. One with a field named like something the patch asks of an element
@@ -90,38 +92,17 @@ function isEdited(form, next) {
 
 // What `form` is about: the values in it that the visitor can't change.
 const names = (form) => elementsOf(form).filter((el) => /^(hidden|submit)$/.test(el.type) && el.name && !RUNTIME_FIELD.test(el.name)).map((el) => `${el.name}=${el.value}`).join("&");
-
-// Whether a component may hold part of what `form` sends. Such a form is patched as little as before: only
-// the component knows what the visitor did with it.
-const hasComponent = (form) => Element.prototype.querySelector.call(form, COMPONENTS) !== null;
 const serverForms = new WeakMap(); // a kept form -> the form the server has in its place
 let keptKeys = new WeakMap(); // a kept form, and its copy in the answer -> what pairs the two
-
-// Whether a React component in `form` names its record: it gets new props, and what it wrote in a field the
-// visitor can't type in is one of the old ones. It starts again then, or the form would stay about the old
-// record. That loses a text typed in it, which is better than sending it for another one.
-function namesOther(form, next) {
-  const theirs = next.querySelectorAll(REACT);
-  return [...form.querySelectorAll(REACT)].some((el, i) => {
-    const props = el.getAttribute("data-sp-props");
-    if (!props || !theirs[i] || props === theirs[i].getAttribute("data-sp-props")) return false;
-    const values = new Set();
-    JSON.parse(props, (_, value) => { if (value !== null && typeof value !== "object") values.add(String(value)); return value; });
-    const fixed = 'button, select, input:is([type="hidden"], [type="checkbox"], [type="radio"], [readonly])';
-    return [...el.querySelectorAll(fixed)].some((field) => (field.name === "id" || values.has(field.value)) && closest(field, `sp-slot, ${REACT}`) === el);
-  });
-}
 
 // Each form in `target` with the one in its place in `answer`, if any. A place is the row by the author's
 // `key`, the elements around with their ids, and the count there. A form's own id decides first, but it can
 // name the newest record, so what is left is paired without it, and then by its row and the values it names:
 // the row can have gone to another list.
 function pairForms(target, answer) {
-  // Between a React component and the server's content in it is what React drew.
-  const above = (el) => (el.localName === "sp-slot" ? closest(el, REACT) : el.parentElement);
   const [mine, theirs] = [target, answer].map((root) => formsIn(root).map((form) => {
     const path = [rowKey(form), form.getAttribute("action")];
-    for (let el = form.parentElement; el && !el.hasAttribute("data-sp-live"); el = above(el)) path.push(`${el.tagName}#${el.getAttribute("id") ?? ""}`);
+    for (let el = form.parentElement; el && !el.hasAttribute("data-sp-live"); el = parentOf(el)) path.push(`${el.tagName}#${el.getAttribute("id") ?? ""}`);
     return { form, place: path.join(" "), id: form.getAttribute("id") ?? "", row: path[0] && `${path[0].split("/")[0]} ${path[1]} ${names(form)}` };
   }));
   const pairs = new Map(mine.map(({ form }) => [form, undefined]));
@@ -138,7 +119,6 @@ function pairForms(target, answer) {
   }
   return pairs;
 }
-const startsAgain = (target, answer) => [...pairForms(target, answer)].some(([form, next]) => next && hasComponent(form) && namesOther(form, next));
 
 /**
  * Leaves the forms the visitor has filled in as they are, so each is sent for the record it was filled
@@ -146,12 +126,10 @@ const startsAgain = (target, answer) => [...pairForms(target, answer)].some(([fo
  */
 function keepEdited(target, answer) {
   const kept = [];
+  keptKeys = new WeakMap();
   for (const [form, next] of pairForms(target, answer)) {
-    if (hasComponent(form) || staysIn(form)) continue;
-    if (!next || hasComponent(next)) {
-      // Its place is gone: its text, or what is typed next, must not end up in another form. One inside a
-      // component that draws its own isn't patched.
-      if (closest(form, OWN)) continue;
+    if (!next) {
+      // Its place is gone: its text, or what is typed next, must not end up in another form.
       if (form.contains(document.activeElement)) document.activeElement.blur();
       HTMLFormElement.prototype.reset.call(form);
       continue;
@@ -192,17 +170,17 @@ function keepEdited(target, answer) {
  * the region holds into it as the server's own. Call this before it draws and `putBack` after, once the
  * kept forms are in place. Typing in the meantime counts.
  */
-function holdTyped(target) {
+function holdTyped(target, plain) {
   const read = (el) => ({ value: el.value, checked: el.checked, picked: el.tagName === "SELECT" ? [...el.options].map((o) => o.selected) : null });
   const range = (el) => (el === document.activeElement && typeof el.selectionStart === "number" ? [el.selectionStart, el.selectionEnd] : null);
   const typed = new Map();
   for (const el of document.querySelectorAll('[data-wp-router-region] :is(input:not([type="hidden"], [type="file"]), textarea, select)')) {
     // What a component drew is its own. What the server wrote between a React component's tags isn't.
-    if ((closest(el, `sp-slot, ${OWN}, ${REACT}`)?.localName ?? "sp-slot") !== "sp-slot") continue;
+    if ((closest(el, `sp-slot, ${COMPONENTS}`)?.localName ?? "sp-slot") !== "sp-slot" || (!plain && target.contains(el))) continue;
     const { now, served } = fieldState(el);
     const form = el.form;
     // A form in the region that isn't kept is about whatever the answer says.
-    if (form && target.contains(form) && !staysIn(form) && !(serverForms.has(form) && isEdited(form, serverForms.get(form)))) continue;
+    if (form && target.contains(form) && !(serverForms.has(form) && isEdited(form, serverForms.get(form)))) continue;
     if (now === served && el !== document.activeElement) continue;
     typed.set(el, { ...read(el), range: range(el), text: el.defaultValue, tick: el.defaultChecked, options: el.tagName === "SELECT" ? [...el.options].map((o) => o.defaultSelected) : null });
   }
@@ -259,27 +237,27 @@ function islandContext(el) {
 }
 
 // The hydrated island roots under `root`, by identity key, each as { ns, ctx, tagName }.
-function existingIslands(root, rows = true) {
+function existingIslands(root) {
   snapshotIslands(root);
   const existing = new Map();
   for (const el of root.querySelectorAll("[data-wp-interactive]")) {
     const ctx = islandContext(el);
-    const key = islandIdentityKey(el, ctx, rows);
+    const key = islandIdentityKey(el, ctx);
     const list = existing.get(key);
-    const info = { el, ns: el.getAttribute("data-wp-interactive"), ctx, tagName: el.tagName };
+    const info = { ns: el.getAttribute("data-wp-interactive"), ctx, tagName: el.tagName };
     if (list) list.push(info);
     else existing.set(key, [info]);
   }
   return existing;
 }
 
-// The existing island that the incoming island `el` keeps (taking it from `existing`): same identity,
-// tag, namespace and context.
-function keepsIsland(existing, el, rows = true) {
+// Whether the incoming island `el` keeps an existing island (taking it from `existing`): same
+// identity, tag, namespace and context.
+function keepsIsland(existing, el) {
   const nextCtx = el.getAttribute("data-wp-context");
-  const queue = existing.get(islandIdentityKey(el, nextCtx, rows));
+  const queue = existing.get(islandIdentityKey(el, nextCtx));
   const match = queue && queue.length > 0 ? queue.shift() : null;
-  return match && match.tagName === el.tagName && match.ns === el.getAttribute("data-wp-interactive") && match.ctx === nextCtx ? match.el : null;
+  return !!match && match.tagName === el.tagName && match.ns === el.getAttribute("data-wp-interactive") && match.ctx === nextCtx;
 }
 
 function baseWpKey(el) {
@@ -303,16 +281,14 @@ function rowKey(el) {
   return key;
 }
 
-function islandIdentityKey(el, contextValue, rows = true) {
-  const id = el.getAttribute("id");
-  // A generated id is only a count, which starts again in each answer (`keepIds`).
-  if (!rows && numbered(el)) return `ui:${id.replace(/\d+$/, "")}:${contextValue ?? ""}:${tabsOf(el).map((tab) => tab.dataset.spTabId).join()}`;
-  if (id) return `id:${id}`;
-  const row = rows ? rowKey(parentOf(el)) : "";
-  const wpKey = rows || el.hasAttribute("data-sp-react-island") ? baseWpKey(el) : null;
-  if (wpKey) return `${row}wp:${wpKey}`;
+function islandIdentityKey(el, contextValue) {
+  // A form's field named "id" stands in for its own here, which keeps such forms apart from the others.
+  if (el.id) return `id:${el.id}`;
+  // The key of a link or form names a row, not what it is.
+  const wpKey = isRouterElement(el) ? null : baseWpKey(el);
+  if (wpKey) return `wp:${wpKey}`;
   const ns = el.getAttribute("data-wp-interactive") ?? "";
-  return `${row}island:${el.tagName}:${ns}:${contextValue ?? ""}`;
+  return `island:${el.tagName}:${ns}:${contextValue ?? ""}`;
 }
 
 /**
@@ -320,264 +296,80 @@ function islandIdentityKey(el, contextValue, rows = true) {
  * island root or changes `data-wp-context` (or namespace) on an existing hydrated island root.
  * When false, targeted in-place DOM morphing handles the update with zero router overhead.
  */
-function needsIslandHydration(target, incomingRoot, rows) {
+function needsIslandHydration(target, incomingRoot) {
   if (!target || !incomingRoot || typeof incomingRoot.querySelectorAll !== "function") return false;
   const incomingIslands = [...incomingRoot.querySelectorAll("[data-wp-interactive]")];
   if (incomingIslands.length === 0) return false;
-  const existing = existingIslands(target, rows);
-  return incomingIslands.some((el) => !keepsIsland(existing, el, rows));
+  const existing = existingIslands(target);
+  return incomingIslands.some((el) => !keepsIsland(existing, el));
 }
 
-const tabsOf = (ui) => [...ui.querySelectorAll("[data-sp-tab-id]")].filter((tab) => closest(tab, UI) === ui);
-
-// Whether the visitor has opened or closed `el`, a component of Render/Ui.php, or picked another tab in it.
-function isOpened(el) {
-  if (!Element.prototype.matches.call(el, UI)) return false;
-  const { open, active } = JSON.parse(islandContext(el) || "{}");
-  if (active !== undefined) return tabsOf(el).some((tab) => tab.getAttribute("aria-selected") === "true" && tab.dataset.spTabId !== active);
-  const trigger = [...el.querySelectorAll("[data-wp-bind--aria-expanded]")].find((button) => closest(button, UI) === el);
-  return trigger !== undefined && trigger.getAttribute("aria-expanded") !== String(open);
-}
-// Puts an opened one back as the server wrote it, so another row can have it. The events don't bubble: they are
-// nobody's click.
-function shut(el) {
-  const at = document.activeElement;
-  const { active, open } = JSON.parse(islandContext(el) || "{}");
-  const own = (selector) => [...el.querySelectorAll(selector)].find((one) => closest(one, UI) === el);
-  const button = active !== undefined ? tabsOf(el).find((tab) => tab.dataset.spTabId === active)
-    : (!open && own(".sp-modal-close")) || own("[data-wp-bind--aria-expanded]");
-  button?.dispatchEvent(new MouseEvent("click"));
-  if (document.activeElement !== at) at.focus({ preventScroll: true });
-}
-
-// Whether a text waits in `ui`. React writes what is typed in a field as its value, so there any text counts.
-const hasText = (ui) => [...ui.querySelectorAll('input:not([type="hidden"], [type="submit"], [type="button"]), textarea, select')].some((el) => {
-  const { now, served } = fieldState(el);
-  return now !== served || (typeof now === "string" && now !== "" && el.tagName !== "SELECT" && closest(el, `sp-slot, ${REACT}`)?.localName !== "sp-slot" && closest(el, REACT) !== null);
-});
-const isBusy = (ui) => isOpened(ui) || hasText(ui);
-
-// What the visitor can act on in `ui`, by the row it is in: each form with its action and what it is about, each
-// component with its props and each link with its address.
-function aboutOf(ui) {
-  const about = new Map();
-  for (const el of ui.querySelectorAll(`form, a[href], ${OWN}, ${REACT}`)) {
-    if (el instanceof HTMLFormElement && !isPlain(el)) continue;
-    const says = el instanceof HTMLFormElement ? `${el.getAttribute("action")} ${names(el)}` : el.getAttribute("href") ?? el.getAttribute("data-sp-props") ?? islandContext(el);
-    about.set(rowKey(el), `${about.get(rowKey(el)) ?? ""}\n${says}`);
-  }
-  return about;
-}
-
-const sayAll = (ui) => [...aboutOf(ui).values()].join("");
-
-// Whether the visitor is busy in `from`, a component of Render/Ui.php, and could act on something else in `to`. A
-// list in it can gain and lose rows.
-function staysAbout(from, to) {
-  if (!Element.prototype.matches.call(from, UI) || !isBusy(from)) return false;
-  if (rowKey(from) !== rowKey(to)) return true;
-  const [mine, theirs, own] = [aboutOf(from), aboutOf(to), rowKey(from)];
-  return mine.get(own) !== theirs.get(own) || [...mine].some(([row, says]) => theirs.has(row) && theirs.get(row) !== says);
-}
-
-let opened = new Map(); // a component that stays as it is, all of it -> its copy in the answer
-const staysIn = (el) => [...opened.keys()].some((ui) => Node.prototype.contains.call(ui, el));
-
-/**
- * Leaves each component the visitor is busy in on its record until it is closed: the answer gets a copy of it, so
- * neither the patch nor WordPress's router has anything to change there. `gone` are those the answer has no
- * component for, with the element they were in.
- */
-function holdOpen({ same, gone, reused }) {
-  opened = new Map();
-  const isFree = (el) => !staysIn(el) && !reused.some((row) => row.contains(el));
-  const hold = (from, to, put) => {
-    const copy = from.cloneNode(true);
-    // The router would add what React drew once more.
-    const theirs = to ? [...to.querySelectorAll(REACT)] : [];
-    [...copy.querySelectorAll(REACT)].filter((el) => !closest(parentOf(el) ?? copy, REACT)).forEach((el) => {
-      const server = theirs.find((one) => one.getAttribute("data-sp-react-island") === el.getAttribute("data-sp-react-island"));
-      if (!server) return;
-      const own = server.cloneNode(true);
-      const props = el.getAttribute("data-sp-props");
-      if (props !== null) own.setAttribute("data-sp-props", props);
-      el.replaceWith(own);
-    });
-    put(copy);
-    for (const el of [from, copy]) keptKeys.set(el, `held:${opened.size}`);
-    opened.set(from, copy);
-  };
-  for (const [from, to] of same) if (isFree(from) && staysAbout(from, to)) hold(from, to, (copy) => to.replaceWith(copy));
-  for (const [from, there, at] of gone) {
-    if (isFree(from) && isBusy(from) && aboutOf(from).size > 0) hold(from, null, (copy) => there.insertBefore(copy, childrenOf(there)[at] ?? null));
-  }
-}
-
-// A row is an element with the author's `key`. A component's own key names the component.
-const isRow = (el) => el.hasAttribute("data-wp-key") && !Element.prototype.matches.call(el, `${COMPONENTS}, [data-wp-router-region]`);
-// What an element can be paired with: one of its tag that is the same component, if it is one.
-const kindOf = (el) => `${el.tagName} ${numbered(el)?.replace(/\d+$/, "") ?? el.getAttribute("data-wp-interactive") ?? ""}`;
+// A row is an element with the author's `key`.
+const isRow = (el) => el.hasAttribute("data-wp-key") && !el.hasAttribute("data-wp-router-region");
+const plainPair = (from, to) => [from, to].every((el) => !(el instanceof HTMLFormElement) || isPlain(el));
 let newKeys = 0;
 
 /**
  * WordPress's router knows a row by the key it drew it with, and keeps that key for the element. So each row
  * in `theirs` gets the key of the element that shows it in `mine`, and its own in `data-sp-row` if that is
  * another one. A row that came gets a key the router never saw, or with `reuse` the element of a row that
- * left: its links, forms and components have started already. With `place` every row is shown in the element
- * at its place, as before rows had keys. Returns the reused elements, the pairs of components, and the components
- * of Render/Ui.php that have none, each with the element it was in and its place there.
+ * left: its links and forms have started already. Returns the reused elements.
  */
-function matchRows(mine, theirs, { reuse = false, place = false } = {}) {
-  const nameOf = (el) => `${el.tagName} ${place ? "" : authorKey(el)}`;
+function matchRows(mine, theirs, reuse = false) {
+  const nameOf = (el) => (isRow(el) ? `${el.tagName} ${authorKey(el)}` : el.tagName);
   const reused = [];
-  const same = [];
-  const gone = [];
   const walk = (here, there) => {
-    const rows = new Map(); // what a row is -> its elements
-    const others = new Map(); // a kind -> the elements without a key, and the components
-    const take = (el) => {
-      const list = others.get(kindOf(el)) ?? [];
-      const key = baseWpKey(el);
-      // Two of one kind side by side, such as an "Edit" and a "Delete", differ in their class or in what they do.
-      const alike = (one) => one.getAttribute("class") === el.getAttribute("class");
-      const does = numbered(el) && list.length > 1 ? sayAll(el) : null;
-      let at = key ? list.findIndex((one) => baseWpKey(one) === key) : numbered(el) ? list.findIndex(alike) : 0;
-      if (does && !key) at = Math.max(list.findIndex((one) => alike(one) && sayAll(one) === does), at);
-      return at < 0 ? undefined : list.splice(at, 1)[0];
-    };
-    for (const el of childrenOf(here)) {
-      const [list, name] = isRow(el) ? [rows, nameOf(el)] : [others, kindOf(el)];
-      if (list.has(name)) list.get(name).push(el);
-      else list.set(name, [el]);
-    }
+    const left = new Map(); // a row, or a tag -> its elements
+    for (const el of childrenOf(here)) left.set(nameOf(el), [...(left.get(nameOf(el)) ?? []), el]);
     const pairs = [];
     const came = [];
-    const rest = [];
     for (const el of childrenOf(there)) {
-      const row = isRow(el);
-      const match = row ? rows.get(nameOf(el))?.shift() : take(el);
-      if (match) pairs.push([match, el, row]);
-      else (row ? came : rest).push(el);
+      const match = left.get(nameOf(el))?.shift();
+      if (match) pairs.push([match, el]);
+      else if (isRow(el)) came.push(el);
     }
-    for (const el of rest) {
-      const match = others.get(kindOf(el))?.shift();
-      if (match) pairs.push([match, el, false]);
-    }
-    for (const el of [...others.values()].flat()) if (Element.prototype.matches.call(el, UI)) gone.push([el, there, childrenOf(here).indexOf(el)]);
-    const left = reuse ? [...rows.values()].flat() : [];
+    const free = reuse ? [...left.values()].flat().filter(isRow) : [];
     for (const el of came) {
-      const at = left.findIndex((one) => one.tagName === el.tagName);
+      const at = free.findIndex((one) => one.tagName === el.tagName);
       if (at >= 0) {
-        reused.push(left[at]);
-        pairs.push([...left.splice(at, 1), el, true]);
+        reused.push(free[at]);
+        pairs.push([...free.splice(at, 1), el]);
       } else {
         const own = authorKey(el);
         el.setAttribute("data-wp-key", `${own}~${++newKeys}`);
         el.setAttribute(ROW, own);
       }
     }
-    for (const [from, to, row] of pairs) {
-      if (to.hasAttribute("data-wp-interactive")) {
-        same.push([from, to]);
-        // Without the stamp of `hydrateViaRouter` the router starts it again, and the form beside it.
-        const [stamp] = /sp-live-\d+$/.exec(from.getAttribute("data-wp-key") ?? "") ?? [];
-        if (stamp && !row && islandContext(from) === to.getAttribute("data-wp-context") && from.getAttribute("data-wp-interactive") === to.getAttribute("data-wp-interactive")) {
-          to.setAttribute("data-wp-key", [baseWpKey(to), stamp].filter(Boolean).join("::"));
-        }
-      }
-      if (row) {
+    for (const [from, to] of pairs) {
+      if (isRow(to)) {
         const own = authorKey(to);
         to.setAttribute("data-wp-key", from.getAttribute("data-wp-key"));
         if (baseWpKey(from) === own) to.removeAttribute(ROW);
         else to.setAttribute(ROW, own);
       }
-      if (![from, to].every((el) => !(el instanceof HTMLFormElement) || isPlain(el))) continue;
-      // Between a React component and the server's content in it is what React drew.
-      if (!Element.prototype.matches.call(to, REACT)) walk(from, to);
-      else {
-        const [slot, next] = slotsOf(from, to);
-        if (slot && next) walk(slot, next);
-      }
+      if (plainPair(from, to)) walk(from, to);
     }
   };
   walk(mine, theirs);
-  keepIds(mine, theirs, same);
-  return { reused, same, gone };
+  return reused;
 }
 
-// Render/Ui.php numbers its components in the order it renders them, so a row that goes changes the ids after
-// it. Each component in `theirs` gets the id of the one it is in `mine`, and one that came an id of its own.
-const NUMBERED = /\bsp-(copy|disclosure|modal|tabs|theme)-(\d+)\b/g;
-const numbered = (el) => (el.getAttribute("id") ?? "").replace(NUMBERED, "") === "" ? el.getAttribute("id") : null;
-function keepIds(mine, theirs, same) {
-  const ids = new Map();
-  for (const [from, to] of same) if (numbered(to) && numbered(from)?.replace(/\d+$/, "") === numbered(to).replace(/\d+$/, "")) ids.set(numbered(to), numbered(from));
-  const taken = new Set([...document.querySelectorAll("[id]"), ...theirs.querySelectorAll("[id]")].map((el) => el.getAttribute("id")));
-  for (const el of theirs.querySelectorAll("[data-wp-interactive][id]")) {
-    const id = numbered(el);
-    if (!id || ids.has(id)) continue;
-    const here = document.getElementById(id);
-    let own = id;
-    // Its number is free, unless another component has it or keeps it.
-    if ((here && !(mine.contains(here) && !same.some(([from]) => from === here))) || [...ids.values()].includes(id)) {
-      let n = 1;
-      while (taken.has(own = id.replace(/\d+$/, String(n)))) n++;
-      taken.add(own);
+// For a region that has had a component: each element in `theirs` gets the key, or none, of the one in its place in
+// `mine`, so its rows stay where they are, as they do without keys. A component's own key stays.
+function matchPlaces(mine, theirs) {
+  const left = new Map();
+  for (const el of childrenOf(mine)) left.set(el.tagName, [...(left.get(el.tagName) ?? []), el]);
+  for (const el of childrenOf(theirs)) {
+    const from = left.get(el.tagName)?.shift();
+    if (Element.prototype.matches.call(el, COMPONENTS)) continue;
+    // Not the stamp of `hydrateViaRouter`: without it the router starts a form again, for the record it is about now.
+    const known = from && !Element.prototype.matches.call(from, COMPONENTS) ? from : null;
+    for (const [name, value] of [["data-wp-key", known && baseWpKey(known)], [ROW, known?.getAttribute(ROW)]]) {
+      if (value) el.setAttribute(name, value);
+      else el.removeAttribute(name);
     }
-    ids.set(id, own);
+    if (from ? plainPair(from, el) : true) matchPlaces(from ?? document.createDocumentFragment(), el);
   }
-  renumber([...theirs.querySelectorAll("*")], ids);
-  // A whole page: what is outside the region there makes way for an id kept in it.
-  const page = theirs.getRootNode();
-  if (page.nodeType !== 9) return;
-  const outside = [...page.querySelectorAll("*")].filter((el) => !theirs.contains(el));
-  const free = new Map();
-  for (const el of outside) {
-    const id = numbered(el);
-    if (!id || ![...ids.values()].includes(id)) continue;
-    let n = 1;
-    while (taken.has(id.replace(/\d+$/, String(n))) || page.getElementById(id.replace(/\d+$/, String(n)))) n++;
-    free.set(id, id.replace(/\d+$/, String(n)));
-    taken.add(free.get(id));
-  }
-  renumber(outside, free);
-}
-function renumber(elements, ids) {
-  if ([...ids].every(([id, own]) => id === own)) return;
-  for (const name of ["id", "for", "aria-controls", "aria-labelledby", "aria-describedby"]) {
-    for (const el of elements) {
-      const value = el.getAttribute(name);
-      if (value?.includes("sp-")) el.setAttribute(name, value.replace(NUMBERED, (id) => ids.get(id) ?? id));
-    }
-  }
-}
-
-// Whether `answer`, once its rows are matched, has a component where none has started.
-function movesComponent(target, answer) {
-  const [here, wanted] = [target, answer].map((root) => [...root.querySelectorAll('[data-wp-interactive]:not([data-wp-interactive="sp/router"])')].map((el) => {
-    const path = [kindOf(el), islandContext(el)];
-    for (let row = closest(el, "[data-wp-key]"); row; row = parentOf(row) && closest(parentOf(row), "[data-wp-key]")) if (isRow(row)) path.push(baseWpKey(row));
-    return path.join(" ");
-  }));
-  return wanted.some((name) => {
-    const at = here.indexOf(name);
-    if (at >= 0) here.splice(at, 1);
-    return at < 0;
-  });
-}
-
-// Whether `answer`, with its rows matched by place, has a component of Render/Ui.php where there is none of its kind.
-function startsUi(target, answer) {
-  const [here, wanted] = [target, answer].map((root) => [...root.querySelectorAll(UI)].map((el) => {
-    let place = kindOf(el);
-    for (let row = closest(el, "[data-wp-key]"); row; row = parentOf(row) && closest(parentOf(row), "[data-wp-key]")) if (isRow(row)) place += ` ${baseWpKey(row)}`;
-    return place;
-  }));
-  return wanted.some((name) => {
-    const at = here.indexOf(name);
-    if (at >= 0) here.splice(at, 1);
-    return at < 0;
-  });
 }
 
 // The HTML of `root`, which the browser writes without the line break its parser skips after these tags.
@@ -589,16 +381,11 @@ function htmlOf(root) {
   return written;
 }
 
-// Whether WordPress's router draws this answer: something in it has to start, or a form's component names
-// another record now. Not when rows only move: the router is given the page as it stands, with what scripts
-// and components have added to it, and draws that once more.
-const needsRouter = (target, answer) => needsIslandHydration(target, answer, false) || startsAgain(target, answer);
-
 function nodeKey(node) {
   if (!node || node.nodeType !== 1) return null;
   if (keptKeys.has(node)) return keptKeys.get(node);
   if (node.hasAttribute(FORM_ERROR)) return FORM_ERROR;
-  const id = node.getAttribute("id");
+  const id = plainRegion ? node.getAttribute("id") : node.id;
   if (id) return `id:${id}`;
   const liveId = node.getAttribute("data-sp-live");
   if (liveId) return `live:${liveId}`;
@@ -611,74 +398,43 @@ function nodeKey(node) {
   return null;
 }
 
-// While `forms.drawn` patches: components, and a `<dialog>` the visitor opened, stay as the router left them.
-// The next update starts a component again whose props have changed.
+// While `settle` patches: components, and a `<dialog>` the visitor opened, stay as the router left them.
 let routerDrew = false;
 
-// Whether `el` is a part of a component of Render/Ui.php.
-const isPart = (el) => { const at = closest(el, `${UI}, ${OWN}`); return at !== null && at !== el && Element.prototype.matches.call(at, UI); };
+let plainRegion = true; // whether the region being patched is one without components
 
 function syncAttributes(current, incoming) {
-  // Such a component writes these itself.
-  const bound = (attr) => current.hasAttribute(`data-wp-bind--${attr.name}`) && isPart(current);
   const attributesOf = (el) => [...Object.getOwnPropertyDescriptor(Element.prototype, "attributes").get.call(el)];
   // router.js marks a link it prefetches itself, so WordPress's speculation rules leave it alone.
   const prefetched = isRouterElement(incoming) && current.classList.contains("no-prefetch");
   for (const attr of attributesOf(current)) {
-    if (!incoming.hasAttribute(attr.name) && !bound(attr)) {
+    if (!incoming.hasAttribute(attr.name)) {
       // Preserve runtime-only markers like `data-sp-pending` when absent on server.
       if (attr.name === "data-sp-pending" || (attr.name === "open" && (routerDrew || current.tagName === "DETAILS"))) continue;
       current.removeAttribute(attr.name);
     }
   }
   for (const attr of attributesOf(incoming)) {
-    if (current.getAttribute(attr.name) !== attr.value && !bound(attr)) {
+    if (current.getAttribute(attr.name) !== attr.value) {
       current.setAttribute(attr.name, attr.value);
     }
   }
   if (prefetched) current.classList.add("no-prefetch");
 }
 
-// Whether a React component stays: it draws itself, with new props too, around the server's content in it.
-function patchReact(live, next) {
-  if (live.dataset.spHydrated !== "1" || live.getAttribute("data-sp-react-island") !== next.getAttribute("data-sp-react-island")) return false;
-  // One that sends by itself, with a text in it: that must not go to the record the new props name.
-  const writes = () => [...live.querySelectorAll('input:not([type="hidden"]), textarea, select')].some((el) => closest(el, `sp-slot, ${REACT}`) === live);
-  if (live.getAttribute("data-sp-props") !== next.getAttribute("data-sp-props") && !closest(live, "form") && writes()) {
-    live.replaceWith(document.importNode(next, true));
-    return true;
-  }
-  const [mine, theirs] = slotsOf(live, next);
-  if (mine && theirs) morphChildren(mine, theirs);
-  // Shown elsewhere on the page, like a dialog's, or not at all: packages/frontend takes a new one. Not from
-  // a component with server-rendered HTML: its closed drawer would show what is added here.
-  else if (theirs && live.dataset.spSsr !== "1") live.append(document.importNode(theirs, true));
-  const props = next.getAttribute("data-sp-props");
-  if (props !== null && live.getAttribute("data-sp-props") !== props) live.setAttribute("data-sp-props", props);
-  return true;
-}
-
 function morphElement(current, incoming) {
-  if (opened.has(current)) return;
   if (current instanceof HTMLFormElement && incoming instanceof HTMLFormElement && !(isPlain(current) && isPlain(incoming))) return;
-  if (Element.prototype.matches.call(incoming, REACT) && patchReact(current, incoming)) return;
-  if (current.tagName === "FORM" && isRouterElement(current) && hasComponent(current)) return;
+  if (routerDrew && Element.prototype.matches.call(current, COMPONENTS)) return;
   // Hydrated Interactivity API island roots keep their live DOM node, signals, and context untouched
   // when the island namespace and initial SSR context are unchanged.
   if (
     current.hasAttribute("data-wp-interactive") &&
-    !isRouterElement(current) &&
+    !(plainRegion && isRouterElement(current)) &&
     current.getAttribute("data-wp-interactive") === incoming.getAttribute("data-wp-interactive")
   ) {
     const initialContext = islandContext(current);
     const nextContext = incoming.getAttribute("data-wp-context");
-    if (initialContext === nextContext && Element.prototype.matches.call(current, UI)) {
-      const key = incoming.getAttribute("data-wp-key");
-      if (key) current.setAttribute("data-wp-key", key);
-      if (!current.hasAttribute("data-wp-class--is-copied") && incoming.hasAttribute("class")) current.setAttribute("class", incoming.getAttribute("class"));
-      morphChildren(current, incoming);
-    }
-    if (routerDrew || initialContext === nextContext) return;
+    if (initialContext === nextContext) return;
     islandSnapshots.set(current, nextContext);
   }
 
@@ -717,7 +473,7 @@ function morphElement(current, incoming) {
   }
 
   syncAttributes(current, incoming);
-  if (!current.hasAttribute("data-wp-text") || !isPart(current)) morphChildren(current, incoming);
+  morphChildren(current, incoming);
 }
 
 function morphChildren(currentParent, incomingParent) {
@@ -830,7 +586,7 @@ function morphRegion(target, fragment) {
  * cloning the whole document. Context-changed islands receive a fresh `data-wp-key`
  * so Preact unmounts the stale instance and hydrates a fresh one with the new server context.
  */
-async function hydrateViaRouter(id, liveTarget, regionHtml) {
+async function hydrateViaRouter(id, liveTarget, regionHtml, plain) {
   const hostRegion = liveTarget.closest("[data-wp-router-region]");
   if (!hostRegion) return false;
   let router;
@@ -878,16 +634,13 @@ async function hydrateViaRouter(id, liveTarget, regionHtml) {
       targetCopy.innerHTML = regionHtml;
       // Stamp a fresh `data-wp-key` on any inserted or context-changed island so Preact mounts a
       // fresh hydrated instance with the new server context rather than keeping stale client state.
-      // A link or a form holds no state, and a stamp on it would drop what is typed in it at the next one.
-      for (const el of targetCopy.querySelectorAll("[data-wp-interactive]")) {
-        const form = el.tagName === "FORM" && hasComponent(el);
-        if (isRouterElement(el) && !form) continue;
-        const was = keepsIsland(existing, el);
-        const kept = was && form && isPlain(el) && namesOther(was, el) ? null : was;
-        // One that stays keeps the stamp it has: Preact would start it again without.
-        const base = baseWpKey(el);
-        const stamp = kept ? /sp-live-\d+$/.exec(kept.getAttribute("data-wp-key") ?? "")?.[0] : `sp-live-${++islandEpoch}`;
-        if (stamp) el.setAttribute("data-wp-key", `${base ? `${base}::` : ""}${stamp}`);
+      // Without a component there are only links and forms. They hold no state, and a stamp on a form would drop what
+      // is typed in it at the next one.
+      for (const el of plain ? [] : targetCopy.querySelectorAll("[data-wp-interactive]")) {
+        if (!keepsIsland(existing, el)) {
+          const prevWpKey = baseWpKey(el);
+          el.setAttribute("data-wp-key", `${prevWpKey ? `${prevWpKey}::` : ""}sp-live-${++islandEpoch}`);
+        }
       }
       for (const el of copy.querySelectorAll("[data-sp-pending]")) {
         el.removeAttribute("data-sp-pending");
@@ -900,7 +653,6 @@ async function hydrateViaRouter(id, liveTarget, regionHtml) {
   }
 
   const shown = new DOMParser().parseFromString(bodyParts.join(""), "text/html");
-  const running = [...document.querySelectorAll(`${REACT}[data-sp-hydrated="1"]`)].map((el) => [el, el.dataset.spReactIsland]);
   const docHtml = `<!DOCTYPE html><html><head>${headParts.join("")}</head><body>${bodyParts.join("")}</body></html>`;
   await router.actions.navigate(window.location.href, {
     html: docHtml,
@@ -909,8 +661,6 @@ async function hydrateViaRouter(id, liveTarget, regionHtml) {
     loadingAnimation: false,
     screenReaderAnnouncement: false,
   });
-  // The router takes away what the server didn't write, this mark of packages/frontend too.
-  for (const [el, name] of running) if (el.isConnected && el.dataset.spReactIsland === name) el.dataset.spHydrated = "1";
   settle(shown, id);
   const refreshed = regionIn(document, id);
   if (refreshed) snapshotIslands(refreshed, true);
@@ -931,7 +681,7 @@ async function apply(id, region, again, last = undefined) {
   const template = parse(region);
   const { pathname, search } = window.location;
   // Loaded before the forms are read, so nobody types in one while it loads.
-  if (find() && needsRouter(find(), template.content)) await import("@wordpress/interactivity-router").catch(() => {});
+  if (find() && needsIslandHydration(find(), template.content)) await import("@wordpress/interactivity-router").catch(() => {});
   let waited = false;
   // Coordinate with in-flight form submits (client/router.js) so a stale region answer never
   // overwrites a form submit's fresher render, and with a clicked link, whose page the router would
@@ -951,7 +701,7 @@ async function apply(id, region, again, last = undefined) {
       continue;
     }
     const target = find();
-    if (forms.going && !waited && target && needsRouter(target, template.content)) {
+    if (forms.going && !waited && target && needsIslandHydration(target, template.content)) {
       const late = new Promise((resolve) => { setTimeout(resolve, 10_000, true); });
       while (forms.going && !waited) waited = (await Promise.race([forms.going, late])) === true;
       continue;
@@ -967,35 +717,23 @@ async function apply(id, region, again, last = undefined) {
   const run = (async () => {
     let typed;
     try {
-      let draws = needsRouter(target, template.content);
-      let matched = matchRows(target, template.content, { reuse: !draws });
-      // Nothing would start a component that went to another row.
-      if (!draws && movesComponent(target, template.content)) {
-        matched = matchRows(target, template.content, { place: true });
-        draws = startsUi(target, template.content);
-      }
-      const { reused } = matched;
-      for (const row of reused) for (const el of row.querySelectorAll(UI)) if (isOpened(el)) shut(el);
-      keptKeys = new WeakMap();
-      holdOpen(matched);
+      const plain = !isMixed(id, target, template.content);
+      if (!plain) matchPlaces(target, template.content);
+      const draws = needsIslandHydration(target, template.content);
+      const reused = plain ? matchRows(target, template.content, !draws) : [];
       ours = ours.filter((node) => node.isConnected);
       const served = htmlOf(template);
-      const kept = keepEdited(target, template.content);
-      if (kept.length > 0 || opened.size > 0) waiting.set(id, { region, again, at: pathname + search, opened: [...opened.keys()] });
+      const kept = plain ? keepEdited(target, template.content) : [];
+      if (kept.length > 0) waiting.set(id, { region, again, at: pathname + search });
       else waiting.delete(id);
-      patched.set(id, (patched.get(id) ?? 0) + 1);
-      typed = holdTyped(target);
+      if (plain) patched.set(id, (patched.get(id) ?? 0) + 1);
+      typed = holdTyped(target, plain);
       const { scrollX, scrollY } = window;
       const focused = target.contains(document.activeElement) && !reused.some((row) => row.contains(document.activeElement)) ? document.activeElement : null;
       const range = typeof focused?.selectionStart === "number" ? [focused.selectionStart, focused.selectionEnd] : null;
       const { anchorNode, anchorOffset, focusNode, focusOffset } = window.getSelection() ?? {};
       // The router remembers the page it is given, so that has the server's forms, not the kept ones.
-      const swapped = draws && (await hydrateViaRouter(id, target, served));
-      // The router can have put another element in its place.
-      if (swapped) for (const [from, copy] of opened) if (!from.isConnected) {
-        keptKeys.delete(copy);
-        opened.delete(from);
-      }
+      const swapped = draws && (await hydrateViaRouter(id, target, served, plain));
       const shown = swapped ? find() : target;
       if (!shown) return;
       // The router goes to the address's fragment, as if the visitor had followed a link to it.
@@ -1003,13 +741,14 @@ async function apply(id, region, again, last = undefined) {
       // A reused row makes way first: moving the ones that stay would drop their focus.
       for (const row of reused) {
         if (row.contains(document.activeElement)) document.activeElement.blur();
-        for (const el of row.querySelectorAll("input, textarea, select")) if (!el.form && !closest(el, `${OWN}, ${REACT}`)) clear(el);
+        for (const el of row.querySelectorAll("input, textarea, select")) if (!el.form) clear(el);
         parentOf(row).append(row);
       }
       // The router compares with what it drew last, which misses a change patched in since then.
-      morphRegion(shown, template.content);
-      // The patch leaves alone what a component holds, but the router has drawn there too.
-      if (swapped) for (const [form, copy] of kept) if (form.isConnected) morphElement(form, copy);
+      if (plain || !swapped) {
+        plainRegion = plain;
+        morphRegion(shown, template.content);
+      }
       typed.putBack();
       // Moving a row drops its focus.
       if (focused?.isConnected && document.activeElement === document.body) {
@@ -1019,7 +758,7 @@ async function apply(id, region, again, last = undefined) {
       }
     } finally {
       typed?.release();
-      opened = new Map();
+      plainRegion = true;
       forms.living = false;
     }
   })();
@@ -1030,16 +769,6 @@ async function apply(id, region, again, last = undefined) {
 const patched = new Map(); // the regions patched here -> how often
 const asks = new Map(); // region id -> asks for its answer once more
 const addresses = new Map(); // region id -> the address its subscription asks for
-
-// Whether `answer` has a component that isn't in `target`, whatever the two hold.
-function missesComponent(target, answer) {
-  const [here, wanted] = [target, answer].map((root) => [...root.querySelectorAll(`[data-wp-interactive]:not([data-wp-interactive="sp/router"], ${REACT})`)].map((el) => islandIdentityKey(el, "")));
-  return wanted.some((name) => {
-    const at = here.indexOf(name);
-    if (at >= 0) here.splice(at, 1);
-    return at < 0;
-  });
-}
 
 let ours = []; // what the patch added to the page, which the router doesn't know
 let drawing = null; // the page the router is drawing
@@ -1056,10 +785,8 @@ function settle(doc, except = null) {
   for (const id of patched.keys()) {
     const [target, answer] = [document, doc].map((root) => regionIn(root, id));
     if (!target || !answer) continue;
-    // The router took a component that is gone to be there still. The next update has it draw one that starts.
-    if (id !== except && missesComponent(target, answer)) continue;
     dropAdded(target, added);
-    if (id === except) continue;
+    if (id === except || mixed.has(id)) continue;
     routerDrew = true;
     try {
       morphRegion(target, answer);
@@ -1092,7 +819,7 @@ forms.drawing = (page) => {
   drawing = new DOMParser().parseFromString(page, "text/html");
   for (const id of patched.keys()) {
     const [target, answer] = [document, drawing].map((root) => regionIn(root, id));
-    if (target && answer) matchRows(target, answer);
+    if (target && answer) (isMixed(id, target, answer) ? matchPlaces : matchRows)(target, answer);
   }
   return `<!DOCTYPE html>${htmlOf(drawing.documentElement)}`;
 };
@@ -1101,8 +828,9 @@ forms.drawn = () => {
   drawing = null;
 };
 
-// router.js calls this on Back or Forward, and when an update came while a link's page was loading, with whether the visitor is still there. The router shows that page as
-// it kept it, which can be from before an update, so each patched region gets its answer of now, as an update.
+// router.js calls this on Back or Forward, and when an update came while a link's page was loading, with whether the
+// visitor is still there. The router shows that page as it kept it, which can be from before an update, so each
+// patched region gets its answer of now, as an update.
 forms.refresh = (stays) => {
   const url = window.location.pathname + window.location.search;
   return Promise.all([...patched.keys()].map(async (id) => {
@@ -1130,17 +858,6 @@ function letGo(event) {
     const last = waiting.get(id);
     if (last?.at === window.location.pathname + window.location.search && form.isConnected && !form.hasAttribute("data-sp-pending") && !isEdited(form, serverForms.get(form))) void apply(id, last.region, last.again, last);
   });
-}
-
-// Once the visitor has closed a component that stayed as it was, it is its row's again.
-function closed() {
-  setTimeout(() => { // once it has drawn that
-    for (const [id, last] of waiting) {
-      if (last.opened.length === 0 || last.at !== window.location.pathname + window.location.search || last.opened.some((el) => el.isConnected && isBusy(el))) continue;
-      last.opened = [];
-      void apply(id, last.region, last.again, last);
-    }
-  }, 100);
 }
 
 function watch(element) {
@@ -1184,7 +901,6 @@ function watch(element) {
 
 if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
   for (const type of ["input", "change", "reset", "compositionend", "focusout"]) document.addEventListener(type, letGo, true);
-  for (const type of ["click", "keydown", "change", "reset"]) document.addEventListener(type, closed, true);
   document.addEventListener("sp:navigated", () => waiting.clear());
   document.querySelectorAll("[data-sp-live][data-sp-live-seed]").forEach(watch);
 }

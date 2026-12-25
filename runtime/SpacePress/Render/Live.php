@@ -47,6 +47,11 @@ final class Live {
 		} finally {
 			--self::$depth;
 		}
+		// Rows with a component in the region stay in their place, as without a key: only the component knows what
+		// the visitor did with it. Html::keyed() writes these, a component's own key looks different.
+		if ( 1 === preg_match( '~ data-(?:sp-react-island\b|wp-interactive(?!="sp/router"))~', $html ) ) {
+			$html = preg_replace( '~ data-wp-key="[0-9a-f]{16}"~', '', $html ) ?? $html;
+		}
 		$attrs = array( 'data-sp-live' => $id );
 		if ( null !== self::$capture ) {
 			// The regions after it render too: an edit that breaks one of them changes the whole page.

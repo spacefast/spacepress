@@ -303,7 +303,7 @@ pub fn snapshot(schema: &Schema) -> Json {
 /// from the `(table, column)` pairs compiled `where`/`orderBy` name, and `refIndexed`, the columns
 /// that reference an item with no SQL table of its own (a WordPress post, user or term). MySQL indexes
 /// only the ones with a foreign key. Recorded, so a history without the list plans the index. A column
-/// is left out when the table already uses the name.
+/// is left out when the table has no room for its index or already uses the name.
 pub fn snapshot_with(schema: &Schema, queried: &std::collections::BTreeSet<(String, String)>) -> Json {
     let mut snapshot = declared_snapshot(schema, queried);
     let sql_tables = tables(&snapshot);
@@ -321,7 +321,8 @@ pub fn snapshot_with(schema: &Schema, queried: &std::collections::BTreeSet<(Stri
             .chain(existing.iter().map(|(name, _, _)| name.clone()))
             .map(|name| name.to_lowercase())
             .collect();
-        let cols: Vec<&String> = columns()
+        let room = MAX_INDEXES.saturating_sub(names.len());
+        let mut cols: Vec<&String> = columns()
             .filter(|(name, c)| {
                 c["references"]["table"]
                     .as_str()
@@ -333,6 +334,11 @@ pub fn snapshot_with(schema: &Schema, queried: &std::collections::BTreeSet<(Stri
             })
             .map(|(name, _)| name)
             .collect();
+        if cols.len() > room {
+            // By name, so the order of the fields doesn't change which ones get an index.
+            cols.sort();
+            cols.truncate(room);
+        }
         if !cols.is_empty() {
             snapshot["tables"][t]["refIndexed"] = json!(cols);
         }
@@ -768,6 +774,9 @@ fn fk_name(t: &str, col: &str) -> String {
     let n = format!("sp_{t}_{col}_fk");
     n.chars().take(64).collect()
 }
+
+/// The most indexes MySQL and MariaDB allow on a table beside its primary key.
+const MAX_INDEXES: usize = 63;
 
 /// MySQL refuses a name longer than 64 characters: a cut one ends with a hash of the column's name.
 fn ref_index_name(col: &str) -> String {
@@ -3007,6 +3016,41 @@ mod tests {
             .filter_map(|line| line.trim().trim_start_matches("UNIQUE ").strip_prefix("KEY `"))
             .map(|rest| rest.split('`').next().unwrap().to_string())
             .collect()
+    }
+
+    /// MySQL and MariaDB refuse a 65th index, and count the primary key and the one a foreign key brings.
+    #[test]
+    fn reference_indexes_stop_at_the_most_a_table_can_have() {
+        // Beside the references: the primary key, `threadId`'s foreign key and the declared index.
+        for (references, indexed) in [(62, 61), (61, 61)] {
+            let mut schema = comments_schema();
+            // `postId` is the first of them.
+            let names: Vec<String> = (1..references).map(|n| format!("ref{n:02}")).collect();
+            let created = reference_index_names(&mut schema, &names);
+            assert_eq!(created.len(), indexed + 1, "{references} references: {created:?}");
+
+            // The same build again, and one with the fields in another order, plan nothing.
+            let mut history = Vec::new();
+            apply_step(&mut history, &snapshot_with(&schema, &Default::default()))
+                .unwrap()
+                .unwrap();
+            schema.collections.get_mut("comments").unwrap().columns.reverse();
+            let again = apply_step(&mut history, &snapshot_with(&schema, &Default::default())).unwrap();
+            assert!(again.is_none(), "{:?}", again.map(|(m, _)| m.sql));
+
+            // A column a query names takes the place of a reference, which goes first.
+            let queried = std::collections::BTreeSet::from([("comments".to_string(), "score".to_string())]);
+            let columns = &mut schema.collections.get_mut("comments").unwrap().columns;
+            columns.insert(
+                "score".into(),
+                crate::schema::Column::new("score", crate::schema::ColType::Integer),
+            );
+            let (m2, _) = apply_step(&mut history, &snapshot_with(&schema, &queried))
+                .unwrap()
+                .unwrap();
+            let at = |text: &str| m2.sql.find(text).unwrap_or_else(|| panic!("{text}: {}", m2.sql));
+            assert!(at("DROP INDEX") < at("ADD INDEX `score_queried`"), "{}", m2.sql);
+        }
     }
 
     #[test]

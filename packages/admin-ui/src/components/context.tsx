@@ -1,7 +1,8 @@
 import { Spinner } from "@wordpress/ui";
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useState, type ComponentType, type ReactNode } from "react";
 
 import { formatErrorMessage, type SpacepressAdminClient } from "../client.js";
+import type { Column } from "../model.js";
 import { AlertNotice } from "./ui.js";
 
 export type LoadState<T> =
@@ -44,14 +45,37 @@ export function useAsyncLoad<T>(
 
 const AdminClientContext = createContext<SpacepressAdminClient | null>(null);
 
+export type RichTextFieldProps = {
+  column: Column;
+  value: string;
+  disabled: boolean;
+  invalid: boolean;
+  onChange: (value: string) => void;
+};
+
+const RichTextContext = createContext<ComponentType<RichTextFieldProps> | null>(null);
+
+/** The host's rich text control, or null to edit HTML. */
+export const useRichTextField = () => useContext(RichTextContext);
+
 export function AdminClientProvider({
   client,
+  richText = null,
   children,
 }: {
   client: SpacepressAdminClient;
+  /**
+   * Edits rich text visually: `lazy(() => import("@spacepress/admin-ui/rich-text"))`. The
+   * editor is large, so it is the host that loads it, and only a form with rich text does.
+   */
+  richText?: ComponentType<RichTextFieldProps> | null;
   children: ReactNode;
 }) {
-  return <AdminClientContext.Provider value={client}>{children}</AdminClientContext.Provider>;
+  return (
+    <AdminClientContext.Provider value={client}>
+      <RichTextContext.Provider value={richText}>{children}</RichTextContext.Provider>
+    </AdminClientContext.Provider>
+  );
 }
 
 export function useAdminClient(): SpacepressAdminClient {

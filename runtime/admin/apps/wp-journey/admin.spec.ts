@@ -358,7 +358,7 @@ if (!subdir) {
 		await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
 		await kinds.fill('work');
 		const popup = page.locator('[role="presentation"]:has(> [role="listbox"][aria-multiselectable="true"])');
-		await expect(page.getByRole('option', { name: 'workshop' })).toHaveCSS('color', 'rgb(255, 255, 255)');
+		await expect(page.getByRole('option', { name: 'Workshop' })).toHaveCSS('color', 'rgb(255, 255, 255)');
 		await expect(popup).toHaveCSS('background-color', 'rgb(41, 41, 41)');
 		await kinds.fill('no matches');
 		await expect(page.getByText('No results found.')).toBeVisible();
@@ -425,9 +425,9 @@ if (!subdir) {
 		await page
 			.getByRole('textbox', { name: 'Excerpt', exact: true })
 			.fill('Edited in native Fields');
-		await page.getByRole('combobox', { name: 'Author Id', exact: true }).fill(authorName);
+		await page.getByRole('combobox', { name: 'Author', exact: true }).fill(authorName);
 		await page.getByRole('option', { name: authorName, exact: true }).click();
-		await page.getByRole('button', { name: 'Add Sections', exact: true }).click();
+		await page.getByRole('button', { name: 'Add Hero', exact: true }).click();
 		const section = page.getByRole('group', { name: 'Sections', exact: true });
 		await section.getByRole('textbox', { name: 'Heading', exact: true }).fill('Native structured fields');
 		await page.getByRole('button', { name: 'Block Inserter', exact: true }).click();
@@ -507,7 +507,7 @@ if (!subdir) {
 			.getByRole('button', { name: 'New Comment', exact: false })
 			.click();
 		await page
-			.getByRole('combobox', { name: 'Post Id', exact: true })
+			.getByRole('combobox', { name: 'Post', exact: true })
 			.fill(title);
 		await page
 			.getByRole('option', { name: `${title} edited`, exact: true })
@@ -542,7 +542,7 @@ if (!subdir) {
 			page.getByRole('textbox', { name: 'Body', exact: true })
 		).toHaveValue('Edited table record');
 		await expect(
-			page.getByRole('combobox', { name: 'Post Id', exact: true })
+			page.getByRole('combobox', { name: 'Post', exact: true })
 		).toHaveValue(`${title} edited`);
 		await page.screenshot({ path: test.info().outputPath('table-edit.png') });
 		const comment = await request.get(
@@ -619,7 +619,7 @@ if (!subdir) {
 		await configuration.fill('unfinished layout');
 		await expect(eventSave).toBeDisabled();
 		await sections.getByRole('combobox', { name: 'Layout' }).click();
-		await page.getByRole('option', { name: 'second', exact: true }).click();
+		await page.getByRole('option', { name: 'Second', exact: true }).click();
 		await expect(configuration).toHaveValue('null');
 		await expect(configuration).toHaveAttribute('aria-invalid', 'false');
 		await expect(eventSave).toBeEnabled();
@@ -639,7 +639,7 @@ if (!subdir) {
 		await page.getByRole('button', { name: 'Undo', exact: true }).click();
 		await expect(payload).toHaveValue(JSON.stringify(savedEvent.payload, null, 2));
 		await expect(sections.locator('textarea').first()).toHaveValue('null');
-		await page.getByRole('button', { name: 'Add Sections', exact: true }).click();
+		await page.getByRole('button', { name: 'Add First', exact: true }).click();
 		const siblingSaved = page.waitForResponse((r) =>
 			new URL(r.url()).pathname.endsWith(`/wp/v2/sp_dossier/${eventId}`) &&
 			['POST', 'PUT'].includes(r.request().method()));

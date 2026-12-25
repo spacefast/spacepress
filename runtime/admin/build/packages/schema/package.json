@@ -17,6 +17,7 @@
 		"@wordpress/route": "catalog:",
 		"@spacepress-admin/admin-toolkit": "workspace:*",
 		"@spacepress-admin/dataviews": "workspace:*",
+		"@spacepress-admin/rich-text": "workspace:*",
 		"react": "catalog:",
 		"@wordpress/data": "catalog:",
 		"@spacepress-admin/attachment-importer": "workspace:*",

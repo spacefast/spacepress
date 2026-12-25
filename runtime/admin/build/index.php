@@ -78,6 +78,10 @@ function wp_plugin_build_apps_register_wp_modules() {
 			'init_module' => false,
 		),
 		array(
+			'name' => 'rich-text',
+			'init_module' => false,
+		),
+		array(
 			'name' => 'schema',
 			'init_module' => false,
 		),

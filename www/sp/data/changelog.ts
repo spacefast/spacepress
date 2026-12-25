@@ -160,7 +160,7 @@ export const releases: Release[] = [
       {
         topic: "React islands",
         href: "/docs/core/pages-and-islands#publish-a-react-island-from-source",
-        text: "Run `spacepress frontend` before a host captures source. The compiler flags missing bundles. Navigation and browser history reuse a mounted island without duplicating its server-rendered children.",
+        text: "Run `spacepress frontend` before a host captures source. The compiler flags missing bundles. Navigation and browser history reuse a mounted island without duplicating its server-rendered children. Files no longer need `/** @jsxImportSource react */`. `spacepress check` now warns with `SP1001` about an async component or `<Link requireAuth>` in an island, because it can leave the island empty in the browser. If `check` reports TS2578 on a `// @ts-expect-error` line, delete that line.",
       },
       {
         topic: "Rendering",

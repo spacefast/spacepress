@@ -799,6 +799,12 @@ The build renders an island to HTML when its props are fixed. The island can rea
 `import.meta.env.PUBLIC_NAME`. Other variables are empty there, as they are in
 the browser. Read them in a page and pass what the visitor may see as a prop.
 
+`spacepress check` prints the warning `SP1001` for an async component or `<Link requireAuth>`
+in a React island. PHP renders both, but in the browser they can leave the island empty.
+Load the data in the page and pass it as a prop, or pass that part to the island as
+`children`. A warning doesn't make `check` fail. To hide it, put `// @ts-ignore` on the line
+above the element or the export.
+
 ### Publish a React island from source
 
 When a host captures your source before compiling it, run `npx spacepress frontend`

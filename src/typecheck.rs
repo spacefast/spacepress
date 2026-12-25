@@ -39,7 +39,7 @@ pub struct Report {
 }
 
 /// One diagnostic: where (a path relative to the project, one-based line and UTF-16 column), its
-/// `TSxxxx` code, `error` or `warning`, and the message with its elaboration lines.
+/// `TSxxxx` or `SPxxxx` code, `error` or `warning`, and the message with its elaboration lines.
 #[derive(serde::Serialize)]
 pub struct TypeDiagnostic {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -404,7 +404,6 @@ fn run(
             continue;
         }
         let (line, column) = get_ecma_line_and_utf16_character_of_position(&*source, refusal.at);
-        report.errors += 1;
         report.diagnostics.push(TypeDiagnostic {
             file: Some(
                 tspath::relative_path_from_path(&project, source.file_name(), case_sensitive)
@@ -413,7 +412,8 @@ fn run(
             line: Some(line + 1),
             column: Some(column as usize + 1),
             code: "SP1001".into(),
-            severity: "error",
+            // It can be right code, and an app that worked before must still pass.
+            severity: "warning",
             message: refusal.message,
         });
     }

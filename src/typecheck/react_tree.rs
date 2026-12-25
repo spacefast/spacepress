@@ -384,7 +384,7 @@ pub(super) fn refusals(
                     file: island.clone(),
                     at,
                     message: format!(
-                        "the React island `{name}` is async, and React doesn't support async components in the browser, so the island can stay empty. Load the data in the page and pass it as a prop"
+                        "`{name}` is exported from a React island's file, is async and contains JSX. If a page renders it, the island can stay empty, because React doesn't support async components in the browser. Load the data in the page and pass it as a prop. If it is only called as a function, `// @ts-ignore` above it hides this"
                     ),
                 });
             }
@@ -411,7 +411,7 @@ pub(super) fn refusals(
                 file: path.clone(),
                 at: *at,
                 message: format!(
-                    "a React island renders `{name}`, and `<{tag} requireAuth>` needs the WordPress request, so the island would stay empty. Leave out `requireAuth`, or pass this part to the island as `children`"
+                    "a React island renders `{name}`, and `<{tag} requireAuth>` needs the WordPress request, so the island can stay empty. Leave out `requireAuth`, or pass this part to the island as `children`"
                 ),
             });
         }
@@ -431,7 +431,7 @@ pub(super) fn refusals(
                     file: path.clone(),
                     at,
                     message: format!(
-                        "`{tag}` is async, and React doesn't support async components in the browser, so the island can stay empty. Load the data in the page and pass it as a prop, or pass `<{tag} />` to the island as `children`"
+                        "`{tag}` is async, and React doesn't support async components in the browser, so the island can stay empty where no `<Suspense>` is around it. Load the data in the page and pass it as a prop, or pass `<{tag} />` to the island as `children`"
                     ),
                 });
             }

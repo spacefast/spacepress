@@ -1287,7 +1287,14 @@ fn check_types_what_a_react_island_renders_without_a_jsx_comment() {
         cli_ok(&["check", root.to_str().unwrap()]);
     }
 
-    // React can't render an async component or `<Link requireAuth>`. PHP can, so only the island is wrong.
+    // React can't render an async component or `<Link requireAuth>`. PHP can, so it is a warning
+    // about the island: `check` still passes.
+    let warned = || {
+        let out = cli(&["check", root.to_str().unwrap()]);
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{stderr}");
+        stderr
+    };
     let card = "import { Link } from \"spacepress/app\";\nexport const NAME = \"card\";\nexport async function Later() { return <b class=\"later\">later</b>; }\nexport function Members() { return <p><Link href=\"/\" requireAuth>in</Link></p>; }\n";
     write(root, "sp/components/Server.tsx", card);
     write(
@@ -1313,7 +1320,8 @@ fn check_types_what_a_react_island_renders_without_a_jsx_comment() {
     let name_only = island("NAME } from \"./Server\"; import { useState", "{NAME}")
         .replace("useState }", "useState } from \"react\"");
     write(root, "sp/components/Wrong.tsx", &name_only);
-    cli_ok(&["check", root.to_str().unwrap()]);
+    let said = warned();
+    assert!(!said.contains("SP1001"), "{said}");
     for (import, body, file, reason) in [
         (
             "Later } from \"./Server\"; import { useState",
@@ -1348,10 +1356,9 @@ fn check_types_what_a_react_island_renders_without_a_jsx_comment() {
     ] {
         let source = island(import, body).replace("useState }", "useState } from \"react\"");
         write(root, "sp/components/Wrong.tsx", &source);
-        let out = cli(&["check", root.to_str().unwrap()]);
-        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stderr = warned();
         assert!(
-            !out.status.success() && stderr.contains(file) && stderr.contains(reason),
+            stderr.contains(file) && stderr.contains("warning SP1001") && stderr.contains(reason),
             "{body}: {stderr}"
         );
     }
@@ -1359,7 +1366,8 @@ fn check_types_what_a_react_island_renders_without_a_jsx_comment() {
     let source = island("Later } from \"./Server\"; import { useState", "<Later />")
         .replace("useState }", "useState } from \"react\"");
     write(root, "sp/components/Wrong.tsx", &format!("// @ts-nocheck\n{source}"));
-    cli_ok(&["check", root.to_str().unwrap()]);
+    let said = warned();
+    assert!(!said.contains("SP1001"), "{said}");
 
     // It covers what the file renders also where a component only wraps another one.
     let wrapped = "import { memo } from \"react\";\nimport { Outer } from \"../components/Outer\";\nexport const Wrapped = memo(Outer as never);\n";
@@ -1368,13 +1376,11 @@ fn check_types_what_a_react_island_renders_without_a_jsx_comment() {
     write(root, "sp/components/Wrong.tsx", &source);
     for (first, allowed) in [("", false), ("// @ts-nocheck\n", true)] {
         write(root, "sp/lib/wrapped.tsx", &format!("{first}{wrapped}"));
-        let out = cli(&["check", root.to_str().unwrap()]);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.success(), allowed, "{first}: {stderr}");
+        let stderr = warned();
         assert_eq!(stderr.contains("`Inner` is async"), !allowed, "{first}: {stderr}");
     }
 
-    // An island that is async itself is refused where the file exports it.
+    // An island that is async itself is reported where the file exports it.
     for exported in [
         "export async function Wrong() { return <p>x</p>; }",
         "export const Wrong = async () => <>x</>;",
@@ -1383,10 +1389,9 @@ fn check_types_what_a_react_island_renders_without_a_jsx_comment() {
         let source =
             format!("\"use client\";\nimport \"react\";\nexport const islandRuntime = \"react\";\n{exported}\n");
         write(root, "sp/components/Wrong.tsx", &source);
-        let out = cli(&["check", root.to_str().unwrap()]);
-        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stderr = warned();
         assert!(
-            !out.status.success() && stderr.contains("the React island `Wrong` is async"),
+            stderr.contains("warning SP1001: `Wrong` is exported from a React island's file, is async"),
             "{exported}: {stderr}"
         );
     }
@@ -1402,9 +1407,57 @@ fn check_types_what_a_react_island_renders_without_a_jsx_comment() {
         let source = island("Later } from \"./Server\"; import { useState", above)
             .replace("useState }", "useState } from \"react\"");
         write(root, "sp/components/Wrong.tsx", &source);
-        let out = cli(&["check", root.to_str().unwrap()]);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.success(), allowed, "{above}: {stderr}");
+        let stderr = warned();
+        assert_eq!(!stderr.contains("SP1001"), allowed, "{above}: {stderr}");
+    }
+
+    // Apps with React's JSX comment build without this check today, so none of them may fail it. `--json` stays
+    // `ok` too, and `spacepress sync` counts errors only.
+    let comment = "/** @jsxImportSource react */\n";
+    write(
+        root,
+        "sp/lib/Slow.tsx",
+        &format!("{comment}export async function Slow() {{ return <p>x</p>; }}\n"),
+    );
+    for (name, code) in [
+        ("an async island", "export async function Wrong() { return <p>x</p>; }"),
+        (
+            "one in the file",
+            "async function Mine() { return <p>x</p>; }\nexport function Wrong() { return <section><Mine /></section>; }",
+        ),
+        (
+            "an imported one",
+            "export function Wrong() { return <section><Slow /></section>; }",
+        ),
+        (
+            "memo with a cast",
+            "const Fast = memo(Slow as unknown as ComponentType);\nexport function Wrong() { return <section><Fast /></section>; }",
+        ),
+        (
+            "inside Suspense",
+            "export function Wrong() { return <Suspense fallback={null}><Slow /></Suspense>; }",
+        ),
+        (
+            "a helper",
+            "export async function Confirm(show: (x: unknown) => void) { show(<b>saved</b>); }\nexport function Wrong() { return <p>x</p>; }",
+        ),
+    ] {
+        let source = format!(
+            "{comment}\"use client\";\nimport {{ memo, Suspense, type ComponentType }} from \"react\";\nimport {{ Slow }} from \"../lib/Slow\";\nexport const islandRuntime = \"react\";\nexport const kept = [memo, Suspense, Slow].length;\n{code}\n"
+        );
+        write(root, "sp/components/Wrong.tsx", &source);
+        let report: serde_json::Value =
+            serde_json::from_str(&cli_ok(&["check", "--json", "--frozen", root.to_str().unwrap()])).unwrap();
+        let types = report["typeDiagnostics"].as_array().unwrap();
+        assert_eq!(report["ok"], true, "{name}: {report}");
+        assert_eq!(types.len(), 1, "{name}: {types:?}");
+        assert_eq!(
+            (&types[0]["code"], &types[0]["severity"]),
+            (&"SP1001".into(), &"warning".into()),
+            "{name}"
+        );
+        let checked = spacepress::typecheck::check(root, &compile_ok(root));
+        assert_eq!(checked.errors, 0, "{name}");
     }
 
     // Working code that only looks like it: a parameter with the name of an async component, one that is
@@ -1419,7 +1472,8 @@ fn check_types_what_a_react_island_renders_without_a_jsx_comment() {
         "sp/components/Wrong.tsx",
         "\"use client\";\nimport type { ComponentType } from \"react\";\nimport { Later } from \"./Server\";\nimport { Named } from \"../app/_parts/Named\";\nimport type { NamedProps } from \"../app/_parts/Named\";\nexport const islandRuntime = \"react\";\nconst names = new Map([[Later as unknown, \"later\"]]);\nconst props: NamedProps = { label: \"x\" };\nconst save = async () => { await fetch(\"/x\"); };\nexport const onSave = save;\nexport const SAVE = save;\nexport async function LOAD() { return 1; }\nexport { Later };\nfunction Row({ Later }: { Later: ComponentType }) { return <Later />; }\nfunction Plain() { return <i>{names.size}</i>; }\nexport function Wrong() { function unused() { return <Later />; } return <section><Row Later={Plain} /><Named {...props} /></section>; }\n",
     );
-    cli_ok(&["check", root.to_str().unwrap()]);
+    let said = warned();
+    assert!(!said.contains("SP1001"), "{said}");
 
     // PHP imports from the same file, so it has PHP's JSX, and the `ref` callback still needs no annotation.
     write(

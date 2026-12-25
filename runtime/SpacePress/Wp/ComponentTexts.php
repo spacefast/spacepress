@@ -708,8 +708,8 @@ trait ComponentTexts {
 			// It says nothing about the text, unlike a hash that a guess can be checked against.
 			$name = bin2hex( random_bytes( 16 ) );
 			$this->plugin->connection()->touchPost( $id );
-			// JSON holds an emoji also where the table cannot.
-			if ( ! add_post_meta( $id, self::COPIES, wp_slash( (string) wp_json_encode( array( $name, $files ) ) ) ) ) {
+			// JSON holds an emoji also where the table cannot. A tool that changes the site's address finds it here.
+			if ( ! add_post_meta( $id, self::COPIES, wp_slash( (string) wp_json_encode( array( $name, $files ), JSON_UNESCAPED_SLASHES ) ) ) ) {
 				throw new HttpError( 500, 'tsx_save_failed', __( 'The page could not be saved. Try again.' ) );
 			}
 		}
@@ -776,7 +776,9 @@ trait ComponentTexts {
 		$used = $wpdb->get_var( $wpdb->prepare( "SELECT 1 FROM {$wpdb->posts} WHERE ( ID = %d OR post_parent = %d ) AND $part LIKE %s LIMIT 1", $parent, $parent, '%' . $wpdb->esc_like( $name ) . '%' ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- One of two column names.
 		if ( null === $used ) {
 			$this->plugin->connection()->touchPost( $parent );
-			delete_post_meta( $parent, self::COPIES, wp_slash( (string) wp_json_encode( array( $name, self::copies( $parent )[ $name ] ) ) ) );
+			foreach ( $wpdb->get_col( $wpdb->prepare( "SELECT meta_id FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = %s AND meta_value LIKE %s", $parent, self::COPIES, '%' . $wpdb->esc_like( $name ) . '%' ) ) as $row ) {
+				delete_metadata_by_mid( 'post', (int) $row );
+			}
 		}
 	}
 
@@ -878,12 +880,20 @@ trait ComponentTexts {
 	 */
 	private function restored_texts( array $page, int $id, string $incoming ): string {
 		$files = array();
+		$same  = self::is_unchanged( $incoming, get_post( $id )->post_excerpt );
 		foreach ( $this->own_files( $page ) as $file ) {
-			$texts          = $this->stored_texts( $file, $incoming, $id );
+			$texts          = $same ? null : $this->stored_texts( $file, $incoming, $id );
 			$files[ $file ] = null === $texts ? $this->component_overrides( $file ) : $this->component_edits( $file, $texts, $this->answering[ $id ] ?? array() );
 		}
 
 		return $this->text_document( $files );
+	}
+
+	/** A write that names the copy the document has changes no text. The live text can be newer than that copy. */
+	private static function is_unchanged( string $incoming, string $stored ): bool {
+		$name = self::named( $incoming );
+
+		return null !== $name && self::named( $stored ) === $name;
 	}
 
 	/** The first save keeps this copy as a revision, so it has to hold the text the page has now. */
@@ -932,6 +942,9 @@ trait ComponentTexts {
 	private function restored_text( int $id, string $incoming ): string {
 		$file  = get_post_meta( $id, self::FILE_META, true );
 		$texts = $this->is_record( $file, $id ) ? $this->stored_texts( $file, $incoming, $id ) : null;
+		if ( null !== $texts && self::is_unchanged( $incoming, get_post( $id )->post_content ) ) {
+			return $this->text_document( array( $file => $this->component_overrides( $file ) ) );
+		}
 
 		// Another version's text could land on another literal. Keep the copy that is live.
 		return null === $texts ? get_post( $id )->post_content : $this->text_document( array( $file => $this->component_edits( $file, $texts, $this->answering[ $id ] ?? array() ) ) );

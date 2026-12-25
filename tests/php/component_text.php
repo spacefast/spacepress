@@ -1044,6 +1044,67 @@ foreach ( $masked as $key => $value ) {
 }
 $forget_all();
 
+// Saved edits that are only damaged are never written over.
+$of_story = $option( $story );
+$whole    = (string) wp_load_alloptions()[ $of_story ];
+$put_raw  = static function ( string $value ) use ( $of_story, $forget_all ): void {
+	$GLOBALS['wpdb']->update( $GLOBALS['wpdb']->options, array( 'option_value' => $value ), array( 'option_name' => $of_story ) );
+	wp_cache_delete( $of_story, 'options' );
+	wp_cache_delete( 'alloptions', 'options' );
+	$forget_all();
+};
+$raw_now = static fn (): string => (string) $GLOBALS['wpdb']->get_var( $GLOBALS['wpdb']->prepare( "SELECT option_value FROM {$GLOBALS['wpdb']->options} WHERE option_name = %s", $of_story ) );
+$log     = (string) ini_get( 'error_log' );
+ini_set( 'error_log', $site->dir . '/damaged.log' );
+foreach ( array( 'cut off' => substr( $whole, 0, -20 ), 'cut off early' => substr( $whole, 0, 12 ), 'of another length' => str_replace( 'Edited while shared', 'Edited while it was shared', $whole ), 'serialized twice' => serialize( $whole ) ) as $how => $damaged ) {
+	check( "The value differs: $how", $damaged !== $whole );
+	$put_raw( $damaged );
+	check( "Visitors get the page with edits $how", str_contains( $visit( '/story/' ), '<h1>Story words</h1>' ) );
+	try {
+		$open( '/story/' );
+	} catch ( \SpacePress\HttpError $error ) {
+		eq( "Opening says so: $how", $error->errorCode, 'tsx_edits_unreadable' );
+	}
+	eq( "And keeps them: $how", $raw_now(), $damaged );
+}
+ini_set( 'error_log', $log );
+check( 'The log names the option', str_contains( (string) file_get_contents( $site->dir . '/damaged.log' ), $of_story ) );
+$put_raw( $whole );
+
+// A tool gives the site another address in the whole database, or something else changes the live text.
+$site->actAs( 'admin' );
+$open( '/story/' );
+eq( 'A text with an address', $page_save( $tale, $read( $tale ), array( $note => 'See http://old.example.test/a' ) )->get_status(), 200 );
+check( 'A tool finds the address in the copy', str_contains( implode( get_post_meta( $tale, '_sp_tsx_texts' ) ), 'http://old.example.test/a' ) );
+$moved_entry = get_option( $of_story );
+update_option( $of_story, array( 'overrides' => array( 'text_1' => 'See http://new.example.test/a' ) + $moved_entry['overrides'] ) + $moved_entry, true );
+$forget_all();
+wp_update_post( array( 'ID' => $tale, 'comment_status' => 'closed' ) );
+eq( 'A write that changes no text leaves the newer one', $live( $story, 'text_1' ), 'See http://new.example.test/a' );
+eq( 'Nor does one of a shared record', ( static function () use ( $plan, $of_plan, $live, $forget_all ): string {
+	$entry = get_option( $of_plan );
+	update_option( $of_plan, array( 'overrides' => array( 'text_1' => 'Quokka newer' ) ) + $entry, true );
+	$forget_all();
+	wp_update_post( array( 'ID' => $entry['post'], 'comment_status' => 'open' ) );
+	return $live( $plan, 'text_1' );
+} )(), 'Quokka newer' );
+$page_save( $tale, $read( $tale ), array( $note => 'Zebra note' ) );
+wp_set_current_user( $editor );
+
+// A visit never loads the copies of the history.
+$asked = array();
+$watch_meta = static function ( string $query ) use ( &$asked ): string {
+	if ( str_contains( $query, 'postmeta' ) ) {
+		$asked[] = $query;
+	}
+	return $query;
+};
+wp_cache_flush();
+add_filter( 'query', $watch_meta );
+EditableTsx::recorded( array(), $route( '/story/' ), '/story/' );
+remove_filter( 'query', $watch_meta );
+eq( 'Not even to say which texts a page shows', $asked, array() );
+
 // One object with the texts of two files.
 $pair = $open( '/pair/' );
 $near = $name( 'lib/near.ts', 'copy_1' );

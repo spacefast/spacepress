@@ -509,8 +509,11 @@ final class EditableTsx {
 
 		$self   = self::$instance;
 		$owners = array( $route );
-		foreach ( $self->own_files( $page ) as $file ) {
-			$owners[] = self::FILE . $file;
+		// Every visit asks this, so it must not read who keeps the text of a file.
+		foreach ( array_keys( $page['components'] ?? array() ) as $file ) {
+			if ( isset( $self->files[ $file ] ) && ! $self->files[ $file ]['shared'] ) {
+				$owners[] = self::FILE . $file;
+			}
 		}
 
 		return array_values( array_diff( $also, array_map( static fn ( string $owner ): string => 'option:' . $self->option( $owner ), $owners ) ) );
@@ -1228,7 +1231,7 @@ final class EditableTsx {
 		// Explicit autoload means an unopened route is a cache miss, not a query per page.
 		$entry = isset( wp_load_alloptions()[ $key ] ) ? get_option( $key ) : array();
 
-		// A database export can mask the value.
+		// A database export can mask the value. store() keeps one that is only damaged.
 		return is_array( $entry ) ? $entry : array();
 	}
 
@@ -1238,6 +1241,12 @@ final class EditableTsx {
 		$this->seen = array();
 		$key   = $this->option( $route );
 		$db    = $this->plugin->connection();
+		$raw   = wp_load_alloptions()[ $key ] ?? null;
+		// WordPress does not call a value that was cut off serialized.
+		if ( is_string( $raw ) && 1 === preg_match( '/^[as]:\d/', $raw ) && ! is_array( get_option( $key ) ) ) {
+			error_log( "[spacepress] The option $key holds edits that cannot be read. Repair or delete it to edit this text again." );
+			throw new HttpError( 500, 'tsx_edits_unreadable', __( 'The saved edits of this text cannot be read, so they were not replaced. Ask an administrator to check the site log.' ) );
+		}
 		$entry = array(
 			'post'       => $id,
 			'save'       => wp_generate_uuid4(),

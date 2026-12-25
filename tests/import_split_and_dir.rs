@@ -1338,7 +1338,11 @@ fn check_types_what_a_react_island_renders_without_a_jsx_comment() {
             "{body}: {stderr}"
         );
     }
-    write(root, "sp/components/Wrong.tsx", &name_only);
+    // `@ts-nocheck` turns it off in that file, as `create-spacepress --import` does with an app's own code.
+    let source = island("Later } from \"./Server\"; import { useState", "<Later />")
+        .replace("useState }", "useState } from \"react\"");
+    write(root, "sp/components/Wrong.tsx", &format!("// @ts-nocheck\n{source}"));
+    cli_ok(&["check", root.to_str().unwrap()]);
 
     // Working code that only looks like it: a parameter with the name of an async component, one that is
     // mentioned but not rendered, and a file whose types an island also imports.
@@ -1350,7 +1354,7 @@ fn check_types_what_a_react_island_renders_without_a_jsx_comment() {
     write(
         root,
         "sp/components/Wrong.tsx",
-        "\"use client\";\nimport type { ComponentType } from \"react\";\nimport { Later } from \"./Server\";\nimport { Named } from \"../app/_parts/Named\";\nimport type { NamedProps } from \"../app/_parts/Named\";\nexport const islandRuntime = \"react\";\nconst names = new Map([[Later as unknown, \"later\"]]);\nconst props: NamedProps = { label: \"x\" };\nconst save = async () => { await fetch(\"/x\"); };\nexport const onSave = save;\nfunction Row({ Later }: { Later: ComponentType }) { return <Later />; }\nfunction Plain() { return <i>{names.size}</i>; }\nexport function Wrong() { return <section><Row Later={Plain} /><Named {...props} /></section>; }\n",
+        "\"use client\";\nimport type { ComponentType } from \"react\";\nimport { Later } from \"./Server\";\nimport { Named } from \"../app/_parts/Named\";\nimport type { NamedProps } from \"../app/_parts/Named\";\nexport const islandRuntime = \"react\";\nconst names = new Map([[Later as unknown, \"later\"]]);\nconst props: NamedProps = { label: \"x\" };\nconst save = async () => { await fetch(\"/x\"); };\nexport const onSave = save;\nexport const SAVE = save;\nfunction Row({ Later }: { Later: ComponentType }) { return <Later />; }\nfunction Plain() { return <i>{names.size}</i>; }\nexport function Wrong() { return <section><Row Later={Plain} /><Named {...props} /></section>; }\n",
     );
     cli_ok(&["check", root.to_str().unwrap()]);
 

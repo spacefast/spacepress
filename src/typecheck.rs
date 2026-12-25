@@ -385,7 +385,12 @@ fn run(
     for refusal in refused.lock().expect("the resolver never panics").iter() {
         let source = fs.read_file(&refusal.file).unwrap_or_default();
         let before = source.get(..refusal.at as usize).unwrap_or_default();
-        let line = before.rsplit('\n').next().unwrap_or_default();
+        let mut lines = before.rsplit('\n');
+        let line = lines.next().unwrap_or_default();
+        // As for TypeScript's own errors.
+        if lines.next().is_some_and(|above| above.contains("@ts-ignore")) {
+            continue;
+        }
         report.errors += 1;
         report.diagnostics.push(TypeDiagnostic {
             file: Some(

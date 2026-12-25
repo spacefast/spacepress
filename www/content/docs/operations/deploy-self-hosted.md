@@ -11,7 +11,7 @@ If WordPress can install plugins, use `spacepress push`. If your team deploys pl
 ## Server requirements
 
 - **WordPress 7.2+**
-- **PHP 8.5+** with the `zip` (`ZipArchive`), `openssl`, and `mbstring` extensions
+- **PHP 8.5+** with the `zip` (`ZipArchive`), `openssl`, `mbstring`, and `ctype` extensions
 - **MySQL 8.0+**, **MariaDB 10.11+**, or **SQLite 3.37.0+** with 64-bit PHP, `pdo_sqlite`, and `sqlite-database-integration` 3.2.1+
 - HTTPS enabled (required by WordPress for Application Passwords)
 - Pretty permalinks enabled (`/%postname%/`)

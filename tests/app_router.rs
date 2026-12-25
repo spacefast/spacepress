@@ -2585,6 +2585,7 @@ fn prebuilt_pages_serve_before_wordpress_and_rebuild_after_writes() {
     assert_eq!(seen["revoked batch"], false);
     assert_eq!(seen["staged withdrawal"], json!([false, false]));
     assert_eq!(seen["withdrawn after activation"], json!([false, false]));
+    assert_eq!(seen["dropped between batches"], json!([false, false]));
     assert_eq!(seen["after last batch"], json!([true, true]));
     assert_eq!(seen["targeted batch"], json!([true, true]));
     assert_eq!(seen["warm generation"], false);

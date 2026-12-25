@@ -220,6 +220,7 @@ test('edit text of a shared component beside the page and sync it into its file'
   await expect(pastHost.frameLocator('iframe[name="editor-canvas"]').locator('main h1[data-sp-edit]')).toBeVisible({ timeout: 40000 });
   const goneNotice = pastHost.locator('.components-notice', { hasText: 'Some text of this revision is no longer stored.' });
   await expect(goneNotice).toHaveCount(0);
+  await editingTools(pastHost);
   await pastHost.getByRole('tab', { name: 'Page', exact: true }).click();
   await pastHost.getByRole('button', { name: /^Open revisions screen/ }).click();
   await expect(pastHost.frameLocator('.editor-revisions-canvas__content iframe[name="editor-canvas"]').locator('main h1')).toBeVisible();

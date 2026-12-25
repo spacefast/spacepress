@@ -96,6 +96,13 @@ test('publish pages from the visual editor', async (t) => {
       await page.keyboard.type('Seats are free, but there are only two hundred of them.');
       await expect.poll(() => clear(added)).toBe(true);
       if (options === PHONE) {
+        // The settings can slide under a finger, so that the press ends on them and not on the page.
+        const at = await last.boundingBox();
+        await page.mouse.move(at.x + 30, at.y + 8);
+        await page.mouse.down();
+        await page.mouse.move(195, 760);
+        await page.mouse.up();
+        await added.click();
         await button('Show settings').click();
         await expect(settings.getByRole('slider', { name: 'Size' })).toBeInViewport();
         await expect.poll(() => clear(added)).toBe(true);

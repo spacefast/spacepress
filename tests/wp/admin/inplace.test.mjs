@@ -376,6 +376,7 @@ title: Grid example
 
   await page.goto(url + '/grid/');
   await page.getByRole('link', { name: 'Edit', exact: true }).click();
+  await expect(host.locator('.studio-editor[data-live]')).toBeVisible();
   await canvas.getByText('Grid child', { exact: true }).click();
   await editingTools(host);
   await placement.click();

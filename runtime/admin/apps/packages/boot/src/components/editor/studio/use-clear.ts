@@ -130,8 +130,11 @@ export function useClear( { on, stage, body, narrow, makeRoom }: {
 		const typed = () => { type(); follow(); };
 		const scroll = () => { state.follow = 0; clearTimeout( state.timer ); };
 		doc.addEventListener( 'pointerdown', press, true );
-		doc.addEventListener( 'pointerup', lift, true );
-		doc.addEventListener( 'pointercancel', lift, true );
+		// The settings can come up under the pointer before it is lifted, and get the rest of the press.
+		for ( const target of [ doc, window ] ) {
+			target.addEventListener( 'pointerup', lift, true );
+			target.addEventListener( 'pointercancel', lift, true );
+		}
 		doc.addEventListener( 'keydown', type, true );
 		doc.addEventListener( 'input', typed, true );
 		doc.addEventListener( 'selectionchange', follow );
@@ -140,8 +143,10 @@ export function useClear( { on, stage, body, narrow, makeRoom }: {
 		return () => {
 			clearTimeout( state.timer );
 			doc.removeEventListener( 'pointerdown', press, true );
-			doc.removeEventListener( 'pointerup', lift, true );
-			doc.removeEventListener( 'pointercancel', lift, true );
+			for ( const target of [ doc, window ] ) {
+				target.removeEventListener( 'pointerup', lift, true );
+				target.removeEventListener( 'pointercancel', lift, true );
+			}
 			doc.removeEventListener( 'keydown', type, true );
 			doc.removeEventListener( 'input', typed, true );
 			doc.removeEventListener( 'selectionchange', follow );

@@ -225,6 +225,8 @@ test('edit several pages in one editor', { concurrency: true }, async (t) => {
       const words = canvas.locator('h2.wp-block-heading');
       const write = async (from, to) => {
         await expect(words).toHaveText(from, { timeout: 40000 });
+        // Until then the text is where the editor will be, and not where people see it.
+        await expect(page.locator('.studio-editor[data-live]')).toBeVisible({ timeout: 40000 });
         await words.click();
         await page.keyboard.press('ControlOrMeta+a');
         await page.keyboard.type(to);
@@ -291,6 +293,7 @@ test('edit several pages in one editor', { concurrency: true }, async (t) => {
       await page.goto(url + '/wp-admin/new/types/page/edit/' + id);
       const tide = canvas.locator('h2.wp-block-heading');
       await expect(tide).toHaveText('Tide table', { timeout: 40000 });
+      await expect(page.locator('.studio-editor[data-live]')).toBeVisible({ timeout: 40000 });
       await tide.click();
       await page.keyboard.press('End');
       await page.keyboard.type(' for June');

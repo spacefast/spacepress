@@ -1382,6 +1382,29 @@ foreach ( wp_get_post_revisions( $tale ) as $old ) {
 	}
 }
 eq( 'Only the copy without a revision goes', array( $rows( $third ), $rows( $fourth ) ), array( 0, 1 ) );
+// A question that the database doesn't answer says nothing about the other revisions.
+foreach ( array( 'Zebra twice', 'Zebra between', 'Zebra twice' ) as $said ) {
+	eq( "The note says $said", $page_save( $tale, $read( $tale ), array( $note => $said ) )->get_status(), 200 );
+}
+$twice = $name_of( get_post( $tale )->post_excerpt );
+$again = _wp_put_post_revision( get_post( $tale, ARRAY_A ) );
+eq( 'A revision names the same copy as the document', $name_of( get_post( $again )->post_excerpt ), $twice );
+$asked = 0;
+$fail  = static function ( string $query ) use ( &$asked, $twice ): string {
+	if ( ! str_contains( $query, 'post_parent' ) || ! str_contains( $query, 'LIKE' ) || ! str_contains( $query, $twice ) ) {
+		return $query;
+	}
+	++$asked;
+	return 'SELECT no_such_column FROM no_such_table';
+};
+$quiet = $GLOBALS['wpdb']->suppress_errors();
+add_filter( 'query', $fail );
+wp_delete_post_revision( $again );
+remove_filter( 'query', $fail );
+$GLOBALS['wpdb']->suppress_errors( $quiet );
+eq( 'The database was asked once and failed', $asked, 1 );
+eq( 'And the document still has its copy', array( $name_of( get_post( $tale )->post_excerpt ), $rows( $twice ) ), array( $twice, 1 ) );
+eq( 'The note is as before', $page_save( $tale, $read( $tale ), array( $note => 'Zebra note' ) )->get_status(), 200 );
 wp_set_current_user( $editor );
 
 // Last, because core stops keeping revisions for the rest of a request that autosaves.

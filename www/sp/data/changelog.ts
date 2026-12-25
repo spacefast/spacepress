@@ -75,7 +75,7 @@ export const releases: Release[] = [
       {
         topic: "Search",
         href: "/docs/core/queries-and-access#search",
-        text: "Most searches in a collection with thousands of records are much faster on MariaDB and MySQL. Without an `orderBy`, SpacePress’s own lists now show matches by ID, lowest first. Set one if your site relies on another order.",
+        text: "Most searches in a collection with thousands of records are much faster on MariaDB and MySQL. Without an `orderBy`, SpacePress’s own lists now show matches by ID, lowest first. Set one if your site relies on another order. Records you restore from deletion are found again. After the upgrade, each site rebuilds its search entries once in the background, which also brings back records restored earlier.",
       },
       {
         topic: "Back and Forward",

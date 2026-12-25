@@ -254,18 +254,18 @@ fn build_files(
         files.push((at("wpml-config.xml"), wpml.into_bytes()));
     }
     let force_split = std::env::var_os("SP_FORCE_CHUNK_SPLIT").is_some();
-    if let Some(chunked) = crate::chunks::split(schema, &built.functions_php, force_split) {
+    if let Some(chunked) = crate::chunks::split(schema, &built.functions_php, &built.functions_map, force_split) {
         files.push((at("sp/app/functions.php"), chunked.loader_php.into_bytes()));
         for (rel, content) in chunked.files {
             files.push((at(&format!("sp/app/{rel}")), content.into_bytes()));
         }
     } else {
         files.push((at("sp/app/functions.php"), built.functions_php.as_bytes().to_vec()));
+        files.push((
+            at("sp/app/functions.map.php"),
+            built.functions_map.render(&built.functions_map.lines).into_bytes(),
+        ));
     }
-    files.push((
-        at("sp/app/functions.map.php"),
-        built.functions_map_php.as_bytes().to_vec(),
-    ));
     // Public file manifest: always written (even `{}`) so removing the last `public/` file
     // overwrites any stale manifest on disk and triggers root-symlink cleanup. Also emit an
     // OPcache-resident PHP twin (`public-files.php`) with precomputed hash & well-known flag

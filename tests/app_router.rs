@@ -2421,7 +2421,10 @@ fn prebuilt_pages_serve_before_wordpress_and_rebuild_after_writes() {
     // The URLs: the literal route, each published note (the draft is not one), each staticParams entry.
     assert_eq!(
         seen["list"],
-        json!([200, ["/notes/hello", "/tags/field", "/tags/lab%20notes", "/about"]])
+        json!([
+            200,
+            ["/notes/hello", "/tags/field", "/tags/lab%20notes", "/about", "/paper"]
+        ])
     );
     assert_eq!(
         (&seen["list anonymous"], &seen["list subscriber"]),
@@ -2460,6 +2463,27 @@ fn prebuilt_pages_serve_before_wordpress_and_rebuild_after_writes() {
     );
     assert_eq!(seen["note"], json!([true, "<h1>Hello"]));
     assert_eq!(seen["tag"], json!([true, "lab notes"]));
+    // A page with a private file's link, its twin, and WordPress's own page with one.
+    let signed = json!([200, false, "A private paper.", true, "no-cache"]);
+    assert_eq!(seen["signed links"], json!(vec![signed; 6]));
+    // A WordPress feed with one is never shared: as it is, for one visitor, cut short or failed. One without it is as before.
+    let feeds = seen["signed feeds"].as_object().unwrap();
+    assert_eq!(feeds.len(), 9);
+    for (case, feed) in feeds {
+        let status = if case == "error" { 500 } else { 200 };
+        assert_eq!(
+            *feed,
+            json!([
+                status,
+                "A private paper.",
+                ["private, no-store, max-age=0"],
+                ["no-cache"],
+                true
+            ]),
+            "{case}"
+        );
+    }
+    assert_eq!(seen["plain feed"], json!([200, true, null, null, false]));
     // Pages that don't say prerender render per request; a draft stays a 404.
     assert_eq!((&seen["home"], &seen["live"]), (&json!(false), &json!(false)));
     assert_eq!(seen["draft"], json!([404, false]));

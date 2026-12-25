@@ -43,9 +43,11 @@ final class Prebuilt {
 	/** REFUSED's value for a prerender the page cache's read index couldn't record ({@see unrecorded()}). */
 	public const UNRECORDED = 'unrecorded';
 	/** REFUSED's value for a prerender whose code asked for no caching (Cache::asked()). */
-	public const ASKED  = 'no-caching';
-	public const ACTION = 'sp_prebuild';
-	public const ROUTE  = 'prerender';
+	public const ASKED = 'no-caching';
+	/** REFUSED's value for a prerender that shows a link which stops working (Cache::expiring()). */
+	public const EXPIRING = 'expiring-link';
+	public const ACTION   = 'sp_prebuild';
+	public const ROUTE    = 'prerender';
 	/** URLs one action renders; the rest go to a following action. */
 	public const BATCH = 50;
 	/**
@@ -292,7 +294,8 @@ final class Prebuilt {
 	/** @return list<string> the compiled app's chunk files, sorted */
 	private static function compiled_chunks(): array {
 		$glob   = glob( self::$plugin->dir . '/sp/app/chunks/*.php' );
-		$chunks = is_array( $glob ) ? $glob : array();
+		// A chunk's line map (`<chunk>.map.php`) is read only for `error.stack`, as `functions.map.php` is.
+		$chunks = array_filter( is_array( $glob ) ? $glob : array(), static fn ( string $file ): bool => ! str_ends_with( $file, '.map.php' ) );
 		sort( $chunks );
 
 		return $chunks;
@@ -377,7 +380,7 @@ final class Prebuilt {
 	 * The read index couldn't record this prerender (Cache::record said no, as for an address longer
 	 * than the index holds), so no write would mark its file stale. In `output: "server"` no file is
 	 * written and the URL renders per request; a static export keeps no index, so it is not refused.
-	 * The same for a render whose code asked for no caching, or that stopped before its end ($why).
+	 * The same for a render whose code asked for no caching, that stopped before its end, or that shows an expiring link ($why).
 	 */
 	public static function unrecorded( ?string $why = null ): void {
 		if ( self::prerendering() && ( ( self::$plugin?->schema->app()['output'] ?? 'server' ) === 'server' ) ) {
@@ -923,6 +926,8 @@ final class Prebuilt {
 				// queued to rebuild it; the next build asks again.
 				self::invalidate( array( self::full( $path ) ) );
 				error_log( "SpacePress: $path is prebuilt, but its code asked for no caching; it renders per request instead" );
+			} elseif ( self::EXPIRING === $refused ) {
+				error_log( "SpacePress: $path is prebuilt, but it shows a private file's link, which stops working after a few minutes; it renders per request instead" );
 			} elseif ( '' !== $refused ) {
 				error_log( "SpacePress: $path is prebuilt, and its render called $refused; it renders per request instead" );
 			}

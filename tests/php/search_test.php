@@ -309,6 +309,40 @@ wp_set_current_user( 0 );
 eq( 'two touching paragraphs are two words: the second one is found', $list( 'posts', 'sencha', 'ed' ), array( $touching['id'] ) );
 wp_set_current_user( 1 );
 $db->delete( 'posts', array( 'id' => $touching['id'] ) );
+// A restore brings back the entries the delete removed: a post kind, a table kind deleted on its own,
+// and one that was deleted and comes back with the item it references.
+$db->restore( 'posts', array( 'id' => $touching['id'] ) );
+eq( 'a restored post is found again', $list( 'posts', 'sencha', 'ed' ), array( $touching['id'] ) );
+$reply = $db->insert(
+	'comments',
+	array(
+		'postId'   => $touching['id'],
+		'name'     => 'Ana',
+		'body'     => 'Zebra cups',
+		'approved' => true,
+	),
+	true
+)[0];
+$db->delete( 'comments', array( 'id' => $reply['id'] ) );
+eq( 'a deleted table row is not found', $list( 'comments', 'zebra', 'sub' ), array() );
+$db->restore( 'comments', array( 'id' => $reply['id'] ) );
+eq( 'a restored table row is found again', $list( 'comments', 'zebra', 'sub' ), array( $reply['id'] ) );
+$db->delete( 'posts', array( 'id' => $touching['id'] ) );
+eq( 'a delete takes the referencing row out of search too', $list( 'comments', 'zebra', 'sub' ), array() );
+$db->restore( 'posts', array( 'id' => $touching['id'] ) );
+eq( 'and restoring the item brings both back', array( $list( 'posts', 'sencha', 'ed' ), $list( 'comments', 'zebra', 'sub' ) ), array( array( $touching['id'] ), array( $reply['id'] ) ) );
+// A rebuild drops the entries of a post in WordPress's trash; the untrash writes them again, also when
+// the post comes back as a draft.
+wp_trash_post( $touching['id'] );
+\SpacePress\Search\Index::rebuild(
+	array(
+		'kind'  => 'posts',
+		'after' => null,
+	)
+);
+wp_untrash_post( $touching['id'] );
+eq( 'a post rebuilt while in the trash is found after an untrash', $list( 'posts', 'sencha', 'ed' ), array( $touching['id'] ) );
+$db->delete( 'posts', array( 'id' => $touching['id'] ) );
 wp_set_current_user( 0 );
 eq( 'the case of the query does not matter', $list( 'posts', 'GREEN', null ), array( $public['id'] ) );
 eq( 'every word must match', $list( 'posts', 'green coffee', null ), array() );
@@ -832,6 +866,18 @@ foreach ( $ledger as $row ) {
 }
 \SpacePress\Search\Index::reindexChanged();
 check( 'once migrated, the check runs and records the shape', $plugin->migrated() && is_array( get_option( 'sp_search_shape', null ) ) );
+
+// The shape an older runtime recorded, before a restore wrote entries: each kind is rebuilt once.
+$recorded = get_option( 'sp_search_shape' );
+update_option( 'sp_search_shape', array_map( static fn ( array $kind ): array => $kind['fields'], $recorded ), false );
+$wp->exec( 'DELETE FROM `{prefix}sp__jobs` WHERE `job` = ?', array( \SpacePress\Search\Index::JOB ) );
+\SpacePress\Search\Index::reindexChanged();
+$queued = array_column( array_map( static fn ( array $j ): array => json_decode( $j['input'], true ), $jobs() ), 'kind' );
+sort( $queued );
+check( 'an upgrade from a runtime that lost restored rows rebuilds the kinds that have rows', array( 'authors', 'comments', 'posts' ) === array_values( array_intersect( $queued, array( 'authors', 'comments', 'posts' ) ) ), $queued );
+$wp->exec( 'DELETE FROM `{prefix}sp__jobs` WHERE `job` = ?', array( \SpacePress\Search\Index::JOB ) );
+\SpacePress\Search\Index::reindexChanged();
+eq( 'and only once', $jobs(), array() );
 
 // A fresh system table uses byte keys. Reapplying its DDL keeps its data.
 $wp->exec( "DROP TABLE `{$prefix}sp__search`" );

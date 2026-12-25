@@ -2064,14 +2064,24 @@ impl Graph {
                 let builtin = matches!(&callee.kind, ExprKind::Member { prop, .. } if matches!(prop.as_str(),
                     "indexOf" | "lastIndexOf" | "includes" | "join" | "slice" | "at" | "concat" | "flat"
                     | "push" | "pop" | "shift" | "unshift" | "splice" | "reverse" | "toReversed" | "fill"
-                    | "with" | "keys" | "values" | "entries" | "fromEntries" | "hasOwn" | "isArray"
+                    | "keys" | "values" | "entries" | "fromEntries" | "hasOwn" | "isArray"
                     | "trim" | "trimStart" | "trimEnd" | "toLowerCase" | "toUpperCase" | "startsWith" | "endsWith"
                     | "substring" | "substr" | "charAt" | "charCodeAt" | "codePointAt" | "split" | "repeat" | "padStart" | "padEnd"
                     | "abs" | "ceil" | "floor" | "round" | "trunc" | "min" | "max" | "pow" | "sqrt" | "sign"
-                    | "isFinite" | "isInteger" | "isNaN" | "parseInt" | "parseFloat" | "parse" | "stringify"));
+                    | "isFinite" | "isInteger" | "isNaN" | "parseInt" | "parseFloat" | "parse" | "stringify"))
+                    // A reviver or replacer is called.
+                    && !(matches!(&callee.kind, ExprKind::Member { prop, .. } if matches!(prop.as_str(), "parse" | "stringify"))
+                        && args.get(1).is_some_and(|arg| !matches!(arg.expr().kind, ExprKind::Null | ExprKind::Undefined | ExprKind::Str(_) | ExprKind::Num(_))));
                 let known_callback = match &callee.kind {
                     ExprKind::Member { prop, .. } => {
                         let index = match prop.as_str() {
+                            // The callback can change its `this`.
+                            "map" | "flatMap" | "forEach" | "filter" | "some" | "every" | "find" | "findLast"
+                            | "findIndex" | "findLastIndex"
+                                if args.len() > 1 =>
+                            {
+                                None
+                            }
                             "map" | "flatMap" | "forEach" | "filter" | "some" | "every" | "find" | "findLast"
                             | "findIndex" | "findLastIndex" | "reduce" | "sort" | "toSorted" => Some(0),
                             "replace" | "replaceAll" | "from" => Some(1),

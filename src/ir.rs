@@ -21,6 +21,8 @@ pub struct Module {
     /// Compiled in the checked-dynamic domain: raw JavaScript, and installed
     /// package TypeScript, whose annotations are erased while lowering.
     pub dynamic: bool,
+    /// The source starts with the `"use javascript"` directive.
+    pub use_javascript: bool,
     /// Type declarations erased from a dynamic module. Imports and re-exports
     /// of these names are elided, as TypeScript elides them.
     pub type_names: std::collections::HashSet<String>,

@@ -213,6 +213,7 @@ fn app_router_serves_pages_on_wordpress() {
     );
     let seen: serde_json::Value =
         serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stdout)));
+    assert_eq!(seen["null offsets"], serde_json::json!([]));
     let page = |key: &str| -> (u64, String, String) {
         let p = &seen[key];
         (

@@ -1537,6 +1537,18 @@ foreach ( array(
 	$cases[] = array( json_encode( $dates ) . '.map(Date.parse)', static fn () => array_map( Js::dateParse( ... ), $dates ) );
 }
 
+$cases[] = array(
+	'[[2.5, 16], [2 ** 60, 2], [-0.1, 3], [1e21, 7]].map(([n, radix]) => n.toString(radix))',
+	static fn () => array_map( static fn ( array $pair ) => Js::dynamicCallMethod( $pair[0], 'toString', new JsArray( array( $pair[1] ) ) ), array( array( 2.5, 16 ), array( 2 ** 60, 2 ), array( -0.1, 3 ), array( 1e21, 7 ) ) ),
+);
+$cases[] = array(
+	'[JSON.stringify({ a: 1, b: 2 }, ["a"]), JSON.parse("[1,2]", (k, v) => k === "0" ? 5 : v)]',
+	static fn () => array(
+		Js::dynamicStaticCall( 'JSON', 'stringify', new JsArray( array( new JsObject( array_combine( array( 'a', 'b' ), array( 1, 2 ) ) ), new JsArray( array( 'a' ) ) ) ) ),
+		Js::dynamicStaticCall( 'JSON', 'parse', new JsArray( array( '[1,2]', static fn ( $k, $v ) => '0' === $k ? 5 : $v ) ) )->a,
+	),
+);
+
 $deviations = array(
 	array(
 		'new Boolean through a stored reference throws the wrapper-object message',
@@ -1548,30 +1560,8 @@ $deviations = array(
 		},
 		array( 'TypeError', true ),
 	),
-	array(
-		'dynamic JSON replacer fails explicitly',
-		fn () => Js::dynamicStaticCall(
-			'JSON',
-			'stringify',
-			new JsArray(
-				array(
-					new JsObject(
-						array(
-							'public'  => 1,
-							'private' => 2,
-						)
-					),
-					new JsArray( array( 'public' ) ),
-				)
-			)
-		),
-		array( '$err' => 'TypeError' ),
-	),
-	array( 'dynamic JSON reviver fails explicitly', fn () => Js::dynamicStaticCall( 'JSON', 'parse', new JsArray( array( '{}', static fn ( $k, $v ) => $v ) ) ), array( '$err' => 'TypeError' ) ),
 	array( 'dynamic Date component overload constructs a Date', fn () => Js::dynamicConstruct( 'Date', new JsArray( array( 2020, 0 ) ) )->milliseconds, 1577836800000 ),
 	array( 'dynamic Date string coercion formats through array join', fn () => Js::dynamicCallMethod( new JsArray( array( new \SpacePress\JsDate( 0 ) ) ), 'join', new JsArray() ), 'Thu Jan 01 1970 00:00:00 GMT+0000 (Coordinated Universal Time)' ),
-	array( 'dynamic nondecimal fraction formatting fails explicitly', fn () => Js::dynamicCallMethod( 2.5, 'toString', new JsArray( array( 16 ) ) ), array( '$err' => 'TypeError' ) ),
-	array( 'dynamic nondecimal formatting of unsafe integers fails explicitly', fn () => Js::dynamicCallMethod( 2 ** 60, 'toString', new JsArray( array( 2 ) ) ), array( '$err' => 'TypeError' ) ),
 	array( 'dynamic Error cause fails explicitly', fn () => Js::dynamicConstruct( 'Error', new JsArray( array( 'message', new JsObject( array( 'cause' => Js::undefined() ) ) ) ) ), array( '$err' => 'TypeError' ) ),
 	array( 'an undefined operation result retains its success envelope', fn () => \SpacePress\Response::json( Js::undefined() )->http()[2], '{"data":null}' ),
 	array(
@@ -2117,7 +2107,7 @@ $deviations = array_merge(
 		array( 'nullable optional noncapturing groups are refused', fn () => Js::replace( 'b', Js::re( '(?:a*|b)?', '' ), 'X' ), array( '$err' => 'SyntaxError' ) ),
 		array( 'ownership of unsupported namespace constants is refused', fn () => Js::dynamicStaticCall( 'Object', 'hasOwn', new JsArray( array( Js::dynamicNamespace( 'Math' ), 'NO_SUCH_CONST' ) ) ), array( '$err' => 'TypeError' ) ),
 		array( 'unsupported namespace constants are refused', fn () => Js::dynamicGet( Js::dynamicNamespace( 'Math' ), 'NO_SUCH_CONST' ), array( '$err' => 'TypeError' ) ),
-		array( 'unsupported namespace method values are refused', fn () => Js::dynamicGet( Js::dynamicNamespace( 'Math' ), 'fround' ), array( '$err' => 'TypeError' ) ),
+		array( 'unsupported namespace method values are refused', fn () => Js::dynamicGet( Js::dynamicNamespace( 'Math' ), 'f16round' ), array( '$err' => 'TypeError' ) ),
 		array(
 			'Error options are checked after message conversion',
 			function () {
@@ -2341,7 +2331,8 @@ $deviations = array_merge(
 		}, array( 'SyntaxError', 'SyntaxError', true, true ) ),
 		array( 'loose function comparison requiring source text is refused', fn () => Js::looseEq( static fn () => 1, '()=>1' ), array( '$err' => 'TypeError' ) ),
 		array( 'function string conversion is refused', fn () => Js::str( static fn () => 1 ), array( '$err' => 'TypeError' ) ),
-		array( 'function metadata reads are refused', fn () => Js::dynamicGet( static fn () => 1, 'length' ), array( '$err' => 'TypeError' ) ),
+		array( 'function metadata reads are refused', fn () => Js::dynamicGet( static fn () => 1, 'name' ), array( '$err' => 'TypeError' ) ),
+		array( 'the length of a built-in function is refused', fn () => Js::dynamicGet( Js::booleanFunction(), 'length' ), array( '$err' => 'TypeError' ) ),
 		array( 'function own properties are refused', fn () => Js::dynamicStaticCall( 'Object', 'hasOwn', new JsArray( array( static fn () => 1, 'length' ) ) ), array( '$err' => 'TypeError' ) ),
 		array( 'repeated captures are refused', fn () => Js::re( '(a(b)?)+', '' ), array( '$err' => 'SyntaxError' ) ),
 		array( 'slice ending inside a pair throws', fn () => Js::slice( 'a🙂b', 0, 2 ), array( '$err' => 'RangeError' ) ),

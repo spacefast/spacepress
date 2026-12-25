@@ -4293,16 +4293,16 @@ fn missing_reads_cannot_satisfy_nullable_required_arguments() {
 #[test]
 fn unsupported_native_properties_are_not_fabricated_as_undefined() {
     let tmp = tempfile::tempdir().unwrap();
-    write_app(tmp.path().join("sp/helper.js"), "function read(value,key){try{return ['accepted',typeof value[key]];}catch(e){return [e.name,e.message];}}function call(run){try{return run();}catch(e){return [e.name,e.message];}}function get(value,key){return value[key];}export function probe(){const a=[];a.custom=2;return [read(new Set(),'union'),read([],'copyWithin'),call(()=>get({s:new Set()},'s').union(new Set())),call(()=>get({t:'x'},'t').bold()),typeof get({},'missing'),get(a,'custom'),typeof get('ab','flags')];}").unwrap();
+    write_app(tmp.path().join("sp/helper.js"), "function read(value,key){try{return ['accepted',typeof value[key]];}catch(e){return [e.name,e.message];}}function call(run){try{return run();}catch(e){return [e.name,e.message];}}function get(value,key){return value[key];}export function probe(){const a=[];a.custom=2;return [read(new Map(),'getOrInsert'),read(/a/,'compile'),call(()=>get({s:new Map()},'s').getOrInsert(1,2)),call(()=>get({t:'x'},'t').bold()),typeof get({},'missing'),get(a,'custom'),typeof get('ab','flags')];}").unwrap();
     std::fs::write(tmp.path().join("spacepress.config.ts"), "import {defineConfig, mutation} from 'spacepress';import {probe} from './sp/helper.js';const __probe = mutation({}, ()=>probe()); export { __probe as probe }; export default defineConfig({ name:'nativeproperties' });").unwrap();
     let content = build_wp(tmp.path());
     let result = run_probe(&content, "nativeproperties", ANONYMOUS);
     assert_eq!(
         result,
         json!([
-            ["TypeError", "Unsupported built-in set.union"],
-            ["TypeError", "Unsupported built-in array.copyWithin"],
-            ["TypeError", "Unsupported built-in set.union"],
+            ["TypeError", "Unsupported built-in map.getOrInsert"],
+            ["TypeError", "Unsupported built-in regex.compile"],
+            ["TypeError", "Unsupported built-in map.getOrInsert"],
             ["TypeError", "Unsupported built-in string.bold"],
             "undefined",
             2,
@@ -5032,6 +5032,122 @@ fn javascript_files_never_pass_unchecked_values_to_typed_code() {
             "{message}: {report}"
         );
     }
+}
+
+/// A built-in method SpacePress doesn't have throws when a visitor opens the page, so the build finds the call: it
+/// refuses one in a `"use javascript"` file, unless the value may be the app's own object, and warns about the rest.
+#[test]
+fn calls_of_missing_native_methods_are_found_by_the_build() {
+    let app = |helper: (&str, &str), read: &str, more: &[(&str, &str)]| {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = format!(
+            "import {{ defineConfig, mutation }} from \"spacepress\";\nimport {{ probe as run }} from \"./sp/{}\";\nexport const probe = mutation({{}}, () => run({read}));\nexport default defineConfig({{ name: \"missing\" }});\n",
+            helper.0.trim_end_matches(".ts")
+        );
+        write_app(tmp.path().join("spacepress.config.ts"), config).unwrap();
+        write_app(tmp.path().join("sp").join(helper.0), helper.1).unwrap();
+        for (path, source) in more {
+            write_app(tmp.path().join(path), source).unwrap();
+        }
+        tmp
+    };
+    let warnings = |project: &Path| -> Vec<String> {
+        let out = first().arg("build").arg(project).output().unwrap();
+        let said = String::from_utf8(out.stderr).unwrap();
+        assert!(out.status.success(), "{said}");
+        said.lines()
+            .filter(|line| {
+                line.starts_with("warning: ") && (line.contains("page runs") || line.contains("answers 500"))
+            })
+            .map(str::to_string)
+            .collect()
+    };
+    for (body, message, help) in [
+        (
+            "value.bold()",
+            "`string.bold` isn't supported",
+            "render the text with JSX",
+        ),
+        (
+            "value.list.map((one: any) => one.sup())",
+            "`string.sup` isn't supported",
+            "render the text with JSX",
+        ),
+        (
+            "new Intl.DateTimeFormat(\"en\").formatRange(value, value)",
+            "`intl.formatRange` isn't supported",
+            "supported methods",
+        ),
+        (
+            "Reflect.construct(value, [])",
+            "`Reflect.construct` isn't supported",
+            "supported methods",
+        ),
+        (
+            "\"a\".bold()",
+            "`string.bold` isn't supported",
+            "render the text with JSX",
+        ),
+    ] {
+        let source = format!("\"use javascript\";\nexport const probe = (value: any) =>\n  {body};\n");
+        let project = app(("shout.ts", &source), "\"a\"", &[]);
+        let (out, report) = checked(project.path());
+        assert_eq!(out.status.code(), Some(1), "{body}: {report}");
+        let d = &report["diagnostics"][0];
+        assert!(d["message"].as_str().unwrap().contains(message), "{body}: {report}");
+        assert!(d["help"].as_str().unwrap_or("").contains(help), "{body}: {report}");
+        assert_eq!(d["location"]["file"], "sp/shout.ts", "{report}");
+        assert_eq!(d["location"]["line"], 3, "{report}");
+    }
+    // The app's own methods run. One that shares its name with a missing method is worth a look; `search` isn't missing.
+    let own = "\"use javascript\";\nconst index = { search: (word: any) => `own ${word}`, link(word: any) { return `link ${word}`; } };\nconst find = (where: any, word: any) => where.search(word);\nconst open = (where: any, word: any) =>\n  where.link(word);\nexport const probe = (word: any) => [find(index, word), find(\"xab\", word), open(index, word)];\n";
+    let project = app(("own.ts", own), "\"a\"", &[]);
+    let said = warnings(project.path());
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].starts_with("warning: sp/own.ts:5:"), "{said:?}");
+    assert!(
+        said[0].contains("`link()` works here only on an object of your own"),
+        "{said:?}"
+    );
+    assert_eq!(
+        run_probe(&project.path().join("sp/dist/wp-content"), "missing", ANONYMOUS),
+        json!(["own a", 1, "link a"])
+    );
+    // Names of SpacePress's own builders are ordinary method names here.
+    let plain = "\"use javascript\";\nexport const probe = (value: any) => typeof value === \"string\" ? value.trim() : [value.text(), value.where(), value.json()];\n";
+    let project = app(("plain.ts", plain), "\" a\"", &[]);
+    assert_eq!(warnings(project.path()), Vec::<String>::new());
+    // One warning a package, whatever its number of calls, and none for a method of its own.
+    let package = |name: &str| format!("{{\"name\":\"{name}\",\"type\":\"module\",\"main\":\"i.js\"}}");
+    let project = app(
+        (
+            "loud.ts",
+            "\"use javascript\";\nimport { loud } from \"@fx/loud\";\nimport { sum } from \"sums\";\nexport const probe = (value: any) => [loud(value, false), sum(1)];\n",
+        ),
+        "\"a\"",
+        &[
+            ("node_modules/@fx/loud/package.json", &package("@fx/loud")),
+            (
+                "node_modules/@fx/loud/i.js",
+                "export const loud = (value, big) => big ? value.big() + \"a\".blink() + Reflect.construct(value, []) : value;\n",
+            ),
+            ("node_modules/sums/package.json", &package("sums")),
+            (
+                "node_modules/sums/i.js",
+                "const box = (n) => ({ n, sub: (m) => box(n - m) });\nexport const sum = (n) => box(5).sub(n).n;\n",
+            ),
+        ],
+    );
+    let said = warnings(project.path());
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].contains("node_modules/@fx/loud/i.js:1:") && said[0].contains("the package `@fx/loud` calls"),
+        "{said:?}"
+    );
+    assert_eq!(
+        run_probe(&project.path().join("sp/dist/wp-content"), "missing", ANONYMOUS),
+        json!(["a", 4])
+    );
 }
 
 /// A package that writes to its argument by computed keys can change any field it is given, and nothing more: text
@@ -8582,7 +8698,7 @@ echo \SpacePress\Js::jsonStringify($fn(new \SpacePress\JsObject(), new \SpacePre
             "",
             "'a'.isWellFormed()",
             "`string.isWellFormed` isn't supported in compiled TypeScript",
-            "unimplemented native methods are refused",
+            "it works in installed JavaScript at run time: no arguments",
         ),
         (
             "",

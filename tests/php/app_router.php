@@ -551,5 +551,7 @@ $out       = array(
 		);
 	} )( explode( '</head>', fetch( "$url/notes/hello/" )['body'] )[0] ),
 );
+// A route without a handler, an error page or an image has none to look up.
+$out['null offsets'] = array_values( preg_grep( '/array offset/', explode( "\n", $site->debugLog() ) ) );
 echo json_encode( $out, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT ), "\n";
 $site->destroy();

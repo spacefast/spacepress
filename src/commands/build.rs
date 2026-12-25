@@ -916,7 +916,7 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
     for line in &built.plugin_changes {
         eprintln!("{line}");
     }
-    for w in &built.unsupported_plugins {
+    for w in built.unsupported_plugins.iter().chain(&built.code_warnings) {
         eprintln!("warning: {w}");
     }
     if built.schema.seed && built.schema.collections.values().all(|c| c.sync.is_none()) {

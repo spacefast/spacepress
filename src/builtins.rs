@@ -410,9 +410,9 @@ pub const CONTRACTS: &[(&str, &[&str], Contract)] = &[
     ("promise", &["then"], overload("onFulfilled?: function, onRejected?: function", None, arity(0, 2), arity(0, 2))),
     ("promise", &["catch", "finally"], overload("callback?: function", None, arity(0, 1), arity(0, 1))),
     ("generator", &["next", "return", "throw"], overload("value?: unknown", None, None, arity(0, 1))),
-    ("number", &["toString"], overload("decimal; checked JavaScript: radix 2..36 for safe integers", arity(0, 0), arity(0, 0), arity(0, 1))),
-    ("array", &["map", "filter", "find", "findIndex", "some", "every", "flatMap", "forEach"], overload("callback: function (thisArg refused)", arity(1, 1), arity(1, 1), arity(1, 1))),
-    ("array", &["findLast", "findLastIndex"], overload("callback: function (thisArg refused)", None, arity(1, 1), arity(1, 1))),
+    ("number", &["toString"], overload("decimal; checked JavaScript: radix 2..36", arity(0, 0), arity(0, 0), arity(0, 1))),
+    ("array", &["map", "filter", "find", "findIndex", "some", "every", "flatMap", "forEach"], overload("callback: function (thisArg: checked JavaScript at run time only)", arity(1, 1), arity(1, 1), arity(1, 2))),
+    ("array", &["findLast", "findLastIndex"], overload("callback: function (thisArg: checked JavaScript at run time only)", None, arity(1, 1), arity(1, 2))),
     ("array", &["reduce"], overload("callback: function, initial?: unknown", arity(1, 2), arity(1, 2), arity(1, 2))),
     ("array", &["includes", "indexOf"], overload("value: unknown, from?: number", arity(1, 2), arity(1, 2), arity(0, 2))),
     ("array", &["lastIndexOf"], overload("value: unknown, from?: number", None, arity(1, 2), arity(0, 2))),
@@ -481,15 +481,35 @@ pub const CONTRACTS: &[(&str, &[&str], Contract)] = &[
     ("function", &["bind"], overload("thisArg?: unknown, ...arguments: unknown[]", None, None, arity(0, VARIADIC))),
     ("function", &["valueOf"], overload("no semantic arguments", None, None, arity(0, VARIADIC))),
 
-    ("array", &["copyWithin", "reduceRight", "toSpliced", "with"], overload("unimplemented native methods are refused", None, None, None)),
-    ("string", &["anchor", "big", "blink", "bold", "codePointAt", "fontcolor", "fontsize", "fixed", "isWellFormed", "italics", "link", "matchAll", "search", "small", "strike", "sub", "sup", "toWellFormed", "trimLeft", "trimRight", "toLocaleLowerCase", "toLocaleUpperCase"], overload("unimplemented native methods are refused", None, None, None)),
-    ("number", &["toExponential", "toPrecision"], overload("unimplemented native methods are refused", None, None, None)),
+    ("string", &["trimLeft", "trimRight"], overload("no arguments", None, arity(0, 0), arity(0, VARIADIC))),
+    ("string", &["toLocaleLowerCase", "toLocaleUpperCase"], overload("locales?: string | string[]", None, arity(0, 1), arity(0, VARIADIC))),
+    ("string", &["codePointAt"], overload("index?: number", None, arity(0, 1), arity(0, VARIADIC))),
+    ("string", &["matchAll", "search"], overload("pattern: string|RegExp (checked JavaScript only)", None, None, arity(0, VARIADIC))),
+    ("string", &["isWellFormed", "toWellFormed"], overload("no arguments (checked JavaScript only)", None, None, arity(0, VARIADIC))),
+    ("number", &["toExponential", "toPrecision"], overload("digits?: number", None, arity(0, 1), arity(0, VARIADIC))),
+    ("array", &["reduceRight"], overload("callback: function, initial?: unknown (checked JavaScript only)", None, None, arity(1, VARIADIC))),
+    ("array", &["toSpliced"], overload("start?: number, deleteCount?: number, ...values: unknown[] (checked JavaScript only)", None, None, arity(0, VARIADIC))),
+    ("array", &["with"], overload("index: number, value: unknown (checked JavaScript only)", None, None, arity(0, VARIADIC))),
+    ("array", &["copyWithin"], overload("target: number, start?: number, end?: number (checked JavaScript only)", None, None, arity(0, VARIADIC))),
+    ("set", &["difference", "intersection", "isSubsetOf", "isSupersetOf", "isDisjointFrom", "symmetricDifference", "union"], overload("other: Set | Map | { size, has, keys } (checked JavaScript only)", None, None, arity(1, VARIADIC))),
+    ("iterator", &["map", "filter", "flatMap", "take", "drop", "toArray", "reduce", "forEach", "some", "every", "find"], overload("as Iterator.prototype has it (checked JavaScript only)", None, None, arity(0, VARIADIC))),
+    ("Object", &["groupBy"], overload("items: iterable, callback: function (checked JavaScript only)", None, None, arity(2, VARIADIC))),
+    ("Map", &["groupBy"], overload("items: iterable, callback: function (checked JavaScript only)", None, None, arity(2, VARIADIC))),
+    ("Object", &["getOwnPropertyNames", "getOwnPropertySymbols", "isFrozen"], overload("value: unknown (checked JavaScript only)", None, None, arity(1, VARIADIC))),
+    ("Object", &["defineProperties"], overload("target: plain object, descriptors: object (checked JavaScript only)", None, None, arity(2, VARIADIC))),
+    ("Reflect", &["has"], overload("target: object, key: propertyKey (checked JavaScript only)", None, None, arity(2, VARIADIC))),
+    ("Reflect", &["apply"], overload("target: function, thisArg: unknown, arguments: array-like (checked JavaScript only)", None, None, arity(3, VARIADIC))),
+    ("Array", &["fromAsync"], overload("source: async iterable | iterable | array-like, mapper?: function, thisArg?: unknown (checked JavaScript only)", None, None, arity(1, VARIADIC))),
+    ("Number", &["isSafeInteger"], overload("value?: unknown (checked JavaScript only)", None, None, arity(0, VARIADIC))),
+    ("Math", &["fround"], overload("value: number (checked JavaScript only)", None, None, arity(0, VARIADIC))),
+
+    ("string", &["anchor", "big", "blink", "bold", "fontcolor", "fontsize", "fixed", "italics", "link", "small", "strike", "sub", "sup"], overload("unimplemented native methods are refused", None, None, None)),
     ("regex", &["compile"], overload("unimplemented native methods are refused", None, None, None)),
     ("date", &["toTemporalInstant"], overload("unimplemented native methods are refused", None, None, None)),
-    ("set", &["difference", "intersection", "isSubsetOf", "isSupersetOf", "isDisjointFrom", "symmetricDifference", "union"], overload("unimplemented native methods are refused", None, None, None)),
     ("map", &["getOrInsert", "getOrInsertComputed"], overload("unimplemented native methods are refused", None, None, None)),
     ("function", &["toString"], overload("unimplemented native methods are refused", None, None, None)),
-    ("Math", &["fround", "f16round"], overload("unimplemented native methods are refused", None, None, None)),
+    ("intl", &["formatRange", "formatRangeToParts", "selectRange"], overload("unimplemented native methods are refused", None, None, None)),
+    ("Math", &["f16round"], overload("unimplemented native methods are refused", None, None, None)),
 ];
 
 /// A comparator that subtracts the same numeric key of its two parameters, as
@@ -748,8 +768,94 @@ pub fn contract(surface: &str, name: &str) -> Option<Contract> {
     INDEX.get(&(surface, name)).copied()
 }
 
-/// What to write instead of a method that no phase supports.
-fn instead(surface: &str, name: &str) -> Option<&'static str> {
+/// Static functions Node has and checked JavaScript doesn't: calling one throws when PHP runs.
+const MISSING_STATICS: &[(&str, &[&str])] = &[
+    (
+        "Object",
+        &[
+            "isExtensible",
+            "isSealed",
+            "preventExtensions",
+            "seal",
+            "setPrototypeOf",
+        ],
+    ),
+    (
+        "Reflect",
+        &[
+            "construct",
+            "defineProperty",
+            "deleteProperty",
+            "get",
+            "getOwnPropertyDescriptor",
+            "getPrototypeOf",
+            "isExtensible",
+            "preventExtensions",
+            "set",
+            "setPrototypeOf",
+        ],
+    ),
+    ("Intl", &["getCanonicalLocales", "supportedValuesOf"]),
+];
+
+/// Whether `owner.name(...)` on a JavaScript global is a function of Node's that throws when PHP runs.
+pub fn missing_static(owner: &str, name: &str) -> bool {
+    match contract(owner, name) {
+        Some(c) => c.runtime.is_none(),
+        None => MISSING_STATICS
+            .iter()
+            .any(|(surface, names)| *surface == owner && names.contains(&name)),
+    }
+}
+
+/// The types of `CONTRACTS` whose names are methods of a JavaScript value. The others are globals and
+/// SpacePress's own builders.
+const VALUE_TYPES: &[&str] = &[
+    "string",
+    "number",
+    "bigint",
+    "boolean",
+    "symbol",
+    "function",
+    "object",
+    "array",
+    "regex",
+    "date",
+    "set",
+    "map",
+    "weakset",
+    "weakmap",
+    "iterator",
+    "generator",
+    "promise",
+    "intl",
+    "url",
+    "urlsearchparams",
+    "abortsignal",
+    "abortcontroller",
+];
+
+/// The type whose method `name` is, when no value in checked JavaScript has a method of that name
+/// unless the code made one itself.
+pub fn missing_method(name: &str) -> Option<&'static str> {
+    // `x.constructor(...)` calls the class an object came from.
+    if name == "constructor" {
+        return None;
+    }
+    let mut missing = None;
+    for (surface, names, c) in CONTRACTS {
+        if VALUE_TYPES.contains(surface) && names.contains(&name) {
+            if c.runtime.is_some() {
+                return None;
+            }
+            missing = missing.or(Some(*surface));
+        }
+    }
+    missing
+}
+
+/// What to write instead of a method that no phase supports, or not typed code.
+pub fn instead(surface: &str, name: &str) -> Option<&'static str> {
     Some(match (surface, name) {
         ("set", "union") => "`b` must be a Set or Map: write `new Set([...a, ...b.keys()])`",
         ("set", "intersection") => {
@@ -791,10 +897,10 @@ pub fn check(surface: &str, name: &str, count: usize, phase: Phase, span: Span) 
             .filter(|phase| c.accepted(*phase).is_some())
             .map(Phase::place)
             .collect();
-        return Err(Diag::new(span, message).help(if places.is_empty() {
-            instead(surface, name).unwrap_or(c.overload).to_string()
-        } else {
-            format!("it works {}: {}", places.join(" and "), c.overload)
+        return Err(Diag::new(span, message).help(match instead(surface, name) {
+            Some(instead) => instead.to_string(),
+            None if places.is_empty() => c.overload.to_string(),
+            None => format!("it works {}: {}", places.join(" and "), c.overload),
         }));
     };
     if (accepted.min..=accepted.max).contains(&count) {
@@ -1136,7 +1242,7 @@ pub fn array_mutation(name: &str) -> Option<ArrayMutation> {
         "push" | "unshift" => (0, None),
         "splice" => (2, None),
         "fill" => (0, Some(1)),
-        "pop" | "shift" | "sort" | "reverse" => (0, Some(0)),
+        "pop" | "shift" | "sort" | "reverse" | "copyWithin" => (0, Some(0)),
         _ => return None,
     };
     Some(ArrayMutation {
@@ -1211,6 +1317,31 @@ mod tests {
             php,
             "regenerate the runtime contract"
         );
+    }
+
+    #[test]
+    fn a_method_is_missing_only_when_no_value_has_one_of_its_name() {
+        assert_eq!(missing_method("bold"), Some("string"));
+        assert_eq!(missing_method("formatRange"), Some("intl"));
+        // Dates, arrays and numbers have toLocaleString; functions alone lack toString.
+        // `response.text()` and `rows.where()` share a name with SpacePress's builders.
+        for name in [
+            "toLocaleString",
+            "toString",
+            "search",
+            "union",
+            "constructor",
+            "ownMethod",
+            "text",
+            "where",
+            "json",
+        ] {
+            assert_eq!(missing_method(name), None, "{name}");
+        }
+        assert!(missing_static("Reflect", "construct"));
+        assert!(missing_static("Object", "getOwnPropertyDescriptor"));
+        assert!(!missing_static("Object", "groupBy"));
+        assert!(!missing_static("Object", "ownMethod"));
     }
 
     #[test]

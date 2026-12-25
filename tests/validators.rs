@@ -93,6 +93,7 @@ fn prebuilt_pages_and_the_openapi_document_answer_if_none_match() {
     assert_eq!(seen["openapi validators"], validated);
     assert_eq!(seen["openapi follows the site"], json!([true, "Renamed"]));
     assert_eq!(seen["openapi bytes"], true);
+    assert_eq!(seen["openapi older build"], json!([200, true]));
     assert_eq!(seen["openapi unreadable"], json!([404, 404]));
     // A line break or a control byte makes the field no list of tags; 50,000 tags are still read.
     assert_eq!(

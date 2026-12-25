@@ -132,19 +132,14 @@ final class Cache {
 	}
 
 	/**
-	 * The page or feed shows a link that works for a few minutes ({@see \SpacePress\Media\Files::present()}). Batcache
+	 * The page shows a link that works for a few minutes ({@see \SpacePress\Media\Files::present()}). Batcache
 	 * may keep it for one of them. The WP Cloud edge may not, as it can serve a copy past its `s-maxage`
-	 * (`Wp\PageCaches`), and nor may a prebuilt file.
+	 * (`Wp\PageCaches`), and nor may a prebuilt file. A feed that shows one is not shared at all.
 	 */
 	public static function expiring(): void {
 		self::limit( time() + self::EXPIRING );
-		if ( ! headers_sent() ) {
-			header( self::EDGE_HEADER . ': no-cache' );
-			if ( self::feeding() && null === self::sent( 'Cache-Control' ) ) {
-				// A page gets its policy once it has rendered. A feed has none, and a host would keep it for a time of its own.
-				header( 'Cache-Control: ' . self::policy( (int) http_response_code(), RoutePlan::requestAllowsSharing( Plugin::required() ), false )[0] );
-			}
-		}
+		headers_sent() || header( self::EDGE_HEADER . ': no-cache' );
+		self::feeding() && self::guard( self::PRIVATE, false );
 		Prebuilt::unrecorded( Prebuilt::EXPIRING );
 	}
 

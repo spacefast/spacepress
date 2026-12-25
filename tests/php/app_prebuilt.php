@@ -28,7 +28,28 @@ if ( isset( $_SERVER['HTTP_X_TEST_FAILED_PREBUILD'] ) ) {
 	add_action( 'wp_loaded', static fn () => ActionScheduler_QueueRunner::instance()->run( 'SpacePress tests' ) );
 }
 add_filter( 'sp_private_dir', static fn (): string => dirname( WP_CONTENT_DIR ) . '/private' );
-add_shortcode( 'paper', static fn (): string => '<a href="' . esc_url( \SpacePress\Media\Files::getOrNull( 'papers', 1 )->p['url'] ) . '">Paper</a>' );
+// Batcache's opt-out, marked on the response.
+function batcache_cancel(): void {
+	headers_sent() || header( 'X-Test-Batcache: cancel' );
+}
+add_action( 'template_redirect', static fn () => 'sign in' === ( $_SERVER['HTTP_X_TEST_FEED'] ?? '' ) && wp_set_current_user( 1 ) );
+add_shortcode(
+	'paper',
+	static function (): string {
+		$test = $_SERVER['HTTP_X_TEST_FEED'] ?? '';
+		'cookie before' === $test && setcookie( 'visitor', '1' );
+		'policy before' === $test && header( 'Cache-Control: public, max-age=86400' );
+		$link = '<a href="' . esc_url( \SpacePress\Media\Files::getOrNull( 'papers', 1 )->p['url'] ) . '">Paper</a>';
+		'cookie after' === $test && setcookie( 'visitor', '1' );
+		'policy after' === $test && header( 'Cache-Control: public, max-age=86400' );
+		'error' === $test && status_header( 500 );
+		if ( 'exit' === $test ) {
+			echo $link;
+			exit;
+		}
+		return $link;
+	}
+);
 PHP,
 		),
 	)
@@ -129,10 +150,17 @@ $signed = static function ( string $address ): array {
 	return array( $r['status'], isset( $r['headers']['x-spacepress-prebuilt'] ), wpHttp( html_entity_decode( $link[0] ?? $address ) )['body'], $short, $r['headers']['a8c-edge-cache'][0] ?? null );
 };
 $out['signed links'] = array_map( $signed, array( "$url/paper/", "$url/paper.md", "$url/letter/", "$url/letter.md", $post, rtrim( $post, '/' ) . '.md' ) );
-// So does a WordPress feed with such a link. One without it keeps WordPress's own headers.
-$out['signed feeds'] = array_map( $signed, array( "$url/feed/", "$url/tag/letters/feed/" ) );
-$plain               = wpHttp( "$url/tag/plain/feed/" );
-$out['plain feed']   = array( $plain['status'], str_contains( $plain['body'], 'Nothing private.' ), $plain['headers']['cache-control'] ?? null, $plain['headers']['a8c-edge-cache'] ?? null );
+// A WordPress feed with such a link is not shared, whatever else its code does. One without it keeps WordPress's own headers.
+$feed = static function ( string $address, string $test = '' ): array {
+	$r = wpHttp( $address, headers: array( "X-Test-Feed: $test" ) );
+	preg_match( '#https?://[^\s"()<>]+/files/papers/1/download[^\s"()<>]+#', $r['body'], $link );
+	return array( $r['status'], isset( $link[0] ) ? wpHttp( html_entity_decode( $link[0] ) )['body'] : str_contains( $r['body'], 'Nothing private.' ), $r['headers']['cache-control'] ?? null, $r['headers']['a8c-edge-cache'] ?? null, isset( $r['headers']['x-test-batcache'] ) );
+};
+$out['signed feeds'] = array( 'tag' => $feed( "$url/tag/letters/feed/" ) );
+foreach ( array( '', 'cookie before', 'cookie after', 'sign in', 'policy before', 'policy after', 'exit', 'error' ) as $test ) {
+	$out['signed feeds'][ $test ] = $feed( "$url/feed/", $test );
+}
+$out['plain feed'] = $feed( "$url/tag/plain/feed/" );
 // Not prebuilt: per request, as before.
 $out['home'] = fetch( "$url/" )['prebuilt'];
 $out['live'] = fetch( "$url/live/" )['prebuilt'];

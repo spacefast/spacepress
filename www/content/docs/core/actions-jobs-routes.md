@@ -258,7 +258,7 @@ export const attachments = files({
 
 - Islands upload with [`uploadFile(api.attachments, file)`](/docs/core/pages-and-islands#upload-a-file-from-an-island); external clients use `client.files.attachments.upload(file)`.
 - Loading an `f.file(bucket)` column through `with` gives authorized readers a signed URL that lasts five minutes. Other readers receive the ID.
-- A page or WordPress feed that shows a signed URL is shared for at most one minute, and never at the WP Cloud edge. Such a page is not prebuilt on WordPress, even with `prerender = true`.
+- Your app’s pages and WordPress’s own pages and posts that show a signed URL are shared for at most one minute, and never at the WP Cloud edge. They are not prebuilt on WordPress, even with `prerender = true`. A feed that shows a signed URL is not shared.
 - Hooks, queries, mutations, routes and jobs read files through `ctx.files`: `await files.attachments.get(id)` returns the metadata and a signed URL (or `null`), `await files.attachments.readText(id)` the UTF-8 text, and `await files.attachments.readBase64(id)` the bytes as base64, up to 16 MiB. Access rules can't read files.
 
 <Warning title="Check permission before sharing a file">

@@ -6301,6 +6301,22 @@ fn react_islands_survive_navigation() {
                 ]
             ],
             "startKept": ["kept", 9, 0],
+            "panel": [
+                "drawn 1, built 1, CloseTold 1, stays 1",
+                "drawn 3, built 3, Open, stays 3",
+                "Firsttext, Secondtext, CloseTold 2, stays 3",
+                "Firsttext, Secondtext, CloseTold 2, stays 5!",
+                "drawn 1, built 1, CloseTold 1, stays 1",
+                "kept"
+            ],
+            "panelWithoutKeys": [
+                "drawn 1, built 1, CloseTold 1, stays 1",
+                "drawn 3, built 3, Open, stays 3",
+                "Firsttext, Secondtext, CloseTold 2, stays 3",
+                "Firsttext, Secondtext, CloseTold 2, stays 5!",
+                "drawn 1, built 1, CloseTold 1, stays 1",
+                "kept"
+            ],
             "/about/": [200, false], "/home/about/": [200, true], "errors": []
         })
     );

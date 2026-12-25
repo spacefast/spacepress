@@ -604,6 +604,8 @@ const waiting = new Set();
 const arrived = new WeakSet();
 // Elements React has drawn in before.
 const drawn = new WeakSet();
+// Slots React made for server children it showed once more. The router doesn't know them.
+const copies = new WeakSet();
 const selector = "[data-sp-react-island]";
 
 const none = [];
@@ -714,11 +716,11 @@ function ServerSlot({ html, slot, host }) {
     if (!host.owner) { host.owner = me; for (const run of [...host.listeners]) run(); }
   }, [host, me, owner]);
   useEffect(() => () => { if (host.owner === me) { host.owner = null; for (const run of [...host.listeners]) run(); } }, [host, me]);
-  return createElement(Fragment, null, createElement(SlotContent, { html, slot }),
+  return createElement(Fragment, null, createElement(SlotContent, { html, slot, host }),
     owner === me ? guests.map(({ guest, tree }) => createElement(Guest, { key: guest.key, guest, tree })) : null);
 }
 
-function SlotContent({ html, slot }) {
+function SlotContent({ html, slot, host }) {
   const ref = useRef(null);
   // React writes the HTML again for each new object, which would replace the islands in it.
   const [first] = useState({ __html: html });
@@ -733,6 +735,7 @@ function SlotContent({ html, slot }) {
     return createElement("sp-slot-host", { style: { display: "contents" }, ref });
   }
   return createElement("sp-slot", {
+    ref: (made) => { if (made && made !== host.server) copies.add(made); },
     style: { display: "contents" },
     dangerouslySetInnerHTML: first,
     suppressHydrationWarning: true,
@@ -741,7 +744,7 @@ function SlotContent({ html, slot }) {
 
 function findOwnSlot(el) {
   for (const candidate of el.querySelectorAll("sp-slot")) {
-    if (candidate.closest("[data-sp-react-island]") === el) return candidate;
+    if (!copies.has(candidate) && candidate.closest("[data-sp-react-island]") === el) return candidate;
   }
   return null;
 }
@@ -795,7 +798,12 @@ async function watchRouter() {
     if (!moved) return;
     page++;
     // The router draws in a moment. An island with the same props has no change to observe then.
-    setTimeout(() => { for (const el of document.querySelectorAll(selector)) if (roots.get(el)?.root) update(el); });
+    setTimeout(() => {
+      for (const el of document.querySelectorAll(selector)) {
+        const state = roots.get(el);
+        if (state?.root) { update(el); state.page = page; }
+      }
+    });
   });
 }
 
@@ -811,24 +819,27 @@ function startsAgain(el, state) {
   return usedBy !== "layouts" && (changed || usedBy === "pages") && state.page !== page;
 }
 
-// Takes React out of an element the router keeps. The server's children stay for what comes next. React has
-// drawn here, so what is left isn't the server's HTML for it to adopt.
+// Takes React out of an element the router keeps. The router may have removed what React is about to remove, or
+// made the next page's content of the server's own elements, which it removes itself. React has drawn here, so
+// what is left isn't the server's HTML for it to adopt.
 function leave(el, state) {
-  const slot = el.querySelector(":scope > sp-slot") ?? findOwnSlot(el);
-  // The router may have removed what React is about to remove.
-  el.removeChild = (node) => node.parentNode === el ? Node.prototype.removeChild.call(el, node) : node;
+  el.removeChild = (node) => node.parentNode === el && !state.served?.includes(node) ? Node.prototype.removeChild.call(el, node) : node;
   state.root.unmount();
   delete el.removeChild;
   state.root = undefined;
   drawn.add(el);
-  // An island in another one is a portal, which React empties itself, a moment later.
-  if (!state.host) el.replaceChildren(...(slot ? [slot] : []));
 }
 
 function render(el, state) {
   const { spProps, spHasChildren, spSsr } = el.dataset;
   const again = Boolean(state.root) && startsAgain(el, state);
-  if (again) leave(el, state);
+  if (again) {
+    // The router writes to the server's own slot, also while the island doesn't show it.
+    if (spSsr === "1") state.server = findOwnSlot(el) ?? state.server;
+    // The islands in the server children go first, so none runs once more with the last page's props.
+    for (const { guest } of state.guests) update(guest.el);
+    leave(el, state);
+  }
   if (!state.root) {
     if (!readable(el)) { waiting.add(el); return; }
     const host = findHost(el);
@@ -849,7 +860,7 @@ function render(el, state) {
       if (state.root) incoming.remove();
       state.slot = createElement(ServerSlot, { slot: incoming, host: state });
     } else if (spSsr === "1") {
-      const slot = findOwnSlot(el);
+      const slot = state.server = findOwnSlot(el) ?? state.server;
       if (slot || !state.slot) state.slot = createElement(ServerSlot, !adopt && slot ? { slot, host: state } : { html: slot?.innerHTML ?? "", host: state });
     } else if (!state.slot) {
       // A closed drawer or a portal might not have a slot under this host.
@@ -861,6 +872,7 @@ function render(el, state) {
   }
   const tree = createElement(state.island.component, props);
   if (adopt) {
+    state.served = [...el.childNodes];
     state.root = hydrateRoot(el, tree);
   } else {
     state.root ??= state.host ? guestRoot(state.host, el) : createRoot(el);

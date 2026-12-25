@@ -331,7 +331,8 @@ declares in `search`, because a plugin may act on it, as WooCommerce does on
 `?add-to-cart=1`. An island that a page renders starts again on the next page, as it would after a page load. One that only
 layouts render keeps its state, and gets the next page's props. One that both render keeps its state
 only with the same props. An island with `islandRouter`, or with HTML from the build, starts again with other props in
-a layout too. Give an island a `key` to start it again when the key changes.
+a layout too. A change of the query alone isn't a next page. Give an island a `key` to start it again when the
+key changes.
 
 ### Render a nested document
 

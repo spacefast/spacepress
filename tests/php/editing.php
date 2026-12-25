@@ -188,6 +188,9 @@ eq( 'It is the same from every page, and from one that has no editor', array( $v
 $run->set_query_params( array( 'input' => '{"path":"/pier"}' ) );
 $answer = apply_filters( 'rest_post_dispatch', rest_do_request( $run ), rest_get_server(), $run );
 eq( 'The answer that has it is private too', array( $answer->get_headers()['Cache-Control'] ?? null, json_decode( wp_json_encode( $answer->get_data() ), true )['savedVersion']['id'] ?? null ), array( 'private, no-store', $kept ) );
+wp_update_post( array( 'ID' => $quay, 'post_status' => 'draft' ) );
+eq( 'A draft has no address, and is not taken for the front page', array_column( $version()['pages'], 'path' ), array( '/pier/', null ) );
+wp_update_post( array( 'ID' => $quay, 'post_status' => 'publish' ) );
 $owner = get_current_user_id();
 foreach ( array( 'admin', 'author', 'subscriber' ) as $other ) {
 	$site->actAs( $other );

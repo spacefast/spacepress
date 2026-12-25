@@ -321,7 +321,9 @@ final class PageReviews {
 			'pages' => array_map(
 				static function ( array $item ) use ( $info ): array {
 					$told = self::told( $item, $info['state'] );
-					$path = null === $told['link'] ? null : wp_parse_url( $told['link'], PHP_URL_PATH );
+					// A draft links to the front page with its ID. Visitors have no address for it.
+					$open = 'pages' !== $item['rest'] || 'publish' === get_post_status( $item['id'] );
+					$path = null === $told['link'] || ! $open ? null : wp_parse_url( $told['link'], PHP_URL_PATH );
 					$home = rtrim( (string) wp_parse_url( home_url(), PHP_URL_PATH ), '/' );
 
 					return array(

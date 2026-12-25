@@ -6383,7 +6383,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
             && *first != self.current
         {
             let first = first.clone();
-            self.route_effects.shares.entry(self.current.clone()).or_default().insert(first);
+            self.route_effects
+                .shares
+                .entry(self.current.clone())
+                .or_default()
+                .insert(first);
         }
         Some(name)
     }

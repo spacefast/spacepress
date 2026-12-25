@@ -7288,7 +7288,8 @@ fn a_page_with_a_shared_window_is_not_prebuilt() {
 #[test]
 fn a_page_that_never_changes_is_prebuilt() {
     let project = tempfile::tempdir().unwrap();
-    let page = |imports: &str, body: &str| format!("{imports}export default function P() {{ return <p>{body}</p>; }}\n");
+    let page =
+        |imports: &str, body: &str| format!("{imports}export default function P() {{ return <p>{body}</p>; }}\n");
     let saved = [
         ("card", page("import { Card } from \"../../ui\";\n", "<Card title=\"One\" />")),
         ("list", page("import { plans } from \"../../ui\";\n", "{plans.map((plan) => <b>{plan.name}</b>)}")),
@@ -7364,7 +7365,10 @@ fn a_page_that_never_changes_is_prebuilt() {
     for (name, source) in saved.iter().chain(&rendered) {
         files.push((format!("sp/app/{name}/page.tsx"), source.clone()));
     }
-    let files: Vec<(&str, &str)> = files.iter().map(|(path, source)| (path.as_str(), source.as_str())).collect();
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, source)| (path.as_str(), source.as_str()))
+        .collect();
     write_files(project.path(), &files);
     let out = first().args(["check", "--json"]).arg(project.path()).output().unwrap();
     let seen: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();

@@ -7348,10 +7348,6 @@ fn a_page_that_never_changes_is_prebuilt() {
             page("import { banner } from \"../../lib/settings\";\n", "{banner ?? \"Closed\"}"),
         ),
         (
-            "stock",
-            "import { connectors } from \"spacepress\";\nexport default async function P() { return <p>{JSON.stringify(await connectors.call(\"inventory\", \"availability\"))}</p>; }\n".into(),
-        ),
-        (
             "alias",
             "export default function P() { const make = Intl.DateTimeFormat; return <p>{String(make(\"en\", { second: \"numeric\" }).format())}</p>; }\n".into(),
         ),

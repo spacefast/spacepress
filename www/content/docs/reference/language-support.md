@@ -390,7 +390,7 @@ Defaults may reference earlier parameters. Closure defaults require a function b
 
 ### php-ts-source-maps
 
-Builds emit a compact PHP-to-TypeScript line map (sp/app/functions.map.php) alongside sp/app/functions.php. JsError and Error subclass .stack properties rewrite compiled PHP frames into original sp/.../*.ts:line frames while omitting internal runtime frames.
+Builds emit a compact PHP-to-TypeScript line map (sp/app/functions.map.php) alongside sp/app/functions.php, or one beside each chunk (sp/app/chunks/*.map.php) when a large app's functions.php is split. JsError and Error subclass .stack properties rewrite compiled PHP frames into original sp/.../*.ts:line frames while omitting internal runtime frames.
 
 [Test `js_primitives_width_subtyping_and_sourcemaps_work`](https://github.com/spacefast/spacepress/blob/main/tests/compiler_contracts.rs)
 
@@ -498,7 +498,7 @@ The crypto global and node:crypto webcrypto expose SubtleCrypto and getRandomVal
 
 ### whatwg-url
 
-`URL` and `URLSearchParams` follow the WHATWG URL Standard through the bundled rowbot/url 4.2.1 parser (MIT), not PHP's parse_url. All 886 cases in web-platform-tests urltestdata.json (pinned revision, see tests/differential/URL-WPT-NOTICE.txt) produce WPT's expected href and components, and invalid input throws TypeError. Node 22 passes 879 of them; it lags the standard on seven newer cases. URLSearchParams and setter results match Node byte for byte. Supported: construction with a base, URL.parse and URL.canParse, component getters and setters, searchParams live-linked to its URL, toString/toJSON and JSON.stringify, and URLSearchParams from a string, [name, value] pairs or a record, with get/getAll/has/append/set/delete/sort/size/forEach/keys/values/entries and for...of. Refused: URL.createObjectURL/revokeObjectURL, and instanceof URL, because instanceof works only with named SpacePress classes.
+`URL` and `URLSearchParams` follow the WHATWG URL Standard through PHP 8.5's `Uri\WhatWg\Url` and the bundled rowbot/url 4.2.1 parser (MIT), not PHP's parse_url. All 886 cases in web-platform-tests urltestdata.json (pinned revision, see tests/differential/URL-WPT-NOTICE.txt) produce WPT's expected href and components, and invalid input throws TypeError. Node 22 passes 879 of them; it lags the standard on seven newer cases. URLSearchParams and setter results match Node byte for byte. Supported: construction with a base, URL.parse and URL.canParse, component getters and setters, searchParams live-linked to its URL, toString/toJSON and JSON.stringify, and URLSearchParams from a string, [name, value] pairs or a record, with get/getAll/has/append/set/delete/sort/size/forEach/keys/values/entries and for...of. Refused: URL.createObjectURL/revokeObjectURL, and instanceof URL, because instanceof works only with named SpacePress classes.
 
 [Test `url_vectors_agree_in_node_and_generated_php`](https://github.com/spacefast/spacepress/blob/main/tests/compiler_contracts.rs)
 

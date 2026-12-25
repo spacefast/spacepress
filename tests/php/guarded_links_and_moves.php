@@ -41,12 +41,16 @@ $html = (string) file_get_contents( "$url/links/" );
 $doc  = new DOMDocument();
 $doc->loadHTML( $html, LIBXML_NOERROR | LIBXML_NOWARNING );
 $links = array();
+$names = array();
 foreach ( ( new DOMXPath( $doc ) )->query( '//main//a' ) as $link ) {
 	$links[ trim( $link->textContent ) ] = array(
 		$link->getAttribute( 'href' ),
 		$link->hasAttribute( 'data-wp-on--click' ),
 		$link->hasAttribute( 'data-wp-on--mouseenter' ),
 	);
+	if ( $link->hasAttribute( 'aria-label' ) ) {
+		$names[ trim( $link->textContent ) ] = $link->getAttribute( 'aria-label' );
+	}
 	if ( $link->hasAttribute( 'reloaddocument' ) || $link->hasAttribute( 'target' ) ) {
 		throw new RuntimeException( 'Unexpected link attribute: ' . $doc->saveHTML( $link ) );
 	}
@@ -63,6 +67,9 @@ $expected = array(
 );
 if ( $links !== $expected ) {
 	throw new RuntimeException( 'Unexpected home links: ' . json_encode( $links, JSON_THROW_ON_ERROR ) );
+}
+if ( array( 'Feed' => 'Subscribe to the feed' ) !== $names ) {
+	throw new RuntimeException( 'Unexpected accessible link names: ' . json_encode( $names, JSON_THROW_ON_ERROR ) );
 }
 
 $ch      = curl_init( "$url/notes/old-note/" );

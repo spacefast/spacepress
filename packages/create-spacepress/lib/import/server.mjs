@@ -28,7 +28,7 @@ const WITH_CHILDREN = '\ntype PropsWithChildren<P = {}> = P & { children?: React
 const IMAGE_DATA = '\ntype StaticImageData = { src: string; width: number; height: number };';
 const IMAGE_PROPS = '\ntype ImageProps = { src: string; alt: string; width?: number; height?: number; sizes?: string; priority?: boolean; loading?: "lazy" | "eager"; className?: string };';
 const IMAGE = new Set(['src', 'alt', 'width', 'height', 'sizes', 'priority', 'loading', 'decoding', 'className', 'id', 'style', 'key']);
-const LINK = new Set(['href', 'className', 'id', 'title', 'rel', 'target', 'aria-current', 'key']);
+const LINK = new Set(['href', 'className', 'id', 'title', 'rel', 'target', 'aria-current', 'aria-label', 'key']);
 const FILL = 'position: "absolute", inset: 0, width: "100%", height: "100%"';
 /** `getImageProps()` for server code. */
 const IMAGE_HELPER = 'sp/components/image-props.ts';

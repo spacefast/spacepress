@@ -304,18 +304,18 @@ fn build_files(
         files.push((at("wpml-config.xml"), wpml.into_bytes()));
     }
     let force_split = std::env::var_os("SP_FORCE_CHUNK_SPLIT").is_some();
-    if let Some(chunked) = crate::chunks::split(schema, &built.functions_php, force_split) {
+    if let Some(chunked) = crate::chunks::split(schema, &built.functions_php, &built.functions_map, force_split) {
         files.push((at("sp/app/functions.php"), chunked.loader_php.into_bytes()));
         for (rel, content) in chunked.files {
             files.push((at(&format!("sp/app/{rel}")), content.into_bytes()));
         }
     } else {
         files.push((at("sp/app/functions.php"), built.functions_php.as_bytes().to_vec()));
+        files.push((
+            at("sp/app/functions.map.php"),
+            built.functions_map.render(&built.functions_map.lines).into_bytes(),
+        ));
     }
-    files.push((
-        at("sp/app/functions.map.php"),
-        built.functions_map_php.as_bytes().to_vec(),
-    ));
     // Public file manifest: always written (even `{}`) so removing the last `public/` file
     // overwrites any stale manifest on disk and triggers root-symlink cleanup. Also emit an
     // OPcache-resident PHP twin (`public-files.php`) with precomputed hash & well-known flag
@@ -345,11 +345,9 @@ fn build_files(
     if let Some(references) = &built.references {
         files.push((at("sp/app/references.php"), php_return(references)));
     }
-    // The API's description, which the site serves at /wp-json/spacepress/v1/openapi.json (SpacePress\OpenApi).
-    files.push((
-        at("sp/app/openapi.json"),
-        crate::openapi::render(&built.openapi).into_bytes(),
-    ));
+    // The API's description, which the site serves at /wp-json/spacepress/v1/openapi.json with its own
+    // address in `servers` (SpacePress\OpenApi). sp/_generated/openapi.json is the same document, indented.
+    files.push((at("sp/app/openapi.json"), built.openapi.to_string().into_bytes()));
     // Native Atomic / WP Cloud edge rules and Nginx static-serving configuration.
     files.push((
         at("sp/app/edge-rules.json"),

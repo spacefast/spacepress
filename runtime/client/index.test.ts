@@ -434,7 +434,7 @@ test("files.<bucket> upload/get/delete hit SpacePress's /files/<bucket> REST rou
  * before the site (`"in"`) and before its answer leaves (`"out"`), and may throw a dropped connection or answer
  * in the site's place.
  */
-function uploadSite(options: { chunkBytes?: unknown; older?: boolean; members?: boolean; fault?: (request: { method: string; path: string; bytes: number }, when: "in" | "out") => Response | void } = {}) {
+function uploadSite(options: { chunkBytes?: unknown; older?: boolean; whole?: boolean; members?: boolean; fault?: (request: { method: string; path: string; bytes: number }, when: "in" | "out") => Response | void } = {}) {
   const files: { id: number; bytes: Buffer; filename: string }[] = [];
   const uploads = new Map<string, { parts: Buffer; size: number; digest?: string; filename: string; owner: string | null; for?: string; file?: (typeof files)[number] }>();
   const answer = (id: number, purpose?: string | null) => ({ id, ...(purpose ? { ref: `${id} for ${purpose}` } : {}) });
@@ -455,6 +455,8 @@ function uploadSite(options: { chunkBytes?: unknown; older?: boolean; members?: 
       return Response.json({ data: answer(stored.id, (body as FormData).get("for") as string | null) }, { status: 201 });
     }
     if (options.older) return refuse(404, "not_found");
+    if (options.whole && path === "/tus" && method === "GET") return Response.json({ data: { chunkBytes: 0 } });
+    if (options.whole) return refuse(404, "not_found");
     if (path === "/tus" && method === "GET") return Response.json({ data: { chunkBytes: "chunkBytes" in options ? options.chunkBytes : 8 * MIB } });
     assert.equal(headers.get("tus-resumable"), "1.0.0");
     if (path === "/tus" && method === "POST") {
@@ -774,6 +776,65 @@ test("on a site without parts, a task whose answer was lost says so at once and 
   });
 });
 
+test("a site that takes only whole files stores one once, however often it is sent", async () => {
+  await online(async () => {
+    let answers = 0;
+    const site = uploadSite({ whole: true, fault: ({ path }, when) => (path === "" && when === "out" && answers++ === 0 ? dropped() : undefined) });
+    assert.deepEqual([await mod.createClient({ url, fetch: site.fetch }).files.decks.upload(new Blob(["hello"])), site.files.length], [{ id: 1 }, 1]);
+    // Paused while the whole file is on its way.
+    const task: any = mod.createClient({ url, fetch: site.fetch }).files.decks.uploadTask(new Blob([pattern(2 * MIB)]));
+    while (site.files.length < 2) await tick(1);
+    task.pause();
+    task.resume();
+    assert.deepEqual([(await task.result).id, site.files.length], [2, 2]);
+  });
+});
+
+test("a refusal after a lost last answer does not make a stored file count as not stored", async () => {
+  await online(async () => {
+    let signedOut = false;
+    const { site, client } = reportSite(() => json(200, { ok: true }), {
+      fault: ({ path, method }, when) => {
+        if (when === "out" && path.startsWith("/tus/") && site.files.length === 1 && !signedOut) { signedOut = true; dropped(); }
+        if (when === "in" && signedOut && path.startsWith("/tus") && method !== "GET") return refusedWith(401, "session_expired");
+      },
+    });
+    const attachment = new File([pattern(MIB + 5)], "a.bin");
+    const list = mod.uploadList();
+    assert.equal((await client.actions.submitReport({ attachment }, { uploads: list }).catch((e: any) => e)).code, "session_expired");
+    signedOut = false;
+    const task = list.getSnapshot().files[0];
+    await client.actions.submitReport({ attachment });
+    assert.deepEqual([site.files.length, task.phase], [1, "failed"], "the same upload found its file");
+  });
+});
+
+test("an action goes as the signed-out visitor whose files it takes, when another write starts a guest meanwhile", async () => {
+  const seenAs: (string | null)[] = [];
+  const site = uploadSite();
+  let hold = () => {};
+  const held = new Promise<void>((resolve) => (hold = resolve));
+  const client = mod.createClient({
+    url,
+    auth: { guests: true },
+    fetch: async (input: string, init: RequestInit = {}) => {
+      const as = new Headers(init.headers).get("authorization");
+      if (String(input).endsWith("/auth/guest")) return json(200, { data: { accessToken: "za_1", refreshToken: "zr_1", expiresIn: 900, user: { id: 9, name: "x", role: "guest" } } });
+      if (String(input).includes("/approve-comment/run")) return as === null ? refusedWith(401, "unauthenticated") : json(200, {});
+      if (String(input).includes("/submit-report/run")) return seenAs.push(as), json(200, { ok: true });
+      const answer = await site.fetch(input, init);
+      await held;
+      return Response.json({ data: { ...(await answer.json()).data, ownerId: null } }, { status: answer.status });
+    },
+  });
+  const sent = client.actions.submitReport({ attachment: new File(["x"], "x.txt") });
+  await client.actions.approveComment({ id: 1 });
+  hold();
+  await sent;
+  await client.actions.submitReport({ title: "no file" });
+  assert.deepEqual(seenAs, [null, "Bearer za_1"]);
+});
+
 test("a failed upload continues with retry, and three of a list run at a time", async () => {
   let refuse = true;
   const site = uploadSite({ chunkBytes: MIB, fault: ({ path }, when) => (when === "in" && refuse && path.startsWith("/tus/") && site.parts().length > 1 ? json(422, { status: 422, code: "quota", detail: "No room" }) : undefined) });
@@ -870,10 +931,14 @@ function renderer() {
     },
     useRef: (current: unknown) => slot(() => ({ current })),
     useCallback: (fn: unknown) => slot(() => fn),
-    useMemo: (make: () => unknown) => slot(make),
+    useMemo: (make: () => unknown, deps: unknown[]) => {
+      const held = slot(() => ({ value: make(), deps }));
+      if (deps.some((dep, i) => !Object.is(dep, held.deps[i]))) Object.assign(held, { value: make(), deps });
+      return held.value;
+    },
     useEffect: (fn: () => void) => fn(),
     useLayoutEffect: (fn: () => void) => fn(),
-    useSyncExternalStore: (subscribe: any, snapshot: () => unknown) => (slot(() => subscribe(() => {})), snapshot()),
+    useSyncExternalStore: (subscribe: any, snapshot: () => unknown) => (slot(() => subscribe), snapshot()),
   };
   return { React, render: <T,>(component: () => T): T => ((at = 0), component()) };
 }
@@ -892,13 +957,18 @@ test("the hooks show the uploads of a bucket and of an action's files", async ()
     await started;
     assert.deepEqual([clips().files.map((f: any) => `${f.name} ${f.phase} ${f.file.id}`), clips().loaded], [["a.txt stored 1", "b.txt stored 2"], 2]);
 
+    // Another input of the same bucket is another list: its files name that input.
+    const named = one.render(() => hooks.useUpload(client.files.decks, { for: "submitReport.attachment" }));
+    assert.deepEqual(named.files, []);
+    assert.equal((await named.start(new File(["c"], "c.txt")))[0].ref, "3 for submitReport.attachment");
+
     const two = renderer();
     const actions = createHooks(two.React);
     const submit = () => two.render(() => actions.useMutation(client.actions.submitReport));
     const input = { attachment: new File(["the report"], "r.txt") };
     await submit().mutate(input).catch(() => {});
     assert.deepEqual([submit().uploads.files.map((f: any) => `${f.name} ${f.phase}`), submit().error.code, submit().pending], [["r.txt stored"], "down", false]);
-    assert.deepEqual([await submit().mutate(input), submit().error, site.files.length], [{ ok: true }, undefined, 3]);
+    assert.deepEqual([await submit().mutate(input), submit().error, site.files.length], [{ ok: true }, undefined, 4]);
     submit().reset();
     assert.deepEqual(submit().uploads.files, []);
   }

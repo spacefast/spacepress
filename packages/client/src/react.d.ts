@@ -1,6 +1,6 @@
 // spacepress/react (and @spacepress/client/react): React hooks for external React frontends and
 // SpacePress "use client" components.
-import type { FileBucketClient, Query, SpacePressError, UploadedFile, UploadOptions, Uploads, UploadState } from "./index.d.ts";
+import type { FileBucketClient, Query, SpacePressError, TakesFile, UploadedFile, UploadOptions, UploadPurpose, Uploads, UploadState } from "./index.d.ts";
 
 export type { UploadedFile, UploadOptions, Uploads, UploadState };
 
@@ -105,17 +105,9 @@ export interface FileMutation<A extends unknown[], R> extends Mutation<A, R> {
 
 /** `FileMutation` when the action's input takes a file, at any depth. */
 type MutationFor<Input, Output> = TakesFile<Input> extends true ? FileMutation<MutationArgs<Input>, Output> : Mutation<MutationArgs<Input>, Output>;
-type TakesFile<T> = true extends FileIn<T> ? true : false;
-type FileIn<T> = T extends Blob ? true
-  : T extends readonly (infer Item)[] ? FileIn<Item>
-  : T extends object ? { [K in keyof T]-?: FileIn<NonNullable<T[K]>> }[keyof T]
-  : false;
 
 /** What `useUpload(api.<bucket>)` takes after the bucket. */
-export interface UseUploadOptions {
-  /** The `f.upload()` input the files are for, as `action.field`: each stored file then has the `ref` that input takes. */
-  for?: string;
-}
+export type UseUploadOptions = UploadPurpose;
 
 export interface Hooks {
   useQuery<T>(query: Query<T> | LiveQueryRef<T> | LiveActionQueryRef<T> | LiveGlobalRef<T> | null | undefined | false, options?: UseQueryOptions<T>): QueryState<T>;
@@ -214,5 +206,5 @@ export declare function useUpload(bucket: BucketRef | string, options?: UseUploa
 export declare function uploadFile(
   bucket: BucketRef | string,
   file: Blob,
-  options?: UploadOptions,
+  options?: UploadOptions & UploadPurpose,
 ): Promise<UploadedFile>;

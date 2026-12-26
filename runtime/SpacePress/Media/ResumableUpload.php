@@ -61,6 +61,10 @@ final class ResumableUpload {
 
 	/** @param list<string> $rest the path below `<target>/tus` */
 	public static function dispatch( UploadTarget $target, string $method, array $rest, string $body, Viewer $viewer, array $headers ): Response {
+		if ( null === WpFiles::parts_root() && 'GET' === $method && array() === $rest ) {
+			// Whole files only. Each is still stored once for its upload id ({@see once()}), so a client can send it again.
+			return Response::json( array( 'chunkBytes' => 0 ), 200, self::NO_STORE );
+		}
 		if ( null === WpFiles::parts_root() || count( $rest ) > 1 ) {
 			throw HttpError::notFound( 'No such upload route' );
 		}

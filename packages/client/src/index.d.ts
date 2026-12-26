@@ -129,11 +129,6 @@ export interface UploadOptions {
   filename?: string;
   /** Names this upload: 22 to 64 random letters, digits, `-` or `_`. The same call with the same id continues it later, also after a page reload. */
   uploadId?: string;
-  /**
-   * The `f.upload()` input of a mutation this file is for, as `action.field` (`items.photo` below a group or repeater).
-   * The stored file then has a `ref`, which only that input takes, from the same visitor.
-   */
-  for?: string;
   /** Stops the upload; the promise rejects with the signal's reason. */
   signal?: AbortSignal;
   /** Bytes the site has so far. Moves once per part. */
@@ -249,7 +244,23 @@ export interface UploadedFile {
   ref?: string;
 }
 
-/** The second argument of an action: shows the uploads of the files in its input. */
+export interface UploadPurpose {
+  /**
+   * The `f.upload()` input of a mutation this file is for, as `action.field` (`items.photo` below a group or repeater).
+   * The stored file then has a `ref`, which only that input takes, from the same visitor.
+   */
+  for?: string;
+}
+
+/** Whether an action's input takes a file, at any depth an input can have. */
+export type TakesFile<T> = true extends FileIn<T> ? true : false;
+type FileIn<T, Depth extends unknown[] = []> = Depth["length"] extends 8 ? false
+  : T extends Blob ? true
+  : T extends readonly (infer Item)[] ? FileIn<Item, [...Depth, 0]>
+  : T extends object ? { [K in keyof T]-?: FileIn<NonNullable<T[K]>, [...Depth, 0]> }[keyof T]
+  : false;
+
+/** The second argument of an action with `f.upload()` inputs: shows the uploads of the files in its input. */
 export interface ActionCallOptions {
   uploads?: { add(task: UploadTask): void };
 }
@@ -258,17 +269,17 @@ export interface MediaClient {
   /** `mime`: a type (`image/png`), or every type of a family (`image/*`). */
   list(query?: { mime?: string; search?: string; limit?: number; offset?: number }): Promise<unknown[]>;
   get(id: number): Promise<unknown>;
-  upload(file: Blob, options?: Omit<UploadOptions, "for"> & { alt?: string; title?: string }): Promise<unknown>;
-  uploadTask(file: Blob, options?: Omit<UploadTaskOptions, "for"> & { alt?: string; title?: string }): UploadTask<unknown>;
+  upload(file: Blob, options?: UploadOptions & { alt?: string; title?: string }): Promise<unknown>;
+  uploadTask(file: Blob, options?: UploadTaskOptions & { alt?: string; title?: string }): UploadTask<unknown>;
   delete(id: number): Promise<{ deleted: true; id: number }>;
 }
 
 export interface FileBucketClient {
-  upload(file: Blob, options?: UploadOptions): Promise<UploadedFile>;
+  upload(file: Blob, options?: UploadOptions & UploadPurpose): Promise<UploadedFile>;
   /** The same upload as a task: progress to subscribe to, `pause`, `resume`, `retry` and `cancel`. */
-  uploadTask(file: Blob, options?: UploadTaskOptions): UploadTask;
+  uploadTask(file: Blob, options?: UploadTaskOptions & UploadPurpose): UploadTask;
   /** A list to start uploads in, and to show and steer them together. */
-  uploads(options?: { for?: string }): UploadList;
+  uploads(options?: UploadPurpose): UploadList;
   get(id: number): Promise<unknown>;
   url(id: number): string;
   delete(id: number): Promise<{ deleted: true; id: number }>;
@@ -393,8 +404,8 @@ export type BoundClient<TApp extends AppDefinition = AppDefinition> = {
       output: infer O;
     }
       ? {} extends I
-        ? (input?: I, options?: ActionCallOptions) => Promise<O>
-        : (input: I, options?: ActionCallOptions) => Promise<O>
+        ? (input?: I, ...options: TakesFile<I> extends true ? [options?: ActionCallOptions] : []) => Promise<O>
+        : (input: I, ...options: TakesFile<I> extends true ? [options?: ActionCallOptions] : []) => Promise<O>
       : (input?: Record<string, unknown>, options?: ActionCallOptions) => Promise<unknown>;
   };
   /** @deprecated Scheduled for removal alongside `global()`. */

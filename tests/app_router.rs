@@ -12469,6 +12469,8 @@ fn uploads_continue_in_the_browser() {
     );
     assert_eq!(seen["olderClient"], 0, "{seen}");
     assert_eq!(seen["tabs"], serde_json::json!([[true, null], [true, null]]), "{seen}");
+    assert_eq!(seen["emptied"], serde_json::json!([true, 1]), "{seen}");
+    assert_eq!(seen["removed"], serde_json::json!(["true", null]), "{seen}");
     assert_eq!(
         seen["steered"],
         serde_json::json!({ "paused": "1 clips, idle", "sentOnce": true, "stored": 0, "last": "2 clips, idle" }),

@@ -1214,7 +1214,7 @@ impl Builder<'_> {
                 tag,
                 format!("{id}.uploadLimits"),
                 "Read the part size",
-                "The largest part this site takes. 404 means it takes only whole files.",
+                "The largest part this site takes. 0 means it takes only whole files, each stored once for its `Idempotency-Key`. 404 is an older site that takes whole files.",
             )
             .unauthenticated()
             .ok(

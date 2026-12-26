@@ -270,9 +270,9 @@ export interface MediaClient {
   list(q?: MediaQuery): Promise<Media[]>;
   get(id: number): Promise<Media>;
   /** Continues after a dropped connection and stores the file once. `opts` can report progress, stop it and name it for later. */
-  upload(file: Blob, opts?: { alt?: string; title?: string } & Omit<SpacePressUploadOptions, "for">): Promise<Media>;
+  upload(file: Blob, opts?: { alt?: string; title?: string } & SpacePressUploadOptions): Promise<Media>;
   /** The same upload as a task: progress to subscribe to, `pause`, `resume`, `retry` and `cancel`. */
-  uploadTask(file: Blob, opts?: { alt?: string; title?: string } & Omit<SpacePressUploadTaskOptions, "for">): SpacePressUploadTask<Media>;
+  uploadTask(file: Blob, opts?: { alt?: string; title?: string } & SpacePressUploadTaskOptions): SpacePressUploadTask<Media>;
   /** Editors only. A new `focal` point (0..1 from the top-left) regenerates every `cover` size. */
   update(id: number, patch: { alt?: string | null; focal?: { x: number; y: number } | null }): Promise<Media>;
   delete(id: number): Promise<Media>;
@@ -289,7 +289,8 @@ type FileFieldOf<B> = {
 export interface FileBucketClient<B extends string = string> {
   /**
    * The bucket's `accept`, `maxBytes` and `create` rule apply. Continues after a dropped connection and
-   * stores the file once. `opts` can report progress, stop it and name it for later.
+   * stores the file once. `opts` can report progress, stop it and name it for later. `for` names the `f.upload()`
+   * input of an action the file is for: the stored file then has the `ref` that input takes, from the same visitor.
    */
   upload(file: Blob, opts?: SpacePressUploadOptions & { for?: FileFieldOf<B> }): Promise<PrivateFile>;
   /**
@@ -318,9 +319,11 @@ export interface ActionCallOptions {
  */
 export type ActionsClient = {
   [A in keyof Actions]: {} extends Actions[A]["input"]
-    ? (input?: Actions[A]["input"], options?: ActionCallOptions) => Promise<Actions[A]["output"]>
-    : (input: Actions[A]["input"], options?: ActionCallOptions) => Promise<Actions[A]["output"]>;
+    ? (input?: Actions[A]["input"], ...options: CallOptionsOf<A>) => Promise<Actions[A]["output"]>
+    : (input: Actions[A]["input"], ...options: CallOptionsOf<A>) => Promise<Actions[A]["output"]>;
 };
+/** Only an action with `f.upload()` inputs takes a second argument, so any other still fits a callback such as `map`'s. */
+type CallOptionsOf<A> = A extends keyof ActionAbilities ? (ActionAbilities[A] extends { readonly files: unknown } ? [options?: ActionCallOptions] : []) : [];
 
 export type GlobalsClient = {
   [G in keyof Globals]: {
@@ -1129,12 +1132,12 @@ export function createClient(options: ClientOptions = {}): Client {
    * browser-side schema check refuses values the server accepts (a URL with `[]` or `|`), and its
    * GET encoding drops `null`, `[]` and `{}`.
    */
-  async function ability<T>(name: string, input: Json, annotations: Annotations = {}, onRevisions?: (revs: Record<string, number>) => void, signal?: AbortSignal): Promise<T> {
+  async function ability<T>(name: string, input: Json, annotations: Annotations = {}, onRevisions?: (revs: Record<string, number>) => void, signal?: AbortSignal, anonymous = false): Promise<T> {
     const full = `${app}/${name}`;
     const route = `/wp-abilities/v1/abilities/${full}/run`;
     const method = annotations.readonly ? "GET" : annotations.destructive && annotations.idempotent ? "DELETE" : "POST";
-    if (method === "POST") return request<T>("POST", route, { json: { input }, raw: true, onRevisions });
-    return request<T>(method, route, { query: inputQuery(input), raw: true, onRevisions, signal });
+    if (method === "POST") return request<T>("POST", route, { json: { input }, raw: true, onRevisions, anonymous });
+    return request<T>(method, route, { query: inputQuery(input), raw: true, onRevisions, signal, anonymous });
   }
 
   // One refresh at a time across every client on the same storage: refresh tokens rotate, and
@@ -2707,27 +2710,31 @@ export function createClient(options: ClientOptions = {}): Client {
     });
   };
   const mediaFields = ({ alt, title }: { alt?: string; title?: string }) => ({ ...(alt !== undefined ? { alt } : {}), ...(title !== undefined ? { title } : {}) });
+  const purposeFields = (opts: { for?: string }) => (opts.for === undefined ? {} : { for: opts.for });
   const bucketRoute = (bucket: string) => `${API}/files/${seg(bucket)}`;
 
   /**
    * `input` as an action gets it: each file in it uploaded, and its reference in its place. `fields` maps the path of
    * each `f.upload()` input to its bucket. `used` lets the next call upload the same files again.
    */
-  const withFiles = async (name: string, fields: Readonly<Record<string, string>>, input: Json, options?: ActionCallOptions): Promise<{ input: Json; used: () => void }> => {
+  const withFiles = async (name: string, fields: Readonly<Record<string, string>>, input: Json, options?: ActionCallOptions): Promise<{ input: Json; used: () => void; anonymous: boolean }> => {
     // Read before anything is awaited: the caller may change its input once the call returns.
     const copy = JSON.parse(JSON.stringify(input)) as Json;
-    const owner = `${clientKey} ${currentSid()}`;
+    const from = currentSid();
+    const owner = `${clientKey} ${from}`;
+    let unowned = false;
     const sent: [Blob, string][] = [];
     const waits: Promise<void>[] = [];
     const attach = async (value: unknown, bucket: string, purpose: string): Promise<unknown> => {
       if (typeof value === "string") return value;
-      let file = value as { ref?: string };
+      let file = value as { ref?: string; ownerId?: number | null };
       if (value instanceof Blob) {
         const key = `${owner} ${purpose}`;
         sent.push([value, key]);
-        const task = uploadOnce(value, key, () => uploadTask<PrivateFile>(bucketRoute(bucket), value, { for: purpose }));
+        const task = uploadOnce(value, key, () => uploadTask<PrivateFile>(bucketRoute(bucket), value, {}, { for: purpose }));
         options?.uploads?.add(task);
         file = await task.result;
+        unowned ||= file.ownerId === null;
       }
       if (typeof file?.ref !== "string") throw authError(422, "invalid_file_ref", `Pass a File, or a file uploaded with { for: "${purpose}" }`);
       return file.ref;
@@ -2744,7 +2751,9 @@ export function createClient(options: ClientOptions = {}): Client {
     };
     for (const [path, bucket] of Object.entries(fields)) walk(input, copy, path.split("."), bucket, `${name}.${path}`, "");
     await Promise.all(waits);
-    return { input: copy, used: () => sent.forEach(([file, key]) => uploadUsed(file, key)) };
+    // Another write made this visitor a guest meanwhile: the files are still the signed-out visitor's, so the action is too.
+    const anonymous = unowned && from !== currentSid() && currentSid() === guestSid && guestFromSid === from;
+    return { input: copy, anonymous, used: () => sent.forEach(([file, key]) => uploadUsed(file, key)) };
   };
 
   const client: Json = {
@@ -2771,9 +2780,9 @@ export function createClient(options: ClientOptions = {}): Client {
       SCHEMA.buckets.map((bucket: string) => [
         bucket,
         {
-          upload: (file: Blob, opts: SpacePressUploadOptions = {}) => upload(bucketRoute(bucket), file, opts),
-          uploadTask: (file: Blob, opts: SpacePressUploadTaskOptions = {}) => uploadTask(bucketRoute(bucket), file, opts),
-          uploads: (opts: { for?: string } = {}) => uploadList((file) => uploadTask(bucketRoute(bucket), file, { for: opts.for })),
+          upload: (file: Blob, opts: SpacePressUploadOptions & { for?: string } = {}) => upload(bucketRoute(bucket), file, opts, purposeFields(opts)),
+          uploadTask: (file: Blob, opts: SpacePressUploadTaskOptions & { for?: string } = {}) => uploadTask(bucketRoute(bucket), file, opts, purposeFields(opts)),
+          uploads: (opts: { for?: string } = {}) => uploadList((file) => uploadTask(bucketRoute(bucket), file, {}, purposeFields(opts))),
           get: (id: number) => request("GET", `${bucketRoute(bucket)}/${seg(id)}`),
           delete: (id: number) => request("DELETE", `${bucketRoute(bucket)}/${seg(id)}`),
         },
@@ -2785,13 +2794,13 @@ export function createClient(options: ClientOptions = {}): Client {
         type Meta = { ability: string; files?: Readonly<Record<string, string>> } & Annotations;
         const meta: Meta = (SCHEMA.abilities.actions as Record<string, Meta>)[name];
         const { files } = meta;
-        const send = (input: Json) => wrote((onRevisions) => ability(meta.ability, input, meta, onRevisions));
+        const send = (input: Json, anonymous = false) => wrote((onRevisions) => ability(meta.ability, input, meta, onRevisions, undefined, anonymous));
         const run = async (input?: unknown, options?: ActionCallOptions) => {
           const given = isObject(input) ? input : {};
           if (files === undefined) return send(given);
           const ready = await withFiles(name, files, given, options);
           try {
-            const result = await send(ready.input);
+            const result = await send(ready.input, ready.anonymous);
             ready.used();
             return result;
           } catch (e) {

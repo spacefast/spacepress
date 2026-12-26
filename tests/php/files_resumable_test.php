@@ -671,6 +671,7 @@ $age( $away, 86_500 );
 $proof = get_option( \SpacePress\Wp\WpFiles::OK );
 update_option( \SpacePress\Wp\WpFiles::OK, '0' );
 ResumableUpload::sweep();
+eq( 'without it the site says that it takes only whole files', upload_send( 'GET', 'files/docs/tus' )['data'], array( 'chunkBytes' => 0 ) );
 update_option( \SpacePress\Wp\WpFiles::OK, $proof );
 $kept = $here( $away );
 ResumableUpload::sweep();

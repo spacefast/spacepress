@@ -200,6 +200,10 @@ $sp_admin_bootstrap = array(
 	// SpacePress's API (/wp-json/spacepress/v1): the admin's own reads and writes go through it, as every client's do.
 	'api'          => \SpacePress\Wp\Facade::url(),
 );
+$sp_admin_frontend = $sp_admin_plugin->schema->frontend();
+if ( is_string( $sp_admin_frontend ) && 'emdash' === $sp_admin_plugin->schema->name() && current_user_can( 'edit_posts' ) ) {
+	$sp_admin_bootstrap['canvasFrontend'] = $sp_admin_frontend;
+}
 // The host supplies navigation. Its embedded dashboard only displays widgets.
 if ( $sp_admin_context['embed'] ) {
 	$sp_admin_document_title = '/' === $sp_admin_initial_route['path'] ? __( 'Widgets', 'spacepress-admin' ) : __( 'Content', 'spacepress-admin' );

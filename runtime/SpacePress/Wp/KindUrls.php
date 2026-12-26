@@ -61,6 +61,19 @@ final class KindUrls {
 			add_filter( 'post_type_link', array( $self, 'link' ), 100, 2 );
 			// WordPress's own posts (`wp.posts.extend({}, { url })`): core builds their links with `post_link`.
 			add_filter( 'post_link', array( $self, 'link' ), 100, 2 );
+			if ( isset( $self->by_type['page'] ) ) {
+				// Core passes an ID for pages. Leave the front page at / and let
+				// RoutePages and ContentPages apply their explicit routes at 10.
+				add_filter(
+					'page_link',
+					static function ( string $url, int $id ) use ( $self ): string {
+						$page = get_post( $id );
+						return $page instanceof \WP_Post && home_url( '/' ) !== $url ? $self->link( $url, $page ) : $url;
+					},
+					9,
+					2
+				);
+			}
 			add_action( 'template_redirect', array( $self, 'oldSlug' ), 0 );
 			add_filter( 'request', array( $self, 'request' ) );
 			add_filter( 'term_link', array( $self, 'termLink' ), 10, 3 );
@@ -75,7 +88,18 @@ final class KindUrls {
 			foreach ( array( 'post_link', 'page_link', 'post_type_link', 'term_link', 'attachment_link' ) as $filter ) {
 				add_filter( $filter, static fn ( string $url ): string => self::rebase( $url, $frontend ), PHP_INT_MAX );
 			}
-			add_filter( 'preview_post_link', static fn ( string $url ): string => self::rebase( $url, $frontend ), PHP_INT_MAX );
+			add_filter(
+				'preview_post_link',
+				static function ( string $url ) use ( $frontend ): string {
+					// Core applies the admin request's scheme to the already rebased
+					// permalink. Restore the configured scheme on that front end only.
+					$base = set_url_scheme( $frontend ) . '/';
+					return str_starts_with( $url, $base )
+						? $frontend . '/' . substr( $url, strlen( $base ) )
+						: self::rebase( $url, $frontend );
+				},
+				PHP_INT_MAX
+			);
 		}
 	}
 

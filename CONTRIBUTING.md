@@ -304,8 +304,8 @@ for the import, edit and sync journey.
 
 ## Building one view for Data, Overview and Canvas
 
-Export an `defineView` from `spacepress/admin` alongside the app's query and
-mutations. The [Copy Checks app](tests/fixtures/copy-checks/sp/server.ts) uses
+Import `defineView` from `spacepress/admin` and export the view alongside the
+app's query and mutations. The [Copy Checks app](tests/fixtures/copy-checks/sp/server.ts) uses
 `outstanding` for the rows and `checkProof` for the command.
 
 ```ts

@@ -48,6 +48,19 @@ Run `npm run status` in the project directory to check the site. Run `npm run st
 </Step>
 </Steps>
 
+## Import an Astro project
+
+Run `npx create-spacepress@latest --import --dry-run --json` in a trusted
+project. Check `pages` for routes and `canvas` for editable fields. Static
+Astro pages, literal paths from `getStaticPaths()` and simple Markdown
+become WordPress Pages. Fixed and named-parameter pages with
+`prerender = false` and self-contained public GET and POST endpoints
+with the same setting run as PHP. Edit these routes in code. Check custom
+middleware, integrations and access controls before applying the import.
+
+For EmDash, use the [content and theme importers](https://github.com/spacefast/spacepress/blob/main/migrate/docs/emdash-content.md)
+to keep the original Astro theme and edit marked fields in Space Canvas.
+
 ## Import a Next.js or TanStack Start app
 
 Run one command in the app's own folder. Start from a clean Git tree with its dependencies installed.
@@ -74,6 +87,10 @@ Add `--dry-run` to see the report without changing your project. A dry run isn't
 | Functions that read content files with `node:fs` | Their answers as data. `data/content.mjs` runs them in Node before each build, and in `npm run dev` when a file changes |
 | `route` with `force-static`, `dynamicParams = false` and `generateStaticParams` | The answers it gives before each build, with their headers and status. Any other address is 404 |
 | Values made when a file loads | Worked out in the build. A value that depends on a variable, the time or chance becomes `perRequest(() => …)`, made once per request |
+| Private Next.js server helpers called only with `await` | Server code for simple expressions over arguments. A single unguarded form that only redirects to a fixed local page becomes a POST handler with a 303 response. |
+| Self-contained `createServerFn` calls in interactive TanStack routes | Public queries and mutations in `sp/server.ts`. Check access before publishing. POST needs an input. Only typed string, number or boolean identity validators qualify. |
+| Next.js `dynamic = "force-dynamic"` | Request-time rendering for supported pages and layouts. Check header, cookie and cache behavior on the converted route. |
+| TanStack `--native-router` or `--client-router` | Supported leaf pages under a plain root outlet keep server rendering, data-only or browser rendering. The first page carries its loader data. Later navigation reads the destination page. |
 | TanStack file routes, `loader`, `head`, server routes | Pages, layouts, `metadata` and `route.ts` under `sp/app/` |
 | `export const revalidate` in `app/` | The same line, which limits how long [shared caches](/docs/core/pages-and-islands#page-caching-on-wordpress) keep the page |
 | `metadata`, `generateMetadata` | `metadata` |
@@ -88,7 +105,7 @@ These need your changes before the import can run:
 - **Start scripts the importer can't fully read.** What runs before Next.js may check visitors. So `dev`, `start` and any other `package.json` script that starts the site, also through another script, may only hold plain commands: Next.js's or TanStack's own command, your other scripts, tools from your dependencies such as `prisma generate`, and a few harmless ones such as `rm -rf .next`. Your own files, other shell commands and Node options that load code are refused. So is a root `server.js` without a `start` script, because npm runs it. Move other steps into a script that doesn't start the site.
 - **Imported MDX that uses components or plugins.** A plain `.mdx` file that a server component imports becomes a component. It can't use components, remark or rehype plugins, or an `mdx-components` file that replaces elements, runs code when it loads or imports anything but types.
 - **Request guards.** `middleware.ts`, `proxy.ts`, checks in a layout or its loader, server function middleware and components such as Clerk's `Protect`. Use [`export const access`](/docs/core/pages-and-islands) instead.
-- **Server actions and functions the browser calls.** Write each one as a [mutation](/docs/core/actions-jobs-routes#server-functions) with an access rule.
+- **Server functions that use a session, storage, network calls or custom validation.** Port each one as a [query or mutation](/docs/core/actions-jobs-routes#server-functions) with an access rule.
 - **Cookies, sessions, database clients and Node APIs that PHP doesn't have.** Move data into [collections or tables](/docs/core/schema-and-storage).
 - **Checks that run when a file loads.** Code such as `if (!process.env.KEY) throw …`, or `process.env.KEY.length`, stops the whole site when the variable isn't set. Move it into the function that needs it.
 - **Content functions with more than a name.** A function that reads files may take only text that becomes part of the file's path. It can't use the network, the time or your environment variables, because its answer comes from the machine that builds the site. Do that in the function that calls it.

@@ -9,6 +9,7 @@ import { hostRules, nextConfig } from './hosting.mjs';
 import { mdxRuns, replacesElements } from './mdx.mjs';
 import { importedNames, simpleStatements } from './simple.mjs';
 import { planPages, writeStatic } from './pages.mjs';
+import { checkActionCalls } from './next-actions.mjs';
 import { bound, declared, uses } from './scope.mjs';
 import { claimRoute } from './claim.mjs';
 import { isProxy, proxyFile } from './proxy.mjs';
@@ -121,6 +122,7 @@ export function planNext(plan) {
   plan.current = undefined;
   if (appDir && plan.routes.length && !plan.files.has('sp/app/layout.tsx')) plan.block(appDir, 'found no root layout');
   if (appDir && plan.files.has('sp/app/layout.tsx') && !plan.files.has('sp/app/not-found.tsx')) { plan.files.set('sp/app/not-found.tsx', NOT_FOUND); plan.files.set('sp/app/not-found.css', 'body { color: #000; background: #fff; margin: 0; }\n.not-found h1 { border-right: 1px solid rgba(0, 0, 0, .3); }\n@media (prefers-color-scheme: dark) { body { color: #fff; background: #000; } .not-found h1 { border-right: 1px solid rgba(255, 255, 255, .3); } }\n'); }
+  checkActionCalls(plan);
   finish(plan);
 }
 /** robots.txt, sitemap.xml or a web app manifest, as a file at the same address. */
@@ -290,7 +292,14 @@ function plainExports(api, passed) {
     else if (!EXPORTS.has(names[0])) api.block(statement, `\`${names[0]}\` has no equivalent on a SpacePress page. Move it to another file`);
   }
 }
-const readsProps = (text) => /^(?:\w+\.)?(params|searchParams)$/.test(text);
+/** Match only this function's prop, including a destructured alias, never a shadowed name. */
+function propRead(api, param, key) {
+  const { parameters } = uses(api.module.program);
+  const local = param?.properties?.find((item) => keyOf(item) === key)?.value;
+  return (node) => param?.type === 'Identifier'
+    ? node.type === 'MemberExpression' && !node.computed && node.property.name === key && parameters.get(node.object) === param
+    : Boolean(local) && parameters.get(node) === local;
+}
 /** Next.js passes params as promises. SpacePress passes the values. */
 function settle(api, fn, type) {
   const { edits, module } = api;
@@ -300,10 +309,11 @@ function settle(api, fn, type) {
     const start = param.typeAnnotation?.start ?? param.end;
     edits.replace(start, end, `: ${type}`);
   }
+  const params = propRead(api, param, 'params');
+  const search = propRead(api, param, 'searchParams');
   walk(fn.body, (node) => {
     const inner = node.type === 'AwaitExpression' ? node.argument : node.type === 'CallExpression' && (node.callee.name === 'use' || node.callee.property?.name === 'use') ? node.arguments[0] : undefined;
-    const text = inner && module.text.slice(inner.start, inner.end);
-    if (text && readsProps(text)) edits.replace(node.start, node.end, text);
+    if (inner && (params(inner) || search(inner))) edits.replace(node.start, node.end, module.text.slice(inner.start, inner.end));
   });
 }
 
@@ -321,7 +331,7 @@ function searchKeys(plan, api, fn) {
     if (listed.some((item) => /\[\]|Array</.test(api.module.text.slice(item.start, item.end)))) plan.note(api.where(fn), 'a query value given twice, such as ?tag=a&tag=b, now arrives as one string');
     return listed.map(keyOf);
   }
-  const aliases = new Set(['searchParams']);
+  const aliases = new Set([param?.properties?.find((item) => keyOf(item) === 'searchParams')?.value?.name ?? 'searchParams']);
   const destructured = (pattern) => { for (const item of pattern.properties) if (item.type === 'ObjectProperty' && keyOf(item)) keys.add(keyOf(item)); else refuse(item); };
   // Two passes: the first finds other names for the object, the second checks every use of them.
   for (const check of [false, true]) walk(fn.body, (node, ancestors) => {
@@ -476,10 +486,11 @@ function settings(plan, api, out) {
     const value = node.declarations?.[0].init;
     const only = name === 'dynamicParams' ? evaluate(value, plan.project.scopeAt(api.module.file, statement)) !== true : name === 'generateStaticParams' && plan.exported;
     if (only) api.block(statement, 'this page answers only the addresses it lists, and SpacePress would answer any. Call notFound() for the others, then remove this line');
+    else if (name === 'dynamic' && out && evaluate(value, plan.project.scopeAt(api.module.file, statement)) === 'force-dynamic') (plan.windows ??= new Map()).set(out, 0);
     else if (name === 'revalidate') {
       const seconds = evaluate(value, plan.project.scopeAt(api.module.file, statement));
       if (!out) plan.note(api.where(statement), 'revalidate was removed. This handler runs for each request');
-      else if (typeof seconds === 'number' && seconds >= 0) (plan.windows ??= new Map()).set(out, Math.min(Math.ceil(seconds), 31536000));
+      else if (typeof seconds === 'number' && seconds >= 0) (plan.windows ??= new Map()).set(out, Math.min(Math.ceil(seconds), plan.windows.get(out) ?? 31536000));
       else if (seconds !== false) plan.note(api.where(statement), 'revalidate was removed, because its value isn\'t a fixed number');
     }
   }
@@ -503,6 +514,7 @@ function page(plan, file, route, out) {
     if (node?.params[0]?.type === 'Identifier') walk(node.body, (part, [parent]) => { if (part.type === 'Identifier' && part.name === node.params[0].name && !(parent?.type === 'MemberExpression' && parent.object === part) && !(parent?.type === 'VariableDeclarator' && parent.init === part)) api.block(part, 'this passes every prop on, query included. Pass the values it needs'); });
     const head = metadata(plan, api, type);
     api.used = shake(module, [...(node ? [statement] : []), ...head.roots], edits, api.dropped, { refuse: api.block });
+    api.page = node;
     if (!node) drawPassed(plan, api, found, type, false); else hoisted(plan, api, node);
     const reads = node?.params.length && /searchParams/.test(module.text.slice(node.start, node.end));
     const keys = reads ? searchKeys(plan, api, node) : [];
@@ -671,6 +683,32 @@ function requestParams(request, route) {
   return `({ ${all.map(([, optional, rest, name]) => { const value = `${request}.params[${JSON.stringify(name)}]`; return `${JSON.stringify(name)}: ${!rest ? value : optional ? `(${value} ? ${value}.split("/") : undefined)` : `${value}.split("/")`}`; }).join(', ')} })`;
 }
 
+/** NextRequest adds a parsed URL and cookies to the Web Request. */
+function nextMember(api, request) {
+  const { edits, module } = api;
+  return (node, parent, outer) => {
+    if (node.computed) return false;
+    const field = node.property.name;
+    const read = parent.type === 'MemberExpression' && !parent.computed && parent.object === node && parent.property.name;
+    if (field === 'nextUrl' && read === 'pathname') edits.replace(parent.start, parent.end, request.name + '.path');
+    // requestBody handles the destructuring once, at the declarator.
+    else if (field === 'nextUrl' && parent.type === 'VariableDeclarator') return true;
+    else if ((field === 'cookies' && ['get', 'has', 'getAll'].includes(read)) || (field === 'headers' && read === 'has')) {
+      const args = outer?.type === 'CallExpression' && outer.callee === parent ? outer.arguments : undefined;
+      // Next also accepts a filter in getAll. Dropping that filter would return unrelated cookies.
+      if (read === 'getAll' ? args?.length !== 0 : args?.length !== 1 || args[0].type !== 'StringLiteral') {
+        api.block(parent, read === 'getAll' ? 'cookies.getAll() takes no filter in SpacePress. Read one cookie with cookies.get("name")' : `call ${field}.${read}() with a fixed name`);
+        return true;
+      }
+      const local = unused(module.text, 'request' + (field === 'cookies' ? 'Cookies' : 'Headers'));
+      const statement = `import { ${field} as ${local} } from "spacepress/server";`;
+      if (!api.head.includes(statement)) api.head.push(statement);
+      edits.replace(node.start, node.end, local + '()');
+    } else return false;
+    return true;
+  };
+}
+
 function handler(plan, file, route, out) {
   if (builtHandler(plan, file, route, out)) return;
   const module = plan.project.module(file);
@@ -691,31 +729,39 @@ function handler(plan, file, route, out) {
       const [request, context] = fn.params;
       if (request) {
         if (request.type !== 'Identifier') { api.block(request, 'name the request parameter'); continue; }
-        if (request.typeAnnotation) edits.replace(request.typeAnnotation.start, request.typeAnnotation.end, ': RouteRequest'); else edits.insert(request.end, ': RouteRequest');
-        requestBody(api, fn, request.name);
+        api.types.add('RouteRequest');
+        edits.replace(request.typeAnnotation?.start ?? request.end, context?.end ?? request.end, ': RouteRequest');
+        requestBody(api, fn, request, nextMember(api, request));
       }
       if (fn.returnType) edits.replace(fn.returnType.start, fn.returnType.end, '');
       if (context) {
         // The URL's params come on the request, so the second argument goes away.
-        edits.replace(request.end, context.end, request.typeAnnotation ? '' : ': RouteRequest');
+        const params = propRead(api, context, 'params');
+        const { parameters } = uses(module.program);
+        if (context.type !== 'Identifier' && (context.type !== 'ObjectPattern' || context.properties.some((item) => keyOf(item) !== 'params' || item.value.type !== 'Identifier'))) {
+          api.block(context, 'name the route context or destructure { params } in this handler');
+          continue;
+        }
         walk(fn.body, (part) => {
-          const inner = part.type === 'AwaitExpression' ? part.argument : undefined;
-          if (inner && readsProps(module.text.slice(inner.start, inner.end))) { edits.replace(part.start, part.end, requestParams(request.name, route)); return false; }
+          if (params(part) || (part.type === 'AwaitExpression' && params(part.argument))) {
+            edits.replace(part.start, part.end, requestParams(request.name, route));
+            return false;
+          }
+          if (parameters.get(part) === context) api.block(part, 'read the route parameters from context.params instead of passing the whole context');
         });
       }
     }
     if (!roots.length) api.block(module.program, 'found no request handlers in this file');
     api.used = shake(module, roots, edits, api.dropped, { refuse: api.block });
     api.used.delete('NextRequest');
-    api.types.add('RouteRequest');
     api.head.push('\nexport const access = "anyone";');
-    walk(module.program, (node, [parent]) => {
-      if (api.dropped.has(node)) return false;
-      if (node.type === 'Identifier' && node.name === 'NextResponse' && parent?.type !== 'ImportSpecifier') {
-        if (parent?.type === 'MemberExpression' && ['next', 'rewrite'].includes(parent.property.name)) api.block(node, `NextResponse.${parent.property.name}() only works in a proxy`);
-        edits.replace(node.start, node.end, 'Response');
-      }
-    });
+    const imports = declared(module.program);
+    for (const { name, node, parent, part, statement } of uses(module.program).found) {
+      const binding = imports.get(name);
+      if (binding?.statement.source?.value !== 'next/server' || binding.specifier?.imported?.name !== 'NextResponse' || api.dropped.has(part) || api.dropped.has(statement)) continue;
+      if (parent?.type === 'MemberExpression' && ['next', 'rewrite'].includes(parent.property.name)) api.block(node, `NextResponse.${parent.property.name}() only works in a proxy`);
+      edits.replace(node.start, node.end, 'Response');
+    }
   });
 }
 

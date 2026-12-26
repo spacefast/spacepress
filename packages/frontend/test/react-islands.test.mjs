@@ -1010,6 +1010,16 @@ test('code outside the app folder uses the project\'s own names, and images can 
   };
   assert.equal(await draw('next'), '<p title="string"><a data-own="">hi object 15x18</a></p>');
   assert.equal(await draw('vite'), '<p title="string"><a data-own="">hi string x</a></p>');
+  // Converted browser code asks for metadata explicitly so tsc agrees with
+  // the runtime. An explicit URL, and a bare asset in sp/, remain strings.
+  await writeFile(path.join(root, 'parts/Hero.tsx'), `
+    import logo from "public/logo.svg?meta";
+    import same from "../public/logo.svg?meta";
+    import url from "../public/logo.svg?url";
+    export function Hero() { return <span>{logo.format} {logo.width}x{same.height} {typeof url} {String(logo.src === same.src && same.src === url)}</span>; }
+  `);
+  assert.equal(await draw('next'), '<p title="string"><span>svg 15x18 string true</span></p>');
+  await writeFile(path.join(root, 'parts/Hero.tsx'), files['parts/Hero.tsx']);
   // A package under one of these names can still be installed. The HTML comes from the project's file too.
   await mkdir(path.join(root, 'node_modules/next'), { recursive: true });
   await writeFile(path.join(root, 'node_modules/next/package.json'), '{"name":"next","version":"1.0.0"}');

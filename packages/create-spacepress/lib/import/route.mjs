@@ -3,6 +3,7 @@ import { posix } from 'node:path';
 import { Code, evaluate, isFunction, source, tagName, attribute, unwrap, walk } from './ast.mjs';
 import { isStyle, relativeImport } from './project.mjs';
 import { styleFile } from './server.mjs';
+import { uses } from './scope.mjs';
 
 const partsOf = (dir) => [...dir.matchAll(/(\[?)\[(\.\.\.)?([^\]]+)\]/g)].map(([, optional, rest, name]) => ({ optional: Boolean(optional), rest: Boolean(rest), name }));
 const typed = (parts, type) => parts.length ? `{ ${parts.map((part) => `${part.name}: ${type(part)}`).join('; ')} }` : '{}';
@@ -202,16 +203,19 @@ export function returned(fn) {
 
 /**
  * Turns Web `Request` handlers into SpacePress ones: the body arrives as text, headers as an object.
- * `request` is the parameter's name.
+ * Pass the parameter node for a direct request, or its name for a framework's generated binding.
+ * `readMember` can translate a framework-specific field before the Web Request checks.
  */
-export function requestBody(api, fn, request) {
+export function requestBody(api, fn, parameter, readMember) {
   const { edits } = api;
-  walk(fn.body, (node, [parent]) => {
-    if (node.type === 'Identifier' && node.name === request && parent?.type !== 'MemberExpression') {
+  const request = typeof parameter === 'string' ? parameter : parameter.name;
+  const refers = (node) => node?.name === request && (typeof parameter === 'string' || uses(api.module.program).parameters.get(node) === parameter);
+  walk(fn.body, (node, [parent, outer]) => {
+    if (node.type === 'Identifier' && refers(node) && parent?.type !== 'MemberExpression') {
       if (parent?.type === 'ObjectProperty' && parent.key === node && !parent.shorthand) return;
       api.block(node, 'this handler passes the whole Request on. Pass the values it needs instead');
     }
-    if (node.type === 'AwaitExpression' && node.argument.type === 'CallExpression' && node.argument.callee.object?.name === request) {
+    if (node.type === 'AwaitExpression' && node.argument.type === 'CallExpression' && refers(node.argument.callee.object)) {
       const method = node.argument.callee.property.name;
       if (method === 'json') { const type = parent?.type === 'VariableDeclarator' && parent.id.typeAnnotation?.typeAnnotation; edits.replace(node.start, node.end, `JSON.parse(${request}.body)${type ? ` as ${api.module.text.slice(type.start, type.end)}` : ''}`); }
       else if (method === 'text') edits.replace(node.start, node.end, `${request}.body`);
@@ -219,23 +223,25 @@ export function requestBody(api, fn, request) {
       return false;
     }
     if (node.type !== 'MemberExpression') return;
+    if (refers(node.object) && readMember?.(node, parent, outer)) return false;
     const code = api.module.text.slice(node.start, node.end);
-    if (code === `${request}.nextUrl.searchParams`) { edits.replace(node.start, node.end, `${request}.query`); return false; }
-    if (code === `new URL(${request}.url).searchParams`) { edits.replace(node.start, node.end, `${request}.query`); return false; }
-    if (code === `${request}.headers.get` && parent?.type === 'CallExpression') {
+    if (refers(node.object.object) && code === `${request}.nextUrl.searchParams`) { edits.replace(node.start, node.end, `${request}.query`); return false; }
+    if (refers(node.object.arguments?.[0]?.object) && code === `new URL(${request}.url).searchParams`) { edits.replace(node.start, node.end, `${request}.query`); return false; }
+    if (refers(node.object.object) && code === `${request}.headers.get` && parent?.type === 'CallExpression' && parent.callee === node) {
       const name = parent.arguments[0];
       if (name?.type === 'StringLiteral') edits.replace(parent.start, parent.end, `(${request}.headers[${JSON.stringify(name.value.toLowerCase())}] ?? null)`); else api.block(node, 'read a fixed header name');
       return false;
     }
-    if (node.object.name === request && !['url', 'method', 'headers', 'nextUrl', 'json', 'text'].includes(node.property.name)) api.block(node, `request.${node.property.name} has no equivalent in a SpacePress route`);
+    if (!refers(node.object)) return;
+    if (!['url', 'method', 'headers', 'nextUrl', 'json', 'text'].includes(node.property.name)) api.block(node, `request.${node.property.name} has no equivalent in a SpacePress route`);
     if (code === `${request}.nextUrl` || (code === `${request}.headers` && parent?.type !== 'MemberExpression')) api.block(node, `${code} can't be used as a whole. Read one value from it`);
   });
   // `const { searchParams } = new URL(request.url)` and `const url = new URL(request.url)`.
   walk(fn.body, (node) => {
-    if (node.type !== 'VariableDeclarator') return;
+    if (node.type !== 'VariableDeclarator' || !refers(node.init?.object ?? node.init?.arguments?.[0]?.object)) return;
     const init = api.module.text.slice(node.init?.start ?? 0, node.init?.end ?? 0);
     if (init !== `new URL(${request}.url)` && init !== `${request}.nextUrl`) return;
-    if (node.id.type === 'ObjectPattern' && node.id.properties.length === 1 && node.id.properties[0].key?.name === 'searchParams') edits.replace(node.start, node.end, `${node.id.properties[0].value.name} = ${request}.query`);
+    if (node.id.type === 'ObjectPattern' && node.id.properties.length === 1 && node.id.properties[0].key?.name === 'searchParams' && node.id.properties[0].value.type === 'Identifier') edits.replace(node.start, node.end, `${node.id.properties[0].value.name} = ${request}.query`);
     else api.block(node, 'read query values with request.query.get("name") and the path from request.path');
   });
 }

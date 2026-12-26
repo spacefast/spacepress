@@ -3334,8 +3334,34 @@ final class AppRouter {
 		if ( '' !== $description ) {
 			echo '<meta data-sp-description name="description" content="' . esc_attr( $description ) . "\">\n";
 		}
+		// Next.js swaps its canonical and sharing tags with the page. Only mark
+		// tags we printed, so plugins retain their own tags on navigation.
+		$next_head = null;
+		if ( isset( $head['tags'] ) ) {
+			$next_head = array(
+				'canonical' => '',
+				'meta'      => array(),
+			);
+			$tags      = new \WP_HTML_Tag_Processor( $head['tags'] );
+			while ( $tags->next_tag( 'meta' ) ) {
+				$property = $tags->get_attribute( 'property' );
+				$name     = $tags->get_attribute( 'name' );
+				if ( ! str_starts_with( (string) $property, 'og:' ) && ! str_starts_with( (string) $name, 'twitter:' ) ) {
+					continue;
+				}
+				$tags->set_attribute( 'data-sp-next', '' );
+				$next_head['meta'][] = array( $property ?? $name, $tags->get_attribute( 'content' ) );
+			}
+			$head['tags'] = $tags->get_updated_html();
+		}
 		if ( is_string( $head['canonical'] ?? null ) && '' !== $head['canonical'] ) {
-			echo '<link rel="canonical" href="' . esc_url( self::absolute( self::href( $head['canonical'] ) ) ) . "\">\n";
+			$canonical = self::absolute( self::href( $head['canonical'] ) );
+			if ( null !== $next_head ) {
+				$next_head['canonical'] = esc_url_raw( $canonical );
+				echo '<link data-sp-next rel="canonical" href="' . esc_url( $canonical ) . "\">\n";
+			} else {
+				echo '<link rel="canonical" href="' . esc_url( $canonical ) . "\">\n";
+			}
 		}
 		// Print metadata links, Open Graph, and JSON-LD at wp_head priority 3, right after
 		// bundled font preloads (priority 2) and before stylesheets (priority 8).
@@ -3359,7 +3385,7 @@ final class AppRouter {
 		wp_head();
 		echo "</head>\n<body class=\"" . esc_attr( implode( ' ', get_body_class( $body_class ) ) ) . "\" data-sp-template=\"document\">\n";
 		wp_body_open();
-		echo Navigation::region( language: $attributes, description: $head['matched']['description'] ?? $description, title: $head['matched']['title'] ?? null ) . $body . Navigation::END . "\n" . Navigation::ready();
+		echo Navigation::region( language: $attributes, description: $head['matched']['description'] ?? $description, title: $head['matched']['title'] ?? null, next_head: $next_head ) . $body . Navigation::END . "\n" . Navigation::ready();
 		wp_footer();
 		echo "</body>\n</html>\n";
 		// Code blocks are kept between requests only from a page everyone may see.

@@ -37,6 +37,7 @@ import {
 	screenCollectionSpec,
 	useLoad,
 } from './api';
+import { VisualCanvas } from './visual-canvas';
 import './style.scss';
 
 export function Loading({ state }: { state: LoadState<unknown> }) {
@@ -163,8 +164,12 @@ export function Overview() {
 	const href = useRouteHref();
 	const client = getAdminClient();
 	const refreshSchema = useRefreshScreenSchema('overview');
+	const frontend = text(object(window.spAdmin ?? {}).canvasFrontend);
+	const path = text(object(useSearch({ from: '/collections' })).canvas);
+	if (frontend && path) return <VisualCanvas frontend={frontend} path={path} />;
 	return (
 		<AdminClientProvider client={client}>
+			{frontend && <a className="spacepress-schema-back" href={href('/collections', { canvas: '/' })}>Open Space Canvas</a>}
 			<SharedCollectionOverview
 				refreshSchema={refreshSchema}
 				onSelectCollection={(collection) => {

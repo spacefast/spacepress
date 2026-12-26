@@ -81,6 +81,24 @@ to build the pinned templates and exercise them against local WordPress sites.
 Set `OFFICIAL_TEMPLATE` to `blank`, `starter`, `blog`, `marketing` or `portfolio`
 to run one template.
 
+## Edit an EmDash template on the page
+
+[Convert the theme and its content](../../migrate/docs/emdash-content.md)
+with the matching adapter archive. Pass the Astro origin as `--frontend`
+when converting the content. Set `SP_URL` to the WordPress backend when
+serving Astro. Keep the template’s `EmDashBodyEnd` hook and field annotations
+such as `<h1 {...post.edit.title}>{post.data.title}</h1>` on editable elements.
+
+Open `/_emdash/admin/edit?path=/` on the frontend and sign in to WordPress.
+Space Canvas resolves each selection against the stored schema and revision.
+**Save draft** updates the signed preview. **Review** shows the record changes
+before **Publish**. Neither an edit annotation nor a preview URL permits writes.
+
+With both debug binaries, admin assets and the browser dependencies built,
+run `node --test tests/emdash/official-sites/visual-editing.mjs` to exercise the
+official Blog against local WordPress. Set `SP_CANVAS_DEVICE=iphone` to use
+the Playwright iPhone 15 WebKit profile.
+
 ## EmDash bylines
 
 The blog stores each public pen name in the `credits` taxonomy. Set a term’s

@@ -1,11 +1,11 @@
-// Some Start projects ship a single-page application. Keep its browser router (and
-// with it the React context, loaders and navigation) and give WordPress the same
-// concrete list of URLs. Never infer a catch-all from a missing route tree.
+// Give WordPress the URLs in the generated Start tree, then hydrate its server
+// pages or mount its client-only routes using the selected browser router.
 import { posix } from 'node:path';
-import { Edits, declarations, isFunction, keyOf, property, unwrap, walk } from './ast.mjs';
+import { Edits, declarations, evaluate, isFunction, keyOf, property, unwrap, walk } from './ast.mjs';
 import { browserModule } from './client.mjs';
 import { hostRules, startEntry } from './hosting.mjs';
 import { staticHost } from './static-host.mjs';
+import { finishBrowserRoutes, serverPages, startDefault } from './start-browser.mjs';
 import { routeOptions } from './tanstack.mjs';
 import { relativeImport } from './project.mjs';
 import { uses } from './scope.mjs';
@@ -20,6 +20,27 @@ function clientEntry(plan, file, router) {
   const component = '<RouterProvider router={getRouter()} />';
   const imports = `import { RouterProvider } from "@tanstack/react-router";\n${routerImport(file, router)}`;
   const container = `const spacepressRoot = document.getElementById("${rootId}");\nif (!spacepressRoot) throw new Error("Missing #${rootId}");`;
+  if (plan.serverPages && !plan.project.has(file)) {
+    plan.files.set(file, `${imports}
+import { createRoot, hydrateRoot } from "react-dom/client";
+
+${container}
+const router = getRouter();
+const app = <RouterProvider router={router} />;
+if (spacepressRoot.dataset.spSsr) {
+  // Both browser routers wrap the matched leaf in two React Suspense boundaries.
+  // PHP renders the content, so restore the completed boundaries before hydration.
+  for (let depth = 0; depth < 2; depth++) {
+    spacepressRoot.prepend(document.createComment("$"));
+    spacepressRoot.append(document.createComment("/$"));
+  }
+  void router.load().then(() => hydrateRoot(spacepressRoot, app));
+} else {
+  createRoot(spacepressRoot).render(app);
+}
+`);
+    return;
+  }
   if (!plan.project.has(file)) {
     plan.files.set(file, `${imports}\nimport { createRoot } from "react-dom/client";\n\n${container}\n${mount}.render(${component});\n`);
     return;
@@ -58,17 +79,27 @@ function clientEntry(plan, file, router) {
   }
 }
 
-function clientOptions(node, scope, seen = new Set()) {
+const unreadableRoute = 'write route options and server handlers inline. Move middleware and response headers into the handler or a SpacePress access rule';
+
+function routeProblem(node, scope, seen = new Set(), spread = false) {
   node = unwrap(node);
-  if (!node || seen.has(node)) return false;
+  if (!node || seen.has(node)) return unreadableRoute;
   seen.add(node);
   if (node.type === 'Identifier') {
     const found = scope(node.name);
-    return found && clientOptions(found.node, found.scope, seen);
+    return found ? routeProblem(found.node, found.scope, seen, spread) : unreadableRoute;
   }
-  return node.type === 'ObjectExpression' && node.properties.every((prop) =>
-    prop.type === 'SpreadElement' ? clientOptions(prop.argument, scope, seen)
-      : keyOf(prop) && !['server', 'headers', 'middleware'].includes(keyOf(prop)));
+  if (node.type !== 'ObjectExpression') return unreadableRoute;
+  for (const prop of node.properties) {
+    if (prop.type === 'SpreadElement') {
+      const problem = routeProblem(prop.argument, scope, seen, true);
+      if (problem) return problem;
+      continue;
+    }
+    const key = keyOf(prop);
+    if (!key || ['headers', 'middleware'].includes(key) || (spread && key === 'server')) return unreadableRoute;
+    if (spread && key === 'ssr' && evaluate(prop.value, scope) !== false) return 'declare ssr directly on the route so its server loader and component can be translated';
+  }
 }
 
 // Honor an explicit component split when the view is a standalone import.
@@ -92,12 +123,13 @@ function splitComponent(project, file, options) {
 
 // FileRoutesByTo is the router generator's list of destinations. Unlike filenames
 // it accounts for pathless groups, index/layout pairs, escaped segments and ignored files.
-function pages(plan, tree) {
+function pages(plan, tree, fallback) {
   const { program, imports } = plan.project.module(tree);
   const routes = program.body.find((item) => item.declaration?.id?.name === 'FileRoutesByTo')?.declaration.body?.body;
   if (!routes?.length) { plan.block(tree, 'generate the TanStack router tree with types enabled first'); return; }
   const files = imports.filter((item) => item.names.includes('Route') && !item.typeOnly);
   if (!files.length) plan.block(tree, 'no file routes found in this router tree');
+  const entries = [];
   for (const item of files) {
     if (!item.target) { plan.block(tree, 'each file route must resolve to a file in this project'); continue; }
     const { program } = plan.project.module(item.target);
@@ -108,11 +140,13 @@ function pages(plan, tree) {
         plan.block(item.target, 'declare route options in the route constructor so request handlers can be checked');
       }
     });
-    if (!route || !clientOptions(route.options, plan.project.scope(item.target))) {
-      plan.block(item.target, 'client routing requires readable route options without server handlers or response headers');
-    } else if (plan.splitComponents) splitComponent(plan.project, item.target, route.options);
+    const problem = routeProblem(route?.options, plan.project.scope(item.target));
+    if (problem) plan.block(item.target, problem);
+    else if (!route.root && typeof route.id !== 'string') plan.block(item.target, 'give createFileRoute a fixed generated route ID');
+    else entries.push({ file: item.target, ...route });
   }
   const destinations = new Set(routes.map(keyOf));
+  const paths = new Map();
   for (const item of routes) {
     const path = keyOf(item);
     if (typeof path !== 'string' || path !== '/' && (!path.startsWith('/') || path.slice(1).split('/').some((part) => !/^(?:[\w~-]+|\$\w*)$/.test(part)))) {
@@ -122,9 +156,17 @@ function pages(plan, tree) {
     const base = path.slice(0, -2) || '/';
     const splat = destinations.has(base) ? '[..._splat]' : '[[..._splat]]';
     const url = path.split('/').map((part) => part === '$' ? splat : part.startsWith('$') ? `[${part.slice(1)}]` : part).join('/');
+    paths.set(path, url);
+  }
+  const handled = serverPages(plan, entries, paths, fallback, rootId);
+  if (plan.splitComponents) for (const { file, options, id } of entries) {
+    if (!handled.has(id)) splitComponent(plan.project, file, options);
+  }
+  for (const [path, url] of paths) {
+    if (handled.get(path) === 'handler') continue;
     const file = posix.join('sp/app', url, 'page.tsx');
     plan.routes.push({ path: url, file });
-    writePage(plan, file);
+    if (!handled.has(path)) writePage(plan, file);
   }
   writePage(plan, 'sp/app/not-found.tsx', '<h1>Page not found</h1>');
 }
@@ -154,11 +196,13 @@ function detachStart(plan, file) {
   const custom = plan.project.has('spacepress.vite.ts');
   walk(program, (node, [parent]) => {
     if (node.type === 'CallExpression' && start && node.callee.name === start) {
-      const [options] = node.arguments;
+      const [options = { type: 'ObjectExpression', properties: [] }] = node.arguments;
       const spa = options?.type === 'ObjectExpression' && property(options, 'spa')?.value;
-      if (parent?.type !== 'ArrayExpression' || node.arguments.length !== 1 || spa?.type !== 'ObjectExpression' ||
-          spa.properties.some((item) => keyOf(item) !== 'enabled') || property(spa, 'enabled')?.value?.value !== true ||
+      if (parent?.type !== 'ArrayExpression' || node.arguments.length > 1 || options.type !== 'ObjectExpression' ||
+          (spa && (spa.type !== 'ObjectExpression' || spa.properties.some((item) => keyOf(item) !== 'enabled') ||
+            typeof property(spa, 'enabled')?.value?.value !== 'boolean')) ||
           options.properties.some((item) => !['router', 'pages', 'prerender', 'spa', 'sitemap'].includes(keyOf(item)))) return;
+      plan.startSpa = spa && property(spa, 'enabled').value.value;
       const router = property(options, 'router')?.value;
       if (router && (router.type !== 'ObjectExpression' || router.properties.some((item) => !['routesDirectory', 'generatedRouteTree', 'routeFileIgnorePattern', 'codeSplittingOptions'].includes(keyOf(item))))) return;
       const splitting = router && property(router, 'codeSplittingOptions')?.value;
@@ -175,7 +219,7 @@ function detachStart(plan, file) {
     if (!custom && ['define', 'alias', 'resolve', 'envPrefix'].includes(key)) plan.block(file, `carry ${key} over to spacepress.vite.ts before importing`);
   });
   if (calls !== 1) {
-    plan.block(file, 'expected a single tanstackStart plugin with spa.enabled set to true and no custom server or entry options');
+    plan.block(file, 'expected a single tanstackStart plugin with a fixed spa.enabled setting and no custom server or entry options');
     return;
   }
   edits.remove(plugin);
@@ -186,32 +230,33 @@ function detachStart(plan, file) {
 
 // The factory is kept, so browser-only initialization around the constructor
 // can stay. Check the actual return value, including a named local router.
-function routerFactory(program, imports, tree) {
+function routerOptions(program, imports, tree) {
   const makers = imports.filter((item) => item.source === '@tanstack/react-router')
     .flatMap((item) => item.node?.specifiers ?? []).filter((item) => item.imported?.name === 'createRouter').map((item) => item.local.name);
   const exported = program.body.some((item) => item.type === 'ExportNamedDeclaration' && !item.source &&
     (item.declaration?.id?.name === 'getRouter' || item.declaration?.declarations?.some((part) => part.id.name === 'getRouter') ||
       item.specifiers?.some((part) => part.local.name === 'getRouter' && part.exported.name === 'getRouter')));
   const factory = declarations(program).get('getRouter');
-  if (!exported || !isFunction(factory) || factory.async || factory.generator) return false;
+  if (!exported || !isFunction(factory) || factory.async || factory.generator) return;
   const body = factory.body;
   let call = unwrap(body);
   if (body.type === 'BlockStatement') {
     const last = body.body.at(-1);
-    if (last?.type !== 'ReturnStatement') return false;
+    if (last?.type !== 'ReturnStatement') return;
     let returns = 0;
     walk(body, (node) => {
       if (isFunction(node)) return false;
       if (node.type === 'ReturnStatement') returns++;
     });
-    if (returns !== 1) return false;
+    if (returns !== 1) return;
     call = unwrap(last.argument);
     if (call?.type === 'Identifier') call = declarations(body).get(call.name);
   }
-  if (call?.type !== 'CallExpression' || !makers.includes(call.callee.name)) return false;
+  if (call?.type !== 'CallExpression' || !makers.includes(call.callee.name)) return;
   const [options] = call.arguments;
-  return options?.type === 'ObjectExpression' && property(options, 'routeTree')?.value?.name === tree &&
-    options.properties.every((item) => keyOf(item) && !['basepath', 'rewrite', 'trailingSlash'].includes(keyOf(item)));
+  if (options?.type !== 'ObjectExpression' || property(options, 'routeTree')?.value?.name !== tree) return;
+  if (options.properties.some((item) => !keyOf(item) || ['basepath', 'rewrite', 'trailingSlash'].includes(keyOf(item)))) return;
+  return options;
 }
 
 export function clientRouter(plan, native) {
@@ -224,8 +269,16 @@ export function clientRouter(plan, native) {
   const tree = routeImport?.target;
   const local = routeImport?.node?.specifiers?.find((item) => item.imported?.name === 'routeTree')?.local.name;
   if (!tree || !local) { plan.block(router, 'import routeTree from the generated router tree'); return; }
-  if (!routerFactory(program, imports, local)) {
+  const options = routerOptions(program, imports, local);
+  let fallback;
+  if (!options) {
     plan.block(router, 'export a synchronous getRouter returning createRouter with the generated routeTree and no basepath, URL rewrites or trailing slash changes');
+  } else {
+    const ssr = property(options, 'defaultSsr');
+    if (ssr) {
+      fallback = evaluate(ssr.value, project.scopeAt(router, ssr));
+      if (![true, false, 'data-only'].includes(fallback)) plan.block(router, 'use a fixed defaultSsr of true, false or "data-only"');
+    }
   }
   if (native) {
     plan.navigation = 'src/spacepress/navigation.jsx';
@@ -239,10 +292,10 @@ export function clientRouter(plan, native) {
   plan.clientEntry = `${dir}/client.tsx`;
   plan.trailingSlash = false;
   const configs = project.files.filter((file) => /^vite\.config\.[cm]?[jt]s$/.test(file));
-  if (configs.length !== 1) plan.block('vite.config.ts', 'expected a Vite config with the Start SPA plugin');
+  if (configs.length !== 1) plan.block('vite.config.ts', 'expected a Vite config with the Start plugin');
   else detachStart(plan, configs[0]);
+  pages(plan, tree, startDefault(plan, dir, fallback));
   clientEntry(plan, plan.clientEntry, router);
-  pages(plan, tree);
   const hostFiles = staticHost(plan);
   // Generated trees are often ignored. Keep the imported snapshot in a tracked file
   // so a fresh checkout builds without the Start plugin or its type registration.
@@ -259,16 +312,18 @@ export function clientRouter(plan, native) {
   if (entry) {
     project.cache.set(plan.clientEntry, project.inspect(plan.clientEntry, entry));
     browserModule(plan, plan.clientEntry);
+    finishBrowserRoutes(plan);
     if (!project.has('spacepress.vite.ts')) plan.files.set('spacepress.vite.ts', 'export default { envPrefix: "VITE_" };\n');
   }
   for (const file of project.files) {
     if (/^(app|nitro)\.config\.\w+$/.test(file)) plan.block(file, 'move this server configuration into SpacePress before importing');
     if (/^((src|app)\/)?(client|router)\.[cm]?[jt]sx?$/.test(file) && file !== router && file !== plan.clientEntry) plan.block(file, 'expected one router and an optional client.tsx beside it');
-    if (/^((src|app)\/)?(start|server|ssr|global-middleware)\.[cm]?[jt]sx?$/.test(file)) startEntry(plan, file);
+    if (file !== plan.startConfig && /^((src|app)\/)?(start|server|ssr|global-middleware)\.[cm]?[jt]sx?$/.test(file)) startEntry(plan, file);
     if (/^((src|app)\/)?server\/(middleware|routes|api|plugins)\//.test(file)) plan.block(file, 'move server handlers into SpacePress routes first');
   }
   hostRules(plan, hostFiles);
-  plan.note(router, native
+  if (plan.serverPages) plan.note(router, 'WordPress runs server loaders on direct visits and navigation. The browser reads the page data and hydrates server-rendered views');
+  else plan.note(router, native
     ? 'SpacePress serves each URL. The generated navigation module runs the layouts, guards and loaders in React. Check the browser flows and move document markup into sp/app/layout.tsx'
     : 'SpacePress serves each URL. TanStack Router runs the layouts, data loaders and navigation in the browser. Move document-only content into sp/app/layout.tsx');
 }

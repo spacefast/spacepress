@@ -1142,7 +1142,16 @@ function observe() {
       if (change.type === "attributes") affected.add(change.target);
       for (const node of change.removedNodes) collect(node);
       for (const node of change.addedNodes) {
-        if (settled && node.nodeType === 1) for (const el of [...(node.matches(selector) ? [node] : []), ...node.querySelectorAll(selector)]) { arrived.add(el); outdated(el); }
+        // A newly mounted layout moves its server slot into React. That second
+        // insertion still belongs to the same page, even if a child's script
+        // has not registered yet. Only check for stale context on arrival.
+        if (settled && node.nodeType === 1) {
+          for (const el of [...(node.matches(selector) ? [node] : []), ...node.querySelectorAll(selector)]) {
+            if (arrived.has(el)) continue;
+            arrived.add(el);
+            outdated(el);
+          }
+        }
         collect(node);
         if (node.localName === "sp-slot" && roots.has(change.target)) affected.add(change.target);
       }

@@ -5,6 +5,7 @@ import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { cp, link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { EventEmitter } from 'node:events';
+import { stripTypeScriptTypes } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -109,13 +110,111 @@ test('a Start SPA checks plugin-loaded modules, custom startup and server option
   assert.match(reasons(plan(dir, { clientRouting: true, named: new Set(follow) })), /node:fs/);
   await writeFile(join(dir, 'src/routes/__root.tsx'), 'import { createRootRoute } from "@tanstack/react-router"; const options = { server: {} }; export const Route = createRootRoute({ ...options });');
   await writeFile(join(dir, 'src/start.ts'), 'export const start = () => true;');
-  await writeFile(join(dir, 'vite.config.ts'), spa['vite.config.ts'].replace('true', 'false'));
+  await writeFile(join(dir, 'vite.config.ts'), spa['vite.config.ts'].replace('true', 'useSpa()'));
   const refused = reasons(plan(dir, { clientRouting: true }));
   assert.match(refused, /server handlers/);
   assert.match(refused, /handles every request/);
   assert.match(refused, /spa.enabled/);
   assert.throws(() => plan(dir, { clientRouting: true, canvas: ['/:src'] }), /--canvas/);
 });
+
+for (const [clientRouting, flag] of [[true, '--client-router'], ['native', '--native-router']]) {
+  test(`${flag} refuses dynamic or ambiguous server options before writing`, async (t) => {
+    const post = 'src/routes/_group.posts.$id.tsx';
+    const router = 'src/router.tsx';
+    const route = (option) => spa[post].replace('beforeLoad:', option + ', beforeLoad:');
+    const factory = (value) => spa[router].replace('createRouter({ routeTree })', `createRouter({ routeTree, defaultSsr: ${value} })`);
+    const dir = await app(t, { ...spa, [post]: route('ssr: false as const'), [router]: factory('false') }, start);
+    assert.deepEqual(plan(dir, { clientRouting }).blocks, []);
+
+    await writeFile(join(dir, router), spa[router]);
+    for (const option of ['ssr: chooseMode()', 'ssr({ location }) { return location.pathname === "/posts/1" }']) {
+      await writeFile(join(dir, post), route(option));
+      assert.match(reasons(plan(dir, { clientRouting })), /ssr/);
+    }
+    await writeFile(join(dir, post), spa[post]);
+    await writeFile(join(dir, router), factory('chooseMode()'));
+    assert.match(reasons(plan(dir, { clientRouting })), /defaultSsr/);
+
+    await writeFile(join(dir, router), spa[router]);
+    await writeFile(join(dir, post), 'const options = { ssr: "data-only" } as const; ' + route('...options'));
+    const before = await snapshot(dir);
+    await assert.rejects(exec(process.execPath, [command, '--import', flag, '--json', '--allow-dirty', '--no-install', dir],
+      { env: { ...process.env, SP_BIN: join(dir, 'unexpected-compiler') } }), (error) => {
+      assert.equal(error.code, 2);
+      const report = JSON.parse(error.stdout);
+      assert.equal(report.status, 'refused');
+      assert.deepEqual(report.pages, ['/', '/posts/[id]']);
+      assert.match(report.problems.find(({ at }) => at === post)?.reason, /ssr/);
+      return true;
+    });
+    assert.deepEqual(await snapshot(dir), before);
+    assert.deepEqual((await readdir(dir)).filter((name) => ['sp', BACKUP].includes(name)), []);
+  });
+
+  test(`${flag} keeps server data private and refuses guards before writing`, async (t) => {
+    const post = 'src/routes/_group.posts.$id.tsx';
+    const tree = 'src/routeTree.gen.ts';
+    const router = 'src/router.tsx';
+    const endpoint = 'src/routes/api.$id.ts';
+    const setup = {
+      ...spa,
+      [post]: 'import {createFileRoute} from "@tanstack/react-router"; export const Route = createFileRoute("/posts/$id")({ loader: ({params}) => ({ id: params.id }), component: Post }); function Post() { return <h1>{Route.useLoaderData().id}</h1> }',
+      [endpoint]: 'import {createFileRoute} from "@tanstack/react-router"; import {lookup} from "../lookup.server"; export const Route = createFileRoute("/api/$id")({ server: { handlers: { GET: ({params}) => Response.json(lookup(params.id)) } } });',
+      [tree]: 'import {Route as api} from "./routes/api.$id"; ' + spa[tree].replace('"/": typeof root;', '"/api/$id": typeof api;').replace('[post]', '[post, api]'),
+      [router]: spa[router].replace('createRouter({ routeTree })', 'createRouter({ routeTree, defaultSsr: true })'),
+      'src/lookup.server.ts': 'export function lookup(id: string) { return { id }; }',
+    };
+    const dir = await app(t, setup, start);
+    const original = await snapshot(dir);
+    const state = plan(dir, { clientRouting });
+    assert.deepEqual(state.blocks, []);
+    assert.deepEqual(state.routes.map(({ path }) => path), ['/posts/[id]']);
+    assert.equal(state.browser.has('src/lookup.server.ts'), false);
+    await apply(state, dir);
+    await lstat(join(dir, 'sp/app/api/[id]/route.ts'));
+    await assert.rejects(lstat(join(dir, 'sp/app/api/[id]/page.tsx')), { code: 'ENOENT' });
+    await lstat(join(dir, 'sp/app/posts/[id]/page.tsx'));
+    await lstat(join(dir, 'src/spacepress/start-loader.ts'));
+    await undo(dir);
+    assert.deepEqual(await snapshot(dir), original);
+
+    const config = 'src/start.ts';
+    const setting = 'import { createStart } from "@tanstack/react-start"; export const startInstance = createStart(() => ({ defaultSsr: false }));';
+    await writeFile(join(dir, config), setting);
+    const client = plan(dir, { clientRouting });
+    assert.deepEqual(client.blocks, []);
+    assert.equal(client.files.has('src/spacepress/start-loader.ts'), false);
+    await writeFile(join(dir, config), setting.replace('false', '"data-only"'));
+    const data = plan(dir, { clientRouting });
+    assert.deepEqual(data.blocks, []);
+    assert.equal(data.files.has('src/spacepress/start-loader.ts'), true);
+    await writeFile(join(dir, config), setting.replace('false', 'true, requestMiddleware: [guard]'));
+    assert.match(reasons(plan(dir, { clientRouting })), /handles every request/);
+    await writeFile(join(dir, config), setting.replace('false', 'true'));
+
+    const root = 'src/routes/__root.tsx';
+    await writeFile(join(dir, root), setup[root].replace('component: Outlet', 'beforeLoad: check, component: Outlet'));
+    assert.match(reasons(plan(dir, { clientRouting })), /access rules/);
+    await writeFile(join(dir, root), setup[root]);
+    const exposed = 'import { lookup } from "../lookup.server"; ' + setup[post].replace('Route.useLoaderData().id', 'lookup(Route.useLoaderData().id).id');
+    await writeFile(join(dir, post), exposed);
+    assert.match(reasons(plan(dir, { clientRouting })), /server module cannot run in the browser/);
+    await writeFile(join(dir, post), setup[post].replace('loader:', 'ssr: "data-only", beforeLoad: check, loader:'));
+    assert.match(reasons(plan(dir, { clientRouting })), /access rules/);
+    await writeFile(join(dir, post), setup[post]);
+    await writeFile(join(dir, endpoint), setup[endpoint].replace('handlers:', 'middleware: [check], handlers:'));
+    const guarded = await snapshot(dir);
+    const error = await exec(process.execPath, [command, '--import', flag, '--json', '--allow-dirty', '--no-install', dir],
+      { env: { ...process.env, SP_BIN: join(dir, 'unexpected-compiler') } }).catch((failure) => failure);
+    assert.equal(error.code, 2);
+    const report = JSON.parse(error.stdout);
+    assert.equal(report.status, 'refused');
+    assert.match(report.problems.find(({ at }) => at === endpoint)?.reason, /middleware/);
+    assert.deepEqual(await snapshot(dir), guarded);
+    assert.deepEqual((await readdir(dir)).filter((name) => ['sp', BACKUP].includes(name)), []);
+  });
+}
 
 test('a Start SPA refuses unchecked workspace code, later route changes and a different or async router factory', async (t) => {
   const parent = await app(t, { 'pnpm-workspace.yaml': 'packages: [site]\n', 'shared.ts': 'export const label = "demo";' });
@@ -1364,6 +1463,49 @@ test('a loader PHP can\'t run stays as at the build, and the report says why', a
   assert.doesNotMatch(await readFile(join(directory, 'data/pages.mjs'), 'utf8'), /live:/);
 });
 
+test('force-dynamic takes precedence over a revalidation window in either order and on a parent layout', async (t) => {
+  const page = 'export default function Page() { return <p>x</p>; }';
+  const dynamic = 'export const dynamic = "force-dynamic";';
+  const timed = 'export const revalidate = 300;';
+  const state = plan(await app(t, {
+    'app/page.tsx': `${dynamic} ${timed} ${page}`,
+    'app/a/page.tsx': `${timed} ${dynamic} ${page}`,
+    'app/b/layout.tsx': `${dynamic} export default function Section({ children }: { children: React.ReactNode }) { return <section>{children}</section>; }`,
+    'app/b/page.tsx': `${timed} ${page}`,
+  }));
+  assert.deepEqual(state.blocks, []);
+  for (const file of ['page.tsx', 'a/page.tsx', 'b/page.tsx']) assert.match(state.files.get(`sp/app/${file}`), /^export const revalidate = 0;$/m);
+});
+
+test('Next.js settles only the page and route parameters and rewrites only imported NextResponse names', async (t) => {
+  const state = plan(await app(t, {
+    'app/[id]/page.tsx': 'export default async function Page({ params: note, searchParams: query }) { const { id } = await note; const { view } = await query; return <p>{id} {view}</p>; }',
+    'app/api/[id]/route.js': `import { NextResponse as Reply } from "next/server";
+      export async function GET(req, { params: note }) {
+        const { id } = await note;
+        const other = { params: "untouched" };
+        const value = await other.params;
+        const render = (Reply) => Reply.json(value);
+        const local = (req) => req.headers.get("x");
+        return Reply.json({ id, value, render: render({ json: String }), local: local({ headers: { get: () => "inside" } }), header: req.headers.get("x") });
+      }`,
+  }));
+  assert.deepEqual(state.blocks, []);
+  const page = state.files.get('sp/app/[id]/page.tsx');
+  assert.match(page, /const \{ id \} = note; const \{ view \} = query;/);
+  assert.match(page, /"view": f.text\(\).optional\(\)/);
+  const route = stripTypeScriptTypes(state.files.get('sp/app/api/[id]/route.ts'));
+  const api = await import('data:text/javascript,' + encodeURIComponent(route));
+  const result = await api.GET({ params: { id: 'five' }, headers: { x: 'outside' } });
+  assert.deepEqual(await result.json(), { id: 'five', value: 'untouched', render: 'untouched', local: 'inside', header: 'outside' });
+  await refuses(t, { 'app/api/auth/route.ts': 'export function GET(req) { return Response.json(req.cookies.getAll("session")); }' }, /getAll.*takes no filter/);
+  await refuses(t, { 'app/api/auth/route.ts': 'export function GET(req) { return Response.json(req.cookies.get({ name: "session" })); }' }, /cookies.get.*fixed name/);
+  await refuses(t, { 'app/api/auth/route.ts': 'export function GET(req) { const { searchParams: { q } } = req.nextUrl; return Response.json(q); }' }, /read query values/);
+  await refuses(t, { 'app/api/auth/route.ts': 'export function GET(req: Request, ctx: unknown) { return Response.json(ctx); }' }, /read the route parameters from context.params/);
+  await refuses(t, { 'app/api/auth/route.ts': 'export function GET(req: Request, { params, ...rest }) { return Response.json(rest); }' }, /destructure \{ params \}/);
+  await refuses(t, { 'app/api/auth/route.ts': 'import { NextResponse as Reply } from "next/server"; export function GET() { return Reply.next(); }' }, /only works in a proxy/);
+});
+
 test('an App Router page\'s revalidate becomes its shared cache window', async (t) => {
   const page = 'export default function Page() { return <p>x</p>; }';
   const state = plan(await app(t, { 'app/page.tsx': page, 'app/a/layout.tsx': 'export const revalidate = 60; export default function L({ children }: { children: React.ReactNode }) { return <div>{children}</div>; }', 'app/a/page.tsx': page, 'app/a/b/page.tsx': `export const revalidate = 10; ${page}`, 'app/a/c/page.tsx': `export const revalidate = 600; ${page}`, 'app/d/page.tsx': `export const revalidate = false; ${page}` }));
@@ -2424,7 +2566,7 @@ process.exit(refused.length ? 1 : 0);
   assert.equal(await readFile(join(refused.directory, 'lib/names.ts'), 'utf8'), files['lib/names.ts']);
 });
 
-test('browser files that stay in their place keep every byte, and tsconfig.json names the stand-ins', async (t) => {
+test('only the image import changes when tsconfig.json names the browser stand-ins', async (t) => {
   const settings = '{\n  // ours\n  "compilerOptions": {\n    "strict": false,\n    "paths": {\n      "@parts/*": ["./parts/*"]\n    }\n  }\n}\n';
   const files = {
     'tsconfig.json': settings,
@@ -2435,7 +2577,7 @@ test('browser files that stay in their place keep every byte, and tsconfig.json 
   };
   const state = plan(await app(t, files));
   assert.deepEqual(state.blocks, []);
-  assert.equal(state.files.get('parts/Hero.tsx') ?? files['parts/Hero.tsx'], files['parts/Hero.tsx']);
+  assert.equal(state.files.get('parts/Hero.tsx'), files['parts/Hero.tsx'].replace('logo.svg', 'logo.svg?meta'));
   assert.equal(state.files.get('tsconfig.json'), settings.replace('"paths": {\n', '"paths": {\n      "next/link": ["./src/spacepress/link.tsx"],\n      "next/image": ["./src/spacepress/image.tsx"],\n'));
   assert.ok(state.files.has('src/spacepress/link.tsx') && state.files.has('src/spacepress/image.tsx') && !state.files.has('src/spacepress/dynamic.tsx'));
   assert.match(state.files.get('spacepress.config.ts'), /reactApp: ?"next"/);

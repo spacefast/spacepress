@@ -6,6 +6,7 @@ import { bundleFont } from './fonts.mjs';
 import { GOOGLE, GOOGLE_SHIM, PAGES, PAGES_SHIM } from './pages-shim.mjs';
 import { isCode, isImage, isScript, isStyle, manifestAt, relativeImport } from './project.mjs';
 import { styledJsx } from './styled.mjs';
+import { inlineActions } from './next-actions.mjs';
 import { convertStyle, usesTailwind3 } from './styles.mjs';
 import { hosts, isType, liveNames, uses } from './scope.mjs';
 import { HOSTS, hosted } from './serverjs.mjs';
@@ -159,6 +160,7 @@ export function browserModule(plan, file, { prepare } = {}) {
   const serverOnly = module.imports.find((item) => !item.target && live(item) && SERVER_IMPORT.test(item.source));
   if (serverOnly) plan.block(at(serverOnly.dynamic ?? serverOnly.node), `browser code reaches this file, which uses ${serverOnly.source}`);
   if (module.action) plan.block(at(module.program), `browser code calls this "use server" module. ${SERVER_CALL_HELP}`);
+  if (plan.framework === 'Next.js') for (const action of inlineActions(module)) plan.block(at(action), `browser code reaches a server action. ${SERVER_CALL_HELP}`);
   for (const item of module.imports) {
     if (dropped.has(item.node)) continue;
     const node = item.dynamic ?? item.node.source;
@@ -168,8 +170,16 @@ export function browserModule(plan, file, { prepare } = {}) {
         if (!item.node.specifiers.some((part) => mentions.has(part.local.name))) { edits.remove(item.node); continue; }
       } else if (isCode(item.target) && !item.typeOnly) browserModule(plan, item.target);
       const target = isCode(item.target) ? item.typeOnly || !plan.browser.has(item.target) ? item.target : place(plan, item.target) : placeAsset(plan, item.target);
-      // The build reads the project's own names too, so only a file that moved needs a new path.
-      if ((item.source.startsWith('.') && here !== file) || target !== item.target || !project.names(item.source)) edits.replace(node.start, node.end, JSON.stringify(isCode(target) ? relativeImport(here, target) + (/\.c[jt]s$/.test(target) ? posix.extname(target) : renamed(item.target, target)) : withDot(posix.relative(posix.dirname(here), target)) + (item.source.match(/\?.*$/)?.[0] ?? '')));
+      const moved = (item.source.startsWith('.') && here !== file) || target !== item.target || !project.names(item.source);
+      // Bare Next image imports are objects. Say so in the import itself so
+      // the project's TypeScript sees the same shape as the island build.
+      const meta = plan.framework === 'Next.js' && isImage(target) && !item.source.includes('?');
+      if (moved || meta) {
+        const path = !moved ? item.source : isCode(target)
+          ? relativeImport(here, target) + (/\.c[jt]s$/.test(target) ? posix.extname(target) : renamed(item.target, target))
+          : withDot(posix.relative(posix.dirname(here), target)) + (item.source.match(/\?.*$/)?.[0] ?? '');
+        edits.replace(node.start, node.end, JSON.stringify(meta ? path + '?meta' : path));
+      }
       continue;
     }
     const beyond = live(item) && project.outside(file, item.source);
@@ -224,6 +234,8 @@ export function browserModule(plan, file, { prepare } = {}) {
   const isProcess = (raw) => { const node = unwrap(raw); return (own.has(node) && node.name === 'process') || (isMember(node) && named(node) === 'process' && own.has(unwrap(node.object))); };
   const isEnv = (raw) => { const node = unwrap(raw); return isMember(node) && named(node) === 'env' && (isProcess(node.object) || unwrap(node.object).type === 'MetaProperty'); };
   const isTypeof = (node) => node?.type === 'UnaryExpression' && node.operator === 'typeof';
+  const typed = /\.[cm]?tsx?$/.test(file);
+  const publicNames = new Set();
   const guards = [];
   let onlyEnv = true;
   if (own.size) walk(module.program, (node, ancestors) => {
@@ -299,15 +311,31 @@ export function browserModule(plan, file, { prepare } = {}) {
     const variable = vite ? undefined : read;
     const name = (vite ? /^VITE_(\w+)$/ : /^NEXT_PUBLIC_(\w+)$/).exec(read ?? '')?.[1];
     if (name && HOSTS.test(`NEXT_PUBLIC_${name}`)) plan.block(at(node), hosted(read));
-    if (name) { edits.replace(node.start, node.end, `import.meta.env.PUBLIC_${name}`); plan.env.add(`${read} → PUBLIC_${name}`); return false; }
+    if (name) {
+      edits.replace(node.start, node.end, `import.meta.env.PUBLIC_${name}`);
+      publicNames.add(`PUBLIC_${name}`);
+      plan.env.add(`${read} → PUBLIC_${name}`);
+      return false;
+    }
     if (variable === 'NODE_ENV') { edits.replace(node.start, node.end, 'process.env.NODE_ENV'); return false; }
     if (variable !== undefined) {
       // Next.js leaves a private variable empty in the browser. Its value must not start to travel.
       plan.note(at(node), `browser code reads process.env.${variable}, which is private. It was already empty in the browser, and is now empty everywhere`);
-      edits.replace(node.start, node.end, '(undefined as string | undefined)'.slice(0, /\.tsx?$/.test(file) ? undefined : 0) || 'undefined');
+      // A literal undefined is rejected on the left of || or ?? by TypeScript 5.6+.
+      edits.replace(node.start, node.end, typed ? '((): string | undefined => void 0)()' : '(() => void 0)()');
       return false;
     }
   });
+  // Next.js projects don't include vite/client. Merge only the public keys we
+  // rewrote, so a missing variable still needs a fallback under strictNullChecks.
+  if (typed && publicNames.size) edits.insert(module.text.length, `
+declare global {
+  interface ImportMeta { readonly env: ImportMetaEnv }
+  interface ImportMetaEnv {
+${[...publicNames].map((key) => `    readonly ${key}?: string;`).join('\n')}
+  }
+}
+`);
   const text = edits.render();
   // React is what the build uses here. A file for another JSX says so.
   const jsx = module.jsx && plan.jsxSource && plan.jsxSource !== 'react' && !/@jsx(ImportSource|Runtime)/.test(text) ? `/** @jsxImportSource ${plan.jsxSource} */\n` : '';

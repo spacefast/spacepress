@@ -155,6 +155,27 @@ export const orderForm = adminScreen({{
 }
 
 #[test]
+fn renamed_view_imports_point_to_their_replacements() {
+    let tmp = project(r#"import { adminView as makeView } from "spacepress/admin";"#);
+    assert_refused(&check(tmp.path()), "Replace `adminView` with `defineView`", 0);
+
+    let tmp = project(r#"import type { AdminView, AdminViewDefinition } from "spacepress/admin";"#);
+    let out = first().arg("check").arg(tmp.path()).arg("--json").output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let diagnostics = report["typeDiagnostics"].as_array().unwrap();
+    for (old, new) in [("AdminView", "View"), ("AdminViewDefinition", "ViewDefinition")] {
+        let help = format!("Replace `{old}` with `{new}`");
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| d["line"] == line(0) && d["message"].as_str().unwrap().contains(&help)),
+            "{report}"
+        );
+    }
+}
+
+#[test]
 fn a_view_shares_its_read_and_access_but_keeps_writes_on_the_page() {
     let tmp = project(
         r#"import { adminDashboard, defineView } from "spacepress/admin";

@@ -32,7 +32,7 @@ npx create-spacepress@latest --import
 
 It converts the app in place, compiles the result before writing it, and lists what to check. An app it can't convert is left as it was, with the file and reason for each problem. Every file it replaces or removes is copied to `.spacepress-import-backup/`, and `--undo-import` puts them back. The last step runs your package manager's normal install, package scripts included. `--no-install` skips it. Options: `--dry-run`, `--no-install`, `--allow-dirty`, `--json`. `--dry-run` changes nothing in your project, but like an import it runs the app's own Sass and MDX packages, so use it on code you trust.
 
-### Import a static Astro project
+### Import an Astro project
 
 Run `create-spacepress --import --dry-run --json` in the project. Check
 `pages` for the routes and `canvas` for the editable fields. Remove
@@ -40,29 +40,67 @@ Run `create-spacepress --import --dry-run --json` in the project. Check
 afterward to restore the original files. In a nested pnpm workspace, add
 `--no-install` and install from the workspace root after reviewing the diff.
 
-Each fixed `src/pages/**/*.astro` route becomes a WordPress Page with a
+Each static `src/pages/**/*.astro` route becomes a WordPress Page with a
 `page.md` file and one typed SpacePress block. Edit copy, links and image
 fields in Space Canvas without passing `--canvas`. The importer expands
 local Astro components with literal props and default slots separately for
 each page. Changes to one page leave the others alone. The result runs
 without an Astro build.
 
-Keep assets in `public/`. Plain HTML, simple inline styles, fixed strings
-and numbers, document language, title, description and viewport are supported.
-Imported blocks hide the extra WordPress Page heading so the original headings
-remain visible. Check punctuation in WordPress, which applies its usual
-typography filters to page text. Port whitespace-sensitive content,
-dynamic routes, endpoints, middleware, content collections,
-client islands, scripts, stylesheets and integrations first. The importer
-reports unsupported behavior before writing the project.
+For dynamic filenames such as `[slug].astro` or `[...path].astro`, return a
+literal array from `getStaticPaths()`. Each entry needs string params and
+may supply string or numeric props. SpacePress creates independent editable
+pages for those paths. Later changes to the generator do not add pages.
 
-For EmDash, export your seed and run
-`spacepress-migrate --from emdash content <seed.json> --out <new-dir>`.
-That command imports content. Port the theme separately.
+Fixed `.md` routes can live alongside Astro pages. Give them a title or a
+leading heading. The importer keeps plain Markdown and supports `title`,
+`description` and boolean `draft` front matter. These are native WordPress
+Pages, so their content is separate from the block fields in `canvas[]`.
 
-### Import a TanStack Start SPA
+With `export const prerender = false`, a fixed or named-parameter page
+becomes a PHP-rendered route that you edit in code. The same opt-out
+on a self-contained JavaScript or TypeScript endpoint maps public GET
+and POST handlers to SpacePress routes. Port other request context,
+access rules and external services before importing.
 
-With `spa.enabled: true`, run the app's route generator first. Choose one command.
+Keep assets in `public/`. Local SVG path artwork referenced by `.src`,
+simple inline SVG icons and plain scoped CSS are supported. Check the
+generated styles and WordPress typography. Port data-driven generators,
+other endpoints, middleware, content collections, client islands, scripts, CSS
+dependencies and integrations first. For sites with bundled islands,
+`spacepress-migrate --from astro dist <dist> --out <new-dir>` can preserve
+the built output without turning it into editable blocks.
+
+For an EmDash project, [import the content and theme separately](../../migrate/docs/emdash-content.md).
+
+### Render a Next.js page on request
+
+For a supported App Router page or layout with `dynamic = "force-dynamic"`,
+SpacePress renders the page for each request. Request-dependent pages stay
+in code. The importer maps route parameters, search parameters and supported
+header and cookie reads. Test your own cache controls and authorization
+with a signed-out request before switching traffic.
+
+### Move server functions
+
+The default import keeps simple Next.js `"use server"` helpers private when
+server code awaits every call and the helper only computes a result from
+its arguments. A single unguarded form whose only action redirects to a
+fixed local page becomes a POST handler returning a 303 redirect.
+
+In an interactive TanStack file route, direct calls to a self-contained
+`createServerFn` can become a SpacePress query (GET) or mutation (POST).
+An input must use an identity validator typed as a string, number or
+boolean. POST requires an input. Inspect the reported actions in
+`sp/server.ts` before publishing. They are public and have agent access
+disabled. Handlers that depend on network calls, application state,
+guards, custom validation or middleware need an explicit port with an
+access rule. In the browser modes below, a server function used only by
+a page loader can stay on the server.
+
+### Import a TanStack Start app with browser navigation
+
+Run the app's route generator first. Choose one command.
 
 - `npx create-spacepress@latest --import --native-router` replaces Start and
   TanStack Router. SpacePress generates a React navigation module for nested
@@ -73,19 +111,28 @@ With `spa.enabled: true`, run the app's route generator first. Choose one comman
   keeps TanStack Router for browser navigation. Use this for applications that
   rely on router plugins, automatic route splitting or advanced router options.
 
-Both commands create a SpacePress page for each destination in `FileRoutesByTo`.
-WordPress handles direct visits and redirects. The browser tree is a snapshot.
-When adding a URL, update both the tree and its corresponding SpacePress page.
+Both commands use the destinations in `FileRoutesByTo`. WordPress handles
+direct visits and redirects. The browser tree is a snapshot. When adding a
+URL, update both the tree and the corresponding SpacePress page or handler.
 Try `--dry-run` before applying the import and exercise navigation in a browser.
 The native module supports a subset of TanStack Router's API. With an explicit
 `["component"]` split group, a view imported on its own and used only as the
 route component loads before navigation completes. Other imports keep their original
 loading behavior. Link preloading and the router cache are unavailable.
 
-Use these modes when content can wait for JavaScript. Move document-only markup,
-initial metadata and scripts into SpacePress layouts. Protect private data at the
-API. Browser guards only control navigation. Move server handlers and middleware
-into SpacePress before importing. Space Canvas is unavailable in both modes.
+Under a plain root `Outlet`, a leaf page can use a fixed `ssr` value and an
+inline loader that reads URL params and returns JSON data. With `true`,
+WordPress sends HTML and loader data. With `"data-only"`, it sends the data
+and React renders the view. With `false`, the browser runs both. Start defaults
+to server rendering. SPA mode keeps client routing for pages without an
+explicit server setting. Navigation reads fresh data from the same WordPress
+page, so keep private values out of the loader result.
+
+A dedicated file route with inline `server.handlers` becomes a SpacePress
+`route.ts`. Check its public access rule and any checks inside the handler.
+Move middleware, parent guards and custom document behavior into SpacePress
+before importing. Browser guards only control navigation. Space Canvas is
+unavailable in both modes.
 
 Put any required client plugins and aliases in `spacepress.vite.ts`. SpacePress
 loads this file during development and builds, including an import dry run.

@@ -196,6 +196,7 @@ export function createBrowserHistory(options?: {
 }): RouterHistory;
 export function parseHref(href: string, state?: HistoryState): HistoryLocation;
 interface RouterOptions<Tree> {
+  defaultSsr?: boolean | 'data-only';
   routeTree: Tree;
   history?: RouterHistory;
   context?: object;

@@ -453,8 +453,18 @@ fn run(
             );
             (line, column) = (Some(l + 1), Some(c as usize + 1));
         }
-        let mut message = Vec::new();
-        write_flattened_diagnostic_message(&mut message, d, "\n");
+        // Type-only imports bypass evaluation. Give them the same migration advice.
+        let message = if matches!(d.code(), 2305 | 2724)
+            && let [module, name, ..] = d.message_args()
+            && module == "\"spacepress/admin\""
+            && let Some(help) = crate::eval::admin_rename_help(name)
+        {
+            format!("{module} has no export named `{name}`. {help}")
+        } else {
+            let mut message = Vec::new();
+            write_flattened_diagnostic_message(&mut message, d, "\n");
+            String::from_utf8_lossy(&message).trim_end().to_string()
+        };
         let severity = if d.category().name() == "error" {
             "error"
         } else {
@@ -469,7 +479,7 @@ fn run(
             column,
             code: format!("{}{}", if d.source().is_empty() { "TS" } else { d.source() }, d.code()),
             severity,
-            message: String::from_utf8_lossy(&message).trim_end().to_string(),
+            message,
         });
     }
     let program = programs[0];

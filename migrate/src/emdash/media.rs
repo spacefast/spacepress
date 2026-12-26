@@ -36,7 +36,7 @@ pub(super) fn image(
             entries.push(entry(
                 at,
                 "review",
-                "external featured image URL retained without downloading an attachment",
+                "external image URL retained without downloading an attachment",
             ));
             return Ok(image);
         }
@@ -85,6 +85,6 @@ pub(super) fn image(
     let url = format!("/emdash-media/{}.{ext}", spacepress::hex(Sha256::digest(&data)));
     assets.insert(format!("public{url}"), data);
     image["src"] = url.into();
-    entries.push(entry(at, "copied", "public featured image copied as a static asset"));
+    entries.push(entry(at, "copied", "public image copied as a static asset"));
     Ok(image)
 }

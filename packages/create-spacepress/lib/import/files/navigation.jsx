@@ -29,7 +29,7 @@ export function useRouterState({ select } = {}) {
       return result;
     };
   }, [read, select]);
-  return useSyncExternalStore(router.subscribeState, snapshot);
+  return useSyncExternalStore(router.subscribeState, snapshot, snapshot);
 }
 export function useMatches(options) { return useRouterState({ select: state => select(state.matches, options) }); }
 export function useLocation(options) { return useRouterState({ select: state => select(state.location, options) }); }
@@ -120,7 +120,7 @@ export function RouterContextProvider({ router, children }) {
 
 export function RouterProvider({ router }) {
   useEffect(() => {
-    void router.load();
+    if (!router.state.resolvedLocation) void router.load();
     return () => router.destroy();
   }, [router]);
   return <RouterContextProvider router={router}><HeadContent /><Outlet /></RouterContextProvider>;

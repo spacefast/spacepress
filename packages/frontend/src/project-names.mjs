@@ -93,9 +93,9 @@ export function projectNames(root, appDir) {
       if (id.startsWith('\0') || !own(importer)) return null;
       const [name, query] = id.split(/\?(.*)/s);
       let file = projectFile(name, path.dirname(importer.split('?')[0]));
-      if (imageObjects && query === undefined && image.test(name)) {
-        file ??= (await this.resolve(id, importer, { skipSelf: true }))?.id.split('?')[0];
-        if (file) return `${prefix}${file}.mjs`;
+      if (imageObjects && (query === undefined || query === 'meta') && image.test(name)) {
+        file ??= (await this.resolve(name, importer, { skipSelf: true }))?.id.split('?')[0];
+        if (file) return `${query === 'meta' ? metaPrefix : prefix}${file}.mjs`;
       }
       return file ? file + (query === undefined ? '' : `?${query}`) : null;
     },
@@ -106,12 +106,17 @@ export function projectNames(root, appDir) {
       return renamed(code, id, (name) => name.includes('?') ? undefined : projectFile(name, path.dirname(id)));
     },
     async load(id) {
-      if (!id.startsWith(prefix)) return null;
-      const file = id.slice(prefix.length, -'.mjs'.length);
+      const source = virtualImage(id);
+      if (!source) return null;
+      const { file, meta } = source;
       this.addWatchFile(file);
       const size = imageSize(await readFile(file));
       if (!size) this.error(`can't read the width and height of ${normalizePath(path.relative(root, file))}. Is it a valid image?`);
-      return `import src from ${JSON.stringify(file)};\nexport default { src, width: ${size.width}, height: ${size.height} };`;
+      // Explicit ?meta matches the server loader. Older imports keep the
+      // three fields the Next.js browser adapter has always supplied.
+      const format = path.extname(file).slice(1).toLowerCase().replace(/^jpg$/, 'jpeg');
+      const fields = meta ? { ...size, format } : size;
+      return `import src from ${JSON.stringify(file)};\nexport default { src, ...${JSON.stringify(fields)} };`;
     },
   };
 }
@@ -169,6 +174,12 @@ export function commonjsPackages(exportsOf) {
 
 const image = /\.(png|jpe?g|gif|webp|avif|svg|ico|bmp)$/i;
 const prefix = '\0spacepress:image:';
+const metaPrefix = '\0spacepress:image-meta:';
+function virtualImage(id) {
+  const meta = id.startsWith(metaPrefix);
+  if (!meta && !id.startsWith(prefix)) return;
+  return { file: id.slice(meta ? metaPrefix.length : prefix.length, -'.mjs'.length), meta };
+}
 
 const UNITS = { px: 1, em: 16, rem: 16, ex: 8, pt: 96 / 72, pc: 16, cm: 96 / 2.54, mm: 96 / 25.4, in: 96 };
 
@@ -267,7 +278,7 @@ export function loadedFiles(file) {
     plugin: {
       name: 'spacepress:loaded-files',
       buildEnd() {
-        add([...this.getModuleIds()].map((id) => (id.startsWith(prefix) ? id.slice(prefix.length, -'.mjs'.length) : id.replace(/^\0/, '')).split('?')[0]).filter((id) => path.isAbsolute(id)));
+        add([...this.getModuleIds()].map((id) => (virtualImage(id)?.file ?? id.replace(/^\0/, '')).split('?')[0]).filter((id) => path.isAbsolute(id)));
       },
     },
   };

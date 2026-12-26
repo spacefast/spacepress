@@ -80,10 +80,54 @@ test('a static Astro layout becomes editable Pages with each document head and p
   assert.deepEqual(await page.getByRole('heading', { level: 1 }).allTextContents(), ['South &amp; ridge']);
   assert.equal(await page.getAttribute('meta[name=description]', 'content'), 'From the old bridge.');
   assert.equal(await page.textContent('main p'), 'Keep left at the fork & look for the red marker.');
+  await open('/notes/');
+  assert.equal(await page.title(), 'Walking guide');
+  assert.equal(await page.getAttribute('meta[name=description]', 'content'), 'Hiking is fun');
+  assert.deepEqual(await page.getByRole('heading', { level: 1 }).allTextContents(), ['Trail map']);
+  assert.equal(await page.$eval('img[alt="The ridgeline"]', (img) => img.naturalWidth), 72);
+  await page.getByRole('link', { name: 'All walks' }).click();
+  await page.waitForURL(url + '/');
+  assert.deepEqual(await page.getByRole('heading', { level: 1 }).allTextContents(), ['Hills & valleys']);
+  await open('/guide/');
+  assert.deepEqual(await page.getByRole('heading', { level: 1 }).allTextContents(), ['Route guide']);
   assert.equal((await fetch(url + '/notes/missing/')).status, 404);
+  const route = await fetch(url + '/api/ridge/?name=Rose+%26+Ivy', { headers: { 'X-Source': 'map' } });
+  assert.equal(route.status, 200);
+  assert.deepEqual(await route.json(), { slug: 'ridge', name: 'Rose & Ivy', source: 'map' });
+  const created = await fetch(url + '/api/valley/', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ km: 7 }) });
+  assert.equal(created.status, 201);
+  assert.equal(created.headers.get('x-route'), 'trails');
+  assert.deepEqual(await created.json(), { slug: 'valley', value: { km: 7 } });
+  const moved = await fetch(url + '/api/old/', { redirect: 'manual' });
+  assert.equal(moved.status, 307);
+  assert.equal(new URL(moved.headers.get('location'), url).pathname, '/guide/');
   assert.deepEqual(errors, []);
   const { stdout } = await exec(bin, ['check', project, '--json'], { env });
-  assert.deepEqual(JSON.parse(stdout).routePlan.filter((route) => route.type === 'page').map(({ pattern, editing }) => [pattern, editing]).sort(), [['/', 'page'], ['/notes/ridge', 'page']]);
+  assert.deepEqual(JSON.parse(stdout).routePlan.filter((route) => route.type === 'page').map(({ pattern, editing }) => [pattern, editing]).sort(), [['/', 'page'], ['/guide', 'page'], ['/notes', 'page'], ['/notes/ridge', 'page']]);
+});
+
+test('Next.js request data arrives in the first HTML and in native dynamic GET and POST routes', async () => {
+  const { url } = await imported('next-server');
+  const headers = { 'x-language': 'fr', cookie: 'shelf=west' };
+  // No browser or hydration. The same URL must answer each visitor independently.
+  for (const [sent, name] of [[headers, 'fr/west'], [{}, 'en/guest'], [{ 'x-language': 'es', cookie: 'shelf=east' }, 'es/east']]) {
+    const page = await fetch(url + '/notes/pine?view=short', { headers: sent });
+    assert.equal(page.status, 200);
+    assert.match(page.headers.get('cache-control'), /private|no-store/);
+    const html = await page.text();
+    assert.equal(html.match(/<main>.*?<\/main>/s)?.[0], `<main><h1>pine</h1><p>short</p><strong>${name}</strong></main>`);
+  }
+  const read = await fetch(url + '/api/notes/pine?view=short', { headers });
+  assert.equal(read.status, 200);
+  assert.equal(read.headers.get('x-note'), 'pine');
+  assert.deepEqual(await read.json(), { id: 'pine', path: '/api/notes/pine', view: 'short', shelf: 'west', translated: true });
+  const guest = await fetch(url + '/api/notes/blue%20sky');
+  assert.equal(guest.status, 200);
+  assert.deepEqual(await guest.json(), { id: 'blue sky', path: '/api/notes/blue%20sky', view: null, shelf: 'guest', translated: false });
+  const created = await fetch(url + '/api/notes/oak', { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ title: 'Leaf' }) });
+  assert.equal(created.status, 201);
+  assert.equal(created.headers.get('x-note'), 'oak');
+  assert.deepEqual(await created.json(), { id: 'oak', title: 'Leaf', language: 'fr' });
 });
 
 test('an imported Next.js app serves its pages, islands, metadata and API routes', async () => {
@@ -114,6 +158,35 @@ test('an imported Next.js app serves its pages, islands, metadata and API routes
   await open('/blog/first');
   assert.equal(await page.title(), 'First light | Field notes');
   assert.equal(await page.innerHTML('.prose'), '<p>Hello <strong>sky</strong></p>');
+  // The navigation island has a different server shape on a post. The same
+  // keyboard link should still be focused after WordPress replaces that island.
+  await page.evaluate(() => {
+    const plugin = document.createElement('meta');
+    plugin.setAttribute('property', 'og:title');
+    plugin.content = 'Plugin title';
+    document.head.append(plugin);
+    window.pluginTag = plugin;
+  });
+  const head = () => page.evaluate(() => ({
+    canonical: document.querySelector('link[rel="canonical"]')?.href,
+    images: Array.from(document.querySelectorAll('meta[property="og:image"]'), (tag) => new URL(tag.content).pathname),
+    titles: Array.from(document.querySelectorAll('meta[property="og:title"]'), (tag) => tag.content).sort(),
+    plugin: window.pluginTag?.isConnected,
+  }));
+  const post = await head();
+  assert.match(post.canonical, /\/blog\/first\/?$/);
+  assert.deepEqual(post.images, ['/cover.png', '/detail.png']);
+  await page.focus('nav a[href="/"]');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelector('main h1')?.textContent === 'Latest');
+  await page.waitForFunction(() => document.querySelector('nav a.font-bold')?.textContent === 'Home');
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'Home');
+  await page.keyboard.press('Tab');
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent), 'About');
+  assert.deepEqual(await head(), { canonical: undefined, images: ['/og.png'], titles: ['Field notes', 'Plugin title'], plugin: true });
+  await page.goBack();
+  await page.waitForFunction(() => document.querySelector('main h1')?.textContent === 'First light');
+  assert.deepEqual(await head(), post);
   // Next.js serves the fallback head, then hydrates with the matched page's completed metadata.
   const missing = await open('/blog/nope');
   assert.equal(missing.status(), 404);

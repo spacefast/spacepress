@@ -40,7 +40,7 @@ export function useSearchParams() {
   const search = url.includes("?") ? url.slice(url.indexOf("?") + 1) : "";
   return useMemo(() => new URLSearchParams(search), [search]);
 }
-type Move = { replace?: boolean; scroll?: boolean };
+type Move = { replace?: boolean; scroll?: boolean; onComplete?: () => void };
 /** Told when a move to another page starts, when that page is shown, and when another move or Back came first. */
 type Step = "start" | "complete" | "cancel";
 export const moves = new Set<(what: Step, address: string) => void>();
@@ -53,13 +53,19 @@ entries?.addEventListener("currententrychange", (event) => { entry = (event as E
 /** The Pages Router's: shows `href` at another address, when that is the page already open. */
 export const mask: { open?: (href: string, as: string, move: Move) => boolean } = {};
 /** SpacePress's router takes this event and shows the page. Without it, or for another site, the browser loads it. */
-export function navigate(href: string, { replace = false, scroll = true }: Move = {}): void {
+export function navigate(href: string, { replace = false, scroll = true, onComplete }: Move = {}): void {
   const url = new URL(href, window.location.href);
   const here = window.location;
   const inPage = url.href.includes("#") && url.pathname === here.pathname && url.search === here.search;
   if (!inPage && url.origin === here.origin) {
     cancel?.();
-    const end = (what: Step) => { document.removeEventListener("sp:navigated", shown); window.removeEventListener("popstate", left); cancel = undefined; tell(what, url); };
+    const end = (what: Step) => {
+      document.removeEventListener("sp:navigated", shown);
+      window.removeEventListener("popstate", left);
+      cancel = undefined;
+      if (what === "complete") onComplete?.();
+      tell(what, url);
+    };
     // `back`: SpacePress's router took Back, so `popstate` doesn't come here.
     const shown = (event: Event) => { const { asked, back } = (event as CustomEvent).detail ?? {}; if (asked === url.href) end("complete"); else if (back) end("cancel"); };
     const left = (event: PopStateEvent) => { if (entries ? entry === "traverse" : event.state !== null) end("cancel"); };

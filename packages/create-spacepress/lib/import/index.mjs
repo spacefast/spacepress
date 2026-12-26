@@ -429,7 +429,12 @@ async function contents(state, stage) {
 /** Builds the browser code. An app whose types are fine can still fail here. */
 async function bundles(bin, stage, state) {
   const loaded = join(stage, '.sp-loaded');
-  try { await exec(bin, ['frontend', stage], { maxBuffer: 64 * 1024 * 1024, env: { ...process.env, SP_FRONTEND_LOADED: loaded } }); return strangers(state, await realpath(stage), await readFile(loaded, 'utf8').catch(() => undefined)); } catch (error) {
+  try {
+    // Unlike a full build, frontend alone doesn't write the typed client that actions import.
+    if (state.startActions?.size) await exec(bin, ['generate', stage, '--quiet']);
+    await exec(bin, ['frontend', stage], { maxBuffer: 64 * 1024 * 1024, env: { ...process.env, SP_FRONTEND_LOADED: loaded } });
+    return strangers(state, await realpath(stage), await readFile(loaded, 'utf8').catch(() => undefined));
+  } catch (error) {
     const text = `${error.stderr || error.stdout || error.message}`.replaceAll(`${stage}/`, '');
     const lines = text.split('\n').map((item) => item.trim());
     const why = lines.find((item) => /^(\[(?!MODULE_LEVEL)[A-Z_]+\]|\[plugin (?!rolldown)|Error:)/.test(item)) ?? lines.find((item) => /^error/.test(item)) ?? 'the browser build failed';
@@ -690,7 +695,7 @@ export const usage = `Import an Astro, Next.js or TanStack Start app:
   npx create-spacepress@latest --import [directory]
 
   --native-router Replace Start and TanStack Router with SpacePress pages and navigation
-  --client-router Keep TanStack Router in a Start SPA and build a SpacePress page for each URL
+  --client-router Keep TanStack Router for navigation and serve Start pages and handlers in SpacePress
   --canvas=/route:folder
                   Edit JSX text in a React page with Space Canvas. Repeat per page
   --dry-run       Report what would change and write nothing. It still runs the

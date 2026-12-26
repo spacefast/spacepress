@@ -20,6 +20,9 @@ const template = (name) => readFileSync(new URL(`./files/${name}`, import.meta.u
 /** The app as written, for code that Node runs. The rest of the import sees getters that look their answer up. */
 function original(plan) {
   if (!plan.source) {
+    // A project may have its own content.ts or getters.ts. Give its Node
+    // script a distinct name before the build scripts claim their files.
+    for (const file of [CONTENT, LIST, GETTERS]) claimRoute(plan, file, 'content build');
     const project = Object.assign(Object.create(Project.prototype), plan.project, { cache: new Map(plan.project.cache), loads: undefined });
     plan.source = Object.assign(Object.create(plan), { project, scripts: new Map([...plan.scripts ?? []].filter(([key]) => key.startsWith('node:'))), runs: undefined, source: undefined });
   }
@@ -139,7 +142,9 @@ export function builtHandler(plan, file, route, out) {
   plan.moved.add(file);
   plan.files.set(answers, `// Written by ${CONTENT}. Change ${file} instead.\nexport const answers: Record<string, { status: number; headers: Record<string, string>; body: string }> = {};\n`);
   const key = params.length ? `[${params.map(({ name }) => `request.params[${JSON.stringify(name)}] ?? ""`).join(', ')}].join("\\n")` : '""';
-  plan.files.set(at, `import type { RouteRequest } from "spacepress/app";\nimport { answers } from ${JSON.stringify(relativeImport(at, answers))};\n\nexport const access = "anyone";\n\n// ${file} ran in the build, and still does: ${CONTENT} writes its answers.\nexport async function GET(request: RouteRequest) {\n  const key = ${key};\n  const found = Object.hasOwn(answers, key) ? answers[key] : undefined;\n  if (!found) return new Response("Not Found", { status: 404 });\n  return new Response(new Uint8Array(Buffer.from(found.body, "base64")), { status: found.status, headers: found.headers });\n}\n`);
+  const request = params.length ? 'request: RouteRequest' : '';
+  const types = params.length ? 'import type { RouteRequest } from "spacepress/app";\n' : '';
+  plan.files.set(at, `/// <reference lib="es2022.object" />\n${types}import { answers } from ${JSON.stringify(relativeImport(at, answers))};\n\nexport const access = "anyone";\n\n// ${file} ran in the build, and still does: ${CONTENT} writes its answers.\nexport async function GET(${request}) {\n  const key = ${key};\n  const found = Object.hasOwn(answers, key) ? answers[key] : undefined;\n  if (!found) return new Response("Not Found", { status: 404 });\n  return new Response(new Uint8Array(Buffer.from(found.body, "base64")), { status: found.status, headers: found.headers });\n}\n`);
   return true;
 }
 

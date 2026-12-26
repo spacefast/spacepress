@@ -316,6 +316,19 @@ test('an island inside another one\'s children reads its context and keeps its s
       await page.close();
     }
   });
+  await t.test('a new layout keeps its server content while a child script is still loading', async () => {
+    const page = await open('menu');
+    await page.waitForLoadState('load');
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    await page.evaluate(next => { document.querySelector('main').innerHTML = next; }, wrap(plain('Plain')));
+    await shows(page, 'label', 'x');
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    assert.equal(await page.locator('#plain').count(), 1);
+    await page.addScriptTag({ type: 'module', url: manifest['demo/Plain'].scripts[0] });
+    await page.waitForFunction(() => document.body.classList.contains('inner'));
+    assert.deepEqual(await page.locator('#plain').allTextContents(), ['plain']);
+    await page.close();
+  });
   await t.test('after a navigation, nobody sees what the build drew for one whose surroundings have changed since', async () => {
     const page = await browser.newPage();
     await page.goto(`http://127.0.0.1:${server.address().port}/?outer=rendered`);

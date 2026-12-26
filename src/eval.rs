@@ -5376,6 +5376,18 @@ fn commerce_export(name: &str, span: Span) -> R<Value> {
     }))
 }
 
+pub(crate) fn admin_rename_help(name: &str) -> Option<String> {
+    let replacement = match name {
+        "adminView" => "defineView",
+        "AdminView" => "View",
+        "AdminViewDefinition" => "ViewDefinition",
+        _ => return None,
+    };
+    Some(format!(
+        "Replace `{name}` with `{replacement}` in the import and any references."
+    ))
+}
+
 fn admin_export(name: &str, span: Span) -> R<Value> {
     Ok(Value::Builtin(match name {
         "adminScreen" => Builtin::AdminScreen,
@@ -5400,7 +5412,9 @@ fn admin_export(name: &str, span: Span) -> R<Value> {
         | "ItemRef" => return Ok(Value::Undef),
         _ => {
             let mut d = Diag::new(span, format!("\"spacepress/admin\" has no export named `{name}`"));
-            if let Some(s) = suggest(name, ADMIN_EXPORTS.iter().copied()) {
+            if let Some(help) = admin_rename_help(name) {
+                d = d.help(help);
+            } else if let Some(s) = suggest(name, ADMIN_EXPORTS.iter().copied()) {
                 d = d.help(format!("did you mean `{s}`?"));
             }
             return Err(Ctl::Err(d));

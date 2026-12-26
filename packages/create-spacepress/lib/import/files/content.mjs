@@ -70,6 +70,7 @@ function write({ out, getters }, [first, ...others], takers) {
   const failed = [first, ...others].find((one) => one.failed);
   if (failed) throw new Error(failed.failed);
   const parts = ["// Written by data/content.mjs from the app's content files. Change those instead.\n"];
+  if (getters.some((getter) => getter.params)) parts.push('/// <reference lib="es2022.object" />');
   for (const [i, getter] of getters.entries()) {
     const { found, missing } = first.getters[i];
     if (others.some((other) => JSON.stringify(first.getters[i]) !== JSON.stringify(other.getters[i]))) throw new Error(`${getter.name}() answers something else when it runs again at another time. Its answer has to come from the files alone${takers.length ? `, and not from the time or random value that the package ${takers.join(" or ")} reads. Use the package in the function that calls it` : ""}`);

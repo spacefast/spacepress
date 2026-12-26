@@ -1,6 +1,8 @@
 //! Convert a version 1 EmDash content seed without opening its database or loading its project.
 mod blocks;
 mod media;
+mod presentation;
+mod schema;
 #[cfg(test)]
 mod tests;
 
@@ -12,8 +14,7 @@ use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
 
-const USAGE: &str =
-    "usage: spacepress-migrate --from emdash content <seed.json> --out <new-dir> [--media-dir <dir>] [--dry-run]";
+const USAGE: &str = "usage: spacepress-migrate --from emdash content <seed.json> --out <new-dir> [--media-dir <dir>] [--frontend <url>] [--dry-run]";
 
 pub fn cli(args: &[String]) -> ExitCode {
     let [source, flag, output, options @ ..] = args else {
@@ -22,6 +23,7 @@ pub fn cli(args: &[String]) -> ExitCode {
     };
     let mut rest = options;
     let mut media = None;
+    let mut frontend = None;
     let mut dry = false;
     while let Some((arg, tail)) = rest.split_first() {
         rest = tail;
@@ -29,6 +31,10 @@ pub fn cli(args: &[String]) -> ExitCode {
             "--dry-run" if !dry => dry = true,
             "--media-dir" if media.is_none() && rest.first().is_some_and(|s| !s.starts_with('-')) => {
                 media = Some(Path::new(&rest[0]));
+                rest = &rest[1..];
+            }
+            "--frontend" if frontend.is_none() && rest.first().is_some_and(|s| !s.starts_with('-')) => {
+                frontend = Some(rest[0].as_str());
                 rest = &rest[1..];
             }
             _ => {
@@ -44,7 +50,7 @@ pub fn cli(args: &[String]) -> ExitCode {
     let out = Path::new(output);
     let mut report = Report::new("emdash");
     match project::unused_output(out)
-        .and_then(|()| candidate(Path::new(source), media, &mut report.entries))
+        .and_then(|()| candidate(Path::new(source), media, frontend, &mut report.entries))
         .and_then(|files| if dry { Ok(()) } else { project::write(out, &files) })
     {
         Ok(()) => report.status = if dry { "dry-run" } else { "written" },
@@ -72,10 +78,19 @@ fn only(item: &Value, supported: &[&str], at: &str) -> Result<(), Failure> {
     if let Some(key) = object.keys().find(|k| !supported.contains(&k.as_str())) {
         return Err(fail(
             &pointer(at, key),
-            "unsupported in a posts and pages import, port this field first",
+            "unsupported in a content import, port this field first",
         ));
     }
     Ok(())
+}
+
+fn valid_link(href: &str) -> bool {
+    ["/", "#", "https://", "http://", "mailto:", "tel:"]
+        .iter()
+        .any(|p| href.starts_with(p))
+        && !href.starts_with("//")
+        && !href.contains('\\')
+        && !href.chars().any(char::is_control)
 }
 
 #[derive(Default)]
@@ -94,7 +109,7 @@ impl Candidate {
                 "use lowercase ASCII words and numbers separated by hyphens, at most 200 bytes",
             ));
         }
-        if matches!(kind, "posts" | "pages")
+        if !matches!(kind, "category" | "tag" | "credits")
             && (slug.bytes().all(|c| c.is_ascii_digit())
                 || matches!(slug, "feed" | "rdf" | "rss" | "rss2" | "atom" | "embed")
                 || matches!((kind, slug), ("posts", "hello-world") | ("pages", "sample-page")))
@@ -116,7 +131,7 @@ impl Candidate {
             let at = format!("/taxonomies/{i}");
             let kind = text(tax, "name", &at)?;
             if !matches!(kind, "category" | "tag") || tax.get("translationOf").is_some() {
-                return Err(fail(&at, "only the category and tag taxonomies on posts are supported"));
+                return Err(fail(&at, "only category and tag taxonomies are supported"));
             }
             for (j, term) in list(tax, "terms", &at)?.iter().enumerate() {
                 let at = format!("{at}/terms/{j}");
@@ -155,16 +170,11 @@ impl Candidate {
         at: &str,
         media: Option<&Path>,
         entries: &mut Vec<Entry>,
+        fields: &schema::Fields,
     ) -> Result<(), Failure> {
         only(item, &["slug", "id", "status", "data", "taxonomies", "bylines"], at)?;
         let data = &item["data"];
-        let fields = if kind == "posts" {
-            &["title", "content", "excerpt", "featured_image"][..]
-        } else {
-            &["title", "content"][..]
-        };
         let path = format!("{at}/data");
-        only(data, fields, &path)?;
         let title = text(data, "title", &path)?;
         if title.trim().is_empty() {
             return Err(fail(&format!("{path}/title"), "missing title"));
@@ -175,29 +185,17 @@ impl Candidate {
             Some(Value::String(s)) if s == "draft" || s == "published" => s,
             _ => return Err(fail(&format!("{at}/status"), "expected draft or published")),
         };
-        let mut row = json!({"title":title,"slug":item["slug"],"status":status});
-        if !data["content"].is_null() {
-            row["body"] = blocks::render(list(data, "content", &path)?, &format!("{path}/content"))?.into();
+        let mut row = schema::Values {
+            candidate: self,
+            media,
+            published: status == "published",
+            entries,
         }
-        if !data["excerpt"].is_null() {
-            row["excerpt"] = text(data, "excerpt", &path)?.into();
-        }
-        if !data["featured_image"].is_null() {
-            row["featured_image"] = media::image(
-                &data["featured_image"],
-                &format!("{path}/featured_image"),
-                status == "published",
-                media,
-                &mut self.assets,
-                entries,
-            )?;
-        }
+        .row(data, &path, fields, true)?;
+        row["slug"] = item["slug"].clone();
+        row["status"] = status.into();
         if let Some(terms) = item.get("taxonomies") {
-            only(
-                terms,
-                if kind == "posts" { &["category", "tag"] } else { &[] },
-                &format!("{at}/taxonomies"),
-            )?;
+            only(terms, &["category", "tag"], &format!("{at}/taxonomies"))?;
             for key in ["category", "tag"] {
                 if terms.get(key).is_some() {
                     row[key] = terms[key].clone();
@@ -227,15 +225,65 @@ impl Candidate {
         if !roles.is_empty() {
             row["rolesBySlug"] = json!(roles);
         }
+        // Seed compares the input to the stored WordPress fields byte for byte. Supply plain
+        // text in its saved form so KSES cannot turn an identical replay into a new revision.
+        row["title"] = post_text(title.trim_matches([' ', '\t', '\n', '\r', '\0', '\x0b'])).into();
+        if matches!(kind, "posts" | "pages")
+            && let Some(excerpt) = row["excerpt"].as_str()
+        {
+            // WpPostStore reads an empty post_excerpt as null.
+            row["excerpt"] = if excerpt.is_empty() {
+                Value::Null
+            } else {
+                post_text(excerpt).into()
+            };
+        }
         self.record(kind, row, at)
     }
+}
+
+fn post_text(value: &str) -> String {
+    value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+// The compiler also permits a base path. The EmDash templates route from the
+// site root, so require a bare origin and never echo rejected credentials.
+fn frontend_origin(value: &str) -> Result<String, Failure> {
+    let invalid = || {
+        fail(
+            "/frontend",
+            "Use an HTTPS origin without credentials, path, query or fragment. HTTP is allowed only on localhost.",
+        )
+    };
+    let origin = spacepress::kind_url::frontend_url(value).map_err(|_| invalid())?;
+    let (_, authority) = value
+        .strip_suffix('/')
+        .unwrap_or(value)
+        .split_once("://")
+        .ok_or_else(invalid)?;
+    if authority.contains(['/', '@']) {
+        return Err(invalid());
+    }
+    Ok(origin)
 }
 
 fn candidate(
     source: &Path,
     media: Option<&Path>,
+    frontend: Option<&str>,
     entries: &mut Vec<Entry>,
 ) -> Result<BTreeMap<String, Vec<u8>>, Failure> {
+    let frontend = if let Some(value) = frontend {
+        let origin = frontend_origin(value)?;
+        entries.push(entry(
+            "/frontend",
+            "mapped",
+            format!("WordPress links to the Astro frontend at {origin}"),
+        ));
+        format!("frontend: {}, ", json!(origin))
+    } else {
+        String::new()
+    };
     let seed = input::parse(
         Path::new("seed.json"),
         &fs::read_to_string(source).map_err(io)?,
@@ -244,19 +292,23 @@ fn candidate(
     if seed["version"] != "1" {
         return Err(fail("/version", "expected EmDash seed version \"1\""));
     }
+    if seed.get("access").is_some() {
+        return Err(fail("/access", "port the source access rules before importing content"));
+    }
     let content = &seed["content"];
     if content.as_object().is_none_or(|o| o.is_empty()) {
         return Err(fail(
             "/content",
-            "export posts and pages with emdash export-seed --with-content posts,pages",
+            "export records with emdash export-seed --with-content and your collection slugs",
         ));
     }
-    only(content, &["posts", "pages"], "/content")?;
+    let mut schemas = BTreeMap::new();
+    let mut collections = String::new();
     let mut links = json!({});
     for (i, collection) in list(&seed, "collections", "")?.iter().enumerate() {
         let at = format!("/collections/{i}");
-        let name = text(collection, "slug", &at)?;
-        if !matches!(name, "posts" | "pages") {
+        let name = schema::ident(collection, &at)?;
+        if !matches!(name, "posts" | "pages") && content.get(name).is_none() {
             entries.push(entry(&at, "review", "excluded collection schema"));
             continue;
         }
@@ -270,11 +322,66 @@ fn candidate(
             _ => return Err(fail(&format!("{at}/urlPattern"), "expected a path ending with /{slug}")),
         };
         links[name] = pattern.into();
+        let fields = schema::collection(&seed, collection, &at)?;
+        if !matches!(name, "posts" | "pages") {
+            let label = json!(collection["label"].as_str().unwrap_or(name));
+            let columns = schema::declarations(&fields, false);
+            let body = if schema::has_body(&fields) {
+                r#"content: "body","#
+            } else {
+                ""
+            };
+            collections.push_str(&format!(
+                r#"
+export const {name} = collection({{
+  {columns},
+  slug: f.slug({{ source: "title" }})
+}}, {{
+  label: {label}, title: "title", {body} revisions: true, seed: "content/{name}/*.json",
+  access: {{
+    read: ctx => ["admin", "editor"].includes(ctx.user?.role ?? "") ? true : {{ status: "published" }},
+    create: "editor", update: "editor", delete: "editor"
+  }}
+}});
+"#
+            ));
+        }
+        schemas.insert(name, fields);
+    }
+    let mut targets = BTreeMap::new();
+    for (i, tax) in list(&seed, "taxonomies", "")?.iter().enumerate() {
+        let path = format!("/taxonomies/{i}");
+        let name = text(tax, "name", &path)?;
+        if tax.get("access").is_some() {
+            return Err(fail(
+                &pointer(&path, "access"),
+                "port the source taxonomy access rules before importing content",
+            ));
+        }
+        let mut names = BTreeSet::new();
+        for kind in list(tax, "collections", &path)? {
+            let kind = kind
+                .as_str()
+                .filter(|v| schemas.contains_key(v))
+                .ok_or_else(|| fail(&path, "expected a declared collection"))?;
+            if !names.insert(kind) {
+                return Err(fail(&path, "duplicate taxonomy collection"));
+            }
+        }
+        if names.is_empty() {
+            names.insert("posts");
+        }
+        if targets
+            .insert(name, names.into_iter().collect::<Vec<_>>().join(", "))
+            .is_some()
+        {
+            return Err(fail(&path, "duplicate taxonomy"));
+        }
     }
     let mut candidate = Candidate::default();
     candidate.terms(&seed)?;
     for (kind, items) in content.as_object().expect("checked above") {
-        let at = format!("/content/{kind}");
+        let at = pointer("/content", kind);
         if links.get(kind).is_none() {
             return Err(fail(&at, "missing collection declaration"));
         }
@@ -295,12 +402,12 @@ fn candidate(
             if !ids.insert(text(item, "id", &path)?) {
                 return Err(fail(&path, "duplicate entry id"));
             }
-            candidate.article(kind, item, &path, media, entries)?;
+            candidate.article(kind, item, &path, media, entries, &schemas[kind.as_str()])?;
         }
         entries.push(entry(
             &at,
             "mapped",
-            format!("{} WordPress {kind}, seeded once with editable blocks", ids.len()),
+            format!("{} WordPress {kind}, seeded once with editable fields", ids.len()),
         ));
     }
     entries.push(entry(
@@ -313,10 +420,23 @@ fn candidate(
         "review",
         "Check destination URLs and internal links. WordPress may rename slugs that already exist.",
     ));
+    if !list(&seed, "blockTypes", "")?.is_empty() {
+        entries.push(entry("/blockTypes","review","Allowed version 1 sections become editable layouts. Check the theme, validation patterns and any unused layouts separately."));
+    }
     for (name, value) in seed.as_object().expect("seed has content") {
         if !matches!(
             name.as_str(),
-            "$schema" | "meta" | "version" | "collections" | "content" | "taxonomies" | "bylines"
+            "$schema"
+                | "meta"
+                | "version"
+                | "collections"
+                | "content"
+                | "taxonomies"
+                | "bylines"
+                | "blockTypes"
+                | "settings"
+                | "menus"
+                | "widgetAreas"
         ) && !value.as_array().is_some_and(Vec::is_empty)
         {
             entries.push(entry(
@@ -326,9 +446,27 @@ fn candidate(
             ));
         }
     }
+    let (meta, presentation) = presentation::import(&seed, entries, &mut candidate)?;
     candidate.files.insert(
         "spacepress.config.ts".to_owned(),
-        include_str!("emdash/project.ts.in").replace("PERMALINKS", &links.to_string()),
+        format!(
+            include_str!("emdash/project.ts.in"),
+            frontend = frontend,
+            post_fields = schemas
+                .get("posts")
+                .map(|f| schema::declarations(f, true))
+                .unwrap_or_default(),
+            page_fields = schemas
+                .get("pages")
+                .map(|f| schema::declarations(f, true))
+                .unwrap_or_default(),
+            collections = collections,
+            presentation = presentation,
+            meta = meta,
+            category_targets = targets.get("category").map_or("posts", String::as_str),
+            tag_targets = targets.get("tag").map_or("posts", String::as_str),
+            permalinks = links
+        ),
     );
     // Check both the generated project and every seed record, including slug references.
     let request = json!({"files":candidate.files,"checkContent":true});

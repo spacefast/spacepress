@@ -63,6 +63,29 @@ if (page) {
       const value = page.getAttribute(`data-sp-${name}`);
       // A page cached by an earlier build may omit this field. Keep the one shown.
       if (value === null) continue;
+      if (name === "next-head") {
+        // Keep plugin tags in place. A page may have several images or no card at all.
+        const { canonical, meta } = JSON.parse(value);
+        const tags = document.createDocumentFragment();
+        if (canonical) {
+          const link = document.createElement("link");
+          link.rel = "canonical";
+          link.href = canonical;
+          link.dataset.spNext = "";
+          tags.append(link);
+        }
+        for (const [key, content] of meta) {
+          const tag = document.createElement("meta");
+          tag.setAttribute(key.startsWith("og:") ? "property" : "name", key);
+          tag.content = content;
+          tag.dataset.spNext = "";
+          tags.append(tag);
+        }
+        const previous = document.head.querySelectorAll("link[data-sp-next],meta[data-sp-next]");
+        document.head.insertBefore(tags, previous[0] ?? null);
+        for (const tag of previous) tag.remove();
+        continue;
+      }
       if (name === "title") {
         document.title = value;
         continue;
@@ -87,7 +110,7 @@ if (page) {
   };
   if (page.hasAttribute("data-sp-title")) apply(["title", "description"]);
   new MutationObserver((changes) => apply(new Set(changes.map((change) => change.attributeName.slice("data-sp-".length)))))
-    .observe(page, { attributes: true, attributeFilter: ["data-sp-lang", "data-sp-dir", "data-sp-title", "data-sp-description", "data-sp-islands"] });
+    .observe(page, { attributes: true, attributeFilter: ["data-sp-lang", "data-sp-dir", "data-sp-title", "data-sp-description", "data-sp-next-head", "data-sp-islands"] });
 }
 
 const routerLink = (ref) =>

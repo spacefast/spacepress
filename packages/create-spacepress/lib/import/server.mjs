@@ -14,6 +14,7 @@ import { enumMembers } from './types.mjs';
 import { GOOGLE, GOOGLE_SHIM, PAGES_SHIM } from './pages-shim.mjs';
 import { mdxComponent } from './mdx.mjs';
 import { native } from './native.mjs';
+import { nextActions } from './next-actions.mjs';
 import { convertStyle } from './styles.mjs';
 import { fontClasses, isScript, isImage, isStyle, manifestAt, relativeImport, slug } from './project.mjs';
 
@@ -304,7 +305,6 @@ export function serverModule(plan, file, out = serverPath(file), prepare, part) 
   plan.origins.set(out, file);
   plan.moved.add(file);
   if (plan.current) (plan.uses.get(out) ?? plan.uses.set(out, new Set()).get(out)).add(plan.current);
-  if (module.action) block(program, 'this is a "use server" module. Move each function into a mutation() in sp/server.ts, with an access rule, and use it as the form\'s action');
 
   const api = { edits, module, app, types, head, where, block, names, dropped, render: (node) => edits.render(node.start, node.end), importLocal, out, used: null };
   function importLocal(target, names) { return relativeImport(out, serverModule(plan, target, undefined, undefined, names)); }
@@ -333,7 +333,7 @@ export function serverModule(plan, file, out = serverPath(file), prepare, part) 
     for (const item of found.imports) if (!item.typeOnly) checks(item.target, seen);
   };
   for (const item of module.imports) if (!item.typeOnly && !item.dynamic) checks(item.target);
-  walk(program, (node) => { if (node.type === 'BlockStatement' && node.directives?.some((item) => item.value.value === 'use server')) block(node, 'this function is a server action. Move it into a mutation() in sp/server.ts, with an access rule, and use it as the form\'s action'); });
+  nextActions(plan, api);
 
   // An import nothing runs is a type, whether or not it says so.
   const live = liveNames(program, dropped);
@@ -686,7 +686,8 @@ export function serverModule(plan, file, out = serverPath(file), prepare, part) 
     const fixed = /^["']/.test(href) ? (router ? JSON.parse(href) : get('href').value.value) : undefined;
     const target = address ?? fixed;
     const asset = !router && target?.startsWith('/') && project.has('public' + target.split(/[?#]/)[0]);
-    const plain = activeClass || asset || rest.some((item) => !LINK.has(item.name?.name));
+    // A hydrated Start router owns its links. A second router would replace their DOM.
+    const plain = api.browserRouter || activeClass || asset || rest.some((item) => !LINK.has(item.name?.name));
     const extra = activeClass ? ` data-active-class=${JSON.stringify(activeClass)}${known(property(unwrap(get('activeOptions')?.value?.expression), 'exact')?.value) ? ' data-active-exact=""' : ''}` : '';
     if (activeClass) plan.activeLinks = true;
     if (!plain) app.add('Link');

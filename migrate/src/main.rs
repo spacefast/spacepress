@@ -4,6 +4,7 @@ mod astro;
 mod astro_dist;
 mod config;
 mod emdash;
+mod emdash_theme;
 mod project;
 mod wordpress;
 mod zero;
@@ -11,7 +12,7 @@ mod zero;
 const USAGE: &str = "usage: spacepress-migrate --from <zero|astro|emdash|payload|sanity> <operation> [options]
   zero: app, config, wordpress
   astro: app, dist
-  emdash: content, config
+  emdash: content, config, theme
   payload, sanity: config";
 
 fn main() -> ExitCode {
@@ -29,6 +30,7 @@ fn main() -> ExitCode {
             ("astro", "app") => astro::cli(rest),
             ("astro", "dist") => astro_dist::cli(rest),
             ("emdash", "content") => emdash::cli(rest),
+            ("emdash", "theme") => emdash_theme::cli(rest),
             ("zero", "app") => zero::cli(rest),
             ("zero", "wordpress") => wordpress::cli(rest),
             (_, "config") if config::Source::parse(source).is_some() => config::cli(source, rest),

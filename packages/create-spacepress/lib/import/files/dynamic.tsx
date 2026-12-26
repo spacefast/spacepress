@@ -4,8 +4,8 @@ import type { ComponentType, Context } from "react";
 
 type Found<P> = ComponentType<P> | { default: ComponentType<P> };
 type Options = { loading?: ComponentType<any>; ssr?: boolean };
-/** True while a component replaces the HTML the server sent for it. That HTML stays until every part has loaded. */
-const Replacing = ((globalThis as unknown as Record<symbol, Context<Element | false>>)[Symbol.for("spacepress.replacing")] ??= createContext<Element | false>(false));
+/** The element (true on earlier compilers) while a component replaces the HTML the server sent for it. That HTML stays until every part has loaded. */
+const Replacing = ((globalThis as unknown as Record<symbol, Context<Element | boolean>>)[Symbol.for("spacepress.replacing")] ??= createContext<Element | boolean>(false));
 
 export default function dynamic<P = {}>(load: (() => Promise<Found<P>>) | (Options & { loader: () => Promise<Found<P>> }), options: Options = {}) {
   const run = typeof load === "function" ? load : load.loader;

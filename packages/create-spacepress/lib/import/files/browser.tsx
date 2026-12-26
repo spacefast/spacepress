@@ -7,11 +7,11 @@ import type { AnchorHTMLAttributes, ComponentType, Context, MouseEvent, ReactNod
 
 // A nested island redraws inside its own server element. Read that text once,
 // before React replaces it. A later mount has no server text to preserve.
-const Replacing = ((globalThis as unknown as Record<symbol, Context<Element | false>>)[Symbol.for("spacepress.replacing")] ??= createContext<Element | false>(false));
+const Replacing = ((globalThis as unknown as Record<symbol, Context<Element | boolean>>)[Symbol.for("spacepress.replacing")] ??= createContext<Element | boolean>(false));
 export function ServerYear({ marker }: { marker: string }) {
   const root = useContext(Replacing);
   const [year] = useState(() => {
-    if (!root) return;
+    if (typeof root === "boolean") return;
     const element = root.querySelector(`[data-sp-year="${marker}"]`);
     if (element?.closest("[data-sp-react-island]") === root) return element.textContent?.match(/^[0-9]{4}$/)?.[0];
   });

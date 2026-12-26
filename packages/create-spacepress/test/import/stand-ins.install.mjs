@@ -51,17 +51,23 @@ const { createRoot } = await import("react-dom/client");
 const { flushSync } = await import("react-dom");
 const { default: Link } = await import("./link.js");
 const { default: Image } = await import("./image.js");
+const { ServerYear } = await import("./browser.js");
 const link = createRef();
 let image;
 const root = createRoot(document.getElementById("root"));
 const draw = (ref) => flushSync(() => root.render(createElement(Fragment, null, createElement(Link, { ref: link, href: "/seeds" }, "Seeds"), createElement(Image, { ref, src: "/a.png", alt: "" }))));
 draw((made) => { image = made; });
 const first = [link.current?.tagName, link.current?.getAttribute("href"), image?.tagName, image?.getAttribute("src")];
+// Earlier compilers supplied a boolean when replacing server markup.
+Date.prototype.getFullYear = () => 2001;
+const replacing = globalThis[Symbol.for("spacepress.replacing")];
+flushSync(() => root.render(createElement(replacing.Provider, { value: true }, createElement(ServerYear, { marker: "1" }))));
+const year = document.getElementById("root").textContent;
 root.unmount();
-console.log(JSON.stringify({ first, after: [link.current, image], said }));
+console.log(JSON.stringify({ first, year, after: [link.current, image], said }));
 `;
 
-for (const major of [18, 19]) test(`refs and types work as Next.js's do with React ${major}`, async (t) => {
+for (const major of [18, 19]) test(`refs, types and years work with React ${major}`, async (t) => {
   const root = await mkdtemp(join(tmpdir(), `spacepress-stand-ins-${major}-`));
   t.after(() => rm(root, { recursive: true, force: true }));
   await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'stand-ins', private: true, type: 'module' }));
@@ -84,5 +90,5 @@ for (const major of [18, 19]) test(`refs and types work as Next.js's do with Rea
   }
   await writeFile(join(root, 'run.js'), run);
   const { stdout } = await exec(process.execPath, ['run.js'], { cwd: root });
-  assert.deepEqual(JSON.parse(stdout), { first: ['A', '/seeds', 'IMG', '/a.png'], after: [null, null], said: [] });
+  assert.deepEqual(JSON.parse(stdout), { first: ['A', '/seeds', 'IMG', '/a.png'], year: '2001', after: [null, null], said: [] });
 });

@@ -637,6 +637,23 @@ export default function Contact() {
 - **State attribute.** After a submit, the form has
   `data-sp-form-state="success"` or `"error"`.
 
+### Send a file with a form
+
+A file field posts to a mutation input declared with [`f.upload(bucket)`](/docs/core/actions-jobs-routes#take-a-file-in-a-mutation). Add no `encType`.
+
+```tsx
+<form action={submitReport}>
+	<label>Title <input name="title" required /></label>
+	<label>Scan <input name="scan" type="file" accept="image/*,application/pdf" /></label>
+	{state.error && <p role="alert">{state.error.message}</p>}
+	<button>Send</button>
+</form>
+```
+
+The browser uploads the file first and then posts the form with a reference to it. While it uploads, the form has `aria-busy="true"` and ends with a `<progress data-sp-form-progress>`. It also dispatches `sp:upload` events, whose `detail` has `files`, `loaded` and `total`. Resetting the form cancels the upload. If the upload fails, the form isn't posted and says why; sending it again continues from the bytes the site has. If the mutation refuses the form, the file stays chosen and isn't uploaded again.
+
+Without JavaScript the form still posts its other fields. A form with a chosen file then comes back with an error at that field.
+
 ### Show a WordPress comment thread
 
 Enable comments on the kind in `sp/schema.ts`. The SpacePress blog uses native WordPress posts.
@@ -674,7 +691,7 @@ the same WordPress comment thread.
 
 Put the island in its own `.tsx` file under `sp/components/`, start it with `"use client";`, and export a capitalized function by name. Import that component into the server page. Destructure any props at the top level, call hooks in the component body, and return a single HTML element such as `<div>` so the compiler can attach interactivity directives.
 
-Import standard React hooks (`useState`, `useEffect`, `useRef`) from `"react"`, SpacePress client hooks (`useLive`, `useMutation`, `useMount`, `useEvent`, `sharedState`, `uploadFile`) from `"spacepress/react"`, and typed references (`api`) from `"#sp/api"`. For supported hooks, SpacePress renders the initial HTML in PHP and compiles the interactive logic into a WordPress Interactivity API store. This path runs without React in the browser. [Components that import React libraries](#react-islands-with-npm-packages) use a different runtime.
+Import standard React hooks (`useState`, `useEffect`, `useRef`) from `"react"`, SpacePress client hooks (`useLive`, `useMutation`, `useMount`, `useEvent`, `sharedState`, `uploadFile`, `useUpload`) from `"spacepress/react"`, and typed references (`api`) from `"#sp/api"`. For supported hooks, SpacePress renders the initial HTML in PHP and compiles the interactive logic into a WordPress Interactivity API store. This path runs without React in the browser. [Components that import React libraries](#react-islands-with-npm-packages) use a different runtime.
 
 The compiler renders static labels, attributes and children once. For example,
 a counter can show a long description without copying it into the browser's
@@ -785,6 +802,46 @@ export function Attach() {
 An `onDrop` handler can read `event.dataTransfer.files` too. The bucket's `create` rule decides who may upload.
 
 A third argument takes `filename`, `onProgress`, `signal` and `uploadId`. The upload [continues after a dropped connection](/docs/core/actions-jobs-routes#continue-an-interrupted-upload).
+
+To show progress, or let the visitor pause and cancel, use `useUpload`:
+
+```tsx
+"use client";
+import { useUpload } from "spacepress/react";
+import { api } from "#sp/api";
+
+export function Photos() {
+  const photos = useUpload(api.photos);
+  return (
+    <div>
+      <input type="file" multiple onChange={(event: Event) => photos.start((event.target as HTMLInputElement).files)} />
+      <ul>
+        {photos.files.map((file) => (
+          <li key={file.uploadId}>
+            {file.name}: {file.phase} <progress value={file.loaded} max={file.total} />
+            <button hidden={file.phase !== "uploading"} onClick={() => photos.pause(file.uploadId)}>Pause</button>
+            <button hidden={file.phase !== "paused"} onClick={() => photos.resume(file.uploadId)}>Resume</button>
+            <button hidden={file.phase !== "failed"} onClick={() => photos.retry(file.uploadId)}>Try again</button>
+            <button onClick={() => photos.remove(file.uploadId)}>Remove</button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+```
+
+`photos` also has `loaded`, `total` and `pending` for all files together. `pause`, `resume`, `retry`, `cancel` and `remove` act on every upload when you pass no ID. `remove` takes an upload off the list and never deletes a stored file. `start` resolves to the stored files. See [the phases](/docs/core/actions-jobs-routes#continue-an-interrupted-upload).
+
+For a mutation with an [`f.upload()` input](/docs/core/actions-jobs-routes#take-a-file-in-a-mutation), pass the file to `mutate`. The handle then has the same `uploads`, without `start`:
+
+```tsx
+const submit = useMutation(api.submitReport);
+// in a handler
+await submit.mutate({ title, scan: input.files?.[0] });
+// in the markup
+<progress value={submit.uploads.loaded} max={submit.uploads.total} />
+```
 
 ### Browser code in handlers and effects
 

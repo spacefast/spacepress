@@ -220,8 +220,10 @@ impl Screen<'_, '_, '_> {
             let keys = [SCREEN_KEYS, &["widget"]].concat();
             let opts = options(cfg, span, "defineView()", &keys, self.ev)?;
             if !opts.contains_key("view") || opts.contains_key("form") {
-                return Err(Diag::new(self.at(cfg, "form", span), "defineView() needs a list `view`")
-                    .help("use adminScreen() for a standalone form"));
+                return Err(
+                    Diag::new(self.at(cfg, "form", span), "defineView() needs a list `view`")
+                        .help("use adminScreen() for a standalone form"),
+                );
             }
             opts
         } else {

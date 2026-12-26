@@ -33,6 +33,7 @@ pub const CLIENT_HOOKS: &[&str] = &[
     "useLive",
     "useMutation",
     "uploadFile",
+    "useUpload",
 ];
 
 /// Honest signal hooks for `"use interactive"` components (imported from `"spacepress/interactive"`).
@@ -47,6 +48,7 @@ pub const INTERACTIVE_HOOKS: &[&str] = &[
     "useLive",
     "useMutation",
     "uploadFile",
+    "useUpload",
 ];
 
 /// All hooks supported by the Interactivity API client component compiler.
@@ -63,7 +65,11 @@ pub const HOOKS: &[&str] = &[
     "useLive",
     "useMutation",
     "uploadFile",
+    "useUpload",
 ];
+
+/// What `useUpload()` returns besides its state. Those of a mutation's `uploads` are the same without `start`.
+const UPLOAD_METHODS: &[&str] = &["start", "pause", "resume", "retry", "cancel", "remove", "clear"];
 
 fn is_live_read(op: &str) -> bool {
     matches!(op, "list" | "get" | "count" | "paginate")
@@ -102,6 +108,8 @@ pub enum Binding {
     Mutation(String),
     /// `uploadFile` imported from `"spacepress/react"`: uploads to a `files()` bucket via `spacepress/client`.
     UploadFile,
+    /// `const photos = useUpload(api.<bucket>)`: reactive `{ files, loaded, total, pending }` + [`UPLOAD_METHODS`].
+    Upload,
     /// `sharedState` exported from this module: the state of the module's own store.
     Shared,
     /// An imported CSS module's class map, known at build time: inlined as a JavaScript object.
@@ -144,6 +152,17 @@ pub struct MutationSpec {
     pub field: String,
     pub action: String,
     pub optimistic: Option<Rc<Func>>,
+    /// The action has `f.upload()` inputs: the state holds their `uploads`.
+    pub takes_files: bool,
+}
+
+/// One `const photos = useUpload(api.<bucket>, { for? })` binding in a client component.
+#[derive(Debug, Clone)]
+pub struct UploadSpec {
+    pub field: String,
+    pub bucket: String,
+    /// The `f.upload()` input the files are for: `submitReport.attachment`.
+    pub purpose: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -188,6 +207,9 @@ pub struct Analysis {
     /// `const add = useMutation(api.addNote, { optimistic? })`.
     /// The field is a reactive context object `{ pending, error }`.
     pub mutations: Vec<MutationSpec>,
+    pub uploads: Vec<UploadSpec>,
+    /// Every action with `f.upload()` inputs.
+    file_actions: BTreeSet<String>,
     /// Each `useRef()` an element's `ref={name}` attached, with that attribute's place in the
     /// source (generator A records them; a conditional's element compiles twice).
     pub refs: BTreeMap<String, (u32, u32)>,
@@ -320,18 +342,30 @@ pub fn imports(module: &Module, program: &crate::loader::Program) -> ClientImpor
     }
 }
 
+/// Where a component's files may go.
+#[derive(Default)]
+pub struct FileTargets {
+    /// The registered `files()` buckets, which `uploadFile(...)` and `useUpload(...)` name.
+    pub buckets: BTreeSet<String>,
+    /// Each `f.upload()` input (`submitReport.attachment`) and its bucket.
+    pub inputs: BTreeMap<String, String>,
+}
+
 /// Analyses one client component: `f` is its function, `module` its module, `actions` the
-/// registered server action names its imports may bind, and `file_buckets` the registered
-/// `files()` bucket names `uploadFile(...)` may target.
+/// registered server action names its imports may bind.
 pub fn analyse(
     namespace: String,
     f: &Func,
     module: &Module,
     program: &crate::loader::Program,
     server_actions: &BTreeSet<String>,
-    file_buckets: &BTreeSet<String>,
+    files: &FileTargets,
     assets: &[(String, &crate::assets::Asset)],
 ) -> Result<Analysis> {
+    let FileTargets {
+        buckets: file_buckets,
+        inputs: upload_inputs,
+    } = files;
     let ClientImports {
         hooks,
         api_locals,
@@ -339,6 +373,9 @@ pub fn analyse(
     } = imports(module, program);
     let mut a = Analysis {
         namespace,
+        file_actions: (upload_inputs.keys())
+            .filter_map(|input| Some(input.split_once('.')?.0.to_string()))
+            .collect(),
         ..Default::default()
     };
     for api_local in api_locals {
@@ -951,10 +988,95 @@ pub fn analyse(
                             };
                             a.mutations.push(MutationSpec {
                                 field: name.clone(),
+                                takes_files: a.file_actions.contains(&action_name),
                                 action: action_name.clone(),
                                 optimistic,
                             });
                             a.bindings.insert(name.clone(), Binding::Mutation(action_name));
+                        }
+                        "useUpload" => {
+                            let help =
+                                "import `{ api }` from \"#sp/api\" and write `const photos = useUpload(api.photos)`";
+                            let Pat::Id(name, _) = pat else {
+                                return Err(refuse(*span, "`useUpload` is assigned to a name", help));
+                            };
+                            let (first, options) = match args.as_slice() {
+                                [ArrEl::Item(first)] => (first, None),
+                                [ArrEl::Item(first), ArrEl::Item(options)] => (first, Some(options)),
+                                _ => {
+                                    return Err(refuse(
+                                        init.span,
+                                        "`useUpload` takes `api.<bucket>` and optional `{ for }`",
+                                        help,
+                                    ));
+                                }
+                            };
+                            let Some(bucket) = a.bucket_name(first) else {
+                                return Err(refuse(
+                                    first.span,
+                                    "`useUpload` takes `api.<bucket>` from `#sp/api`",
+                                    help,
+                                ));
+                            };
+                            if !file_buckets.contains(bucket) {
+                                return Err(unknown_bucket(first.span, bucket, file_buckets));
+                            }
+                            let purpose = match options.map(|o| (&o.kind, o.span)) {
+                                None => None,
+                                Some((ExprKind::Object(props), at)) => match props.as_slice() {
+                                    [
+                                        Prop::KV(
+                                            PropKey::Static(key),
+                                            Expr {
+                                                kind: ExprKind::Str(purpose),
+                                                span,
+                                            },
+                                        ),
+                                    ] if key == "for" => {
+                                        if upload_inputs.get(purpose.as_ref() as &str).map(String::as_str)
+                                            != Some(bucket)
+                                        {
+                                            let fitting: Vec<_> = (upload_inputs.iter())
+                                                .filter(|(_, takes)| *takes == bucket)
+                                                .map(|(input, _)| format!("`{input}`"))
+                                                .collect();
+                                            return Err(refuse(
+                                                *span,
+                                                format!("`{purpose}` isn't an `f.upload({bucket})` input of an action"),
+                                                if fitting.is_empty() {
+                                                    format!(
+                                                        "declare one: `mutation({{ input: {{ attachment: f.upload({bucket}) }} }}, ...)`"
+                                                    )
+                                                } else {
+                                                    format!("use {}", fitting.join(" or "))
+                                                },
+                                            ));
+                                        }
+                                        Some(purpose.to_string())
+                                    }
+                                    _ => {
+                                        return Err(refuse(
+                                            at,
+                                            "`useUpload` options are `{ for: \"<action>.<input>\" }`",
+                                            "write `useUpload(api.photos, { for: \"submitReport.attachment\" })`",
+                                        ));
+                                    }
+                                },
+                                Some((_, at)) => {
+                                    return Err(refuse(
+                                        at,
+                                        "`useUpload` options are an object `{ for }`",
+                                        "write `useUpload(api.photos, { for: \"submitReport.attachment\" })`",
+                                    ));
+                                }
+                            };
+                            let bucket = bucket.to_string();
+                            a.uploads.push(UploadSpec {
+                                field: name.clone(),
+                                bucket,
+                                purpose,
+                            });
+                            a.bindings.insert(name.clone(), Binding::Upload);
                         }
                         "useRef" => {
                             let Pat::Id(name, _) = pat else {
@@ -1202,30 +1324,22 @@ pub fn analyse(
                 Some(Binding::ServerAction(name)) => {
                     called.insert(name.clone());
                 }
-                Some(Binding::UploadFile) if upload_err.is_none() => {
-                    match a.upload_args(args) {
-                        Some((bucket, span, _, _)) => {
-                            if file_buckets.contains(bucket) {
-                                uploads.insert(bucket.to_string());
-                            } else {
-                                let mut d = Diag::new(span, format!("unknown file bucket `{bucket}`"));
-                                if let Some(s) = crate::diag::suggest(bucket, file_buckets.iter().map(String::as_str)) {
-                                    d = d.help(format!("did you mean `{s}`?"));
-                                } else {
-                                    d = d.help("export a private bucket first: `export const inbox = files({ accept, maxBytes })`");
-                                }
-                                upload_err = Some(d);
-                            }
-                        }
-                        None => {
-                            upload_err = Some(refuse(
-                                e.span,
-                                "`uploadFile` takes `api.<bucket>` (or a bucket name literal), a File/Blob, and optional `{ filename, onProgress, signal, uploadId }`",
-                                "write `await uploadFile(api.inbox, file)`",
-                            ));
+                Some(Binding::UploadFile) if upload_err.is_none() => match a.upload_args(args) {
+                    Some((bucket, span, _, _)) => {
+                        if file_buckets.contains(bucket) {
+                            uploads.insert(bucket.to_string());
+                        } else {
+                            upload_err = Some(unknown_bucket(span, bucket, file_buckets));
                         }
                     }
-                }
+                    None => {
+                        upload_err = Some(refuse(
+                            e.span,
+                            "`uploadFile` takes `api.<bucket>` (or a bucket name literal), a File/Blob, and optional `{ filename, onProgress, signal, uploadId }`",
+                            "write `await uploadFile(api.inbox, file)`",
+                        ));
+                    }
+                },
                 _ => {}
             }
         }
@@ -1248,7 +1362,51 @@ pub fn analyse(
     Ok(a)
 }
 
+fn unknown_bucket(span: Span, bucket: &str, buckets: &BTreeSet<String>) -> Diag {
+    let help = match crate::diag::suggest(bucket, buckets.iter().map(String::as_str)) {
+        Some(s) => format!("did you mean `{s}`?"),
+        None => "export a private bucket first: `export const inbox = files({ accept, maxBytes })`".into(),
+    };
+    refuse(span, format!("unknown file bucket `{bucket}`"), help)
+}
+
 impl Analysis {
+    /// The bucket `e` names: `api.<bucket>` or a string literal.
+    fn bucket_name<'e>(&self, e: &'e Expr) -> Option<&'e str> {
+        match &e.kind {
+            ExprKind::Str(bucket) => Some(bucket),
+            ExprKind::Member {
+                obj,
+                prop,
+                optional: false,
+                ..
+            } if self.is_api(obj) => Some(prop),
+            _ => None,
+        }
+    }
+
+    /// The field whose uploads `e` is, and whether they are a mutation's: `photos` or `save.uploads`.
+    fn uploads_of<'e>(&self, e: &'e Expr, scope: &Scope) -> Option<(&'e str, bool)> {
+        let (root, of_mutation) = match &e.kind {
+            ExprKind::Member { obj, prop, .. } if prop == "uploads" => (&**obj, true),
+            _ => (e, false),
+        };
+        let ExprKind::Ident(name) = &root.kind else { return None };
+        if scope.locals.contains(name) {
+            return None;
+        }
+        match self.bindings.get(name) {
+            Some(Binding::Upload) if !of_mutation => Some((name, false)),
+            Some(Binding::Mutation(action)) if of_mutation && self.file_actions.contains(action) => Some((name, true)),
+            _ => None,
+        }
+    }
+
+    /// Whether an action this component runs takes files.
+    fn sends_files(&self) -> bool {
+        self.server_actions.iter().any(|name| self.file_actions.contains(name))
+    }
+
     /// `e` is the identifier the generated `api` import binds.
     fn is_api(&self, e: &Expr) -> bool {
         matches!(&e.kind, ExprKind::Ident(name) if self.bindings.get(name) == Some(&Binding::GeneratedApi))
@@ -1262,17 +1420,7 @@ impl Analysis {
             [ArrEl::Item(first), ArrEl::Item(file), ArrEl::Item(opts)] => (first, file, Some(opts)),
             _ => return None,
         };
-        let bucket = match &first.kind {
-            ExprKind::Str(bucket) => bucket.as_str(),
-            ExprKind::Member {
-                obj,
-                prop,
-                optional: false,
-                ..
-            } if self.is_api(obj) => prop.as_str(),
-            _ => return None,
-        };
-        Some((bucket, first.span, file, opts))
+        Some((self.bucket_name(first)?, first.span, file, opts))
     }
 
     /// The component-level fields the browser can change, in context order: state, then live
@@ -1281,6 +1429,7 @@ impl Analysis {
         (self.state.iter().map(|(name, _)| name))
             .chain(self.live.iter().map(|q| &q.field))
             .chain(self.mutations.iter().map(|m| &m.field))
+            .chain(self.uploads.iter().map(|u| &u.field))
     }
 
     /// A `useRef()` no element's `ref` names: its `current` could only ever be null.
@@ -1297,7 +1446,9 @@ impl Analysis {
             return Some(format!("context.{name}"));
         }
         match self.bindings.get(name)? {
-            Binding::State { .. } | Binding::Mutation(_) | Binding::Prop => Some(format!("context.{name}")),
+            Binding::State { .. } | Binding::Mutation(_) | Binding::Upload | Binding::Prop => {
+                Some(format!("context.{name}"))
+            }
             Binding::Derived => Some(format!("state.{name}")),
             Binding::Action => Some(format!("actions.{name}")),
             _ => None,
@@ -1392,6 +1543,9 @@ impl Analysis {
                         self.bindings.get(n),
                         Some(Binding::Action | Binding::ServerAction(_) | Binding::UploadFile)
                     ),
+                    ExprKind::Call { callee, .. } if matches!(&callee.kind, ExprKind::Member { obj, .. } if self.uploads_of(obj, &Scope::default()).is_some()) => {
+                        true
+                    }
                     ExprKind::Member { obj, prop, .. } if matches!(prop.as_str(), "mutate" | "reset") => {
                         matches!(&obj.kind, ExprKind::Ident(n) if matches!(self.bindings.get(n), Some(Binding::Mutation(_))))
                     }
@@ -1593,9 +1747,14 @@ impl Analysis {
         }
         // Server actions and file uploads run through the app's single per-page typed client, with
         // the REST root and nonce the page prints for `@spacepress/client`.
-        let uses_client = !self.server_actions.is_empty() || !self.file_uploads.is_empty();
+        let steers_uploads = !self.uploads.is_empty() || self.sends_files();
+        let uses_client = !self.server_actions.is_empty() || !self.file_uploads.is_empty() || steers_uploads;
         if uses_client && !self.lazy_client() {
-            out.push_str("import { createClient } from \"@spacepress/client\";\n");
+            out.push_str(if steers_uploads {
+                "import { createClient, uploadsIn } from \"@spacepress/client\";\n"
+            } else {
+                "import { createClient } from \"@spacepress/client\";\n"
+            });
         }
         let _ = writeln!(out, "const ns = {};", js_str(&self.namespace));
         out.push_str(&self.shared_source()?);
@@ -1613,9 +1772,15 @@ impl Analysis {
         if uses_client {
             // Resolve the shared instance *after* import, so concurrent first clicks
             // and live regions still share one normalized cache.
+            // `uploadsIn`, which an island that loads the client late gets with it.
+            let uploads_in = if self.lazy_client() {
+                "(await import(\"@spacepress/client\")).uploadsIn"
+            } else {
+                "uploadsIn"
+            };
             if self.lazy_client() {
                 out.push_str("const pageClient = Symbol.for(\"sp/pageClient\");\nconst __spClient = async () => {\n  const { createClient } = await import(\"@spacepress/client\");\n  return globalThis[pageClient] ??= createClient();\n};\n");
-                if !self.server_actions.is_empty() {
+                if !self.server_actions.is_empty() && !self.sends_files() {
                     // The client serializes inputs at invocation. Preserve that snapshot
                     // across the first import even if the caller immediately edits a field.
                     out.push_str("const call = async (name, input) => {\n  const client = globalThis[pageClient];\n  if (client) return client.actions[name](input);\n  const snapshot = JSON.parse(JSON.stringify(input ?? {}));\n  return (await __spClient()).actions[name](snapshot);\n};\n");
@@ -1624,16 +1789,42 @@ impl Analysis {
                 out.push_str(
                     "const __spClient = () => (globalThis[Symbol.for(\"sp/pageClient\")] ??= createClient());\n",
                 );
-                if !self.server_actions.is_empty() {
+                if !self.server_actions.is_empty() && !self.sends_files() {
                     out.push_str("const call = (name, input) => __spClient().actions[name](input);\n");
                 }
             }
+            if self.sends_files() {
+                // As above, but a file stays the object it is: a retry finds its upload by it.
+                let _ = writeln!(
+                    out,
+                    "const __spSnapshot = (value) => {{\n  if (value === null || typeof value !== \"object\" || value instanceof Blob) return value;\n  if (typeof value.toJSON === \"function\") return value.toJSON();\n  return Array.isArray(value) ? value.map(__spSnapshot) : Object.fromEntries(Object.entries(value).map(([key, item]) => [key, __spSnapshot(item)]));\n}};\nconst call = async (name, input, shown) => {{\n  const snapshot = __spSnapshot(input ?? {{}});\n  const client = await __spClient();\n  if (!shown) return client.actions[name](snapshot);\n  const uploads = {uploads_in}(shown);\n  uploads.clear();\n  return client.actions[name](snapshot, {{ uploads }});\n}};"
+                );
+            }
+            if steers_uploads {
+                // The files are read now: an `input.files` empties with its input. `start()` can be left
+                // alone, as the state shows what failed.
+                let _ = writeln!(
+                    out,
+                    "const __spUploads = (state, bucket, method, value) => {{\n  const given = method === \"start\" && !(value instanceof Blob) ? Array.from(value ?? []) : value;\n  const done = (async () => {{\n    const client = await __spClient();\n    return {uploads_in}(state, bucket ? () => client.files[bucket[0]].uploads(bucket[1]) : undefined)[method](given);\n  }})();\n  done.catch(() => {{}});\n  return done;\n}};"
+                );
+            }
             if !self.mutations.is_empty() && !self.has_optimistic_mutation() {
                 // A plain mutation needs no optimistic cache adapters or rollback stack.
-                out.push_str("const __spMutate = async (state, name, input) => {\n  state.pending = true;\n  state.error = undefined;\n  try {\n    return await call(name, input);\n  } catch (e) {\n    state.error = { code: e?.code ?? \"error\", message: e?.message ?? String(e) };\n    throw e;\n  } finally {\n    state.pending = false;\n  }\n};\n");
+                out.push_str(
+                    &"const __spMutate = async (state, name, input) => {\n  state.pending = true;\n  state.error = undefined;\n  try {\n    return await call(name, input@@);\n  } catch (e) {\n    state.error = { code: e?.code ?? \"error\", message: e?.message ?? String(e) };\n    throw e;\n  } finally {\n    state.pending = false;\n  }\n};\n"
+                        .replace("@@", if self.sends_files() { ", state.uploads" } else { "" }),
+                );
             } else if !self.mutations.is_empty() {
                 out.push_str(
-                    "const __spMutate = async (state, name, input, optimistic) => {\n  state.pending = true;\n  state.error = undefined;\n  const client = __spClient();\n  const updates = [];\n  if (typeof optimistic === \"function\") {\n    const apply = (query, updater) => updates.push(client.cache.optimistic(query, updater));\n    const store = Object.assign(apply, {\n      getQuery: (query) => client.cache.get(query),\n      setQuery: (query, valueOrUpdater) => updates.push(client.cache.set(query, valueOrUpdater)),\n      update: apply,\n      updateKind: (kind, updater) => updates.push(client.cache.updateKind(kind, updater)),\n      invalidate: (topics) => client.cache.invalidate(topics),\n    });\n    try {\n      optimistic(store, input);\n    } catch (e) {\n      for (let i = updates.length - 1; i >= 0; i--) updates[i].rollback();\n      state.pending = false;\n      throw e;\n    }\n  }\n  try {\n    const result = await client.actions[name](input);\n    for (const u of updates) u.settle();\n    return result;\n  } catch (e) {\n    for (let i = updates.length - 1; i >= 0; i--) updates[i].rollback();\n    state.error = { code: e?.code ?? \"error\", message: e?.message ?? String(e) };\n    throw e;\n  } finally {\n    state.pending = false;\n  }\n};\n",
+                    &"const __spMutate = async (state, name, input, optimistic) => {\n  state.pending = true;\n  state.error = undefined;\n  const client = __spClient();\n  const updates = [];\n  if (typeof optimistic === \"function\") {\n    const apply = (query, updater) => updates.push(client.cache.optimistic(query, updater));\n    const store = Object.assign(apply, {\n      getQuery: (query) => client.cache.get(query),\n      setQuery: (query, valueOrUpdater) => updates.push(client.cache.set(query, valueOrUpdater)),\n      update: apply,\n      updateKind: (kind, updater) => updates.push(client.cache.updateKind(kind, updater)),\n      invalidate: (topics) => client.cache.invalidate(topics),\n    });\n    try {\n      optimistic(store, input);\n    } catch (e) {\n      for (let i = updates.length - 1; i >= 0; i--) updates[i].rollback();\n      state.pending = false;\n      throw e;\n    }\n  }\n  try {\n    const result = await @@;\n    for (const u of updates) u.settle();\n    return result;\n  } catch (e) {\n    for (let i = updates.length - 1; i >= 0; i--) updates[i].rollback();\n    state.error = { code: e?.code ?? \"error\", message: e?.message ?? String(e) };\n    throw e;\n  } finally {\n    state.pending = false;\n  }\n};\n"
+                        .replace(
+                            "@@",
+                            if self.sends_files() {
+                                "call(name, input, state.uploads)"
+                            } else {
+                                "client.actions[name](input)"
+                            },
+                        ),
                 );
             }
             if !self.file_uploads.is_empty() {
@@ -2117,7 +2308,7 @@ impl Analysis {
             ExprKind::Ident(n) if scope.locals.contains(n) => n.clone(),
             ExprKind::Ident(n) if scope.items.contains(n) => format!("context.{n}"),
             ExprKind::Ident(n) => match self.bindings.get(n) {
-                Some(Binding::State { .. } | Binding::Mutation(_) | Binding::Prop) => {
+                Some(Binding::State { .. } | Binding::Mutation(_) | Binding::Upload | Binding::Prop) => {
                     format!("context.{n}")
                 }
                 // A derived value's getter reads `getContext()`, and a handler reads it when it
@@ -2189,6 +2380,26 @@ impl Analysis {
             }
             ExprKind::Cond(c, t, f) => format!("({} ? {} : {})", js(c)?, js(t)?, js(f)?),
             ExprKind::Sequence(xs) => format!("({})", xs.iter().map(js).collect::<Result<Vec<_>>>()?.join(", ")),
+            ExprKind::Member { obj, prop, .. }
+                if UPLOAD_METHODS.contains(&prop.as_str()) && self.uploads_of(obj, scope).is_some() =>
+            {
+                return Err(refuse(
+                    e.span,
+                    format!("`.{prop}` of uploads can only be called"),
+                    format!("write `() => photos.{prop}(…)`"),
+                ));
+            }
+            ExprKind::Member { obj, prop, .. }
+                if prop == "uploads"
+                    && matches!(&obj.kind, ExprKind::Ident(n) if !scope.locals.contains(n)
+                        && self.mutations.iter().any(|m| m.field == *n && !m.takes_files)) =>
+            {
+                return Err(refuse(
+                    e.span,
+                    "this action takes no files, so it has no `uploads`",
+                    "declare a file input: `mutation({ input: { attachment: f.upload(bucket) } }, ...)`",
+                ));
+            }
             ExprKind::Member {
                 obj, prop, optional, ..
             } => format!("{}{}{prop}", js(obj)?, if *optional { "?." } else { "." }),
@@ -2319,6 +2530,47 @@ impl Analysis {
                         Some(Binding::Action) => format!("{}({})", scope.scoped(format!("actions.{n}")), argv()?),
                         _ => format!("{}{}({})", js(callee)?, if *optional { "?." } else { "" }, argv()?),
                     },
+                    ExprKind::Member { obj, prop, .. } if self.uploads_of(obj, scope).is_some() => {
+                        let (field, of_mutation) = self.uploads_of(obj, scope).expect("checked");
+                        if !UPLOAD_METHODS.contains(&prop.as_str()) || (of_mutation && prop == "start") {
+                            return Err(refuse(
+                                e.span,
+                                format!("uploads have no `.{prop}()` here"),
+                                if of_mutation {
+                                    format!(
+                                        "pass the file to `{field}.mutate({{ … }})`; `{field}.uploads` has pause, resume, retry, cancel, remove and clear"
+                                    )
+                                } else {
+                                    format!("use one of {}", UPLOAD_METHODS.join(", "))
+                                },
+                            ));
+                        }
+                        let value = match args.as_slice() {
+                            [] if prop != "start" => String::new(),
+                            [ArrEl::Item(x)] if prop != "clear" => format!(", {}", js(x)?),
+                            _ => {
+                                return Err(refuse(
+                                    e.span,
+                                    match prop.as_str() {
+                                        "start" => "`.start()` takes a file or a list of files".to_string(),
+                                        "clear" => "`.clear()` takes no argument".to_string(),
+                                        _ => format!("`.{prop}()` takes an `uploadId`, or nothing for all"),
+                                    },
+                                    format!("write `{field}.start(input.files)` or `{field}.pause(file.uploadId)`"),
+                                ));
+                            }
+                        };
+                        let state =
+                            scope.scoped(format!("context.{field}{}", if of_mutation { ".uploads" } else { "" }));
+                        let make = match self.uploads.iter().find(|u| u.field == field) {
+                            None => "null".to_string(),
+                            Some(spec) => {
+                                let purpose = spec.purpose.as_deref().map(|p| format!(", {{ for: {} }}", js_str(p)));
+                                format!("[{}{}]", js_str(&spec.bucket), purpose.unwrap_or_default())
+                            }
+                        };
+                        format!("__spUploads({state}, {make}, {}{value})", js_str(prop))
+                    }
                     ExprKind::Member {
                         obj,
                         prop,
@@ -2417,6 +2669,11 @@ impl Analysis {
                                     }
                                     None => format!("__spMutate(context.{n}, {}, {input})", js_str(action)),
                                 }
+                            }
+                            "reset" if self.mutations.iter().any(|m| m.field == *n && m.takes_files) => {
+                                format!(
+                                    "(__spUploads(context.{n}.uploads, null, \"clear\"), context.{n}.error = undefined)"
+                                )
                             }
                             "reset" => format!("(context.{n}.error = undefined)"),
                             _ => {
@@ -2625,7 +2882,12 @@ impl ReadWalk<'_> {
         match self.mode {
             ReadMode::Browser => match binding {
                 Some(
-                    Binding::State { .. } | Binding::Mutation(_) | Binding::Prop | Binding::Derived | Binding::Shared,
+                    Binding::State { .. }
+                    | Binding::Mutation(_)
+                    | Binding::Upload
+                    | Binding::Prop
+                    | Binding::Derived
+                    | Binding::Shared,
                 ) => self.reads = true,
                 // A class map is inlined into the store; an unbound name is either a browser
                 // global (valid in JS) or a module helper (which `js()` refuses when the whole
@@ -2637,7 +2899,7 @@ impl ReadWalk<'_> {
                 self.reads |= derived.contains(n)
                     || matches!(
                         binding,
-                        Some(Binding::State { .. } | Binding::Mutation(_) | Binding::Shared)
+                        Some(Binding::State { .. } | Binding::Mutation(_) | Binding::Upload | Binding::Shared)
                     );
             }
         }
@@ -3113,7 +3375,7 @@ mod tests {
             module,
             &program,
             &BTreeSet::new(),
-            &BTreeSet::new(),
+            &FileTargets::default(),
             &[],
         )?;
         analysis.store()

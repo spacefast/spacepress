@@ -49,7 +49,7 @@ pub const WORDPRESS_MODULE: &str = "spacepress/server/wp";
 pub const GENERATED_API_ALIAS: &str = "#sp/api";
 /// Standard React hooks in `"use client"` components (`useState`, `useEffect`, `useRef`, plus full React 19 in islands).
 pub const REACT_MODULE: &str = "react";
-/// SpacePress client React hooks (`useLive`, `useMutation`, `useMount`, `useEvent`, `sharedState`, `uploadFile`).
+/// SpacePress client React hooks (`useLive`, `useMutation`, `useMount`, `useEvent`, `sharedState`, `uploadFile`, `useUpload`).
 pub const SP_REACT_MODULE: &str = "spacepress/react";
 /// SpacePress explicit Interactivity API signal hooks (`useSignal`, `useWatch`, `useMount`, `useEvent`, `sharedState`, ...).
 pub const SP_INTERACTIVE_MODULE: &str = "spacepress/interactive";

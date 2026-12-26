@@ -154,6 +154,24 @@ final class Forms {
 	}
 
 	/**
+	 * What a file field of `<form action={name}>` gets: where the JavaScript submit uploads the chosen file before it
+	 * posts the form, with a reference to the stored file in its place ({@see \SpacePress\Media\FileInput}).
+	 *
+	 * @return array<string, mixed>
+	 */
+	public static function file( string $action, string $name, string $bucket, string $purpose ): array {
+		$error = self::mine( $action )['error'] ?? null;
+		$stale = is_array( $error ) && 'invalid_file_ref' === ( $error['code'] ?? null ) && array_key_exists( self::field_name( $name ), (array) ( $error['fields'] ?? array() ) );
+
+		return array(
+			'data-sp-upload' => $bucket,
+			'data-sp-for'    => $purpose,
+			// By address, not as `@spacepress/client`: a page shown in place has the import map of the page before it.
+			'data-sp-client' => \SpacePress\Islands::client_url(),
+		) + ( $stale ? array( 'data-sp-upload-again' => '' ) : array() ) + self::control( $action, $name, 'none' );
+	}
+
+	/**
 	 * The JavaScript submit's directive (client/router.js `actions.submit`): with scripts on, the
 	 * same post goes through `fetch` and the page it comes back to is swapped into the router region
 	 * in place. The router store is enqueued on any page that renders one.

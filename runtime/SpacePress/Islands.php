@@ -333,11 +333,9 @@ final class Islands {
 		if ( null === $plugin || ! function_exists( 'wp_register_script_module' ) || ! is_file( $plugin->dir . '/sp/app/client/spacepress-client.js' ) ) {
 			return false;
 		}
-		// The file has a fixed name: its version is a digest of its bytes, written by `spacepress build`.
-		$version = is_file( $plugin->dir . '/sp/app/client-version.php' ) ? (string) require $plugin->dir . '/sp/app/client-version.php' : null;
 		// The client runs each operation as an Ability at core's run route, with what the page prints
 		// for it ({@see clientData()}): it needs no other module or script.
-		wp_register_script_module( self::CLIENT, $plugin->url( 'sp/app/client/spacepress-client.js' ), array(), $version );
+		wp_register_script_module( self::CLIENT, $plugin->url( 'sp/app/client/spacepress-client.js' ), array(), self::client_version( $plugin ) );
 		// WordPress prints a module's data only on a page that imports the module. The Interactivity
 		// router swaps a later page in without its head, so a page with a router region prints it
 		// itself when nothing on it imports the client ({@see printClientData()}).
@@ -350,6 +348,22 @@ final class Islands {
 		$registered[ $plugin->dir ] = true;
 
 		return true;
+	}
+
+	/** The client has a fixed name: its version is a digest of its bytes, written by `spacepress build`. */
+	private static function client_version( Wp\Plugin $plugin ): ?string {
+		$file = $plugin->dir . '/sp/app/client-version.php';
+
+		return is_file( $file ) ? (string) require $file : null;
+	}
+
+	/** The address of the app's typed client, the same one the script module has. */
+	public static function client_url(): string {
+		$plugin  = Wp\Runtime::plugin() ?? throw new \LogicException( 'No SpacePress app is active' );
+		$version = self::client_version( $plugin );
+		$url     = $plugin->url( 'sp/app/client/spacepress-client.js' );
+
+		return null === $version ? $url : add_query_arg( 'ver', $version, $url );
 	}
 
 	/**
@@ -500,6 +514,18 @@ final class Islands {
 	 */
 	public static function runtimeVersion(): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return defined( 'SP_RUNTIME_HASH' ) ? (string) SP_RUNTIME_HASH : Wp\Runtime::VERSION;
+	}
+
+	/** What `useUpload()` holds before a file is chosen. */
+	public static function uploads(): JsObject {
+		return new JsObject(
+			array(
+				'files'   => new JsArray(),
+				'loaded'  => 0,
+				'total'   => 0,
+				'pending' => false,
+			)
+		);
 	}
 
 	/** The script module id of the glue `useLive` stores import (`Render/client/live.js`). */

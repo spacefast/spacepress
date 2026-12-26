@@ -1685,7 +1685,16 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 );
             }
             let actions: std::collections::BTreeSet<String> = self.schema.actions.keys().cloned().collect();
-            let file_buckets: std::collections::BTreeSet<String> = self.schema.files.keys().cloned().collect();
+            let file_targets = crate::client_component::FileTargets {
+                buckets: self.schema.files.keys().cloned().collect(),
+                inputs: (self.schema.actions.iter())
+                    .flat_map(|(name, action)| {
+                        crate::schema::upload_inputs(&action.input)
+                            .into_iter()
+                            .map(move |(path, bucket)| (format!("{name}.{path}"), bucket.to_string()))
+                    })
+                    .collect(),
+            };
             let program = self.ev_program();
             let assets: Vec<(String, &crate::assets::Asset)> = module
                 .body
@@ -1782,7 +1791,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 module,
                 program,
                 &actions,
-                &file_buckets,
+                &file_targets,
                 &assets,
             )?;
             self.client = Some(client::ClientCtx {
@@ -5765,8 +5774,13 @@ impl<'a, 'p> Compiler<'a, 'p> {
         {
             return self.client_live_seed(field, span);
         }
-        if n.starts_with(client::MUTATION_SEED) && self.client.is_some() {
-            return self.client_mutation_seed();
+        if let Some(field) = n.strip_prefix(client::MUTATION_SEED)
+            && self.client.is_some()
+        {
+            return self.client_mutation_seed(field);
+        }
+        if n == client::UPLOAD_SEED && self.client.is_some() {
+            return Ok(client::upload_seed());
         }
         match self.resolve(n, span)? {
             Resolved::Local(l) => {
@@ -9242,6 +9256,25 @@ impl<'a, 'p> Compiler<'a, 'p> {
             _ if *list || name.ends_with("[]") || set(&["value"]) => ("none", None),
             _ => ("value", None),
         };
+        let input = &self.schema.actions[action].input[field];
+        if kind.as_deref() == Some("file")
+            && let (Some(purpose), Some(bucket)) = (&input.purpose, &input.bucket)
+        {
+            if set(&["multiple"]) {
+                return err_help(
+                    name_expr.span,
+                    format!("`{field}` takes one file"),
+                    "remove `multiple`; for several files, call the action from a \"use client\" component with a repeater of `f.upload()`",
+                );
+            }
+            return Ok(Some(format!(
+                "...\\SpacePress\\Render\\Forms::file({}, {}, {}, {})",
+                php_str(action),
+                php_str(name),
+                php_str(bucket),
+                php_str(purpose)
+            )));
+        }
         let option = option.map_or_else(|| "null".to_string(), php_str);
         Ok(Some(format!(
             "...\\SpacePress\\Render\\Forms::control({}, {}, {}, {option})",

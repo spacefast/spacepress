@@ -1820,6 +1820,22 @@ fn action_files_and_steered_uploads() {
     assert!(read("client/schema.ts").contains("\"more.note\": \"notes\""));
     let openapi: serde_json::Value = serde_json::from_str(&read("openapi.json")).unwrap();
     let paths = &openapi["paths"];
+    let ordinary = &paths["/files/notes"]["post"]["requestBody"]["content"]["multipart/form-data"]["schema"];
+    assert_eq!(ordinary["required"], serde_json::json!(["file"]));
+    assert!(ordinary["properties"].get("for").is_none());
+    for (path, required) in [("/files/notes/tus", false), ("/files/notes/attachment/tus", true)] {
+        let metadata = paths[path]["post"]["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == "Upload-Metadata")
+            .unwrap();
+        assert_eq!(metadata["required"], required);
+        assert_eq!(
+            metadata["description"].as_str().unwrap().contains("submit.more.note"),
+            required
+        );
+    }
     let form = &paths["/files/notes/attachment"]["post"]["requestBody"]["content"]["multipart/form-data"]["schema"];
     assert_eq!(
         form["properties"]["for"]["enum"],

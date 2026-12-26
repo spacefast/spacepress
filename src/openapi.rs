@@ -1258,7 +1258,7 @@ impl Builder<'_> {
     }
 
     /// Uploads that continue after a dropped connection (`runtime/SpacePress/Media/ResumableUpload.php`).
-    fn resumable(&mut self, tag: &str, base: &str, id: &str, rule: &Access, file: &Value) {
+    fn resumable(&mut self, tag: &str, base: &str, id: &str, rule: &Access, file: &Value, purposes: &[String]) {
         let header = |name: &str, required: bool, description: &str| json!({ "name": name, "in": "header", "required": required, "description": description, "schema": { "type": "string" } });
         let integer = || json!({ "type": "integer", "minimum": 0 });
         let version = header("Tus-Resumable", true, "`1.0.0`.");
@@ -1281,6 +1281,19 @@ impl Builder<'_> {
                 }),
             )
         };
+        let mut metadata = String::from(
+            "Comma-separated `name base64(value)` pairs. Use `filename`, `uploadId` (a secret of 22 to 64 random characters, required when signed out) and `digest` (the lowercase SHA-256 of the file’s 1 MiB blocks’ SHA-256 digests, needed to continue an upload).",
+        );
+        if !purposes.is_empty() {
+            metadata.push_str(&format!(
+                " Include `for` with the action input. Choose one of {}.",
+                ticked(purposes)
+            ));
+        } else if tag == "Media" {
+            metadata.push_str(" Media also accepts `alt` and `title`.");
+        } else {
+            metadata.push_str(" Bucket uploads also accept `key`.");
+        }
         let path = format!("{base}/tus");
         let one = format!("{path}/{{uploadId}}");
         self.paths.add(
@@ -1307,7 +1320,7 @@ impl Builder<'_> {
             .params([
                 version.clone(),
                 header("Upload-Length", true, "The file's size in bytes."),
-                header("Upload-Metadata", false, "Comma-separated `name base64(value)` pairs: `filename`; `uploadId`, a secret of 22 to 64 random characters, required for someone signed out; `digest`, the lowercase SHA-256 of the file's 1 MiB blocks' SHA-256 digests, without which an upload cannot continue; `key` for a bucket; `for`, the `f.upload()` input of an action the file is for, as `action.field`; `alt` and `title` for media."),
+                header("Upload-Metadata", !purposes.is_empty(), &metadata),
             ])
             .ok(201, state())
             .errors(&[400, 404, 409, 410, 412, 413, 422, 429, 503]));
@@ -1382,10 +1395,7 @@ impl Builder<'_> {
             )
             .rule(create)
             .params([upload_key()])
-            .body(upload(
-                "The file, as the multipart field `file`.",
-                json!({ "for": { "type": "string", "description": "The `f.upload()` input of an action this file is for, as `action.field`. Needs `Idempotency-Key`." } }),
-            ))
+            .body(upload("The file, as the multipart field `file`.", json!({})))
             .ok(201, envelope("The stored file, with a signed link.", file.clone()))
             .errors(&[413, 503]),
         );
@@ -1436,7 +1446,7 @@ impl Builder<'_> {
             })))
             .errors(&[403, 409, 413, 503]),
         );
-        self.resumable("Files", &base, &format!("files.{name}"), create, &file);
+        self.resumable("Files", &base, &format!("files.{name}"), create, &file, &[]);
         let purposes: Vec<_> = self
             .schema
             .actions
@@ -1472,7 +1482,14 @@ impl Builder<'_> {
                 .ok(201, envelope("The stored file and its action reference.", file.clone()))
                 .errors(&[400, 403, 409, 413, 422, 503]),
             );
-            self.resumable("Files", &attachment, &format!("files.{name}.attachment"), create, &file);
+            self.resumable(
+                "Files",
+                &attachment,
+                &format!("files.{name}.attachment"),
+                create,
+                &file,
+                &purposes,
+            );
         }
         self.paths.add(
             &format!("{base}/{{id}}"),
@@ -1744,7 +1761,7 @@ impl Builder<'_> {
                 .ok(201, envelope("The new media item.", media.clone()))
                 .errors(&[413]),
             );
-            self.resumable("Media", "/media", "media", &author, &media);
+            self.resumable("Media", "/media", "media", &author, &media, &[]);
             self.paths.add(
                 "/media/{id}",
                 "get",

@@ -292,7 +292,7 @@ await client.actions.submitReport({ title: "Leak", scan: file });
 - The upload checks the bucket's rules and the mutation's `access` rule before it takes any bytes.
 - The mutation receives a signed reference, never a bare file ID. Only the visitor who uploaded the file can use it, for that input of that mutation, for seven days. Anything else fails with `422` and the code `invalid_file_ref`.
 - It works in groups and repeaters: `f.repeater({ photo: f.upload(photos) })`. A `query()`, a table and a signed mutation can't use it.
-- To upload before the visitor sends the rest, name the input: `await client.files.scans.upload(file, { for: "submitReport.scan" })`. Pass the result, or its `ref`, as the input. A client of your own does the same with the `for` field of the [upload routes](#continue-an-interrupted-upload).
+- To upload before the visitor sends the rest, name the input: `await client.files.scans.upload(file, { for: "submitReport.scan" })`. Pass the result, or its `ref`, as the input. For a custom client, send `file` and `for=submitReport.scan` to `POST /files/scans/attachment` with an `Idempotency-Key`. For [resumable uploads](#continue-an-interrupted-upload), start at `/files/scans/attachment/tus` with `for` in `Upload-Metadata`. Keep the attachment path for every part and retry. If an older site refuses it, wait for the update. An ordinary upload cannot guarantee an action reference.
 - `f.file(bucket)` in an input still takes the ID of any file in the bucket. Check in the handler whose file it is.
 
 A [form](/docs/core/pages-and-islands#send-a-file-with-a-form) and [`useMutation`](/docs/core/pages-and-islands#upload-a-file-from-an-island) use the same input and show the progress.

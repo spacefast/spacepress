@@ -13,7 +13,7 @@ import { canvasPages } from './canvas.mjs';
 import { CONTENT } from './content.mjs';
 import { lasting } from './kept.mjs';
 import { SERVER_IMPORT, SHIM, browserModule, place, renamed, shimSource, standSource } from './client.mjs';
-import { BACKUP, KEPT, apply, installed, leaves, undo } from './apply.mjs';
+import { BACKUP, apply, installed, leaves, undo } from './apply.mjs';
 import { isNext, planNext } from './next.mjs';
 import { outside } from './starts.mjs';
 import { loadersIn } from './pages.mjs';
@@ -442,7 +442,9 @@ export function strangers(state, stage, loaded) {
   for (const [to, from] of state.copies) if (known.has(from) && !isCode(from)) known.add(to);
   const follow = [];
   let stranger;
-  const workspace = state.clientEntry && workspaceRoot(state.project.root);
+  const root = state.clientEntry && workspaceRoot(state.project.root);
+  // The bundler can report either the path the user opened or the physical workspace path.
+  const workspace = root && { root, physical: realpathSync(root) };
   for (const id of new Set(loaded.split('\n').filter(Boolean))) {
     const file = relative(stage, id).split(sep).join('/');
     if (state.navigation) {
@@ -643,12 +645,12 @@ function workspaceRoot(root) {
 // and fail closed for code outside the workspace or a virtual module.
 function workspaceIssue(workspace, id, file) {
   const refuse = (reason) => ({ at: file, reason });
-  if (!workspace || !id.startsWith(workspace + sep) || !isCode(file)) return refuse('the browser build reached a file outside this app that the import cannot check');
+  if (!workspace || !isCode(file) || !(id.startsWith(workspace.root + sep) || id.startsWith(workspace.physical + sep))) return refuse('the browser build reached a file outside this app that the import cannot check');
   if (/\.server\.[cm]?[jt]sx?$/.test(file)) return refuse('a server module cannot run in the browser');
   let program;
   try {
     const path = realpathSync(id);
-    if (!path.startsWith(workspace + sep)) return refuse('the browser module resolves outside the workspace');
+    if (!path.startsWith(workspace.physical + sep)) return refuse('the browser module resolves outside the workspace');
     program = parseModule(readFileSync(path, 'utf8'), file);
   } catch { return refuse('the import cannot read this browser module in the workspace'); }
   let server = false;
@@ -694,7 +696,7 @@ export async function importApp(args, version) {
   if (flags.has('--undo-import') && flags.size > 1) throw new Error('--undo-import takes no other options. It puts the files back right away. Nothing was changed.');
   const say = (text) => { if (!flags.has('--json')) process.stdout.write(text); };
   if (!existsSync(join(root, 'package.json'))) throw new Error(`${root} has no package.json. Run this in the app's own folder.`);
-  if (flags.has('--undo-import')) { const { count, left, moved } = await undo(root); say(`Your app is back as it was: ${count} file${count === 1 ? '' : 's'} restored. Run your package manager's install to bring its packages back.\n${moved.length ? `What you or a build added or changed is in ${KEPT}: ${moved.join(', ')}. Delete that folder if you don\'t need it.\n` : ''}${left.includes('.sp') ? 'The .sp folder still holds the local SpacePress site and what you wrote in it. Delete it if you don\'t need that.\n' : ''}${left.includes('sp') ? 'The sp folder still holds files the import didn\'t write.\n' : ''}`); return 0; }
+  if (flags.has('--undo-import')) { const { count, left, moved, savedIn } = await undo(root); say(`Your app is back as it was: ${count} file${count === 1 ? '' : 's'} restored. Run your package manager's install to bring its packages back.\n${moved.length ? `What you or a build added or changed is in ${savedIn}: ${moved.join(', ')}. Delete that folder if you don\'t need it.\n` : ''}${left.includes('.sp') ? 'The .sp folder still holds the local SpacePress site and what you wrote in it. Delete it if you don\'t need that.\n' : ''}${left.includes('sp') ? 'The sp folder still holds files the import didn\'t write.\n' : ''}`); return 0; }
   if (existsSync(join(root, BACKUP, 'import.json')) && !flags.has('--dry-run')) throw new Error(`An earlier import left ${BACKUP} here. Run npx create-spacepress@latest --undo-import to put your files back, or delete that folder to keep the import. Nothing was changed.`);
   if (existsSync(join(root, 'spacepress.config.ts'))) throw new Error('This is already a SpacePress app: it has a spacepress.config.ts.');
   if (existsSync(join(root, 'sp'))) throw new Error('This project already has an sp/ folder, which SpacePress needs. Rename it first. Nothing was changed.');

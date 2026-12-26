@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { cp, link, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { EventEmitter } from 'node:events';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -119,7 +119,9 @@ test('a Start SPA checks plugin-loaded modules, custom startup and server option
 
 test('a Start SPA refuses unchecked workspace code, later route changes and a different or async router factory', async (t) => {
   const parent = await app(t, { 'pnpm-workspace.yaml': 'packages: [site]\n', 'shared.ts': 'export const label = "demo";' });
-  const dir = join(parent, 'site');
+  const alias = join(await app(t, {}), 'workspace');
+  await symlink(parent, alias, 'dir');
+  const dir = join(alias, 'site');
   await mkdir(join(dir, "node_modules"), { recursive: true });
   for (const [file, text] of Object.entries({ ...spa, 'package.json': JSON.stringify({ dependencies: start }) })) {
     await mkdir(dirname(join(dir, file)), { recursive: true });
@@ -129,10 +131,12 @@ test('a Start SPA refuses unchecked workspace code, later route changes and a di
   const state = plan(dir, { clientRouting: true });
   assert.deepEqual(state.blocks, []);
   const stage = join(parent, 'stage');
-  assert.equal(strangers(state, stage, join(parent, 'shared.ts')), undefined);
-  assert.match(strangers(state, stage, join(parent, 'private.server.ts')).reason, /server module/);
+  const shared = join(alias, 'shared.ts');
+  assert.equal(strangers(state, stage, shared), undefined);
+  assert.equal(strangers(state, stage, await realpath(shared)), undefined);
+  assert.match(strangers(state, stage, join(alias, 'private.server.ts')).reason, /server module/);
   await writeFile(join(parent, 'shared.ts'), '"use server"; export const label = "demo";');
-  assert.match(strangers(state, stage, join(parent, 'shared.ts')).reason, /server code/);
+  assert.match(strangers(state, stage, shared).reason, /server code/);
   await writeFile(join(dir, 'src/routes/__root.tsx'), spa['src/routes/__root.tsx'] + ' Route.update({server:{handlers:{ GET() {} }}});');
   assert.match(reasons(plan(dir, { clientRouting: true })), /route constructor/);
   for (const replacement of ['export async function getRouter', 'export function getRouter() { return other(); } function unused']) {
@@ -1445,6 +1449,12 @@ test('undo keeps work done since the import, and clears what a build wrote', asy
     await assert.rejects(undo(dir), /something new is in their place/);
     assert.deepEqual(await snapshot(dir), now, 'nothing changed');
   }
+  const other = await app(t, { '.gitignore': '*\n' });
+  const linked = await fresh();
+  await symlink(other, join(linked.dir, KEPT), 'dir');
+  const untouched = await snapshot(linked.dir);
+  await assert.rejects(undo(linked.dir), /already exists/);
+  assert.deepEqual(await snapshot(linked.dir), untouched);
   const { dir, before } = await fresh();
   // What `npm run dev` does: the data step rewrites its page, and the build fills its folders.
   await writeFile(join(dir, 'sp/app/old/a/page.tsx'), '// Written by data/build.mjs. Change this page\'s getStaticProps instead.\n');
@@ -1458,6 +1468,17 @@ test('undo keeps work done since the import, and clears what a build wrote', asy
   assert.deepEqual(moved.sort(), ['public/spacepress-assets', 'public/spacepress-islands', 'sp/_generated', 'sp/app/old/a/page.tsx', 'sp/dist']);
   const after = await snapshot(dir);
   for (const file of ['public/spacepress-assets/mine.png', 'sp/app/old/a/page.tsx', 'sp/dist/wp-content/x']) assert.equal(after[`${KEPT}/${file}`], now[file]);
+  // The next build may write the same files. Its undo keeps both generations.
+  await apply(plan(dir), dir);
+  await mkdir(join(dir, 'sp/dist/wp-content'), { recursive: true });
+  await writeFile(join(dir, 'sp/dist/wp-content/x'), 'second');
+  const { stdout } = await exec(process.execPath, [command, '--undo-import', dir]);
+  const saved = /is in (\.spacepress-import-kept\/[^:]+): sp\/dist/.exec(stdout)?.[1];
+  assert.ok(saved, stdout);
+  assert.equal(await readFile(join(dir, saved, 'sp/dist/wp-content/x'), 'utf8'), 'second');
+  assert.equal(await readFile(join(dir, KEPT, 'sp/dist/wp-content/x'), 'utf8'), 'x');
+  await apply(plan(dir), dir);
+  assert.deepEqual((await undo(dir)).moved, []);
   await rm(join(dir, KEPT), { recursive: true });
   assert.deepEqual(await snapshot(dir), before);
 });

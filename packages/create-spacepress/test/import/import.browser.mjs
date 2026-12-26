@@ -10,7 +10,7 @@ import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/pr
 import { createServer } from 'node:https';
 import { createRequire } from 'node:module';
 import { connect } from 'node:net';
-import { homedir, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { after, before, describe, test } from 'node:test';
@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { inflateSync } from 'node:zlib';
 import { answers } from './garden.ask.mjs';
+import { chromiumPath } from '../../../../tests/differential/client/chromium.mjs';
 
 const exec = promisify(execFile);
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -31,9 +32,7 @@ const work = await mkdtemp(join(tmpdir(), 'spacepress-import-browser-'));
 const servers = [];
 
 before(async () => {
-  const cache = join(homedir(), '.cache/ms-playwright');
-  const shell = (await readdir(cache)).filter((name) => name.startsWith('chromium_headless_shell-')).sort().reverse()[0];
-  browser = await chromium.launch({ executablePath: join(cache, shell, 'chrome-headless-shell-linux64/chrome-headless-shell') });
+  browser = await chromium.launch({ executablePath: chromiumPath() });
 });
 after(async () => {
   await browser?.close();

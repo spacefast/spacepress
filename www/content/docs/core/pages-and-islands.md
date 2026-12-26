@@ -848,10 +848,11 @@ export function Counter({ start }: { start: number }) {
 Import `Counter` in a page and render `<Counter start={0} />`. SpacePress loads
 the bundle when the component enters the viewport.
 
-The build uses React's JSX for this file without a JSX comment. If the island renders a
-component from a file without `"use client"`, `spacepress check` can still refuse it as a
-JSX component. Put `/** @jsxImportSource react */` on the first line of that component's file.
-If the component takes `children`, `check` can still refuse it.
+Put `"use client"` on the island entry. Components it imports can accept `children`
+without a `/** @jsxImportSource react */` comment. With React's types installed,
+`spacepress check` infers the element type for DOM events and refs in local components
+and linked workspace packages. Keep event handlers and refs in components that
+only run in the browser.
 
 SpacePress manages the React root for each island. An island inside another island's `children` renders through the outer one, so it can read the contexts the outer one provides. When the WordPress router
 keeps the island's DOM element, the island starts again or keeps its local state, as

@@ -15,6 +15,7 @@ use tsrs_module::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum BrowserRuntime {
     PageEntry,
+    IslandChild,
     React,
     Interactivity,
 }
@@ -71,8 +72,8 @@ pub(super) fn configure(
 
 // Files inside the app are also independent TypeScript roots. Classify them
 // before parallel resolution can request their JSX runtime ahead of their importer.
-// What a React island imports from outside the app folder is React too. PHP can render
-// the same component inside it, so a file there says when it is React.
+// An island can import a component that a PHP page also renders. Keep its native JSX
+// contract and supply React's DOM event and ref types for browser use.
 fn classify_dependencies(
     resolver: &JsxResolver,
     fs: &dyn tsrs_vfs::FS,
@@ -82,8 +83,12 @@ fn classify_dependencies(
     let mut pending: Vec<_> = files
         .iter()
         .filter(|(_, target)| matches!(target, BrowserRuntime::PageEntry | BrowserRuntime::React))
-        .map(|(path, target)| (path.clone(), *target == BrowserRuntime::PageEntry))
+        // Resolving from a folded key changes the casing of relative imports. The
+        // second pass would then see two spellings of the same project directory.
+        .map(|(path, target)| (names[path].clone(), *target == BrowserRuntime::PageEntry))
         .collect();
+    // Visit page entries first so their existing React dependencies keep priority.
+    pending.sort_by_key(|(_, entry)| *entry);
     while let Some((file, entry)) = pending.pop() {
         let Ok(kind) = SourceType::from_path(&file) else {
             continue;
@@ -109,26 +114,26 @@ fn classify_dependencies(
             }
         });
         for name in imports.chain(lazy) {
-            let own = resolver.outside(&file).is_some();
-            if !own && !tspath::path_is_relative(name) {
-                continue;
-            }
             let Ok((target, _)) = resolver.resolve_module_name(name, &file, RESOLUTION_MODE_ESM, None) else {
                 continue;
             };
             let path = target.resolved_file_name;
-            if !target.is_resolved() || target.is_external_library_import || tspath::is_declaration_file_name(path) {
+            // Linked workspace packages resolve to their real source path even though
+            // TypeScript marks the import through node_modules as external.
+            if !target.is_resolved() || path.contains("/node_modules/") || tspath::is_declaration_file_name(path) {
                 continue;
             }
             let key = super::overlay_key(path, resolver.case_sensitive);
-            if !entry && resolver.outside(&key).is_none() {
-                continue;
-            }
             // Keep explicit component runtimes and visit each dependency only once, including cycles.
             if let Entry::Vacant(vacant) = files.entry(key) {
                 pending.push((path.to_string(), entry));
                 names.insert(vacant.key().clone(), path.to_string());
-                vacant.insert(BrowserRuntime::React);
+                let runtime = if entry || resolver.outside(vacant.key()).is_some() {
+                    BrowserRuntime::React
+                } else {
+                    BrowserRuntime::IslandChild
+                };
+                vacant.insert(runtime);
             }
         }
     }
@@ -178,6 +183,7 @@ impl Resolver for JsxResolver {
                 source = format!("{}/jsx-runtime", outside.map_or("react", |(_, own)| own.jsx.as_str()));
                 &source
             }
+            "#sp/check/jsx-runtime" if runtime() == Some(&BrowserRuntime::IslandChild) => "#sp/check/island-child",
             "#sp/check/jsx-runtime" => "spacepress/jsx-runtime",
             _ if outside.is_some_and(|(_, own)| own.images) && is_image(name) => "spacepress/image-object",
             "react" if runtime() == Some(&BrowserRuntime::Interactivity) => "spacepress/react-shim",

@@ -160,7 +160,7 @@ export const releases: Release[] = [
       {
         topic: "React islands",
         href: "/docs/core/pages-and-islands#publish-a-react-island-from-source",
-        text: "Run `spacepress frontend` before a host captures source. The compiler flags missing bundles. Navigation and browser history reuse a mounted island without duplicating its server-rendered children. The build no longer needs `/** @jsxImportSource react */` in an island's file. `spacepress check` can still ask for it in a component without `\"use client\"` that an island renders.",
+        text: "Run `spacepress frontend` before a host captures source. The compiler flags missing bundles. Navigation and browser history reuse a mounted island without duplicating its server-rendered children. The build and `spacepress check` now recognize React islands and their imported components without a JSX comment. The checker infers DOM event and ref types in local and linked components.",
       },
       {
         topic: "Rendering",

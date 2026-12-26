@@ -193,6 +193,7 @@ fn config(layout: &crate::layout::Layout, files: &[String], has_react: bool) -> 
     if !has_react {
         paths.insert("react".into(), json!(["./types/spacepress/react-shim.d.ts"]));
     }
+    paths.insert("#sp/check/island-child".into(), json!(["./types/island-child.d.ts"]));
     paths.insert("react-email".into(), json!(["./types/spacepress/react-email.d.ts"]));
     let api_types = layout.api_types();
     let client_types = format!("{}/client.d.ts", layout.client());
@@ -719,15 +720,17 @@ struct Overlay {
 }
 
 impl Overlay {
-    /// With our JSX types from before React's elements, children and styles were accepted. A `// @ts-expect-error`
-    /// that those need is unused only because of that change.
+    /// Replay the former native JSX types, including untyped handlers, to identify
+    /// `@ts-expect-error` directives made redundant by React support.
     fn with_earlier_types(&self) -> Self {
         let mut earlier = self.clone();
-        let types = earlier
-            .files
-            .iter_mut()
-            .filter(|(key, _)| key.ends_with("/.sp/types/spacepress/jsx-runtime.d.ts"));
-        for (_, text) in types {
+        for (path, text) in &mut earlier.files {
+            if path.ends_with("/.sp/types/island-child.d.ts") {
+                *text = "export { JSX } from 'spacepress/jsx-runtime';".into();
+            }
+            if !path.ends_with("/.sp/types/spacepress/jsx-runtime.d.ts") {
+                continue;
+            }
             for part in [
                 " extends ElementInReact",
                 " | ReactChild /* children */",
@@ -775,9 +778,26 @@ impl Overlay {
         let mut generated_files = Vec::with_capacity(generated.len());
         for (name, text) in editor_types {
             let full = normalize_path_no_trailing(&tspath::combine_paths(project, &[".sp", name]));
-            files.insert(overlay_key(&full, case_sensitive), std::borrow::Cow::Borrowed(*text));
+            // Keep native and Interactivity diagnostics intact. The editor's fallback
+            // `any` would hide untyped callbacks from the checker.
+            let text = if name.ends_with("spacepress/jsx-runtime.d.ts") {
+                text.split_inclusive('\n')
+                    .filter(|line| !line.trim_end().ends_with("// editor only"))
+                    .collect::<String>()
+                    .into()
+            } else {
+                std::borrow::Cow::Borrowed(*text)
+            };
+            files.insert(overlay_key(&full, case_sensitive), text);
             original_paths.push(full);
         }
+        // This declaration is only reachable through the checker's implicit JSX import.
+        let child = tspath::combine_paths(project, &[".sp/types/island-child.d.ts"]);
+        files.insert(
+            overlay_key(&child, case_sensitive),
+            include_str!("typecheck/island-child.d.ts").into(),
+        );
+        original_paths.push(child);
         for (rel, text) in generated {
             let rel_norm = tspath::normalize_slashes(&rel);
             let full = normalize_path_no_trailing(&tspath::combine_paths(project, &[&rel_norm]));

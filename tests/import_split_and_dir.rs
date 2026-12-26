@@ -1169,7 +1169,9 @@ export default defineConfig({ name: "filters" });
 #[test]
 fn own_react_code_is_checked_by_the_projects_own_settings() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path();
+    // A case-insensitive host still needs the project's spelling in both TS passes.
+    let project = tmp.path().join("MixedCase");
+    let root = project.as_path();
     let write = |file: &str, text: &str| {
         let path = root.join(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1367,8 +1369,7 @@ fn check_types_what_a_react_island_renders_without_a_jsx_comment() {
         "tsconfig.json",
         include_str!("../packages/create-spacepress/template/tsconfig.json"),
     );
-    // PHP renders Card on the page, and React renders it in the island. Field is React's alone. Like every file
-    // without "use client" it has PHP's JSX types, so a callback's parameter needs a type.
+    // PHP renders Card on the page, and React renders it in the island. Field is React's alone.
     write(
         root,
         "sp/components/Card.tsx",
@@ -1391,7 +1392,7 @@ fn check_types_what_a_react_island_renders_without_a_jsx_comment() {
     // A component beside the pages whose props use React's types, and one in a linked workspace package.
     let two = |name: &str| {
         format!(
-            "import type {{ CSSProperties, MouseEvent, ReactNode }} from \"react\";\nexport function {name}({{ children, style }}: {{ children?: ReactNode; style?: CSSProperties }}) {{ return <p className=\"two\" style={{style}}>{{children}}</p>; }}\n"
+            "import type {{ CSSProperties, ReactNode }} from \"react\";\nexport function {name}({{ children, style }}: {{ children?: ReactNode; style?: CSSProperties }}) {{ return <p className=\"two\" style={{style}}>{{children}}</p>; }}\n"
         )
     };
     write(root, "sp/lib/Two.tsx", &two("Two"));
@@ -1402,7 +1403,7 @@ fn check_types_what_a_react_island_renders_without_a_jsx_comment() {
     );
     let linked = two("Linked").replace(
         "<p className",
-        "<p onClick={(event: MouseEvent<HTMLElement>) => event.currentTarget.focus()} className",
+        "<p onClick={event => event.currentTarget.focus()} className",
     );
     write(root, "packages/ui/index.tsx", &linked);
     #[cfg(unix)]
@@ -1415,13 +1416,21 @@ fn check_types_what_a_react_island_renders_without_a_jsx_comment() {
             "\"use client\";\nimport { Linked } from \"@w/ui\";\nimport { Two } from \"../lib/Two\";\nexport const islandRuntime = \"react\";\nexport function Both() { return <Linked><Two style={{ color: \"red\" }}><b>x</b></Two></Linked>; }\n",
         );
         cli_ok(&["check", root.to_str().unwrap()]);
+        write(root, "packages/ui/index.tsx", &linked.replace("focus()", "missing()"));
+        let out = cli(&["check", root.to_str().unwrap()]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && stderr.contains("TS2339") && stderr.contains("HTMLParagraphElement"),
+            "{stderr}"
+        );
+        write(root, "packages/ui/index.tsx", &linked);
     }
 
     // A file only React reaches, beside the pages.
     write(
         root,
         "sp/lib/Focus.tsx",
-        "export function Focus() { return <input ref={(element: HTMLInputElement | null) => { element?.focus(); }} />; }\n",
+        "export function Focus() { return <input ref={element => { element?.focus(); }} />; }\n",
     );
     write(
         root,
@@ -1727,22 +1736,30 @@ fn check_types_what_a_react_island_renders_without_a_jsx_comment() {
     let said = warned();
     assert!(!said.contains("SP1001"), "{said}");
 
-    // `check` wants a type for a callback's parameter, which an app can expect with a directive. An editor gives it
-    // one, so the marked lines have to stay in our declarations.
+    // A handler without an annotation gets the actual element type, even in an imported child.
     let typed = field.replace("event: ChangeEvent<HTMLInputElement>", "event");
     write(root, "src/Field.tsx", &typed);
+    cli_ok(&["check", root.to_str().unwrap()]);
+    write(
+        root,
+        "src/Field.tsx",
+        &typed
+            .replace("return <input", "return (\n// @ts-expect-error implicit event\n<input")
+            .replace("/>;", "/>);"),
+    );
+    let stderr = warned();
+    assert!(stderr.contains("Field.tsx(3,1): warning TS2578"), "{stderr}");
+    write(root, "src/Field.tsx", &typed.replace("select()", "missing()"));
     let out = cli(&["check", root.to_str().unwrap()]);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        !out.status.success() && stderr.contains("Field.tsx(2,") && stderr.contains("TS7006"),
+        !out.status.success()
+            && stderr.contains("Field.tsx(2,")
+            && stderr.contains("TS2339")
+            && stderr.contains("HTMLInputElement"),
         "{stderr}"
     );
     write(root, "src/Field.tsx", field);
-    let declared = include_str!("../types/spacepress/jsx-runtime.d.ts");
-    assert_eq!(
-        declared.lines().filter(|line| line.ends_with("// editor only")).count(),
-        2
-    );
 
     // `spacepress sync` checks an edit before it writes it: the text it passes counts, not the file's.
     let built = compile_ok(root);

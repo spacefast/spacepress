@@ -230,7 +230,7 @@ test('request guards and server settings are refused, never dropped', async (t) 
     [{ 'next.config.mjs': 'import wrap from "x"; export default wrap({});' }, /built by a function or a plugin/],
     [{ 'app/@modal/page.tsx': page }, /parallel and intercepted routes/],
     [{ 'app/page.tsx': 'import { draftMode } from "next/headers"; export default async function Page() { const draft = await draftMode(); return <p>{String(draft.isEnabled)}</p>; }' }, /app\/page\.tsx:1 draftMode from next\/headers/],
-    [{ 'app/actions.ts': '"use server"; export async function save() {}', 'app/form.tsx': '"use client"; import { save } from "./actions"; export function Form() { return <form action={save} />; }', 'app/page.tsx': 'import { Form } from "./form"; export default function Page() { return <Form />; }' }, /app\/actions\.ts:1 browser code calls this "use server" module/],
+    [{ 'app/actions.ts': '"use server"; export async function save() {}', 'app/form.tsx': '"use client"; import { save } from "./actions"; export function Form() { return <form action={save} />; }', 'app/page.tsx': 'import { Form } from "./form"; export default function Page() { return <Form />; }' }, /app\/actions\.ts:1 browser code calls this "use server" module.*client\.actions\.<name>\(input\)/],
   ]) {
     const state = plan(await app(t, { 'app/page.tsx': page, ...files }));
     assert.match(reasons(state), expected);
@@ -256,7 +256,7 @@ test('server code never moves into a browser file', async (t) => {
     'src/routes/__root.tsx': root,
     'src/routes/index.tsx': 'import { createFileRoute, useRouter } from "@tanstack/react-router"; import { createServerFn } from "@tanstack/react-start"; const add = createServerFn({ method: "POST" }).handler(async () => 1); export const Route = createFileRoute("/")({ component: Home }); function Home() { const router = useRouter(); return <button onClick={() => add().then(() => router.invalidate())}>Add</button>; }',
   }, start));
-  assert.match(reasons(counter), /the browser calls add\(\), a server function/);
+  assert.match(reasons(counter), /the browser calls add\(\), a server function.*client\.actions\.<name>\(input\)/);
 });
 
 test('Next.js route folders keep their URLs, and flat TanStack names nest the same way', async (t) => {

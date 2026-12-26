@@ -11,6 +11,7 @@ import { hosts, isType, liveNames, uses } from './scope.mjs';
 import { HOSTS, hosted } from './serverjs.mjs';
 
 export const SHIM = 'src/spacepress/browser.tsx';
+export const SERVER_CALL_HELP = 'Set the server code and its calls aside before importing. After import, port reads to query() and writes to mutation() in sp/server.ts. Preserve input validation and access rules. In React, import { createClient } from sp/_generated/client, set const client = createClient() and call client.actions.<name>(input)';
 /** A file the import adds to the project, kept as real source beside this one. */
 const template = (name) => readFileSync(new URL(`./files/${name}`, import.meta.url), 'utf8');
 const NEXT = {
@@ -157,7 +158,7 @@ export function browserModule(plan, file, { prepare } = {}) {
   }
   const serverOnly = module.imports.find((item) => !item.target && live(item) && SERVER_IMPORT.test(item.source));
   if (serverOnly) plan.block(at(serverOnly.dynamic ?? serverOnly.node), `browser code reaches this file, which uses ${serverOnly.source}`);
-  if (module.action) plan.block(at(module.program), 'browser code calls this "use server" module. Move each function into a mutation() in sp/server.ts and call it with useMutation(api.<name>)');
+  if (module.action) plan.block(at(module.program), `browser code calls this "use server" module. ${SERVER_CALL_HELP}`);
   for (const item of module.imports) {
     if (dropped.has(item.node)) continue;
     const node = item.dynamic ?? item.node.source;

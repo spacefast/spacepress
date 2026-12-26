@@ -1,7 +1,7 @@
 // Reads a TanStack Start project with file routes.
 import { posix } from 'node:path';
 import { Code, evaluate, isFunction, keyOf, property, references, shake, source, unwrap, walk } from './ast.mjs';
-import { SHIM, browserModule } from './client.mjs';
+import { SERVER_CALL_HELP, SHIM, browserModule } from './client.mjs';
 import { layoutGuard } from './guard.mjs';
 import { buildConfig, hostRules, startEntry } from './hosting.mjs';
 import { relativeImport } from './project.mjs';
@@ -274,7 +274,11 @@ function routeIsland(plan, file, module, statement, fn, view, local) {
   if (!local) { plan.block(file, 'give this route\'s interactive component a name'); return { id: 'Missing', file: 'sp/components/islands/missing.tsx' }; }
   const name = local.id.name;
   const calls = [...references(local)].filter((item) => /createServerFn/.test((() => { const own = plan.project.scope(file)(item)?.node; return own ? JSON.stringify(own, (key, value) => ['loc', 'start', 'end'].includes(key) ? undefined : value) : ''; })()));
-  if (calls.length) { plan.block(file, `the browser calls ${calls.map((item) => `${item}()`).join(' and ')}, a server function. Move each one into a mutation() in sp/server.ts with an access rule, and call it with useMutation(api.<name>)`); return { id: 'Missing', file: 'sp/components/islands/missing.tsx' }; }
+  if (calls.length) {
+    const names = calls.map((item) => `${item}()`).join(' and ');
+    plan.block(file, `the browser calls ${names}, ${calls.length === 1 ? 'a server function' : 'server functions'}. ${SERVER_CALL_HELP}`);
+    return { id: 'Missing', file: 'sp/components/islands/missing.tsx' };
+  }
   browserModule(plan, file, { prepare(edits, _module, dropped) {
     shake(module, [local], edits, dropped, { except: statement });
     dropped.add(statement);

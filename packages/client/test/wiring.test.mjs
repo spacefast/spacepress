@@ -135,13 +135,93 @@ function fakeReact() {
       }
       return snapshot();
     },
-    useEffect() {}, useLayoutEffect() {}, useRef: (current) => ({ current }), useState: (s) => [s, () => {}], useCallback: (fn) => fn,
+    useEffect: (effect) => effect(),
+    useLayoutEffect: (effect) => effect(),
+    useRef: (current) => React.useMemo(() => ({ current }), []),
+    useCallback: (fn, deps) => React.useMemo(() => fn, deps),
+    useState(initial) {
+      const cell = React.useRef(initial);
+      return [cell.current, (next) => { cell.current = typeof next === 'function' ? next(cell.current) : next; }];
+    },
   };
   return { React, render: (use) => { at = 0; return use(); }, unmount: () => mounted?.stop() };
 }
 // As `#sp/api` has it: `api.stats(input)`.
 const stats = (input) => ({ __sp: 'actionQuery', name: 'stats', input: input ?? {} });
 const settings = { __sp: 'global', name: 'settings', op: 'get' };
+
+test('a view uses its bound client for query references, writes and subscription refresh', async (t) => {
+  const rate = { __sp: 'action', name: 'rate', kind: 'mutation' };
+  const makeSpace = (stars) => recorded(({ path, input }) => {
+    if (path === 'stats') return { stars, year: input.year };
+    if (path !== 'rate' || input.stars < 0) return problem(403, 'forbidden');
+    stars = input.stars;
+    return { saved: stars };
+  });
+  for (const hooks of [createHooks, (await import('../../../runtime/client/react.ts')).createHooks]) {
+    const first = makeSpace(2);
+    const second = makeSpace(4);
+    setClient(second.client);
+    t.after(() => setClient(null));
+    const overview = fakeReact();
+    const inspector = fakeReact();
+    t.after(overview.unmount);
+    t.after(inspector.unmount);
+    const view = (component, client) => {
+      const { useQuery } = hooks(component.React, client);
+      return () => component.render(() => useQuery(stats({ year: 2026 })));
+    };
+    const home = view(overview, first.client);
+    const detail = view(inspector, first.client);
+    const { useAction } = hooks(fakeReact().React, first.client);
+    assert.deepEqual(home(), { loading: true, data: undefined, error: undefined });
+    detail();
+    await turn();
+    assert.deepEqual(home().data, { stars: 2, year: 2026 });
+    assert.deepEqual(detail().data, home().data);
+    assert.deepEqual(first.calls.map(({ method, path }) => [method, path]), [['GET', 'stats']]);
+    const action = useAction(rate);
+    await assert.rejects(action.run({ stars: -1 }), (error) => error.status === 403 && error.code === 'forbidden');
+    assert.deepEqual(detail().data, { stars: 2, year: 2026 });
+    assert.deepEqual(await action.run({ stars: 5 }), { saved: 5 });
+    await turn();
+    assert.deepEqual(home().data, { stars: 5, year: 2026 });
+    assert.deepEqual(detail().data, home().data);
+    assert.deepEqual(second.calls, [], 'the default client receives no requests');
+    assert.throws(() => useAction({ ...rate, name: 'stats' }), TypeError);
+    const other = view(inspector, second.client);
+    assert.deepEqual(other(), { loading: true, data: undefined, error: undefined }, 'an identical key in a new Space cannot show old data');
+    await turn();
+    assert.deepEqual(other().data, { stars: 4, year: 2026 });
+    assert.deepEqual(home().data, { stars: 5, year: 2026 });
+  }
+});
+
+test('a pending action stays with its Space when the same view switches clients', async () => {
+  const rate = { __sp: 'action', name: 'rate', kind: 'mutation' };
+  for (const hooks of [createHooks, (await import('../../../runtime/client/react.ts')).createHooks]) {
+    const reply = Promise.withResolvers();
+    const first = recorded(() => reply.promise);
+    const second = recorded(({ input }) => ({ saved: input.stars }));
+    const component = fakeReact();
+    const render = ({ client }) => component.render(() => hooks(component.React, client).useAction(rate));
+    const original = render(first);
+    const failure = assert.rejects(original.run({ stars: 1 }), (error) => error.status === 403);
+    assert.equal(render(first).pending, true);
+    assert.equal(render(second).pending, false);
+    await assert.rejects(original.run({ stars: 2 }), /client or action changed/);
+    assert.deepEqual(second.calls, []);
+    const saved = render(second).run({ stars: 3 });
+    reply.resolve(problem(403, 'forbidden'));
+    await failure;
+    assert.deepEqual(await saved, { saved: 3 });
+    assert.equal(render(second).error, undefined);
+    assert.equal(render(second).pending, false);
+    assert.equal(render(first).error, undefined);
+    await assert.rejects(original.run({ stars: 4 }), /client or action changed/);
+    assert.deepEqual(first.calls.map(({ input }) => input), [{ stars: 1 }]);
+  }
+});
 
 test('useLive keeps a query action and a global current', async (t) => {
   let title = 'One';

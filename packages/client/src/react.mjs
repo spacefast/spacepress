@@ -44,7 +44,7 @@ export function getClient() {
   return boundClient;
 }
 
-function resolveQuery(ref, args) {
+function resolveQuery(ref, args, client = boundClient) {
   if (!ref) return null;
   if (typeof ref === "string") {
     throw new TypeError(
@@ -54,10 +54,9 @@ function resolveQuery(ref, args) {
   if (typeof ref === "function") {
     if (args === "skip" || args === false || args === null) return null;
     if (ref.__sp === "queryFn" && ref.op === "get" && args === undefined) return null;
-    return resolveQuery((ref[READ] ?? ref)(args));
+    return resolveQuery((ref[READ] ?? ref)(args), undefined, client);
   }
   if (ref.__sp === "query") {
-    const client = boundClient;
     const collection = client?.[ref.kind];
     if (!collection) return null;
     if (ref.op === "get" && typeof collection.get === "function") {
@@ -75,10 +74,9 @@ function resolveQuery(ref, args) {
     return null;
   }
   if (ref.__sp === "actionQuery") {
-    return boundClient?.actions?.[ref.name]?.[READ]?.(ref.input) ?? null;
+    return client?.actions?.[ref.name]?.[READ]?.(ref.input) ?? null;
   }
   if (ref.__sp === "global") {
-    const client = boundClient;
     const g = client?.globals?.[ref.name];
     if (typeof g?.get !== "function") return null;
     // A client of the app's own may wrap `get`: then its own answer is the read.
@@ -87,19 +85,19 @@ function resolveQuery(ref, args) {
   return ref;
 }
 
-function makeOptimisticStore(updates) {
+function makeOptimisticStore(updates, client) {
   const apply = (query, update) => {
-    const resolved = resolveQuery(query);
+    const resolved = resolveQuery(query, undefined, client);
     if (resolved?.optimistic) {
       updates.push(resolved.optimistic(update));
-    } else if (boundClient?.cache?.optimistic) {
-      updates.push(boundClient.cache.optimistic(query, update));
+    } else if (client?.cache?.optimistic) {
+      updates.push(client.cache.optimistic(query, update));
     }
   };
   return Object.assign(apply, {
     getQuery(query) {
-      const resolved = resolveQuery(query) ?? query;
-      return boundClient?.cache?.get?.(resolved);
+      const resolved = resolveQuery(query, undefined, client) ?? query;
+      return client?.cache?.get?.(resolved);
     },
     setQuery(query, valueOrUpdater) {
       const updater = typeof valueOrUpdater === "function" ? valueOrUpdater : () => valueOrUpdater;
@@ -107,20 +105,20 @@ function makeOptimisticStore(updates) {
     },
     update: apply,
     updateKind(kind, update) {
-      if (boundClient?.cache?.updateKind) {
-        updates.push(boundClient.cache.updateKind(kind, update));
+      if (client?.cache?.updateKind) {
+        updates.push(client.cache.updateKind(kind, update));
       }
     },
     invalidate(topics) {
-      boundClient?.cache?.invalidate?.(topics);
+      client?.cache?.invalidate?.(topics);
     },
   });
 }
 
-function resolveAction(ref) {
+function resolveAction(ref, scope) {
   if (ref && ref.__sp === "action") {
     return async (input) => {
-      const client = boundClient;
+      const client = scope ?? boundClient;
       if (!client?.actions?.[ref.name]) {
         throw new Error(
           `useMutation(api.${ref.name}) requires a bound SpacePress client (call setClient(createClient()) in external React apps).`,
@@ -142,10 +140,10 @@ function cachedQueryState(cached, loading) {
 }
 
 /** Run an action with its optimistic updates: settled on success, rolled back newest first on failure. */
-async function runOptimistic(optimistic, run, args) {
+async function runOptimistic(optimistic, run, args, client = boundClient) {
   const updates = [];
   try {
-    optimistic?.(makeOptimisticStore(updates), ...args);
+    optimistic?.(makeOptimisticStore(updates, client), ...args);
     const result = await run(...args);
     for (const update of updates) update.settle();
     return result;
@@ -157,19 +155,21 @@ async function runOptimistic(optimistic, run, args) {
 
 /**
  * Create React `useQuery`, `useLive`, and `useMutation` hooks bound to the caller's React
- * (React 18+ or Preact via `preact/compat`), with no hard runtime dependency on React.
+ * (React 18+ or Preact via `preact/compat`). Pass a client to scope every reference to
+ * that instance. Without one the hooks continue to use setClient().
  */
-export function createHooks(React) {
+export function createHooks(React, scope) {
   const useLatestEffect = typeof document === "undefined" ? React.useEffect : React.useLayoutEffect;
 
   function useQuery(queryOrFn, argsOrOptions, maybeOptions) {
     const options = (typeof queryOrFn === "function" ? maybeOptions : argsOrOptions) ?? {};
-    const resolved = options.enabled === false ? null : resolveQuery(queryOrFn, argsOrOptions);
+    const client = scope ?? boundClient;
+    const resolved = options.enabled === false ? null : resolveQuery(queryOrFn, argsOrOptions, client);
     const active = resolved && typeof resolved.subscribe === "function" ? resolved : null;
     const key = active?.key ?? null;
     const seed = options.seed;
     const store = React.useMemo(() => {
-      const cached = seed === undefined && active !== null ? readCachedState(active, boundClient) : undefined;
+      const cached = seed === undefined && active !== null ? readCachedState(active, client) : undefined;
       const initial = seed && active !== null
         ? { data: seed.data, error: undefined, loading: false }
         : cachedQueryState(cached, active !== null);
@@ -193,36 +193,53 @@ export function createHooks(React) {
         snapshot: () => held.state,
         server: () => initial,
       };
-    }, [key]);
+    }, [key, client]);
     return React.useSyncExternalStore(store.subscribe, store.snapshot, store.server);
   }
 
-  function useMutationHook(target, options = {}) {
-    const run = resolveAction(target);
-    const [state, setState] = React.useState({ pending: 0, error: undefined });
-    const latest = React.useRef({ run, options });
+  function useMutationHook(target, options = {}, client = scope) {
+    const run = resolveAction(target, client);
+    const actionName = target?.__sp === "action" ? target.name : undefined;
+    // A view can change Spaces or actions while a write is pending. Keep callbacks and
+    // results with the binding that started the write, even when switching back.
+    const binding = React.useMemo(() => Symbol(), [client, actionName]);
+    const [state, setState] = React.useState({ binding, pending: 0, error: undefined });
+    const latest = React.useRef({ binding, run, options, client });
     useLatestEffect(() => {
-      latest.current = { run, options };
+      latest.current = { binding, run, options, client };
     });
     const mutate = React.useCallback(async (...args) => {
-      setState((s) => ({ pending: s.pending + 1, error: undefined }));
+      const current = latest.current;
+      if (current.binding !== binding) throw new Error("The SpacePress client or action changed. Run the action again.");
+      setState((s) => ({ binding, pending: s.binding === binding ? s.pending + 1 : 1, error: undefined }));
       try {
-        const result = await runOptimistic(latest.current.options.optimistic, latest.current.run, args);
-        setState((s) => ({ ...s, pending: s.pending - 1 }));
+        const result = await runOptimistic(current.options.optimistic, current.run, args, current.client);
+        setState((s) => s.binding === binding ? { ...s, pending: s.pending - 1 } : s);
         return result;
       } catch (e) {
         const error = e && typeof e === "object" && "code" in e && "message" in e
           ? e
           : { code: "error", message: e instanceof Error ? e.message : String(e) };
-        setState((s) => ({ pending: s.pending - 1, error }));
+        setState((s) => s.binding === binding ? { binding, pending: s.pending - 1, error } : s);
         throw e;
       }
-    }, []);
-    const reset = React.useCallback(() => setState((s) => ({ ...s, error: undefined })), []);
-    return { mutate, pending: state.pending > 0, error: state.error, reset };
+    }, [binding]);
+    const reset = React.useCallback(() => setState((s) => s.binding === binding ? { ...s, error: undefined } : s), [binding]);
+    return { mutate, pending: state.binding === binding && state.pending > 0, error: state.binding === binding ? state.error : undefined, reset };
   }
 
-  return { useQuery, useLive: useQuery, useMutation: useMutationHook };
+  function useAction(ref, options) {
+    const client = scope ?? boundClient;
+    const actions = client?.actions;
+    if (ref?.__sp !== "action" || ref.kind !== "mutation" || !actions || !Object.hasOwn(actions, ref.name)
+      || typeof actions[ref.name] !== "function" || actions[ref.name][READ]) {
+      throw new TypeError("useAction() expects a mutation from the bound client's generated api");
+    }
+    const { mutate, ...state } = useMutationHook(ref, options, client);
+    return { run: mutate, ...state };
+  }
+
+  return { useQuery, useLive: useQuery, useMutation: useMutationHook, useAction };
 }
 
 /**

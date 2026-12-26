@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { compiler, editingTools, expect, root, serveApp, signIn } from './serve-app.mjs';
@@ -129,6 +129,8 @@ test('Space Canvas edits one imported route without changing a shared React view
     'packages/create-spacepress/bin/create-spacepress.mjs', '--import', app, '--allow-dirty', '--no-install', '--canvas=/:Intro.tsx', '--json',
   ], { cwd: root, env: { ...process.env, SP_BIN: compiler }, encoding: 'utf8' }));
   assert.deepEqual(report.canvas[0].fields, ['introParagraph']);
+  // An imported page and an app-defined queue share the editor, but only page changes are staged.
+  await cp(join(root, 'tests/fixtures/copy-checks'), app, { recursive: true });
   const { url, browser, users } = await serveApp(t, app, "<?php add_filter('pre_http_request', static fn () => new WP_Error('offline'));");
   // The PHP shutdown hooks still read the built plugin when the server stops.
   t.after(() => rm(app, { recursive: true, force: true }));
@@ -151,8 +153,40 @@ test('Space Canvas edits one imported route without changing a shared React view
   const field = page.frameLocator('iframe[name="editor-canvas"]').locator('[data-sp-edit="introParagraph"]');
   await expect(field).toHaveText('Day & night', { timeout: 30000 });
   await field.click();
-  await field.fill('Dawn');
+  await field.fill('Morning');
   await page.keyboard.press('Enter');
+  const button = (name) => page.getByRole('button', { name, exact: true });
+  await button('Data').click();
+  const data = page.getByRole('complementary', { name: 'Page data' });
+  const input = data.getByRole('textbox', { name: 'Intro paragraph' });
+  await expect(input).toHaveValue('Morning');
+  await input.fill('Dawn');
+  await button('Edit').click();
+  await expect(field).toHaveText('Dawn');
+  await button('Undo').click();
+  await expect(field).toHaveText('Morning');
+  await button('Redo').click();
+  await expect(field).toHaveText('Dawn');
+  await button('Data').click();
+  await expect(input).toHaveValue('Dawn');
+  const openChecks = async () => {
+    await page.getByRole('group', { name: 'Space', exact: true }).locator('[aria-haspopup]').click();
+    await page.getByRole('menuitem', { name: 'Copy Checks', exact: true }).click();
+  };
+  const dialog = page.getByRole('dialog', { name: 'Copy Checks' });
+  const homeRow = dialog.getByRole('row').filter({ hasText: 'Home' });
+  await openChecks();
+  await homeRow.getByRole('button', { name: 'Actions' }).click();
+  await page.getByRole('menuitem', { name: 'Mark Reviewed' }).click();
+  await expect(homeRow).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(input).toHaveValue('Dawn');
+  await openChecks();
+  await expect(dialog.getByRole('row').filter({ hasText: 'Story' })).toBeVisible();
+  await expect(homeRow).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
   await page.getByRole('button', { name: 'Save Version', exact: true }).click();
   const review = page.getByRole('button', { name: 'Review & publish' });
   await expect(review).toBeEnabled({ timeout: 20000 });
@@ -164,6 +198,14 @@ test('Space Canvas edits one imported route without changing a shared React view
   await expect(page.locator('.studio-live')).toContainText('is live', { timeout: 20000 });
   await visit('/', 'Dawn', '8');
   await visit('/other', 'Day & night', '3');
+  // The same queue opens from the collapsed dashboard, outside Customize mode.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(url + '/wp-admin/new/');
+  const reviewCopy = page.getByRole('link', { name: 'Review Copy' });
+  await expect(reviewCopy).toBeEnabled();
+  await reviewCopy.click();
+  await expect(page.getByRole('row').filter({ hasText: 'Story' })).toBeVisible();
+  await expect(page.getByRole('row').filter({ hasText: 'Home' })).toHaveCount(0);
   execFileSync(compiler, ['sync', app, '--site', url, '--no-commit', '--json'], {
     cwd: root, env: { ...process.env, SP_APP_PASSWORD: users.admin.appPassword },
   });

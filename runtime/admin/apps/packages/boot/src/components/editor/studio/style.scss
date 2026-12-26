@@ -872,3 +872,54 @@ body:has( .studio ) .spacepress-admin-notices__snackbar {
 	.studio-people { padding-inline: 4px; .studio-face:nth-of-type( n + 3 ) { display: none; } }
 	.studio:is( :has( .studio-inspector ), :has( .studio-notes ), [data-keyboard] ) .studio-zoom { display: none; }
 }
+
+// The same InspectorControls slot expands into the workspace. Keep the document
+// mounted behind it so switching views retains the caret, history and draft.
+.studio[data-fields] {
+	.studio-stage { visibility: hidden; }
+	.studio-sizes { display: none; }
+	.studio-inspector {
+		inset: 58px 12px calc( 12px + var( --studio-keyboard, 0px ) );
+		width: min( 720px, calc( 100% - 24px ) );
+		margin-inline: auto;
+		max-height: none;
+		padding: clamp( 16px, 4vw, 36px );
+		border-radius: 16px;
+		font-size: 15px;
+		box-shadow: none;
+		overscroll-behavior: contain;
+		scroll-padding: 20px;
+		.studio-settings { display: block; }
+		.studio-trail {
+			position: sticky;
+			top: calc( -1 * clamp( 16px, 4vw, 36px ) );
+			margin-block-start: calc( -1 * clamp( 16px, 4vw, 36px ) );
+			padding-block: 18px;
+			isolation: isolate;
+			z-index: 1;
+			background: var( --studio-paper );
+			border-block-end: 1px solid var( --studio-pressed );
+			font-size: 16px;
+		}
+		.studio-fields { margin: 0; border: 0; }
+		.sp-ui-content [data-active] { outline: 2px solid var( --sp-primary ); outline-offset: 3px; border-radius: 9px; scroll-margin-block: 76px; }
+		.sp-ui-content { gap: 18px; font-size: 15px; }
+		.sp-ui-content :is( label, legend, .sp-ui-content-label ) { color: var( --sp-fg ); font-size: 14px; }
+		.sp-ui-content :is( input, textarea ) { padding: 10px 12px; font-size: 16px; min-height: 44px; }
+		.sp-ui-content-outline button, .sp-ui-content-head button { min-height: 44px; }
+	}
+	@media ( max-width: 781px ) {
+		.studio-inspector {
+			inset: 104px 0 var( --studio-keyboard, 0px );
+			width: 100%;
+			padding-block-end: calc( 20px + env( safe-area-inset-bottom ) );
+			border-radius: 16px 16px 0 0;
+		}
+	}
+}
+@media ( max-width: 781px ) {
+	.studio-space:has( + .studio-modes button:nth-child(3) ) .studio-text > span { max-width: 52px; }
+	.studio-modes .studio-pill { height: 44px; border-radius: 22px; }
+	.studio-modes .studio-segments button { padding-inline: 7px; min-width: 44px; height: 44px; border-radius: 22px; }
+	.studio-header { align-items: center; }
+}

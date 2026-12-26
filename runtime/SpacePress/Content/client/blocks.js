@@ -648,7 +648,10 @@
 			return el(
 				Fragment,
 				null,
-				settings(spec, attributes, setAttributes, { active, onChange: update, onReveal }),
+				settings(spec, attributes, setAttributes, {
+					active, onChange: update, onReveal,
+					onFocusField: (path) => setActive((before) => before?.path === path ? before : { path }),
+				}),
 				el(MediaUploadCheck, null, el(MediaUpload, {
 					allowedTypes: ['image'],
 					// A picked image fills the prop and, when there is one and it is empty, its alt text.

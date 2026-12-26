@@ -152,6 +152,11 @@ overrides:
   '@wordpress/wordcount': 5.4.1
   '@wordpress/worker-threads': 2.4.1
 
+patchedDependencies:
+  '@automattic/grid@0.2.0':
+    hash: 081cb1cedeb41de131dde683c0d0c6455a1e59b91b8852981f7558ecce9ab2ab
+    path: patches/automattic-grid.patch
+
 importers:
 
   .:
@@ -633,6 +638,9 @@ importers:
       '@spacepress-admin/schema':
         specifier: workspace:*
         version: link:../schema
+      '@spacepress-admin/screens':
+        specifier: workspace:*
+        version: link:../screens
       '@spacepress/admin-ui':
         specifier: workspace:*
         version: link:../../../../../packages/admin-ui
@@ -782,7 +790,7 @@ importers:
     dependencies:
       '@automattic/grid':
         specifier: 'catalog:'
-        version: 0.2.0(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
+        version: 0.2.0(patch_hash=081cb1cedeb41de131dde683c0d0c6455a1e59b91b8852981f7558ecce9ab2ab)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
       '@spacepress-admin/dataviews':
         specifier: workspace:*
         version: link:../dataviews
@@ -6609,7 +6617,7 @@ snapshots:
       '@csstools/css-tokenizer': 3.0.4
       lru-cache: 10.4.3
 
-  '@automattic/grid@0.2.0(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)':
+  '@automattic/grid@0.2.0(patch_hash=081cb1cedeb41de131dde683c0d0c6455a1e59b91b8852981f7558ecce9ab2ab)(@types/react-dom@18.3.7(@types/react@18.3.27))(@types/react@18.3.27)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)':
     dependencies:
       '@dnd-kit/core': 6.3.1(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
       '@dnd-kit/sortable': 10.0.0(@dnd-kit/core@6.3.1(react-dom@18.3.1(react@18.3.1))(react@18.3.1))(react@18.3.1)

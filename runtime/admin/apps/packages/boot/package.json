@@ -17,6 +17,7 @@
 		"@spacepress-admin/fields-next": "workspace:*",
 		"@spacepress-admin/global-styles-engine": "workspace:*",
 		"@spacepress-admin/lazy-editor": "workspace:*",
+		"@spacepress-admin/screens": "workspace:*",
 		"@wordpress/theme": "catalog:",
 		"@spacepress-admin/dataviews": "workspace:*",
 		"@spacepress/admin-ui": "workspace:*",

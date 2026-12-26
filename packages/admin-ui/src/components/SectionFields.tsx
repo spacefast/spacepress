@@ -32,6 +32,8 @@ export type SectionFieldsProps = {
   /** The path last chosen on the page, or null for content that isn't a field. A new object marks it again. */
   active?: { path: string | null } | null;
   onChange: Change;
+  /** A linked canvas can keep the same field selected as focus moves through the form. */
+  onFocusField?: (path: string) => void;
   /** Shows a section on the page. */
   onReveal?: (keys: string[]) => void;
   /** What a new list item starts as. */
@@ -42,7 +44,7 @@ export type SectionFieldsProps = {
   renderShared?: (shared: NonNullable<ContentField["shared"]>) => ReactNode;
 };
 
-type Host = Pick<SectionFieldsProps, "createItem" | "renderMedia" | "onChange"> & { activePath?: string };
+type Host = Pick<SectionFieldsProps, "createItem" | "renderMedia" | "onChange" | "onFocusField"> & { activePath?: string };
 
 const top = (path: string) => path.split(".")[0]!;
 const string = (value: unknown) => (typeof value === "string" || typeof value === "number" ? String(value) : "");
@@ -122,7 +124,7 @@ function Control({ path, field, value, required, hideLabel = false, ...shared }:
 } & Host) {
   const { onChange, renderMedia, activePath } = shared;
   const label = field.label || path;
-  const base = { label, hideLabelFromVision: hideLabel, className: "sp-ui-field", "data-active": activePath === path || undefined };
+  const base = { label, onFocus: () => shared.onFocusField?.(path), hideLabelFromVision: hideLabel, className: "sp-ui-field", "data-active": activePath === path || undefined };
   switch (field.kind) {
     case "list":
       return <ListField {...shared} path={path} field={field} value={value} />;
@@ -136,7 +138,7 @@ function Control({ path, field, value, required, hideLabel = false, ...shared }:
         </div>
       );
     case "boolean":
-      return <SwitchControl label={label} checked={!!value} onCheckedChange={(next) => onChange(path, next)} />;
+      return <SwitchControl onFocus={base.onFocus} label={label} checked={!!value} onCheckedChange={(next) => onChange(path, next)} />;
     case "choice": {
       const options = (field.options ?? []).map((option) => ({ label: option, value: option as string | null }));
       const items = required ? options : [{ label: "Not set", value: null }, ...options];
@@ -162,7 +164,7 @@ function Control({ path, field, value, required, hideLabel = false, ...shared }:
 }
 
 /** One sentence whose pieces have their own formatting on the page: a single box with a part per piece. */
-function Sentence({ keys, label, values, onChange, activePath }: { keys: string[]; label: string; values: Values } & Host) {
+function Sentence({ keys, label, values, onChange, activePath, onFocusField }: { keys: string[]; label: string; values: Values } & Host) {
   const id = useId();
   return (
     <div className="sp-ui-content-sentence">
@@ -170,7 +172,7 @@ function Sentence({ keys, label, values, onChange, activePath }: { keys: string[
       <InputLayout role="group" aria-labelledby={id}>
         <span className="sp-ui-content-parts">
           {keys.map((key, i) => (
-            <textarea key={key} rows={1} value={string(values[key])} data-active={activePath === key || undefined}
+            <textarea key={key} rows={1} onFocus={() => onFocusField?.(key)} value={string(values[key])} data-active={activePath === key || undefined}
               aria-label={`${label}, part ${i + 1} of ${keys.length}`}
               onChange={(event) => onChange(key, event.target.value)}
               onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing) event.preventDefault(); }} />
@@ -234,7 +236,7 @@ function SharedContent({ shared, actions, children }: { shared: NonNullable<Cont
   );
 }
 
-export function SectionFields({ fields, sections, required, values, held, active, onChange, onReveal, createItem, renderMedia, renderShared }: SectionFieldsProps) {
+export function SectionFields({ fields, sections, required, values, held, active, onChange, onFocusField, onReveal, createItem, renderMedia, renderShared }: SectionFieldsProps) {
   const groups = useMemo(() => {
     const listed = (sections ?? []).map((lines) => lines.map((line) => line.filter((key) => fields[key])).filter((line) => line.length))
       .filter((lines) => lines.length);
@@ -259,7 +261,10 @@ export function SectionFields({ fields, sections, required, values, held, active
     if (index >= 0) setOpen(index);
   }, [active, groups]);
   useEffect(() => {
-    if (active) root.current?.querySelector("[data-active]")?.scrollIntoView?.({ block: "nearest" });
+    const selected = active && root.current?.querySelector("[data-active]");
+    if (selected && !selected.contains(selected.ownerDocument.activeElement)) {
+      selected.scrollIntoView?.({ block: onFocusField ? "center" : "nearest" });
+    }
   }, [active, current]);
 
   useEffect(() => {
@@ -272,7 +277,7 @@ export function SectionFields({ fields, sections, required, values, held, active
     <p key={name} className="sp-ui-content-locked">Saved edits to {name} aren't shown, because its code changed before they were synced. Run spacepress sync to review them.</p>
   ));
   if (!groups.length) return waiting?.length ? <div className="sp-ui-content">{waiting}</div> : null;
-  const host = { onChange, createItem, renderMedia, activePath: active?.path ?? undefined };
+  const host = { onChange, onFocusField, createItem, renderMedia, activePath: active?.path ?? undefined };
   const locked = <p role="status" className="sp-ui-content-locked">{active?.path === null && "The text you selected is set in the page's code."}</p>;
   function show(index: number) {
     setOpen(index);

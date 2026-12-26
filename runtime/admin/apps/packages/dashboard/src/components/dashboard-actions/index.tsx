@@ -79,6 +79,7 @@ const DashboardActions = ( {
 
 					<Button
 						variant={ editMode ? 'solid' : 'outline' }
+						style={ { whiteSpace: 'nowrap' } }
 						size="compact"
 						disabled={ editMode && ! hasChanges }
 						onClick={ () => {

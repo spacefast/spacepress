@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { SectionFields, describeSection, numberFieldValue, type ContentField, type SectionFieldsProps } from '@spacepress/admin-ui';
+import { store as blockStore } from '@wordpress/block-editor';
 import { useRegistry } from '@wordpress/data';
 import { __, sprintf } from '@wordpress/i18n';
 import { arrowDown, arrowUp, copy, trash } from '@wordpress/icons';
@@ -90,7 +91,7 @@ function ItemRow( { path, props }: { path: string; props: Fields } ) {
  */
 export function ComponentPanel( props: Fields & { body: HTMLElement | null } ) {
 	const { body, inline, active: clicked, fields, values, onChange, ...rest } = props;
-	const { setField, whole, setWhole } = useStudio();
+	const { data, setField, whole, setWhole } = useStudio();
 	const registry = useRegistry();
 	const active = whole === 'all' ? null : clicked;
 	const [ picking, setPicking ] = useState< { path: string; choose: ( url: string ) => void; value: string } | null >( null );
@@ -115,8 +116,12 @@ export function ComponentPanel( props: Fields & { body: HTMLElement | null } ) {
 	useEffect( () => {
 		if ( ! path || ! body ) return;
 		const at = CSS.escape( path );
+		const block = registry.select( blockStore ).getSelectedBlockClientId();
+		if ( ! block ) return;
+		const scope = `[data-block="${ CSS.escape( block ) }"]`;
 		const mark = () => {
-			const element = body.querySelector( `[data-sp-edit-media="${ at }"], [data-sp-edit="${ at }"], [data-sp-edit-url="${ at }"]` );
+			const matches = body.querySelectorAll( `${ scope } :is([data-sp-edit-media="${ at }"], [data-sp-edit="${ at }"], [data-sp-edit-url="${ at }"])` );
+			const element = matches.length === 1 ? matches[ 0 ] : null;
 			if ( element && ! element.hasAttribute( 'data-studio-chosen' ) ) element.setAttribute( 'data-studio-chosen', '' );
 		};
 		mark();
@@ -126,7 +131,7 @@ export function ComponentPanel( props: Fields & { body: HTMLElement | null } ) {
 			observer.disconnect();
 			for ( const element of body.querySelectorAll( '[data-studio-chosen]' ) ) element.removeAttribute( 'data-studio-chosen' );
 		};
-	}, [ path, body ] );
+	}, [ path, body, registry ] );
 	// Pages have fields of the same name.
 	const pictureOf = ( of: string ) => window.location.search + of;
 	const textOf = ( of: string ) => String( inline.get( values, of ) ?? '' );
@@ -143,12 +148,12 @@ export function ComponentPanel( props: Fields & { body: HTMLElement | null } ) {
 			registry.batch( () => { onChange( picking.path, url ); onChange( described, next ); } );
 		} } />;
 	const pick = ( url: string, choose: ( url: string ) => void, of: string ) => setPicking( { path: of, choose, value: url } );
-	const list = <SectionFields { ...rest } active={ active } fields={ fields } values={ values } onChange={ onChange }
+	const list = <SectionFields { ...rest } onFocusField={ data ? rest.onFocusField : undefined } onReveal={ data ? undefined : rest.onReveal } active={ active } fields={ fields } values={ values } onChange={ onChange }
 		renderMedia={ ( { value, label, onSelect } ) => <PictureRows url={ value || undefined } replace={ () => pick( value, onSelect, label ) } /> } />;
 	const looks = Object.entries( fields ).filter( ( [ key, field ] ) => ( field.kind === 'choice' || field.kind === 'boolean' ) && key !== path );
 	const others = Object.keys( fields ).length - ( leaf ? 1 : looks.length );
 	// A page of a React app has an outline of its sections, which is a better start than a button.
-	if ( whole === 'section' && leaf ) return list;
+	if ( data || ( whole === 'section' && leaf ) ) return list;
 	if ( ! leaf && ( active?.path === null || ( props.sections?.length ?? 0 ) > 1 ) ) return list;
 	const alt = path && leaf?.kind === 'media' ? altOf( props, path ) : null;
 	const url = path && leaf?.kind === 'media' ? String( inline.get( values, path ) ?? '' ) : '';

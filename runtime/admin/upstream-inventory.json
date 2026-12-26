@@ -22,8 +22,8 @@
       "@wordpress/ui": "0.29.1"
     }
   },
-  "workspaceSha256": "c4ff3e2268fea9af21d1fccc3c22ed5e7f4247f54b766416f325bb9d1b87bb33",
-  "lockfileSha256": "eac5e61029739ac788188cb8b0ef2d25409d9a3dbc03fe19513eab9d276dd73f",
+  "workspaceSha256": "9288e9f5c652c4c74753aad32720f0732432bb93a9a273e7d95431deb0e21fdc",
+  "lockfileSha256": "ff620c48ea4a50452dbf5ca201130758d6c5777f7d5a5478d57ad83f2dd21405",
   "privateApiBoundary": {
     "adr": "docs/decisions/2026-12-03-admin-upstream-decoupling.md",
     "unlockedPackages": [

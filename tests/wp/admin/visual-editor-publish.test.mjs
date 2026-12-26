@@ -22,12 +22,12 @@ test('publish pages from the visual editor', async (t) => {
     await expect(state).toHaveAccessibleName(/^Unsaved\./);
     await button('Save Version').dblclick();
     await expect(button('Review & publish')).toBeEnabled();
-    await expect(state).toHaveAccessibleName(/^Saved privately\./);
+    await expect(state).toHaveAccessibleName(/^Unpublished\./);
     await expect(page.getByRole('dialog')).toHaveCount(0);
 
     // It is there again after a reload, and another page joins it.
     await go(other.id);
-    await expect(state).toHaveAccessibleName(/^Saved privately\./);
+    await expect(state).toHaveAccessibleName(/^Unpublished\./);
     await write(text, ' And nets.');
     await button('More ways to save').click();
     await page.getByRole('menuitem', { name: 'Save and review to publish' }).click();

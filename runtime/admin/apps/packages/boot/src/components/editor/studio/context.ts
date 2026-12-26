@@ -24,6 +24,8 @@ export type StudioHost = {
 	/** Whether this document has a studio to go back to. */
 	available: boolean;
 	body: HTMLElement | null;
+	/** Show the selected component’s fields in the main workspace. */
+	data: boolean;
 	/** The addresses of the site's pages. */
 	links: string[];
 	report: ( canvas: Canvas ) => void;
@@ -36,6 +38,6 @@ export type StudioHost = {
 	notesRoom: HTMLElement | null;
 };
 
-const none: StudioHost = { on: false, available: false, body: null, links: [], report: () => {}, showStudio: () => {}, setField: () => {}, whole: null, setWhole: () => {}, notesRoom: null };
+const none: StudioHost = { on: false, available: false, body: null, data: false, links: [], report: () => {}, showStudio: () => {}, setField: () => {}, whole: null, setWhole: () => {}, notesRoom: null };
 export const StudioContext = createContext< StudioHost >( none );
 export const useStudio = () => useContext( StudioContext );

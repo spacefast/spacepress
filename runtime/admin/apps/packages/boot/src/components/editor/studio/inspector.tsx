@@ -189,7 +189,7 @@ export function Inspector( { body, index, height, locked, field, narrow }: { bod
 	}, [ clientId ] );
 	const [ picking, setPicking ] = useState( false );
 	const [ opened, setOpened ] = useState( ! narrow );
-	const { setWhole } = useStudio();
+	const { data, setWhole } = useStudio();
 	useEffect( () => () => setWhole( null ), [ clientId, setWhole ] );
 	useEffect( () => setPicking( false ), [ clientId ] );
 	// On a phone the settings stay out of the way until something on the page needs them.
@@ -207,7 +207,7 @@ export function Inspector( { body, index, height, locked, field, narrow }: { bod
 	const describe = ( alt: string ) => void updateBlockAttributes( block.clientId, { alt } );
 	const current = name === 'core/image' ? attributes.url : ( styleAt( attributes.style, [ 'background', 'backgroundImage' ] ) as { url?: string } | undefined )?.url;
 	return (
-		<aside className="studio-panel studio-inspector" data-open={ opened || undefined } aria-label={ __( 'Selected block', 'spacepress-admin' ) }>
+		<aside className="studio-panel studio-inspector" data-open={ data || opened || undefined } aria-label={ data ? __( 'Page data', 'spacepress-admin' ) : __( 'Selected block', 'spacepress-admin' ) }>
 			{ picking ? <Pictures value={ current as string | undefined } of={ name === 'core/image' ? { at: block.clientId, alt: plain( attributes.alt ), describe } : undefined } choose={ choose } back={ () => setPicking( false ) } /> : <>
 				<div className="studio-trail">
 					<nav aria-label={ __( 'Where the block is', 'spacepress-admin' ) }><ol>
@@ -218,9 +218,9 @@ export function Inspector( { body, index, height, locked, field, narrow }: { bod
 								...( field.section ? [ <button key="section" type="button" title={ field.section } onClick={ () => setWhole( 'section' ) }>{ field.section }</button> ] : [] ), field.label ] : [ blockName( name, ! trail.length ) ] ),
 						].slice( -3 ).map( ( crumb, at, shown ) => <li key={ at } aria-current={ at === shown.length - 1 ? 'true' : undefined }>{ crumb }</li> ) }
 					</ol></nav>
-					{ narrow && <Tool icon={ chevronDown } className="studio-sheet-toggle" label={ opened ? __( 'Hide settings', 'spacepress-admin' ) : __( 'Show settings', 'spacepress-admin' ) } aria-expanded={ opened } onClick={ () => setOpened( ! opened ) } /> }
+					{ narrow && ! data && <Tool icon={ chevronDown } className="studio-sheet-toggle" label={ opened ? __( 'Hide settings', 'spacepress-admin' ) : __( 'Show settings', 'spacepress-admin' ) } aria-expanded={ opened } onClick={ () => setOpened( ! opened ) } /> }
 				</div>
-				{ ! locked && ( narrow || found.up || found.down || found.remove || found.duplicate ) && <div role="group" aria-label={ __( 'Arrange', 'spacepress-admin' ) } className="studio-arrange">
+				{ ! data && ! locked && ( narrow || found.up || found.down || found.remove || found.duplicate ) && <div role="group" aria-label={ __( 'Arrange', 'spacepress-admin' ) } className="studio-arrange">
 					{ narrow && <BlockTools body={ body } index={ index } docked /> }
 					<Tool icon={ arrowUp } label={ __( 'Move up', 'spacepress-admin' ) } disabled={ ! found.up } onClick={ () => void moveBlocksUp( [ block.clientId ], rootOf( trail ) ) } />
 					<Tool icon={ arrowDown } label={ __( 'Move down', 'spacepress-admin' ) } disabled={ ! found.down } onClick={ () => void moveBlocksDown( [ block.clientId ], rootOf( trail ) ) } />
@@ -231,7 +231,7 @@ export function Inspector( { body, index, height, locked, field, narrow }: { bod
 					{ name === 'core/image' && <div className="studio-group"><PictureRows at={ block.clientId } url={ attributes.url as string | undefined } alt={ attributes.alt as string | undefined } replace={ () => setPicking( true ) }
 						remove={ () => void updateBlockAttributes( block.clientId, { id: undefined, url: undefined, alt: '' } ) } describe={ describe } /></div> }
 					{ component && <div className="studio-group studio-fields"><InspectorControls.Slot /></div> }
-					{ found.free && ! locked && ! field && <Style key={ block.clientId } clientId={ block.clientId } name={ name } attributes={ attributes } body={ body } height={ height } choosePicture={ () => setPicking( true ) } /> }
+					{ ! data && found.free && ! locked && ! field && <Style key={ block.clientId } clientId={ block.clientId } name={ name } attributes={ attributes } body={ body } height={ height } choosePicture={ () => setPicking( true ) } /> }
 				</div>
 			</> }
 		</aside>

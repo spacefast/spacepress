@@ -1,5 +1,7 @@
 .spacepress-admin-screen {
 	display: grid;
+	container-type: inline-size;
+	min-width: 0;
 	gap: var(--wpds-dimension-gap-lg, 16px);
 }
 .spacepress-admin-screen__value {
@@ -27,5 +29,16 @@
 	padding: 0 0 8px;
 	.dataviews-wrapper {
 		background: transparent;
+	}
+}
+
+// Keep short values beside their row actions in narrow screens and Canvas dialogs.
+@container (max-width: 480px) {
+	.spacepress-admin-screen .dataviews-view-table {
+		.dataviews-view-table__primary-column-content,
+		.dataviews-view-table__cell-content-wrapper { min-width: 6ch; }
+		.dataviews-view-table__actions-column { padding-inline: 8px; }
+		.dataviews-item-actions button.dataviews-all-actions-button { width: 44px; height: 44px; }
+		.spacepress-admin-screen__value { overflow-wrap: anywhere; }
 	}
 }

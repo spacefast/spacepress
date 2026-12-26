@@ -1,10 +1,12 @@
-import { useEffect, useRef, type ReactNode } from 'react';
-import { Dropdown, Icon, MenuGroup, MenuItem, NavigableMenu, Popover } from '@wordpress/components';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Dropdown, Icon, MenuGroup, MenuItem, Modal, NavigableMenu, Popover } from '@wordpress/components';
 import { store as coreStore } from '@wordpress/core-data';
 import { useDispatch, useSelect } from '@wordpress/data';
 import { decodeEntities } from '@wordpress/html-entities';
 import { __, sprintf } from '@wordpress/i18n';
 import { arrowUp, chevronDown, drawerLeft, external, mobile, pages as pagesIcon, redo as redoIcon, seen, settings, share, undo as undoIcon } from '@wordpress/icons';
+import { ScreenBody } from '@spacepress-admin/screens';
+import { store as adminStore } from '../../../store';
 import { useNavigate } from '@wordpress/route';
 import { OpenReviews } from '../pages/open-reviews';
 import { coedited } from '../together/rooms';
@@ -56,12 +58,12 @@ function VersionPill( { versions, liveUrl, narrow, chat, children }: { versions:
 	const kind = unsaved ? 'unsaved' : draft ? 'saved' : 'live';
 	const alone = {
 		unsaved: __( 'Unsaved', 'spacepress-admin' ),
-		saved: __( 'Saved privately', 'spacepress-admin' ),
+		saved: __( 'Unpublished', 'spacepress-admin' ),
 		live: __( 'Live', 'spacepress-admin' ),
 	}[ kind ];
 	const about = {
 		unsaved: draft ? sprintf( /* translators: %d: version number. */ __( 'Changed since Version %d. Visitors see the live pages.', 'spacepress-admin' ), draft.number ) : __( 'Only you see these changes.', 'spacepress-admin' ),
-		saved: sprintf( /* translators: %d: version number. */ __( 'Version %d is private. Visitors see the live pages.', 'spacepress-admin' ), number ?? 0 ),
+		saved: sprintf( /* translators: %d: version number. */ __( 'Version %d has been saved. Visitors see the live pages.', 'spacepress-admin' ), number ?? 0 ),
 		live: number ? sprintf( /* translators: %d: version number. */ __( 'Version %d is what visitors see.', 'spacepress-admin' ), number ) : __( 'This is what visitors see.', 'spacepress-admin' ),
 	}[ kind ];
 	const { state, label, info } = versions.shared || versions.hold === 'access' ? sharedState( versions ) : { state: kind, label: alone, info: about };
@@ -71,7 +73,7 @@ function VersionPill( { versions, liveUrl, narrow, chat, children }: { versions:
 			<Dropdown popoverProps={ { ...MENU, placement: 'bottom-end' } }
 				renderToggle={ ( { isOpen, onToggle } ) => (
 					<button type="button" className="studio-text" onClick={ onToggle } aria-haspopup="true" aria-expanded={ isOpen } aria-label={ `${ label }. ${ info }` }>
-						<i className="studio-status" data-state={ state } /><span>{ narrow && state === 'saved' ? versions.shared ? labelOf( number ?? 0 ) : __( 'Private', 'spacepress-admin' ) : label }</span><Icon icon={ chevronDown } size={ 16 } />
+						<i className="studio-status" data-state={ state } /><span>{ narrow && state === 'saved' ? labelOf( number ?? 0 ) : label }</span><Icon icon={ chevronDown } size={ 16 } />
 					</button>
 				) }
 				renderContent={ ( { onClose } ) => (
@@ -140,7 +142,9 @@ function SavePill( { versions, homeUrl }: { versions: VersionState; homeUrl?: st
 	);
 }
 
-export function Header( { back, previewing, setPreviewing, phone, setPhone, outline, setOutline, all, setAll, many, narrow, versions, liveUrl, shareable, share: openShare, openTools, people, pages, follow, notes, chat }: {
+export function Header( { data, setData, back, previewing, setPreviewing, phone, setPhone, outline, setOutline, all, setAll, many, narrow, versions, liveUrl, shareable, share: openShare, openTools, people, pages, follow, notes, chat }: {
+	data: boolean;
+	setData?: ( next: boolean ) => void;
 	back: ReactNode;
 	previewing: boolean;
 	setPreviewing: ( on: boolean ) => void;
@@ -165,6 +169,12 @@ export function Header( { back, previewing, setPreviewing, phone, setPhone, outl
 	chat: () => void;
 } ) {
 	const site = useSelect( ( select ) => select( coreStore ).getEntityRecord( 'root', '__unstableBase', undefined as never ) as { name?: string; home?: string } | undefined, [] );
+	// Open an app's permitted screen without navigating away from the editor.
+	// Use the final menu, so a hidden screen is never rediscovered from its URL.
+	const menu = useSelect( ( select ) => select( adminStore ).getMenuItems(), [] );
+	const screens = menu.filter( ( item ) => /^\/screens\/[a-z0-9][a-z0-9-]*$/.test( item.to ) && item.id === 'screen-' + item.to.slice( '/screens/'.length ) );
+	const [ selected, setSelected ] = useState< string | null >( null );
+	const screen = screens.find( ( item ) => item.id === selected );
 	const name = decodeEntities( site?.name ?? '' ) || __( 'Pages', 'spacepress-admin' );
 	return (
 		<header className="studio-header" role="region" aria-label={ __( 'Space Canvas', 'spacepress-admin' ) }>
@@ -172,7 +182,7 @@ export function Header( { back, previewing, setPreviewing, phone, setPhone, outl
 				{ back }
 				<Dropdown popoverProps={ MENU }
 					renderToggle={ ( { isOpen, onToggle } ) => (
-						<button type="button" className="studio-text" onClick={ onToggle } aria-haspopup="true" aria-expanded={ isOpen }><span>{ name }</span><Icon icon={ chevronDown } size={ 16 } /></button>
+						<button type="button" className="studio-text" onClick={ onToggle } aria-haspopup="true" aria-expanded={ isOpen } aria-label={ name }><span>{ name }</span><Icon icon={ chevronDown } size={ 16 } /></button>
 					) }
 					renderContent={ ( { onClose } ) => {
 						const then = ( run: () => void ) => () => { onClose(); run(); };
@@ -183,16 +193,22 @@ export function Header( { back, previewing, setPreviewing, phone, setPhone, outl
 									<MenuItem icon={ share } iconPosition="left" disabled={ ! shareable } onClick={ then( openShare ) }>{ __( 'Share for review', 'spacepress-admin' ) }</MenuItem>
 									<MenuItem icon={ settings } iconPosition="left" onClick={ then( openTools ) }>{ __( 'Editing tools', 'spacepress-admin' ) }</MenuItem>
 								</MenuGroup>
+								{ screens.length > 0 && <MenuGroup label={ __( 'Data', 'spacepress-admin' ) }>
+									{ screens.map( ( item ) => <MenuItem key={ item.id } onClick={ then( () => setSelected( item.id ) ) }>{ item.label }</MenuItem> ) }
+								</MenuGroup> }
 								<OpenReviews close={ onClose } />
 							</Menu>
 						);
 					} } />
-				<Tool icon={ drawerLeft } label={ __( 'Pages and sections', 'spacepress-admin' ) } pressed={ outline } data-studio-outline disabled={ previewing } onClick={ () => setOutline( ! outline ) } />
+				<Tool icon={ drawerLeft } label={ __( 'Pages and sections', 'spacepress-admin' ) } pressed={ outline } data-studio-outline disabled={ previewing || data } onClick={ () => setOutline( ! outline ) } />
 			</Pill>
 			<div className="studio-modes">
 				<Pill label={ __( 'Mode', 'spacepress-admin' ) }>
-					<Segments label={ __( 'Mode', 'spacepress-admin' ) } value={ previewing ? 'preview' : 'edit' } onChange={ ( mode ) => setPreviewing( mode === 'preview' ) }
-						options={ [ { value: 'edit', label: __( 'Edit', 'spacepress-admin' ), content: __( 'Edit', 'spacepress-admin' ) }, { value: 'preview', label: __( 'Preview', 'spacepress-admin' ), content: __( 'Preview', 'spacepress-admin' ) } ] } />
+					<Segments label={ __( 'Mode', 'spacepress-admin' ) } value={ previewing ? 'preview' : data ? 'data' : 'edit' } onChange={ ( mode ) => {
+						setData?.( mode === 'data' );
+						setPreviewing( mode === 'preview' );
+					} }
+						options={ [ { value: 'edit', label: __( 'Edit', 'spacepress-admin' ), content: __( 'Edit', 'spacepress-admin' ) }, ...( setData ? [ { value: 'data', label: __( 'Data', 'spacepress-admin' ), content: __( 'Data', 'spacepress-admin' ) } ] : [] ), { value: 'preview', label: __( 'Preview', 'spacepress-admin' ), content: __( 'Preview', 'spacepress-admin' ) } ] } />
 				</Pill>
 				<Pill label={ __( 'Screen size', 'spacepress-admin' ) } className="studio-sizes">
 					<Tool icon={ monitor } label={ __( 'Desktop', 'spacepress-admin' ) } pressed={ ! phone } onClick={ () => setPhone( false ) } />
@@ -202,8 +218,15 @@ export function Header( { back, previewing, setPreviewing, phone, setPhone, outl
 			<span className="studio-space-between" />
 			{ versions.supported && <VersionPill versions={ versions } liveUrl={ liveUrl } narrow={ narrow } chat={ chat }>
 				<PeopleMenu people={ people } pages={ pages } following={ follow.following?.user ?? null } go={ follow.go } follow={ follow.follow } />
-				{ ! previewing && <NotesButton notes={ notes } /> }
+				{ ! previewing && ! data && <NotesButton notes={ notes } /> }
 			</VersionPill> }
+			{ screen && <Modal title={ screen.label } size="large" onRequestClose={ () => setSelected( null ) }>
+				<ScreenBody key={ screen.id } id={ screen.to.slice( '/screens/'.length ) } host="spacepress-admin"
+					frame={ ( definition, content ) => <div className="spacepress-admin-screen-page">
+						{ definition?.description && <p>{ definition.description }</p> }
+						{ content }
+					</div> } />
+			</Modal> }
 			<SavePill versions={ versions } homeUrl={ site?.home } />
 		</header>
 	);

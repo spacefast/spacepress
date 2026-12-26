@@ -157,6 +157,27 @@ TanStack Start, an Astro island). It imports no React of its own. In an app with
 `createCartHooks(React)`. SpacePress's own pages don't run
 React. See `docs/realtime.md`.
 
+For generated query and mutation references, bind the hooks to the same client. Each client
+keeps its own session and subscriptions. Share one instance across views of the same Space.
+For example, given an `outstanding` query and a `checkProof` mutation in your app,
+
+```ts
+import { api } from "./sp/_generated/api";
+import { createHooks } from "./sp/_generated/client/react";
+
+const { useQuery, useAction } = createHooks(React, client);
+
+function useCopyChecks() {
+  const checks = useQuery(api.outstanding({}));
+  const review = useAction(api.checkProof);
+  return { checks, review };
+}
+```
+
+Call `await review.run({ id })` from an event handler. It uses the same mutation lifecycle
+as `useMutation`, including `pending`, `error` and `reset()`. The successful write refreshes
+the subscribed query. This example uses React hooks in an external frontend.
+
 Calling a global's `get()` sends its request at once. In a component, pass the function, as in
 `useQuery(client.globals.settings.get)`: `get()` would send one on every render.
 

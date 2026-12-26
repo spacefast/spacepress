@@ -324,7 +324,7 @@ test('edit several pages in one editor', { concurrency: true }, async (t) => {
     }),
   ]);
 
-  await t.test('a version is private until it is published, also after a reload and an unrelated save', async () => {
+  await t.test('a version stays off the live page until it is published, also after a reload and an unrelated save', async () => {
     const { page, canvas, button, open, close } = await editor();
     const api = (options) => page.evaluate((given) => window.wp.apiFetch(given), options);
     const group = (title, text, color) => `<!-- wp:group {"style":{"color":{"background":"${color}"}},"layout":{"type":"default"}} --><div class="wp-block-group has-background" style="background-color:${color}"><!-- wp:heading --><h2 class="wp-block-heading">${title}</h2><!-- /wp:heading --><!-- wp:paragraph --><p>${text}</p><!-- /wp:paragraph --></div><!-- /wp:group -->`;
@@ -388,7 +388,7 @@ test('edit several pages in one editor', { concurrency: true }, async (t) => {
 
     await button('Save Version').click();
     await expect(page.getByText(/^Saved Version \d+\./).first()).toBeVisible();
-    await expect(version).toHaveAccessibleName(/^Saved privately\. Version \d+ is private\./);
+    await expect(version).toHaveAccessibleName(/^Unpublished\. Version \d+ has been saved\./);
     assert.equal(await page.evaluate(() => window.wp.data.select('core').__experimentalGetDirtyEntityRecords().length), 0);
     assert.doesNotMatch(await visitor(), /Seats are free/);
     assert.doesNotMatch(await visitor(other.link), /at night/);

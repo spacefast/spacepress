@@ -7,6 +7,11 @@ The `spacepress` npm package re-exports this internal workspace package as `spac
 - **`spacepress/client` / `@spacepress/client`** — `bind(SCHEMA)`, `createClient(SCHEMA, options?)`, `SpacePressError`, `watch`, `pageRead`, `registerRealtimeTransport`, and WordPress Abilities execution.
 - **`spacepress/react` / `@spacepress/client/react`** — `useLive`, `useMutation`, `createHooks(React)`, `useMount`, `useEvent`, `sharedState`, and `uploadFile`.
 
+Use `createHooks(React, client)` to scope generated references to one Space in an external
+React frontend. Its `useQuery(api.outstanding({}))` and `useAction(api.checkProof)` hooks
+share the bound client's session and cache. The existing `createHooks(React)` form uses
+the default client set with `setClient`. See the generated client reference for an example.
+
 ## Documentation
 
 - [Astro & Typed Clients](https://spacepress.dev/docs/integrations/astro-and-clients) ([`www/content/docs/integrations/astro-and-clients.md`](../../www/content/docs/integrations/astro-and-clients.md))

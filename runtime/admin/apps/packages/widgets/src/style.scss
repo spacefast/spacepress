@@ -214,7 +214,14 @@
 	}
 }
 
+// Keep the action in view when the dashboard collapses a tall widget to one row.
+.sp-widget > :first-child:has(+ .sp-widget__footer) {
+	min-height: 0;
+	overflow: auto;
+}
+
 .sp-widget__footer {
+	flex: none;
 	margin-top: auto;
 	padding-top: 8px;
 	border-top: 1px solid var(--wpds-color-stroke-surface-neutral-weak);

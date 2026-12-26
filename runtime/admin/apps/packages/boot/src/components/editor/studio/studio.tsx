@@ -252,8 +252,32 @@ export function Studio( { postType, postId, isPreview, entityEditorPath, childre
 	}, [ live, body, key, index, all, still, land, reselect, hush ] );
 	useEarly( { on: on && stage.editable && ! previewing, live, page: key, stage: area, body } );
 	const editing = live && stage.editable && ! previewing;
+	// Never infer a field from the rendered text. The selection, or the only block
+	// on a page, identifies the component whose InspectorControls own these values.
+	const component = useSelect( ( select ) => {
+		const blocks = select( blockStore );
+		const ids = blocks.getBlockOrder();
+		const id = blocks.getSelectedBlockClientId() ?? ( ids.length === 1 ? ids[ 0 ] : null );
+		const name = id && blocks.getBlockName( id );
+		const spec = name && window.spContentBlocks?.[ name ];
+		return spec && Object.keys( spec.fields ).length ? id : null;
+	}, [] );
+	const [ dataBlock, setDataBlock ] = useState< string | null >( null );
 	const me = useSelect( ( select ) => ( select( coreStore ).getCurrentUser() as { id?: number } | undefined )?.id, [] );
 	const notes = useNotes( { on: on && ! previewing, postType, postId, body: live ? body : null } );
+	const data = !! dataBlock && dataBlock === component && chosen && editing && ! notes.open;
+	useEffect( () => { if ( ! data ) setDataBlock( null ); }, [ data ] );
+	const setData = ( next: boolean ) => {
+		if ( next === data ) return;
+		// Editing the same attribute in the other mode starts a new undo step.
+		void registry.dispatch( blockStore ).__unstableMarkLastChangeAsPersistent();
+		if ( next && component ) {
+			setOutline( false );
+			setWhole( null );
+			if ( ! chosen ) void registry.dispatch( blockStore ).selectBlock( component, null );
+			setDataBlock( component );
+		} else setDataBlock( null );
+	};
 	const comments = useSelect( ( select ) => !! select( spAdminStore ).getDashboardContext()?.page_comments, [] );
 	const near = people.some( ( person ) => person.here );
 	usePointer( { on: editing && near, page: key, body, stage: area } );
@@ -357,17 +381,17 @@ export function Studio( { postType, postId, isPreview, entityEditorPath, childre
 
 	const report = useCallback( ( next: Canvas ) => setCanvas( next ), [] );
 	const links = useMemo( () => pages.flatMap( ( page ) => page.path === null ? [] : [ page.link ] ), [ pages ] );
-	const host = useMemo( () => ( { on, available, body, links, report, showStudio, setField, whole, setWhole, notesRoom: on ? notesRoom : null } ), [ on, available, body, links, report, showStudio, whole, notesRoom ] );
+	const host = useMemo( () => ( { on, available, body, data, links, report, showStudio, setField, whole, setWhole, notesRoom: on ? notesRoom : null } ), [ on, available, body, data, links, report, showStudio, whole, notesRoom ] );
 	return (
 		<StudioContext.Provider value={ host }>
-			<div className={ on ? 'studio' : 'studio-off' } data-narrow={ narrow || undefined } data-previewing={ previewing ? '' : undefined }
+			<div className={ on ? 'studio' : 'studio-off' } data-narrow={ narrow || undefined } data-fields={ data || undefined } data-previewing={ previewing ? '' : undefined }
 				style={ { '--top': TOP + 'px', '--w': width, '--gap': GAP, '--count': all ? Math.max( 1, pages.length ) : 1, '--tall': tallest, '--tail': stage.tail + 'px' } as CSSProperties }>
-				{ on && <Header back={ <Back postType={ postType } /> } previewing={ !! previewing } setPreviewing={ ( next ) => { if ( next === !! previewing ) return; if ( next ) preview( current ); else editPreviewed(); } }
+				{ on && <Header data={ data } setData={ editing && component && ! notes.open ? setData : undefined } back={ <Back postType={ postType } /> } previewing={ !! previewing } setPreviewing={ ( next ) => { if ( next === !! previewing ) return; if ( next ) preview( current ); else editPreviewed(); } }
 					phone={ phone } setPhone={ setPhone } outline={ outline } setOutline={ setOutline } all={ all } setAll={ setAll } many={ pages.length > 1 } narrow={ narrow } versions={ versions }
 					liveUrl={ current && current.path !== null ? current.link : undefined } shareable={ versions.unsaved && ! versions.hold } share={ () => setSharing( true ) }
 					people={ people } pages={ pages } follow={ follow } notes={ notes } chat={ () => setChoosing( true ) }
 					openTools={ () => openTools( registry.select( blockStore ).getSelectedBlockClientId() ? 'edit-post/block' : 'edit-post/document' ) } /> }
-				<div ref={ stage.setStage } className={ on ? 'studio-stage' : 'studio-off' } inert={ on && previewing ? 'true' : undefined } onPointerDown={ on ? pan : undefined }>
+				<div ref={ stage.setStage } className={ on ? 'studio-stage' : 'studio-off' } inert={ on && ( previewing || data ) ? 'true' : undefined } onPointerDown={ on ? pan : undefined }>
 					<div className={ on ? 'studio-row-of-pages' : 'studio-off' }>
 						{ on && <Boards switcher={ switcher } homePath={ homePath } stage={ stage } all={ all } width={ width } live={ live } editorHeight={ live ? frame.height : undefined } copyOf={ copyOf } people={ people }
 							onHeight={ onHeight } open={ open } preview={ preview } openTools={ () => openTools( 'edit-post/document' ) } /> }
@@ -378,7 +402,7 @@ export function Studio( { postType, postId, isPreview, entityEditorPath, childre
 						{ editing && body && ! narrow && <BlockTools body={ body } index={ all ? index : 0 } height={ frame.height } /> }
 					</div>
 				</div>
-				{ on && outline && ! previewing && <Outline people={ people } switcher={ switcher } homePath={ homePath } body={ live ? body : null } height={ frame.height } region={ outlineRegion } close={ closeOutline } open={ open } reveal={ ( at ) => {
+				{ on && outline && ! previewing && ! data && <Outline people={ people } switcher={ switcher } homePath={ homePath } body={ live ? body : null } height={ frame.height } region={ outlineRegion } close={ closeOutline } open={ open } reveal={ ( at ) => {
 					show( index, at );
 					// On a phone the list covers what it just showed.
 					if ( narrow ) setOutline( false );
@@ -388,7 +412,7 @@ export function Studio( { postType, postId, isPreview, entityEditorPath, childre
 				{ on && follow.following && <div className="studio-following" role="status" style={ { '--person': follow.following.color, '--person-ink': inkOn( follow.following.color ) } as CSSProperties }><button type="button" onClick={ () => follow.follow( null ) }>{ sprintf( /* translators: %s: name. */ __( 'Following %s. Stop', 'spacepress-admin' ), follow.following.name ) }</button></div> }
 				{ editing && body && ! notes.open && <Inspector index={ all ? index : 0 } body={ body } height={ frame.height } locked={ !! mounted?.locked } field={ field } narrow={ narrow } /> }
 				{ on && previewing && <Preview key={ previewing.key } switcher={ switcher } start={ previewing } from={ start.current } shown={ inPreview } phone={ phone } copyOf={ copyOf } exit={ () => setPreviewing( null ) } /> }
-				{ on && ! previewing && (
+				{ on && ! previewing && ! data && (
 					<div role="group" aria-label={ __( 'Zoom', 'spacepress-admin' ) } className="studio-pill studio-zoom">
 						<Tool icon={ lineSolid } label={ __( 'Zoom out', 'spacepress-admin' ) } onClick={ () => zoomBy( -1 ) } />
 						<button type="button" className="studio-text" aria-label={ __( 'Fit to the window', 'spacepress-admin' ) } onClick={ stage.fit }>{ Math.round( zoom * 100 ) }%</button>

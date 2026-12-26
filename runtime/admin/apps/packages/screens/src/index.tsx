@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import apiFetch from '@wordpress/api-fetch';
 import { Button, Modal, Notice, Spinner } from '@wordpress/components';
@@ -120,6 +120,15 @@ function ScreenList( {
 			live = false;
 		};
 	}, [ declared, round ] );
+	// A completed action can remove the focused row. Keep keyboard navigation
+	// inside the screen, including when it is open in a Canvas dialog.
+	const list = useRef< HTMLDivElement >( null );
+	useEffect( () => {
+		const node = list.current;
+		if ( round && node && node.ownerDocument.activeElement === node.ownerDocument.body ) {
+			node.focus( { preventScroll: true } );
+		}
+	}, [ round, state ] );
 	const viewFields = useMemo( () => fields( declared.fields ), [ declared ] );
 	const defaultView = useMemo< View >( () => ( {
 		type: 'table',
@@ -198,7 +207,7 @@ function ScreenList( {
 	const page = view.page ?? 1;
 	const key = declared.id ?? 'id';
 	return (
-		<>
+		<div ref={ list } tabIndex={ -1 }>
 			<DataViews< Item >
 				data={ filtered.slice( ( page - 1 ) * perPage, page * perPage ) }
 				fields={ viewFields }
@@ -241,7 +250,7 @@ function ScreenList( {
 					</div>
 				</Modal>
 			) }
-		</>
+		</div>
 	);
 }
 

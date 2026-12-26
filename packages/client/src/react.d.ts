@@ -1,6 +1,6 @@
 // spacepress/react (and @spacepress/client/react): React hooks for external React frontends and
 // SpacePress "use client" components.
-import type { Query, SpacePressError, UploadOptions } from "./index.d.ts";
+import type { BoundClient, Query, SpacePressError, UploadOptions } from "./index.d.ts";
 
 export type { UploadOptions };
 
@@ -101,6 +101,13 @@ export interface Hooks {
   useQuery<Args, T>(queryFn: (args?: Args) => Query<T> | LiveQueryRef<T>, args?: Args | "skip" | null | false, options?: UseQueryOptions<T>): QueryState<T>;
   useLive<T>(query: LiveQueryRef<T> | LiveActionQueryRef<T> | LiveGlobalRef<T> | Query<T> | null | undefined | false, options?: UseQueryOptions<T>): LiveState<T>;
   useLive<Args, T>(queryFn: (args?: Args) => Query<T> | LiveQueryRef<T>, args?: Args | "skip" | null | false, options?: UseQueryOptions<T>): LiveState<T>;
+  /** Run a mutation through the same client that supplies the subscribed queries. */
+  useAction<Input, Output>(
+    action: ActionRef<Input, Output, "mutation">,
+    options?: UseMutationOptions<MutationArgs<Input>>,
+  ): Omit<Mutation<MutationArgs<Input>, Output>, "mutate"> & {
+    run(...args: MutationArgs<Input>): Promise<Output>;
+  };
   useMutation<Input, Output, Kind extends "query" | "mutation">(
     action: ActionRef<Input, Output, Kind>,
     options?: UseMutationOptions<MutationArgs<Input>>,
@@ -108,8 +115,10 @@ export interface Hooks {
   useMutation<A extends unknown[], R>(run: (...args: A) => Promise<R>, options?: UseMutationOptions<A>): Mutation<A, R>;
 }
 
-/** Create React `useQuery`, `useLive`, and `useMutation` hooks bound to your React instance. */
-export declare function createHooks(React: ReactLike): Hooks;
+/** Pass a client to isolate these React hooks from the default setClient() binding. */
+export declare function createHooks(React: ReactLike, client?: Pick<BoundClient, "cache"> & {
+  readonly actions: Readonly<Record<string, (...args: never[]) => Promise<unknown>>>;
+}): Hooks;
 
 /** Configure the SpacePress client instance used by `useLive`, `useMutation`, and `uploadFile` in external React apps/tests. */
 export declare function setClient(client: unknown): void;

@@ -1,4 +1,5 @@
 import { act, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { registerView, useViewComponent, ViewAction } from '../views';
 
 function Host( { placement } ) {
@@ -34,4 +35,22 @@ it( 'offers only declared commands for current rows in the full editor', () => {
 		<ViewAction view={ { ...view, placement: 'widget' } } action="pack" row={ row }>Widget</ViewAction>
 	</> );
 	expect( screen.getAllByRole( 'button' ).map( ( button ) => button.textContent ) ).toEqual( [ 'Pack' ] );
+} );
+
+it( 'activates the current command by keyboard and prevents another edit while busy', async () => {
+	const user = userEvent.setup();
+	const row = { id: 1 };
+	const packed = [];
+	const view = {
+		placement: 'page',
+		rows: [ row ],
+		actions: [ { id: 'pack', label: 'Pack' } ],
+		run: ( action, item ) => packed.push( [ action, item.id ] ),
+	};
+	const { rerender } = render( <ViewAction view={ view } action="pack" row={ row } /> );
+	await user.tab();
+	await user.keyboard( '{Enter}' );
+	expect( packed ).toEqual( [ [ 'pack', 1 ] ] );
+	rerender( <ViewAction view={ { ...view, busy: true } } action="pack" row={ row } /> );
+	expect( screen.getByRole( 'button', { name: 'Pack' } ) ).toBeDisabled();
 } );

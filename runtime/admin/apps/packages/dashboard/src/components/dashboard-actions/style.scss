@@ -1,0 +1,6 @@
+// Keep the full set of layout actions together when the title needs its own row.
+.spacepress-admin-page__header-title:has( .spacepress-dashboard-edit-actions ) {
+	flex-wrap: wrap;
+	> :last-child { margin-inline-start: auto; flex-wrap: wrap; }
+	.spacepress-dashboard-edit-actions { flex-wrap: wrap; }
+}

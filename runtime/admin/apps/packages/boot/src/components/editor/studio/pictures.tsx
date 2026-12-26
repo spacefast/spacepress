@@ -1,3 +1,4 @@
+import { Button } from '@spacepress-admin/design-system';
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { FormFileUpload, Icon } from '@wordpress/components';
 import { store as coreStore } from '@wordpress/core-data';
@@ -46,9 +47,9 @@ function OldDescription( { at, url, alt, describe }: { at: string; url?: string;
 		<div className="studio-ask" role="group" aria-label={ __( 'Description of the new picture', 'spacepress-admin' ) }>
 			<p role="status">{ alt ? sprintf( /* translators: %s: description of a picture. */ __( '“%s” was written for the picture before this one.', 'spacepress-admin' ), alt ) : __( 'The picture before this one had no description, as decoration has none.', 'spacepress-admin' ) }</p>
 			<div>
-				{ suggestion && <button type="button" className="studio-action" onClick={ () => { ask( at ); describe( suggestion ); } }>{ sprintf( /* translators: %s: description of a picture. */ __( 'Use “%s”', 'spacepress-admin' ), suggestion ) }</button> }
-				{ alt && <button type="button" className="studio-action" onClick={ () => { ask( at ); describe( '' ); } }>{ __( 'Clear it', 'spacepress-admin' ) }</button> }
-				<button type="button" className="studio-action" onClick={ () => ask( at ) }>{ alt ? __( 'Keep it', 'spacepress-admin' ) : __( 'Leave it empty', 'spacepress-admin' ) }</button>
+				{ suggestion && <Button variant="tint" type="button" className="studio-action" onClick={ () => { ask( at ); describe( suggestion ); } }>{ sprintf( /* translators: %s: description of a picture. */ __( 'Use “%s”', 'spacepress-admin' ), suggestion ) }</Button> }
+				{ alt && <Button variant="tint" type="button" className="studio-action" onClick={ () => { ask( at ); describe( '' ); } }>{ __( 'Clear it', 'spacepress-admin' ) }</Button> }
+				<Button variant="tint" type="button" className="studio-action" onClick={ () => ask( at ) }>{ alt ? __( 'Keep it', 'spacepress-admin' ) : __( 'Leave it empty', 'spacepress-admin' ) }</Button>
 			</div>
 		</div>
 	);
@@ -126,7 +127,7 @@ export function Pictures( { value, of, choose, back }: { value?: string; /** The
 	return (
 		<div className="studio-pictures">
 			<header>
-				<button type="button" className="studio-tool" aria-label={ __( 'Back', 'spacepress-admin' ) } onClick={ back }><Icon icon={ arrowLeft } size={ 18 } /></button>
+				<Button variant="ghost" type="button" className="studio-tool" aria-label={ __( 'Back', 'spacepress-admin' ) } onClick={ back }><Icon icon={ arrowLeft } size={ 18 } /></Button>
 				<h2>{ __( 'Pictures', 'spacepress-admin' ) }</h2>
 				{ upload && <FormFileUpload className="studio-action" accept="image/*" disabled={ uploading } onChange={ ( event ) => send( event.currentTarget.files ) }>{ uploading ? __( 'Uploading', 'spacepress-admin' ) : __( 'Upload', 'spacepress-admin' ) }</FormFileUpload> }
 			</header>
@@ -157,8 +158,8 @@ export function PictureRows( { at, url, alt, replace, remove, describe }: {
 		<>
 			{ url && <div className="studio-picture"><img src={ url } alt="" /></div> }
 			<div className="studio-pair">
-				<button type="button" className="studio-action" onClick={ replace }>{ url ? __( 'Replace', 'spacepress-admin' ) : __( 'Choose picture', 'spacepress-admin' ) }</button>
-				{ url && remove && <button type="button" className="studio-action" onClick={ remove }>{ __( 'Remove', 'spacepress-admin' ) }</button> }
+				<Button variant="tint" type="button" className="studio-action" onClick={ replace }>{ url ? __( 'Replace', 'spacepress-admin' ) : __( 'Choose picture', 'spacepress-admin' ) }</Button>
+				{ url && remove && <Button variant="tint" type="button" className="studio-action" onClick={ remove }>{ __( 'Remove', 'spacepress-admin' ) }</Button> }
 			</div>
 			{ at && describe && <OldDescription at={ at } url={ url } alt={ alt ?? '' } describe={ describe } /> }
 			{ url && describe && (

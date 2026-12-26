@@ -1,3 +1,4 @@
+import { Button } from '@spacepress-admin/design-system';
 import { useEffect, useRef, type ReactNode } from 'react';
 import { Dropdown, Icon, MenuGroup, MenuItem, NavigableMenu, Popover } from '@wordpress/components';
 import { store as coreStore } from '@wordpress/core-data';
@@ -71,9 +72,9 @@ function VersionPill( { versions, liveUrl, narrow, chat, children }: { versions:
 		<Pill label={ __( 'Version', 'spacepress-admin' ) } className="studio-version">
 			<Dropdown popoverProps={ { ...MENU, placement: 'bottom-end' } }
 				renderToggle={ ( { isOpen, onToggle } ) => (
-					<button type="button" className="studio-text" onClick={ onToggle } aria-haspopup="true" aria-expanded={ isOpen } aria-label={ `${ label }. ${ info }` }>
+					<Button variant="ghost" type="button" className="studio-text" onClick={ onToggle } aria-haspopup="true" aria-expanded={ isOpen } aria-label={ `${ label }. ${ info }` }>
 						<i className="studio-status" data-state={ state } /><span>{ narrow && state === 'saved' ? labelOf( number ?? 0 ) : label }</span><Icon icon={ chevronDown } size={ 16 } />
-					</button>
+					</Button>
 				) }
 				renderContent={ ( { onClose } ) => (
 					<Menu label={ __( 'Page versions', 'spacepress-admin' ) }>
@@ -113,12 +114,12 @@ function SavePill( { versions, homeUrl }: { versions: VersionState; homeUrl?: st
 				<Tool icon={ redoIcon } label={ __( 'Redo', 'spacepress-admin' ) } disabled={ ! hasRedo } onClick={ () => void redo() } />
 				<span className="studio-rule" />
 				<div className="studio-split" data-state={ held && ! busy ? undefined : busy || unsaved || draft ? 'on' : announced ? 'live' : undefined }>
-					<button type="button" aria-busy={ !! busy } disabled={ !! busy || ( held && ( unsaved || !! draft ) ) || ( ! unsaved && ! draft && ! announced ) }
+					<Button variant={ unsaved || draft ? 'default' : 'tint' } type="button" aria-busy={ !! busy } disabled={ !! busy || ( held && ( unsaved || !! draft ) ) || ( ! unsaved && ! draft && ! announced ) }
 						// A second click of a double-click must not go on to the next step.
-						onClick={ ( event ) => { if ( event.detail < 2 ) { if ( unsaved ) void save(); else if ( draft ) void review(); else openLive(); } } }>{ label }</button>
+						onClick={ ( event ) => { if ( event.detail < 2 ) { if ( unsaved ) void save(); else if ( draft ) void review(); else openLive(); } } }>{ label }</Button>
 					<Dropdown popoverProps={ { ...MENU, placement: 'bottom-end' } }
 						renderToggle={ ( { isOpen, onToggle } ) => (
-							<button type="button" aria-label={ __( 'More ways to save', 'spacepress-admin' ) } aria-haspopup="true" aria-expanded={ isOpen } disabled={ !! busy } onClick={ onToggle }><Icon icon={ chevronDown } size={ 16 } /></button>
+							<Button variant="ghost" type="button" aria-label={ __( 'More ways to save', 'spacepress-admin' ) } aria-haspopup="true" aria-expanded={ isOpen } disabled={ !! busy } onClick={ onToggle }><Icon icon={ chevronDown } size={ 16 } /></Button>
 						) }
 						renderContent={ ( { onClose } ) => (
 							<Menu label={ __( 'More ways to save', 'spacepress-admin' ) }>
@@ -134,7 +135,7 @@ function SavePill( { versions, homeUrl }: { versions: VersionState; homeUrl?: st
 						<strong>{ sprintf( /* translators: %d: version number. */ __( 'Version %d is live', 'spacepress-admin' ), announced.number ) }</strong>
 						<p>{ announced.hidden.length ? sprintf( /* translators: %s: page titles. */ __( 'Visitors cannot open these, because they are not public: %s', 'spacepress-admin' ), announced.hidden.join( ', ' ) ) : __( 'This is what visitors see.', 'spacepress-admin' ) }</p>
 					</div>
-					<button ref={ open } type="button" className="studio-action" onClick={ openLive }>{ __( 'Open', 'spacepress-admin' ) }</button>
+					<Button variant="ghost" ref={ open } type="button" className="studio-action" onClick={ openLive }>{ __( 'Open', 'spacepress-admin' ) }</Button>
 				</Popover>
 			) }
 		</div>
@@ -176,7 +177,7 @@ export function Header( { data, setData, back, previewing, setPreviewing, phone,
 				{ back }
 				<Dropdown popoverProps={ MENU }
 					renderToggle={ ( { isOpen, onToggle } ) => (
-						<button type="button" className="studio-text" onClick={ onToggle } aria-haspopup="true" aria-expanded={ isOpen } aria-label={ name }><span>{ name }</span><Icon icon={ chevronDown } size={ 16 } /></button>
+						<Button variant="ghost" type="button" className="studio-text" onClick={ onToggle } aria-haspopup="true" aria-expanded={ isOpen } aria-label={ name }><span>{ name }</span><Icon icon={ chevronDown } size={ 16 } /></Button>
 					) }
 					renderContent={ ( { onClose } ) => {
 						const then = ( run: () => void ) => () => { onClose(); run(); };
@@ -195,7 +196,7 @@ export function Header( { data, setData, back, previewing, setPreviewing, phone,
 						);
 					} } />
 				<Tool icon={ drawerLeft } label={ __( 'Pages and sections', 'spacepress-admin' ) } pressed={ outline } data-studio-outline disabled={ previewing || data } onClick={ () => setOutline( ! outline ) } />
-				{ setData && <button type="button" className="studio-text" data-studio-fields aria-expanded={ data } onClick={ () => setData( ! data ) }>{ __( 'Fields', 'spacepress-admin' ) }</button> }
+				{ setData && <Button variant="ghost" type="button" className="studio-text" data-studio-fields aria-expanded={ data } onClick={ () => setData( ! data ) }>{ __( 'Fields', 'spacepress-admin' ) }</Button> }
 			</Pill>
 			<div className="studio-modes">
 				<Pill label={ __( 'Mode', 'spacepress-admin' ) }>

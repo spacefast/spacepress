@@ -1,3 +1,4 @@
+import { Button } from '@spacepress-admin/design-system';
 import type { ButtonHTMLAttributes, ReactNode } from 'react';
 import { forwardRef } from 'react';
 import clsx from 'clsx';
@@ -16,9 +17,9 @@ export const letterT = <svg viewBox="0 0 24 24"><path d="M6 8.5V6.5h12v2M12 6.5v
 export const Tool = forwardRef< HTMLButtonElement, ToolProps >( function Tool( { icon, label, size = 18, pressed, className, children, ...props }, ref ) {
 	return (
 		<Tooltip text={ label } delay={ 500 }>
-			<button ref={ ref } type="button" { ...props } className={ clsx( 'studio-tool', className ) } aria-label={ label } aria-pressed={ pressed }>
+			<Button variant="ghost" size="icon" ref={ ref } type="button" { ...props } className={ clsx( 'studio-tool', className ) } aria-label={ label } aria-pressed={ pressed }>
 				{ icon && <Icon icon={ icon } size={ size } /> }{ children }
-			</button>
+			</Button>
 		</Tooltip>
 	);
 } );
@@ -38,7 +39,7 @@ export function Segments< Value extends string >( { label, value, options, onCha
 	return (
 		<div role="group" aria-label={ label } className={ clsx( 'studio-segments', className ) }>
 			{ options.map( ( option ) => (
-				<button key={ option.value } type="button" aria-label={ option.label } aria-pressed={ option.value === value } onClick={ () => onChange( option.value ) }>{ option.content }</button>
+				<Button variant="ghost" key={ option.value } type="button" aria-label={ option.label } aria-pressed={ option.value === value } onClick={ () => onChange( option.value ) }>{ option.content }</Button>
 			) ) }
 		</div>
 	);

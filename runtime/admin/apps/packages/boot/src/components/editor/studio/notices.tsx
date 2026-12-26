@@ -1,3 +1,4 @@
+import { Button } from '@spacepress-admin/design-system';
 import { useLayoutEffect } from 'react';
 import { useDispatch, useRegistry, useSelect } from '@wordpress/data';
 import { __, sprintf } from '@wordpress/i18n';
@@ -34,14 +35,14 @@ export function Notices( { versions }: { versions: VersionState } ) {
 				<div role="alert" data-status="warning">
 					<p>{ sprintf( /* translators: 1: name, 2: version number, 3: page titles. */ __( '%1$s saved Version %2$d, which changes %3$s. You have changed it too.', 'spacepress-admin' ), conflict.version.author, conflict.version.number, conflict.pages ) }</p>
 					<a className="studio-action" href={ siteConfig().mountPath + '/reviews/' + conflict.version.id } target="_blank" rel="noreferrer">{ __( 'Compare', 'spacepress-admin' ) }</a>
-					<button type="button" className="studio-action" onClick={ () => settleConflict( 'ours' ) }>{ __( 'Keep mine', 'spacepress-admin' ) }</button>
-					<button type="button" className="studio-action" onClick={ () => settleConflict( 'theirs' ) }>{ __( 'Use theirs', 'spacepress-admin' ) }</button>
+					<Button variant="tint" type="button" className="studio-action" onClick={ () => settleConflict( 'ours' ) }>{ __( 'Keep mine', 'spacepress-admin' ) }</Button>
+					<Button variant="tint" type="button" className="studio-action" onClick={ () => settleConflict( 'theirs' ) }>{ __( 'Use theirs', 'spacepress-admin' ) }</Button>
 				</div>
 			) }
 			{ notices.map( ( { id, status, content, actions, isDismissible } ) => (
 				<div key={ id } role={ status === 'error' ? 'alert' : 'status' } data-status={ status }>
 					<p>{ content }</p>
-					{ actions?.map( ( { label, url, onClick } ) => url ? <a key={ label } className="studio-action" href={ url }>{ label }</a> : <button key={ label } type="button" className="studio-action" onClick={ onClick }>{ label }</button> ) }
+					{ actions?.map( ( { label, url, onClick } ) => url ? <a key={ label } className="studio-action" href={ url }>{ label }</a> : <Button variant="tint" key={ label } type="button" className="studio-action" onClick={ onClick }>{ label }</Button> ) }
 					{ isDismissible !== false && <Tool icon={ closeSmall } label={ __( 'Dismiss', 'spacepress-admin' ) } onClick={ () => void removeNotice( id ) } /> }
 				</div>
 			) ) }

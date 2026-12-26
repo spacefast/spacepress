@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import apiFetch from '@wordpress/api-fetch';
-import { Button, Spinner } from '@wordpress/components';
+import { Spinner } from '@wordpress/components';
+import { Button, buttonClassName } from '@spacepress-admin/design-system';
 import { chartBar, listView, postList, table as tableIcon } from '@wordpress/icons';
 import { RouterLink } from '@spacepress-admin/admin-toolkit';
 import type {
@@ -290,13 +291,11 @@ function DeclarativeWidgetBody({
 			{body}
 			<div className="sp-widget__footer">
 				{definition.link ? (
-					<RouterLink to={definition.link.to} className="sp-widget__link-chip">
+					<RouterLink to={definition.link.to} className={buttonClassName} data-variant="tint">
 						{definition.link.label}
 					</RouterLink>
-				) : (
-					<span />
-				)}
-				<Button variant="tertiary" size="small" onClick={reload}>
+				) : null}
+				<Button variant="ghost" onClick={reload}>
 					Refresh
 				</Button>
 			</div>

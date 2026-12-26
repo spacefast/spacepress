@@ -1090,6 +1090,9 @@ importers:
       '@spacepress-admin/dataviews':
         specifier: workspace:*
         version: link:../dataviews
+      '@spacepress-admin/design-system':
+        specifier: workspace:*
+        version: link:../design-system
       '@spacepress-admin/views':
         specifier: workspace:*
         version: link:../views
@@ -1164,6 +1167,9 @@ importers:
       '@spacepress-admin/dashboard':
         specifier: workspace:*
         version: link:../dashboard
+      '@spacepress-admin/design-system':
+        specifier: workspace:*
+        version: link:../design-system
       '@spacepress-admin/schema':
         specifier: workspace:*
         version: link:../schema

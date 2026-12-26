@@ -1,7 +1,8 @@
 import { type ReactNode } from 'react';
 import { type Dialog as BaseUIDialog } from '@base-ui/react/dialog';
-import type { Button, IconButton } from '@wordpress/ui';
-import type { ComponentProps, DistributiveOmit } from '../utils/types';
+import type { Button } from '../button';
+import type { Icon } from '@wordpress/icons';
+import type { ComponentProps } from '../utils/types';
 
 export interface RootProps
 	extends Pick<
@@ -38,12 +39,7 @@ export interface PopupProps extends ComponentProps< 'div' > {
 	 */
 	size?: 'small' | 'medium' | 'large';
 }
-export interface ActionProps extends ComponentProps< typeof Button > {
-	/**
-	 * The content to be rendered inside the component.
-	 */
-	children?: ReactNode;
-}
+export type ActionProps = React.ComponentPropsWithoutRef< typeof Button >;
 
 export interface FooterProps extends ComponentProps< 'div' > {
 	/**
@@ -61,19 +57,7 @@ export interface HeaderProps extends ComponentProps< 'div' > {
 
 export type HeadingProps = ComponentProps< 'div' >;
 
-export interface CloseIconProps
-	extends DistributiveOmit<
-		ComponentProps< typeof IconButton >,
-		'label' | 'icon' | 'loading' | 'loadingAnnouncement'
-	> {
-	/**
-	 * A label describing the button's action, shown as a tooltip and to
-	 * assistive technology.
-	 */
-	label?: ComponentProps< typeof IconButton >[ 'label' ];
-
-	/**
-	 * The icon to display in the button.
-	 */
-	icon?: ComponentProps< typeof IconButton >[ 'icon' ];
+export interface CloseIconProps extends Omit< React.ButtonHTMLAttributes< HTMLButtonElement >, 'children' > {
+	label?: string;
+	icon?: React.ComponentProps< typeof Icon >[ 'icon' ];
 }

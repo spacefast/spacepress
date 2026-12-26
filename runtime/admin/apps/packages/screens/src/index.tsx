@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import apiFetch from '@wordpress/api-fetch';
-import { Button, Modal, Notice, Spinner } from '@wordpress/components';
+import { Notice, Spinner } from '@wordpress/components';
+import { Button, Dialog } from '@spacepress-admin/design-system';
 import {
 	DataForm,
 	type Action,
@@ -268,29 +269,34 @@ function ScreenList( {
 				</Custom>
 			) : builtIn }
 			{ confirming && (
-				<Modal
+				<Dialog.Root
+					open
 					title={ confirming.action.label }
-					onRequestClose={ () => setConfirming( null ) }
-					size="small"
+					onOpenChange={ ( open ) => { if ( ! open ) setConfirming( null ); } }
 				>
-					<p>{ confirming.action.confirm || confirming.action.label + '?' }</p>
-					<div className="spacepress-admin-screen__confirm">
-						<Button variant="tertiary" onClick={ () => setConfirming( null ) }>
-							Cancel
-						</Button>
-						<Button
-							variant="primary"
-							isDestructive={ confirming.action.destructive }
-							onClick={ () => {
-								const { action, item } = confirming;
-								setConfirming( null );
-								void run( action, item );
-							} }
-						>
-							{ confirming.action.label }
-						</Button>
-					</div>
-				</Modal>
+					<Dialog.Popup size="small">
+						<Dialog.Header>
+							<Dialog.Heading />
+							<Dialog.CloseIcon />
+						</Dialog.Header>
+						<p>{ confirming.action.confirm || confirming.action.label + '?' }</p>
+						<Dialog.Footer>
+							<Button variant="ghost" onClick={ () => setConfirming( null ) }>
+								Cancel
+							</Button>
+							<Button
+								variant={ confirming.action.destructive ? 'destructive' : 'default' }
+								onClick={ () => {
+									const { action, item } = confirming;
+									setConfirming( null );
+									void run( action, item );
+								} }
+							>
+								{ confirming.action.label }
+							</Button>
+						</Dialog.Footer>
+					</Dialog.Popup>
+				</Dialog.Root>
 			) }
 		</div>
 	);
@@ -349,7 +355,8 @@ function ScreenForm( {
 				onChange={ ( edits ) => setValues( { ...values, ...edits } ) }
 			/>
 			{ submit && (
-				<Button variant="primary" type="submit" isBusy={ busy } disabled={ busy }>
+				<Button type="submit" aria-busy={ busy } disabled={ busy }>
+					{ busy && <Spinner /> }
 					{ submit.label }
 				</Button>
 			) }

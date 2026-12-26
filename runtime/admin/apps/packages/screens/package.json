@@ -13,6 +13,7 @@
 		"@wordpress/api-fetch": "catalog:",
 		"@wordpress/components": "catalog:",
 		"@spacepress-admin/dataviews": "workspace:*",
+		"@spacepress-admin/design-system": "workspace:*",
 		"react": "catalog:",
 		"react-dom": "catalog:",
 		"@spacepress-admin/views": "workspace:*"

@@ -1,3 +1,4 @@
+import { Button } from '@spacepress-admin/design-system';
 import { useMemo, useState, type RefObject } from 'react';
 import { Icon } from '@wordpress/components';
 import { store as blockStore } from '@wordpress/block-editor';
@@ -102,7 +103,7 @@ export function Outline( { people, switcher, homePath, body, height, open, revea
 					</li>
 				) ) }
 			</ul>
-			{ more && <button type="button" className="studio-action" disabled={ loading } onClick={ loadMore }>{ __( 'Show more pages', 'spacepress-admin' ) }</button> }
+			{ more && <Button variant="tint" type="button" className="studio-action" disabled={ loading } onClick={ loadMore }>{ __( 'Show more pages', 'spacepress-admin' ) }</Button> }
 		</nav>
 	);
 }

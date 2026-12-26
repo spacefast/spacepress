@@ -1,5 +1,5 @@
 import { useSyncExternalStore, type ComponentType, type ReactNode } from 'react';
-import { Button } from '@wordpress/components';
+import { Button } from '@spacepress-admin/design-system';
 import type { Item } from './model';
 
 const placements = [ 'page', 'canvas', 'widget' ] as const;
@@ -65,7 +65,7 @@ export function ViewAction( { view, action, row, children }: { view: ViewProps; 
 	if ( view.placement === 'widget' || ! view.rows.includes( row ) ) return null;
 	const command = view.actions.find( ( entry ) => entry.id === action );
 	if ( ! command ) return null;
-	return <Button variant="secondary" isDestructive={ command.destructive } disabled={ view.busy }
+	return <Button variant={ command.destructive ? 'destructive' : 'default' } disabled={ view.busy }
 		onClick={ () => view.run( action, row ) }>
 		{ children ?? command.label }
 	</Button>;

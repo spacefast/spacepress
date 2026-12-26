@@ -1,3 +1,4 @@
+import { Button } from '@spacepress-admin/design-system';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { InspectorControls, LinkControl, store as blockStore } from '@wordpress/block-editor';
 import { getBlockType, hasBlockSupport } from '@wordpress/blocks';
@@ -84,9 +85,9 @@ function TextIcon( { name, attributes, update }: { name: string; attributes: Att
 		<Row label={ __( 'Icon', 'spacepress-admin' ) }>
 			<div className="studio-pair is-small">
 				<Dropdown popoverProps={ { placement: 'left-start', className: 'studio-menu' } }
-					renderToggle={ ( { isOpen, onToggle } ) => <button type="button" className="studio-action" aria-label={ icon.current ? __( 'Change icon', 'spacepress-admin' ) : __( 'Add icon', 'spacepress-admin' ) } aria-expanded={ isOpen } onClick={ onToggle }>{ icon.current ?? __( 'Add', 'spacepress-admin' ) }</button> }
-					renderContent={ ( { onClose } ) => <div className="studio-symbols">{ SYMBOLS.map( ( symbol ) => <button key={ symbol } type="button" className="studio-action" aria-pressed={ icon.current === symbol } onClick={ () => { choose( symbol ); onClose(); } }>{ symbol }</button> ) }</div> } />
-				{ icon.current && <button type="button" className="studio-action" aria-label={ __( 'Remove icon', 'spacepress-admin' ) } onClick={ () => choose( '' ) }>{ __( 'Remove', 'spacepress-admin' ) }</button> }
+					renderToggle={ ( { isOpen, onToggle } ) => <Button variant="tint" type="button" className="studio-action" aria-label={ icon.current ? __( 'Change icon', 'spacepress-admin' ) : __( 'Add icon', 'spacepress-admin' ) } aria-expanded={ isOpen } onClick={ onToggle }>{ icon.current ?? __( 'Add', 'spacepress-admin' ) }</Button> }
+					renderContent={ ( { onClose } ) => <div className="studio-symbols">{ SYMBOLS.map( ( symbol ) => <Button variant="tint" key={ symbol } type="button" className="studio-action" aria-pressed={ icon.current === symbol } onClick={ () => { choose( symbol ); onClose(); } }>{ symbol }</Button> ) }</div> } />
+				{ icon.current && <Button variant="tint" type="button" className="studio-action" aria-label={ __( 'Remove icon', 'spacepress-admin' ) } onClick={ () => choose( '' ) }>{ __( 'Remove', 'spacepress-admin' ) }</Button> }
 			</div>
 		</Row>
 	);
@@ -147,8 +148,8 @@ function Style( { clientId, name, attributes, body, height, choosePicture }: { c
 			{ box && <div className="studio-group">
 				{ supports.background && <Row label={ __( 'Background', 'spacepress-admin' ) }><Swatches none label={ __( 'Background', 'spacepress-admin' ) } value={ colorOf( [ 'color', 'background' ], shown.background ) } colors={ colors } onChange={ ( color ) => paint( 'background', 'backgroundColor', color ) } /></Row> }
 				{ supports.picture && <Row label={ __( 'Picture', 'spacepress-admin' ) }>
-					<div className="studio-pair is-small"><button type="button" className="studio-action" onClick={ choosePicture }>{ background?.url ? __( 'Replace', 'spacepress-admin' ) : __( 'Add', 'spacepress-admin' ) }</button>
-						{ background?.url && <button type="button" className="studio-action" onClick={ () => set( [ [ 'background' ], undefined ] ) }>{ __( 'Remove', 'spacepress-admin' ) }</button> }</div>
+					<div className="studio-pair is-small"><Button variant="tint" type="button" className="studio-action" onClick={ choosePicture }>{ background?.url ? __( 'Replace', 'spacepress-admin' ) : __( 'Add', 'spacepress-admin' ) }</Button>
+						{ background?.url && <Button variant="tint" type="button" className="studio-action" onClick={ () => set( [ [ 'background' ], undefined ] ) }>{ __( 'Remove', 'spacepress-admin' ) }</Button> }</div>
 				</Row> }
 				{ ! text && colorRow }
 				{ ! text && alignRow }
@@ -157,7 +158,7 @@ function Style( { clientId, name, attributes, body, height, choosePicture }: { c
 				{ supports.sides && <Length label={ __( 'Sides', 'spacepress-admin' ) } max={ 160 } value={ px( shown.sides ) } onChange={ lengths( [ 'spacing', 'padding', 'left' ], [ 'spacing', 'padding', 'right' ] ) } /> }
 			</div> }
 			{ supports.gap && <div className="studio-group"><Length label={ __( 'Gap below', 'spacepress-admin' ) } max={ 200 } value={ px( shown.gap ) } onChange={ lengths( [ 'spacing', 'margin', 'bottom' ] ) } /></div> }
-			{ styled && ( text || box || supports.gap ) && <div className="studio-group"><button type="button" className="studio-reset" onClick={ () => update( { style: undefined, textColor: undefined, backgroundColor: undefined, fontSize: undefined, gradient: undefined } ) }>{ __( 'Reset Style', 'spacepress-admin' ) }</button></div> }
+			{ styled && ( text || box || supports.gap ) && <div className="studio-group"><Button variant="ghost" type="button" className="studio-reset" onClick={ () => update( { style: undefined, textColor: undefined, backgroundColor: undefined, fontSize: undefined, gradient: undefined } ) }>{ __( 'Reset Style', 'spacepress-admin' ) }</Button></div> }
 		</>
 	);
 }
@@ -238,7 +239,7 @@ export function Inspector( { body, index, height, locked, field, narrow, closeFi
 								...( field.section ? [ <button key="section" type="button" title={ field.section } onClick={ () => setWhole( 'section' ) }>{ field.section }</button> ] : [] ), field.label ] : [ blockName( name, ! trail.length ) ] ),
 						].slice( -3 ).map( ( crumb, at, shown ) => <li key={ at } aria-current={ at === shown.length - 1 ? 'true' : undefined }>{ crumb }</li> ) }
 					</ol></nav>
-					{ ( data || field ) && <button type="button" className="studio-text studio-done" onClick={ data ? closeFields : () => void clearSelectedBlock() }>{ __( 'Done', 'spacepress-admin' ) }</button> }
+					{ ( data || field ) && <Button variant="ghost" type="button" className="studio-text studio-done" onClick={ data ? closeFields : () => void clearSelectedBlock() }>{ __( 'Done', 'spacepress-admin' ) }</Button> }
 					{ narrow && ! data && ! field && <Tool icon={ chevronDown } className="studio-sheet-toggle" label={ opened ? __( 'Hide settings', 'spacepress-admin' ) : __( 'Show settings', 'spacepress-admin' ) } aria-expanded={ opened } onClick={ () => setOpened( ! opened ) } /> }
 				</div>
 				{ ! data && ! field && ! locked && ( narrow || found.up || found.down || found.remove || found.duplicate ) && <div role="group" aria-label={ __( 'Arrange', 'spacepress-admin' ) } className="studio-arrange">

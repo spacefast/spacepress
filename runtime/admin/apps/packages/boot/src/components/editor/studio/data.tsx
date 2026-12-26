@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Modal } from '@wordpress/components';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Dialog } from '@spacepress-admin/design-system';
 import { useSelect } from '@wordpress/data';
 import { __ } from '@wordpress/i18n';
 import { ScreenBody } from '@spacepress-admin/screens';
@@ -12,6 +12,20 @@ function destination( { id, to }: MenuItem ) {
 	if ( /^\/screens\/[a-z0-9][a-z0-9-]*$/.test( to ) ) return id === 'screen-' + to.slice( '/screens/'.length );
 	if ( /^\/collections\/[a-zA-Z0-9_-]+$/.test( to ) ) return id === 'collection-' + to.slice( '/collections/'.length );
 	return to === '/media' || /^\/types\/(post|product|shop_order)(\/list)?$/.test( to );
+}
+
+function WorkspaceDialog( { title, close, children }: { title: string; close: () => void; children: ReactNode } ) {
+	return (
+		<Dialog.Root title={ title } open onOpenChange={ ( open ) => { if ( ! open ) close(); } }>
+			<Dialog.Popup size="large" className="studio-workspace">
+				<Dialog.Header>
+					<Dialog.Heading />
+					<Dialog.CloseIcon />
+				</Dialog.Header>
+				{ children }
+			</Dialog.Popup>
+		</Dialog.Root>
+	);
 }
 
 // Keep the page editor mounted. The embedded admin owns record drafts, validation and publishing.
@@ -34,9 +48,9 @@ function Records( { title, path, close }: { title: string; path: string; close: 
 		return () => window.removeEventListener( 'message', message );
 	} );
 	return (
-		<Modal title={ title } size="large" onRequestClose={ leave }>
+		<WorkspaceDialog title={ title } close={ leave }>
 			{ url.origin === window.location.origin && <iframe ref={ frame } title={ title } src={ url.href } style={ { display: 'block', width: '100%', height: '68dvh', border: 0 } } /> }
-		</Modal>
+		</WorkspaceDialog>
 	);
 }
 
@@ -74,13 +88,13 @@ export function useDataWorkspace( editing: boolean ) {
 		window.dispatchEvent( new Event( 'sp:records-changed' ) );
 	}
 	const dialog = current && ( current.to.startsWith( '/screens/' ) ? (
-		<Modal title={ current.label } size="large" onRequestClose={ close }>
+		<WorkspaceDialog title={ current.label } close={ close }>
 			<ScreenBody key={ current.id } id={ current.to.slice( '/screens/'.length ) } host="spacepress-admin" placement="canvas"
 				frame={ ( definition, content ) => <div className="spacepress-admin-screen-page">
 					{ definition?.description && <p>{ definition.description }</p> }
 					{ content }
 				</div> } />
-		</Modal>
+		</WorkspaceDialog>
 	) : <Records title={ current.label } path={ current.to + ( selected?.record ? '/' + selected.record : '' ) } close={ close } /> );
 	return { items, open: ( item: MenuItem ) => select( { id: item.id } ), dialog };
 }

@@ -1,7 +1,20 @@
 import { Meta } from '@storybook/addon-docs/blocks';
+import { Button } from './button';
 
 <Meta title="Design System/Button" />
 
 # Button
 
-This component has [moved](https://wordpress.github.io/gutenberg/?path=/docs/design-system-components-button--docs) to the `@wordpress/ui` package.
+Use the Spacefast action that matches the effect. Reserve the green button for
+the main command. A link that changes destinations stays a link.
+
+<div style={{display: 'flex', gap: 8, flexWrap: 'wrap'}}>
+	<Button>Save version</Button>
+	<Button variant="tint">Customize</Button>
+	<Button variant="ghost">Cancel</Button>
+	<Button variant="destructive">Discard changes</Button>
+</div>
+
+Import `Button` from `@spacepress-admin/design-system`. Set `type="submit"`
+only when the button should submit its form. Set `disabled` while a command
+is pending.

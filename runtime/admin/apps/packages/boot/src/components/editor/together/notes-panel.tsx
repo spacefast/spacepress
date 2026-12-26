@@ -1,3 +1,4 @@
+import { Button } from '@spacepress-admin/design-system';
 import { useState } from 'react';
 import { privateApis as blockEditorPrivateApis, store as blockStore } from '@wordpress/block-editor';
 import { Icon } from '@wordpress/components';
@@ -56,7 +57,7 @@ export function NotesPanel( { notes, comments, room }: { notes: Notes; comments:
 				{ notes.place === 'lost' && (
 					<div className="studio-ask" role="status">
 						<p>{ __( 'Needs a new location. What this note was about is no longer on the page.', 'spacepress-admin' ) }{ notes.label ? ` “${ notes.label }”` : '' }</p>
-						<div><button type="button" className="studio-action" disabled={ ! notes.reattach } onClick={ () => void notes.reattach?.() }>{ notes.reattach ? __( 'Attach to what is selected', 'spacepress-admin' ) : __( 'Select something on the page', 'spacepress-admin' ) }</button></div>
+						<div><Button variant="tint" type="button" className="studio-action" disabled={ ! notes.reattach } onClick={ () => void notes.reattach?.() }>{ notes.reattach ? __( 'Attach to what is selected', 'spacepress-admin' ) : __( 'Select something on the page', 'spacepress-admin' ) }</Button></div>
 					</div>
 				) }
 				{ notes.react && notes.place === 'here' && notes.label && <p className="studio-hint">{ sprintf( /* translators: %s: part of a page. */ __( 'About: %s', 'spacepress-admin' ), notes.label ) }</p> }

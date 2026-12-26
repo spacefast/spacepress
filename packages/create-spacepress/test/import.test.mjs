@@ -195,12 +195,12 @@ test('a static Next.js Canvas page keeps its own title beside the layout that de
   assert.equal(state.files.has('sp/components/CanvasData.tsx'), false);
   assert.match(state.files.get('sp/app/layout.tsx'), /template: "%s \| Atlas"/);
   // Keep the layout when the page supplies data or metadata that front matter can't express.
-  for (const [extra, props] of [['', ' place="hill"'], [', openGraph: { title: "Hills" }', '']]) {
+  for (const [extra, props] of [['', ' place="hill"'], [', description: ""', ''], [', openGraph: { title: "Hills" }', '']]) {
     await writeFile(join(root, 'app/page.tsx'), `import Hero from "../Hero"; export const metadata = { title: "Guide"${extra} }; export default function Home() { return <Hero${props} />; }`);
     const wrapped = withCanvas(root, '/:Hero.tsx');
     assert.deepEqual(wrapped.blocks, []);
     assert.match(wrapped.files.get('sp/app/(canvas)/page.md'), /title: "Guide"/);
-    assert.match(wrapped.files.get('sp/app/(canvas)/layout.tsx'), props ? /hill/ : /openGraph/);
+    assert.match(wrapped.files.get('sp/app/(canvas)/layout.tsx'), props ? /hill/ : extra.includes('description') ? /description: ""/ : /openGraph/);
   }
 });
 
@@ -2508,20 +2508,20 @@ test('code the build bundled and the import never checked stops the import', asy
 test('only an explicitly suppressed current year keeps its server text when React redraws it', async (t) => {
   const state = plan(await app(t, {
     'app/page.tsx': `"use client";
-      const serverYear = 2020;
+      const ServerYear = 2020;
       function Local({Date}) { return <span suppressHydrationWarning>{new Date().getFullYear()}</span>; }
       export default function Page() { return <>
         <span suppressHydrationWarning={true}>{new Date().getFullYear()}</span>
         <span suppressHydrationWarning={false}>{new Date().getFullYear()}</span>
-        <span suppressHydrationWarning>{new Date(serverYear).getFullYear()}</span>
+        <span suppressHydrationWarning>{new Date(ServerYear).getFullYear()}</span>
         <span suppressHydrationWarning>Since {new Date().getFullYear()}</span>
         <Local Date={Date} />
       </>; }`,
   }));
   assert.deepEqual(state.blocks, []);
   const page = state.browser.get('app/page.tsx');
-  assert.equal(page.match(/data-sp-year=""/g)?.length, 1);
-  assert.match(page, /suppressHydrationWarning=\{true\} data-sp-year="">\{serverYear_ \?\? new Date/);
+  assert.equal(page.match(/data-sp-year="/g)?.length, 1);
+  assert.match(page, /suppressHydrationWarning=\{true\} data-sp-year="([0-9-]+)">\{<ServerYear_ marker="\1" \/>/);
 });
 
 test('a Next.js server link formats a fixed URL object without losing its query, fragment or download', async (t) => {
@@ -2529,14 +2529,14 @@ test('a Next.js server link formats a fixed URL object without losing its query,
   const state = plan(await app(t, {
     'app/page.tsx': page('{ pathname: "/about", query: { tag: ["a & b", "c"], page: 2, open: false }, hash: "map" }'),
     'app/about/page.tsx': page('{ pathname: "/map.svg", hash: "#ridge" }'),
-    'app/find/page.tsx': page('{ pathname: "/about", search: "?q=hill", query: { q: "river" }, hash: "#view" }'),
+    'app/find/page.tsx': page('{ pathname: "/about", search: "?q=hill#2#3", query: { q: "river" }, hash: "#view" }'),
     'app/files/page.tsx': `import Link from "next/link"; export default function Files() { return <Link href='/map.svg'>Map</Link>; }`,
     'public/map.svg': '<svg />',
   }));
   assert.deepEqual(state.blocks, []);
   assert.match(state.files.get('sp/app/page.tsx'), /<Link href=\{"\/about\?tag=a\+%26\+b&tag=c&page=2&open=false#map"\}>/);
   assert.match(state.files.get('sp/app/about/page.tsx'), /<a href=\{"\/map.svg#ridge"\}>/);
-  assert.match(state.files.get('sp/app/find/page.tsx'), /<Link href=\{"\/about\?q=hill#view"\}>/);
+  assert.match(state.files.get('sp/app/find/page.tsx'), /<Link href=\{"\/about\?q=hill%232#3#view"\}>/);
   assert.match(state.files.get('sp/app/files/page.tsx'), /<a href='\/map.svg'>/);
   for (const href of ['{ pathname: "/about", query: { tag: process.env.TAG } }', '{ hostname: "other.example", pathname: "/about" }']) {
     await refuses(t, { 'app/page.tsx': page(href) }, /write this link's href/);

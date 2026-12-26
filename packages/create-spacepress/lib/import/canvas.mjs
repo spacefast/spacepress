@@ -111,7 +111,7 @@ function page(state, route, folder, lifted, keys) {
   const block = `${/^[A-Z]/.test(name) ? name : 'Page' + name}Content`;
   const prop = tag.attributes[0];
   const { statement, fixed, title, description } = pageMetadata(ast);
-  const direct = state.framework === 'Next.js' && fixed?.type === 'ObjectExpression' && title &&
+  const direct = state.framework === 'Next.js' && fixed?.type === 'ObjectExpression' && title && description !== '' &&
     fixed.properties.every((item) => ['title', 'description'].includes(keyOf(item)) && item.value?.type === 'StringLiteral') &&
     body.length === 1 && (prop.value?.expression ?? prop.value)?.value === '{}' &&
     ast.body.every((item) => item === link || item === statement || item.declaration === fn || item.importKind === 'type');

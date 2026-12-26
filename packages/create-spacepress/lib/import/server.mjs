@@ -3,7 +3,6 @@
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, posix } from 'node:path';
-import { format as formatUrl } from 'node:url';
 import { Edits, LOADS, attribute, effects, evaluate, isFunction, keyOf, line, parseModule, property, shake, source, tagName, unwrap, walk } from './ast.mjs';
 import { asset, claim, claimRoute } from './claim.mjs';
 import { FRAMEWORK, browserModule, place, renamed } from './client.mjs';
@@ -42,7 +41,10 @@ function nextHref(url) {
       params.append(key, part == null ? '' : String(part));
     }
   }
-  return formatUrl({ pathname, search: search || params.toString(), hash });
+  const queryString = search || params.toString();
+  return pathname.replace(/\?/g, '%3F').replace(/#/g, '%23') +
+    (queryString && !queryString.startsWith('?') ? '?' : '') + queryString.replace('#', '%23') +
+    (hash && !hash.startsWith('#') ? '#' : '') + hash;
 }
 const FILL = 'position: "absolute", inset: 0, width: "100%", height: "100%"';
 /** `getImageProps()` for server code. */

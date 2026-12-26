@@ -102,6 +102,7 @@ test('an imported Next.js app serves its pages, islands, metadata and API routes
   await open('/about?q=owl?nest');
   await page.waitForFunction(() => document.querySelector('#about')?.textContent === 'Ready in the browser');
   assert.equal(await page.textContent('#published'), year);
+  assert.equal(await page.textContent('#later'), '2001');
   assert.equal(await page.textContent('#local'), '2001');
   assert.equal(await page.textContent('nav a.font-bold'), 'About');
   assert.equal(await page.getAttribute('#again', 'href'), '/search-notes?q=owl%3Fnest#q');

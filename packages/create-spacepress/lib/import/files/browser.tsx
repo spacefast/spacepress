@@ -2,8 +2,21 @@
 // WordPress serves every page. Links and the router show the next one without loading a new document, so
 // what the layout's components hold stays. An address with a query loads in full, unless a page declares
 // each of its names in `search`: a plugin may act on it. Yours to edit or replace.
-import { createContext, useContext, useMemo, useSyncExternalStore } from "react";
-import type { AnchorHTMLAttributes, ComponentType, MouseEvent, ReactNode } from "react";
+import { createContext, useContext, useMemo, useState, useSyncExternalStore } from "react";
+import type { AnchorHTMLAttributes, ComponentType, Context, MouseEvent, ReactNode } from "react";
+
+// A nested island redraws inside its own server element. Read that text once,
+// before React replaces it. A later mount has no server text to preserve.
+const Replacing = ((globalThis as unknown as Record<symbol, Context<Element | false>>)[Symbol.for("spacepress.replacing")] ??= createContext<Element | false>(false));
+export function ServerYear({ marker }: { marker: string }) {
+  const root = useContext(Replacing);
+  const [year] = useState(() => {
+    if (!root) return;
+    const element = root.querySelector(`[data-sp-year="${marker}"]`);
+    if (element?.closest("[data-sp-react-island]") === root) return element.textContent?.match(/^[0-9]{4}$/)?.[0];
+  });
+  return <>{year ?? new Date().getFullYear()}</>;
+}
 
 const listen = (change: () => void) => {
   const events = ["popstate", "hashchange", "sp:navigated"] as const;

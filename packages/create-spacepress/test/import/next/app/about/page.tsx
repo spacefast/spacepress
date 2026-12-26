@@ -14,6 +14,7 @@ export default function About() {
   return <>
     <p id="about">{ready ? "Ready in the browser" : "Waiting"}</p>
     <span id="published" suppressHydrationWarning>{new Date().getFullYear()}</span>
+    {ready && <span id="later" suppressHydrationWarning>{new Date().getFullYear()}</span>}
     <span id="local">{new Date().getFullYear()}</span>
     <Suspense fallback={null}><SearchLink /></Suspense>
   </>;

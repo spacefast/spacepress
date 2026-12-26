@@ -685,7 +685,7 @@ function Guest({ guest, tree, now = false }) {
     setFirst(false);
   }, [ready, guest, el]);
   return ready ? createElement(Fragment, null, createElement(Emptied, { guest }),
-    createPortal(createElement(Replacing.Provider, { value: first && drawn }, createElement(GuestBoundary, { tree })), el)) : null;
+    createPortal(createElement(Replacing.Provider, { value: first && drawn && el }, createElement(GuestBoundary, { tree })), el)) : null;
 }
 
 // Stands before the island, so React runs this right before it puts the island's elements in.

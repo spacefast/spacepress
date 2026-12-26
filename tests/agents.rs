@@ -81,6 +81,66 @@ export const tracking = agent({ instructions: "Track", tools: [lookup], access: 
 }
 
 #[test]
+fn a_chunked_handler_change_invalidates_the_approval_revision() {
+    let dir =
+        project(r#"export const support = agent({ instructions, tools: [flagOrder], access: "authenticated" });"#);
+    let build = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_spacepress"))
+            .env("XDG_CACHE_HOME", env!("CARGO_TARGET_TMPDIR"))
+            .env("SP_FORCE_CHUNK_SPLIT", "1")
+            .arg("build")
+            .arg(dir.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let app = dir.path().join("sp/dist/wp-content/plugins/spacepress-app-shop/sp/app");
+        assert!(app.join("chunks/index.php").is_file());
+        fs::read(app.join("functions.php")).unwrap()
+    };
+    let before = build();
+    let tools = dir.path().join("sp/tools.ts");
+    let changed = fs::read_to_string(&tools).unwrap().replace("flagged", "updated");
+    fs::write(tools, changed).unwrap();
+    assert_ne!(before, build());
+}
+
+#[test]
+fn agents_keep_reference_identity() {
+    let dir = project(
+        r#"export const support = agent({ instructions, tools: [lookup], access: "authenticated" });
+export const other = agent({ instructions, tools: [lookup], access: "authenticated" });
+const alias = support;
+export const checkIdentity = agent({
+    instructions: alias === support && [support].includes(alias) && other !== support ? "ok" : "",
+    tools: [lookup], access: "authenticated"
+});"#,
+    );
+    let out = run("check", &dir);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn an_existing_kind_keeps_its_item_route() {
+    let dir = project(
+        r#"import { table, f } from "spacepress";
+export const agents = table({ name: f.text() }, { storageName: "staff" });"#,
+    );
+    let out = run("check", &dir);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    fs::write(
+        dir.path().join("sp/chat.ts"),
+        r#"import { agent } from "spacepress/agents";
+import { findOrder } from "./tools";
+export const support = agent({ instructions: "Help", tools: [findOrder], access: "authenticated" });"#,
+    )
+    .unwrap();
+    let out = run("check", &dir);
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("already owns the /agents/{id} route"), "{err}");
+}
+
+#[test]
 fn rejects_invalid_policies_and_ambiguous_routes_at_the_declaration() {
     for (options, expected) in [
         ("instructions, tools: [lookup]", "requires `access"),

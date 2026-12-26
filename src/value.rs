@@ -945,6 +945,7 @@ impl Value {
             (Value::Native(a), Value::Native(b)) => Rc::ptr_eq(a, b),
             (Value::Collection(a), Value::Collection(b)) => Rc::ptr_eq(a, b),
             (Value::Coll(a), Value::Coll(b)) => Rc::ptr_eq(a, b),
+            (Value::Agent(a), Value::Agent(b)) => Rc::ptr_eq(a, b),
             (Value::Builtin(a), Value::Builtin(b)) => a == b,
             _ => false,
         }

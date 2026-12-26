@@ -92,6 +92,7 @@ type Route = { route: string; params: Query };
 const RouteContext = createContext<Route>({ route: "/", params: {} });
 const PagesRoute = RouteContext.Provider;
 
+export type NextRouter = ReturnType<typeof usePagesRouter>;
 export function usePagesRouter() {
   const { route, params } = useContext(RouteContext);
   const first = route.replace(/\[\[?(?:\.\.\.)?([^\]]+)\]\]?/g, (_all, name: string) => [params[name] ?? []].flat().map(encodeURIComponent).join("/"));

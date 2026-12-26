@@ -739,12 +739,27 @@ function readFields(el, focused) {
   const changed = fields.map((field) => field.type === "checkbox" || field.type === "radio" ? field.checked !== field.defaultChecked && { checked: field.checked }
     : field.localName === "select" ? [...field.options].some((option) => option.selected !== option.defaultSelected) && { options: [...field.options].map((option) => [option.value, option.selected]) }
     : field.type !== "file" && field.value !== field.defaultValue && { value: field.value });
-  if (active < 0 && !changed.some(Boolean)) return null;
+  // A link or a button can have the focus too.
+  const other = active < 0 && focused && el.contains(focused) ? sameAs(el, focused) : null;
+  if (active < 0 && !other && !changed.some(Boolean)) return null;
   let range;
   try { range = active < 0 ? undefined : [fields[active].selectionStart, fields[active].selectionEnd]; } catch { /* not a text field */ }
-  return { shape: fields.map((field) => field.localName + field.type).join(), changed, active, range };
+  return { shape: fields.map((field) => field.localName + field.type).join(), changed, active, range, other };
 }
-function writeFields(el, { shape, changed, active, range }) {
+// Finds the element drawn anew in the place of this one. Nothing gets the focus when the two aren't alike.
+function sameAs(el, was) {
+  const all = (name) => [...el.getElementsByTagName(name)];
+  const { localName, textContent } = was;
+  const at = all(localName).indexOf(was);
+  const href = was.getAttribute("href");
+  const label = was.getAttribute("aria-label");
+  return () => {
+    const made = all(localName)[at];
+    if (made && made.textContent === textContent && made.getAttribute("href") === href && made.getAttribute("aria-label") === label) return made;
+  };
+}
+function writeFields(el, { shape, changed, active, range, other }) {
+  if (other && (document.activeElement === document.body || el.contains(document.activeElement))) other()?.focus({ preventScroll: true });
   const fields = fieldsOf(el);
   if (fields.map((field) => field.localName + field.type).join() !== shape) return;
   changed.forEach((was, i) => {

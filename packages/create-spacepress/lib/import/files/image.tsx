@@ -1,14 +1,14 @@
 // Stands in for `next/image` in browser code: an <img> with the same props and styles. Without a `loader` it shows the
 // file as it is, as Next.js does with `unoptimized`. Yours to edit or replace.
-import { useCallback, useRef, useState } from "react";
-import type { CSSProperties, ImgHTMLAttributes, Ref } from "react";
+import { forwardRef, useCallback, useRef, useState } from "react";
+import type { CSSProperties, ImgHTMLAttributes } from "react";
 
 export type StaticImageData = { src: string; width: number; height: number; blurDataURL?: string; blurWidth?: number; blurHeight?: number };
 export type ImageLoaderProps = { src: string; width: number; quality?: number };
 export type ImageLoader = (props: ImageLoaderProps) => string;
 type File = { src: string; width?: number; height?: number; blurDataURL?: string; blurWidth?: number; blurHeight?: number };
 type ImageSource = string | File | { default: File };
-export type ImageProps = Omit<ImgHTMLAttributes<HTMLImageElement>, "src" | "srcSet"> & { ref?: Ref<HTMLImageElement>; src: ImageSource; fill?: boolean; priority?: boolean; preload?: boolean; layout?: string; objectFit?: string; objectPosition?: string; quality?: number | `${number}`; placeholder?: string; blurDataURL?: string; unoptimized?: boolean; loader?: ImageLoader; overrideSrc?: string; onLoadingComplete?: (img: HTMLImageElement) => void; lazyBoundary?: string; lazyRoot?: unknown };
+export type ImageProps = Omit<ImgHTMLAttributes<HTMLImageElement>, "src" | "srcSet"> & { src: ImageSource; fill?: boolean; priority?: boolean; preload?: boolean; layout?: string; objectFit?: string; objectPosition?: string; quality?: number | `${number}`; placeholder?: string; blurDataURL?: string; unoptimized?: boolean; loader?: ImageLoader; overrideSrc?: string; onLoadingComplete?: (img: HTMLImageElement) => void; lazyBoundary?: string; lazyRoot?: unknown };
 
 const DEVICES = [640, 750, 828, 1080, 1200, 1920, 2048, 3840];
 const SIZES = [32, 48, 64, 96, 128, 256, 384, ...DEVICES];
@@ -31,7 +31,7 @@ const blurred = (url: string, width?: number, height?: number, fit?: unknown) =>
 };
 
 type State = { loaded?: boolean; failed?: boolean };
-function imgProps({ src, sizes, unoptimized, priority, preload, loading, quality, width, height, layout, fill = layout === "fill", style, overrideSrc, placeholder = "empty", blurDataURL, objectFit, objectPosition, loader, decoding = "async", onLoadingComplete: _c, lazyBoundary: _b, lazyRoot: _r, ref: _ref, ...rest }: ImageProps, { loaded, failed }: State) {
+function imgProps({ src, sizes, unoptimized, priority, preload, loading, quality, width, height, layout, fill = layout === "fill", style, overrideSrc, placeholder = "empty", blurDataURL, objectFit, objectPosition, loader, decoding = "async", onLoadingComplete: _c, lazyBoundary: _b, lazyRoot: _r, ...rest }: ImageProps, { loaded, failed }: State) {
   const file: File = typeof src === "string" ? { src } : "default" in src ? src.default : src;
   const url = file.src ?? "";
   if (!sizes && (layout === "responsive" || layout === "fill")) sizes = "100vw";
@@ -64,8 +64,8 @@ export function getImageProps(props: ImageProps) {
   return { props: all };
 }
 
-export default function Image(props: ImageProps) {
-  const { ref, onLoad, onError, onLoadingComplete, placeholder } = props;
+const Image = forwardRef<HTMLImageElement, ImageProps>(function Image(props, ref) {
+  const { onLoad, onError, onLoadingComplete, placeholder } = props;
   const [state, setState] = useState<State>({});
   // An image in the page's first HTML can load, or fail, before React listens. Its `src` set again tells React, as in Next.js.
   const listens = Boolean(onLoad ?? onError ?? onLoadingComplete ?? (placeholder && placeholder !== "empty"));
@@ -76,4 +76,5 @@ export default function Image(props: ImageProps) {
     if (ref) ref.current = img;
   }, [ref, listens]);
   return <img {...imgProps(props, state)} ref={own} onLoad={(event) => { if (placeholder && placeholder !== "empty") setState((was) => ({ ...was, loaded: true })); onLoad?.(event); onLoadingComplete?.(event.currentTarget); }} onError={(event) => { setState({ loaded: true, failed: true }); onError?.(event); }} />;
-}
+});
+export default Image;

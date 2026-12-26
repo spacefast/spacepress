@@ -158,7 +158,10 @@ export function browserModule(plan, file, { prepare } = {}) {
         if (from === PAGES_SHIM) plan.pagesShim = true;
         (lines.get(from) ?? lines.set(from, []).get(from)).push(table[name] === local ? local : `${table[name]} as ${local}`);
       } else if (runs(specifier)) missing.push(name ?? '*');
-      else if (OWN_TYPES[spec]?.includes(name)) (lines.get(stand) ?? lines.set(stand, []).get(stand)).push(`type ${name}${name === local ? '' : ` as ${local}`}`);
+      else if (spec === 'next/router' && name === 'NextRouter') {
+        plan.pagesShim = true;
+        (lines.get(PAGES_SHIM) ?? lines.set(PAGES_SHIM, []).get(PAGES_SHIM)).push(local === name ? 'type NextRouter' : `type NextRouter as ${local}`);
+      } else if (OWN_TYPES[spec]?.includes(name)) (lines.get(stand) ?? lines.set(stand, []).get(stand)).push(`type ${name}${name === local ? '' : ` as ${local}`}`);
       else if (TYPES.has(name)) (lines.get(SHIM) ?? lines.set(SHIM, []).get(SHIM)).push(`type ${name}${name === local ? '' : ` as ${local}`}`);
     }
     if (item.dynamic || item.node.type !== 'ImportDeclaration' || missing.length) {

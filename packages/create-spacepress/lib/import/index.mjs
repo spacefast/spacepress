@@ -204,7 +204,7 @@ function mentions(state, file) {
   try {
     // A rewritten browser file reads what its new text imports, such as a stylesheet beside it.
     if (browser.has(file)) {
-      for (const { source: from } of parseModule(browser.get(file), file).body) if (from?.value.startsWith('.')) { const target = project.locate(place(state, file), from.value); if (target) found.push(target); }
+      for (const { source: from } of parseModule(browser.get(file), file).body) if (from && (from.value.startsWith('.') || project.names(from.value))) { const target = project.locate(place(state, file), from.value); if (target) found.push(target); }
       return found;
     }
     if (state.edited.has(file)) return parseModule(files(state, file), file).body.flatMap((item) => item.source?.value.startsWith('.') ? project.locate(file, item.source.value) ?? [] : []);
@@ -238,8 +238,16 @@ const READS_ALL = /^(\.|tsconfig|jsconfig|eslint|tailwind|postcss|prettier|biome
 /** Paths and globs to converted files, written in any other text file: a config, a shell script. */
 function named({ project }, file, candidates) {
   if (!candidates.size || isStyle(file) || /\.(mdx?|txt|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|pdf|mp4|lock|map|tsbuildinfo)$|(^|\/)(pnpm-lock\.yaml|package\.json)$/.test(file) || READS_ALL.test(basename(file))) return [];
-  const text = project.read(file);
+  let text = project.read(file);
   if (text.length > 1_000_000 || text.includes('\0')) return [];
+  // A regex like /n{2,}/g can look like a glob for files starting with "n".
+  // Only ignore regex literals, since a string with braces can be a real path pattern.
+  const program = isScript(file) && project.cache.get(file)?.program;
+  if (program) {
+    const edits = new Edits(text);
+    walk(program, (node) => { if (node.type === 'RegExpLiteral') edits.replace(node.start, node.end, ' '); });
+    text = edits.render();
+  }
   const words = [...new Set(text.match(/[\w@.*{},[\]()$-]*\/[\w@./*{},[\]()$-]+/g) ?? [])].map((word) => word.replace(/^(\.{1,2}\/)+/, '').replace(/[,)\].]+$/, ''));
   return [...candidates].filter((target) => words.some((word) => {
     if (!word) return false;

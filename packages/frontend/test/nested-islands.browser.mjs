@@ -69,6 +69,7 @@ test('an island inside another one\'s children reads its context and keeps its s
   pages.falls = wrap(plain('Falls') + inner('a')) + ['Outer', 'Inner', 'Falls'].map(script).join('');
   pages.search = wrap(plain('Search')) + ['Outer', 'Search'].map(script).join('');
   pages.elsewhere = `<input id="page">${wrap(plain('Search'))}<script src="/wait.js"></script>${['Outer', 'Search'].map(script).join('')}`;
+  pages.pressed = `${wrap(plain('Search'))}<script src="/wait.js"></script>${['Outer', 'Search'].map(script).join('')}`;
   pages.lazy = wrap(plain('Lazy')) + ['Outer', 'Lazy'].map(script).join('');
   pages.alone = plain('Lazy') + script('Lazy');
   const themed = `<div data-sp-react-island="demo/Theme" data-sp-props='{}' data-sp-has-children="1" data-sp-ssr="1">${html['demo/Theme'].replace(/<sp-slot[^>]*><\/sp-slot>/, `<sp-slot style="display:contents">${plain('Plain')}</sp-slot>`)}</div>`;
@@ -143,6 +144,16 @@ test('an island inside another one\'s children reads its context and keeps its s
     held.splice(0).forEach((response) => response.end(''));
     await shows(page, 'echo', 'hello');
     assert.deepEqual(await page.evaluate(() => [document.activeElement.id, document.querySelector('#field').value]), ['field', 'hello']);
+    await page.close();
+  });
+  for (const changed of [false, true]) await t.test(changed ? 'a different button in the same position does not take focus' : 'a button focused before the script ran keeps the focus', async () => {
+    const page = await open('pressed');
+    const before = await page.waitForSelector('#show');
+    if (changed) await before.evaluate((button) => button.setAttribute('aria-label', 'Another action'));
+    await before.focus();
+    held.splice(0).forEach((response) => response.end(''));
+    await page.waitForFunction((button) => !button.isConnected && document.body.dataset.ready === '1', before, { timeout: 5000 });
+    assert.equal(await page.evaluate(() => document.activeElement?.id === 'show'), !changed);
     await page.close();
   });
   await t.test('every option chosen before the script ran is kept', async () => {

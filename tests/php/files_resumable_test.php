@@ -392,6 +392,8 @@ eq(
 	array( $cancel( 'files/docs', $ended, $alice )['status'], $brief( upload_part( 'files/docs', $ended, 16, substr( $text, 16 ), $alice ) ), $brief( upload_multipart( 'files/docs', $ended, $text, $alice ) ), $files( 'docs' ) - $count ),
 	array( 204, array( 404, 'upload_not_found' ), array( 410, 'upload_cancelled' ), 0 )
 );
+$confirmation = $cancel( 'files/docs', $ended, $alice + array( 'Prefer' => 'return=representation' ) );
+eq( 'a client can ask for confirmation that the upload stopped', array( $confirmation['status'], $confirmation['data']['cancelled'] ?? null ), array( 200, true ) );
 eq( 'its visitor can begin it again', upload_begin( 'files/docs', $ended, $text, $alice )['data']['offset'], 0 );
 $kept = upload_part( 'files/docs', $ended, 0, $text, $alice )['data']['file'];
 $gone = $cancel( 'files/docs', $ended, $alice );
@@ -494,6 +496,7 @@ $demoted = $id();
 upload_begin( 'files/docs', $demoted, $text, $alice );
 upload_part( 'files/docs', $demoted, 0, substr( $text, 0, 16 ), $alice );
 get_userdata( $wp->userId( 'alice' ) )->set_role( 'subscriber' );
+eq( 'cancelling a completed upload checks current permission before returning the file', $brief( $cancel( 'files/docs', $ended, $alice ) ), array( 403, 'forbidden' ) );
 eq( 'a permission withdrawn meanwhile stops the upload', array( $brief( upload_part( 'files/docs', $demoted, 16, substr( $text, 16 ), $alice ) ), $files( 'docs' ) ), array( array( 403, 'forbidden' ), $count ) );
 get_userdata( $wp->userId( 'alice' ) )->set_role( 'author' );
 eq( 'and given back lets it finish', upload_part( 'files/docs', $demoted, 16, substr( $text, 16 ), $alice )['status'], 200 );

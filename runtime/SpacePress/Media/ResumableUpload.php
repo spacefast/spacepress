@@ -87,9 +87,15 @@ final class ResumableUpload {
 		}
 		if ( 'DELETE' === $method ) {
 			if ( null !== $row['resultId'] ) {
+				$target->check( null, $row['spec'], $viewer );
+
 				return self::state( $row, 200, self::row_id( $target, self::key( $headers ) ?? '' ) === $id ? array( 'file' => $target->stored( $row['resultId'], $row['spec'] ) ) : array() );
 			}
 			self::cancel( $row );
+			// Old workers also answer 204 when the last part won the race.
+			if ( 'return=representation' === ( $headers['prefer'] ?? null ) ) {
+				return self::state( $row, 200, array( 'cancelled' => true ) );
+			}
 
 			return Response::raw( '', 204, self::NO_STORE + self::tus() );
 		}

@@ -351,6 +351,7 @@ pub const FIELD_EXPORTS: &[&str] = &[
     "richText",
     "media",
     "file",
+    "upload",
     "select",
     "group",
     "repeater",
@@ -3953,7 +3954,7 @@ impl<'p> Evaluator<'p> {
             "slug" => ColType::Slug,
             "richText" => ColType::RichText,
             "media" => ColType::Media,
-            "file" => ColType::File,
+            "file" | "upload" => ColType::File,
             "select" => ColType::Text,
             "group" => ColType::Group,
             "repeater" => ColType::Repeater,
@@ -3965,12 +3966,13 @@ impl<'p> Evaluator<'p> {
         let opts_val = args.first().cloned().unwrap_or(Value::Undef);
         match builder {
             // `file(decks)`: the exported `files()` value (ruling 12).
-            "file" => match &opts_val {
+            "file" | "upload" => match &opts_val {
                 Value::FileBucket(b) => {
                     c.bucket = Some(b.clone());
+                    c.upload = builder == "upload";
                     return Ok(Value::Column(Rc::new(c)));
                 }
-                Value::Object(o) if matches!(o.borrow().get("bucket"), Some(Value::Str(_))) => {
+                Value::Object(o) if builder == "file" && matches!(o.borrow().get("bucket"), Some(Value::Str(_))) => {
                     let Some(Value::Str(name)) = o.borrow().get("bucket").cloned() else {
                         unreachable!()
                     };
@@ -3985,8 +3987,10 @@ impl<'p> Evaluator<'p> {
                 other => {
                     return err_help(
                         span,
-                        format!("file() takes an exported files() bucket, not {}", other.describe()),
-                        "write `export const decks = files({ accept: [\"application/pdf\"], maxBytes: 20_000_000 })`, then `file(decks)`",
+                        format!("{builder}() takes an exported files() bucket, not {}", other.describe()),
+                        format!(
+                            "write `export const decks = files({{ accept: [\"application/pdf\"], maxBytes: 20_000_000 }})`, then `{builder}(decks)`"
+                        ),
                     );
                 }
             },
@@ -5265,6 +5269,7 @@ fn field_export(name: &str, span: Span) -> R<Value> {
         "richText" => Builtin::Field("richText"),
         "media" => Builtin::Field("media"),
         "file" => Builtin::Field("file"),
+        "upload" => Builtin::Field("upload"),
         "select" => Builtin::Field("select"),
         "group" => Builtin::Field("group"),
         "repeater" => Builtin::Field("repeater"),
@@ -5572,6 +5577,11 @@ const CLIENT_REACT_TYPES: &[&str] = &[
     "ActionRef",
     "MutationArgs",
     "UploadedFile",
+    "UploadOptions",
+    "UploadState",
+    "Uploads",
+    "UseUploadOptions",
+    "FileMutation",
     "QueryState",
     "UseQueryOptions",
     "UseMutationOptions",
@@ -6746,6 +6756,7 @@ impl ColBuilder {
             ui: None,
             localized: false,
             bucket: None,
+            upload: false,
             was: None,
             storage_name: None,
             aliases: Vec::new(),

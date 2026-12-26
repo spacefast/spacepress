@@ -8,7 +8,7 @@ use SpacePress\Viewer;
 
 /**
  * Where {@see ResumableUpload} puts a finished file: a private bucket or the media library.
- * A spec is what the uploader said about the file: `filename`, and `key`, `alt` or `title` where they apply.
+ * A spec is what the uploader said about the file: `filename`, and `key`, `for`, `alt` or `title` where they apply.
  */
 interface UploadTarget {
 
@@ -31,6 +31,6 @@ interface UploadTarget {
 	/** Store the file at $path, which may be consumed, and return its id. */
 	public function store( string $path, int $size, string $sha256, array $spec, Viewer $viewer ): int;
 
-	/** The stored file as an upload answers it, or null once it was deleted. */
-	public function stored( int $id ): ?array;
+	/** The stored file as an upload with this spec answers it, or null once it was deleted. */
+	public function stored( int $id, array $spec ): ?array;
 }

@@ -1,8 +1,8 @@
 // spacepress/react (and @spacepress/client/react): React hooks for external React frontends and
 // SpacePress "use client" components.
-import type { Query, SpacePressError, UploadOptions } from "./index.d.ts";
+import type { FileBucketClient, Query, SpacePressError, UploadedFile, UploadOptions, Uploads, UploadState } from "./index.d.ts";
 
-export type { UploadOptions };
+export type { UploadedFile, UploadOptions, Uploads, UploadState };
 
 /** Typed descriptor returned by `api.<kind>.list(...)` / `api.<kind>.get(...)` from `#sp/api`. */
 export interface LiveQueryRef<T = unknown> {
@@ -93,7 +93,28 @@ export interface Mutation<A extends unknown[], R> {
   mutate(...args: A): Promise<R>;
   pending: boolean;
   error: { code: string; message: string } | undefined;
+  /** Clears `error`, and takes the uploads that are over off `uploads`. */
   reset(): void;
+}
+
+/** Of a mutation whose input has `f.upload()` fields. */
+export interface FileMutation<A extends unknown[], R> extends Mutation<A, R> {
+  /** The uploads of the files the last call sent. The next `mutate` with the same `File` continues one that failed. */
+  uploads: Omit<Uploads, "start">;
+}
+
+/** `FileMutation` when the action's input takes a file, at any depth. */
+type MutationFor<Input, Output> = TakesFile<Input> extends true ? FileMutation<MutationArgs<Input>, Output> : Mutation<MutationArgs<Input>, Output>;
+type TakesFile<T> = true extends FileIn<T> ? true : false;
+type FileIn<T> = T extends Blob ? true
+  : T extends readonly (infer Item)[] ? FileIn<Item>
+  : T extends object ? { [K in keyof T]-?: FileIn<NonNullable<T[K]>> }[keyof T]
+  : false;
+
+/** What `useUpload(api.<bucket>)` takes after the bucket. */
+export interface UseUploadOptions {
+  /** The `f.upload()` input the files are for, as `action.field`: each stored file then has the `ref` that input takes. */
+  for?: string;
 }
 
 export interface Hooks {
@@ -104,11 +125,12 @@ export interface Hooks {
   useMutation<Input, Output, Kind extends "query" | "mutation">(
     action: ActionRef<Input, Output, Kind>,
     options?: UseMutationOptions<MutationArgs<Input>>,
-  ): Mutation<MutationArgs<Input>, Output>;
-  useMutation<A extends unknown[], R>(run: (...args: A) => Promise<R>, options?: UseMutationOptions<A>): Mutation<A, R>;
+  ): MutationFor<Input, Output>;
+  useMutation<A extends unknown[], R>(run: (...args: A) => Promise<R>, options?: UseMutationOptions<A>): Mutation<A, R> & Partial<Pick<FileMutation<A, R>, "uploads">>;
+  useUpload(bucket: BucketRef | FileBucketClient | string, options?: UseUploadOptions): Uploads;
 }
 
-/** Create React `useQuery`, `useLive`, and `useMutation` hooks bound to your React instance. */
+/** Create React `useQuery`, `useLive`, `useMutation`, and `useUpload` hooks bound to your React instance. */
 export declare function createHooks(React: ReactLike): Hooks;
 
 /** Configure the SpacePress client instance used by `useLive`, `useMutation`, and `uploadFile` in external React apps/tests. */
@@ -171,24 +193,19 @@ export declare function useLive<Args, T>(
 
 /**
  * Bind a typed action reference from `#sp/api` (`useMutation(api.addNote, { optimistic(store, args) { ... } })`):
- * returns `{ mutate, pending, error, reset }`.
+ * returns `{ mutate, pending, error, reset }`. An `f.upload()` input takes the `File` itself: `mutate` uploads it first,
+ * and `uploads` shows it. After a failure, `mutate` with the same `File` sends nothing twice.
  */
 export declare function useMutation<Input, Output, Kind extends "query" | "mutation">(
   action: ActionRef<Input, Output, Kind>,
   options?: UseMutationOptions<MutationArgs<Input>>,
-): Mutation<MutationArgs<Input>, Output>;
+): MutationFor<Input, Output>;
 
-/** Metadata returned by `uploadFile(bucket, file, opts?)`. */
-export interface UploadedFile {
-  id: number;
-  bucket: string;
-  filename: string;
-  mime: string;
-  size: number;
-  ownerId: number | null;
-  createdAt: string;
-  url: string;
-}
+/**
+ * Uploads to a `files()` bucket to show and steer: `const photos = useUpload(api.photos)`. `photos.start(files)` begins;
+ * `photos.files` has each one's `name`, `phase`, `loaded`, `total`, `file` and `error`. They go on when the component leaves.
+ */
+export declare function useUpload(bucket: BucketRef | string, options?: UseUploadOptions): Uploads;
 
 /**
  * Upload a browser `File` or `Blob` to a registered `files()` private bucket via `spacepress/client`

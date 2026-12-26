@@ -81,6 +81,9 @@ final class Navigation {
 				'failed'    => __( 'Something went wrong sending this form. Reload the page to see whether it went through.' ),
 				// And when another form on the page was sent after it, whose answer is the one shown.
 				'overtaken' => __( 'Another form on this page was sent after this one, and its result is the one shown.' ),
+				// When a file of the form could not be uploaded: the form itself was not sent.
+				'upload'    => __( 'The file could not be uploaded. Send the form again to continue.' ),
+				'uploading' => __( 'Uploading' ),
 			)
 		);
 		wp_interactivity_process_directives( self::region() . '</div>' );

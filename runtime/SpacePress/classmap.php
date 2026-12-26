@@ -112,6 +112,7 @@ return array(
 	'SpacePress\\Locale\\Read'                     => __DIR__ . '/Locale/Read.php',
 	'SpacePress\\Mail'                             => __DIR__ . '/Mail.php',
 	'SpacePress\\Media'                            => __DIR__ . '/Media.php',
+	'SpacePress\\Media\\FileInput'                 => __DIR__ . '/Media/FileInput.php',
 	'SpacePress\\Media\\FileRoutes'                => __DIR__ . '/Media/FileRoutes.php',
 	'SpacePress\\Media\\FileStorage'               => __DIR__ . '/Media/FileStorage.php',
 	'SpacePress\\Media\\Files'                     => __DIR__ . '/Media/Files.php',

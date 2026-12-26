@@ -542,7 +542,9 @@ pub(crate) fn build_with_options(
                 shipped,
                 actions: analysis.server_actions.iter().cloned().collect(),
                 lazy_client: analysis.lazy_client(),
-                uploads: analysis.file_uploads.iter().cloned().collect(),
+                uploads: (analysis.file_uploads.iter().cloned())
+                    .chain(analysis.uploads.iter().map(|upload| upload.bucket.clone()))
+                    .collect(),
                 assets: analysis.assets.clone(),
                 live: !analysis.live.is_empty(),
             },

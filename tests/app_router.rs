@@ -12419,7 +12419,7 @@ fn uploads_continue_in_the_browser() {
     assert_eq!(seen["resumed"], done("reload.txt", 5 * mib, None), "{seen}");
     assert_eq!(seen["resumedFrom"], mib, "{seen}");
     assert_eq!(seen["small"], done("small.txt", 1000, None), "{seen}");
-    assert_eq!(seen["island"], "Attach as-called.txt", "{seen}");
+    assert_eq!(seen["attached"], "Attach as-called.txt", "{seen}");
     assert_eq!(seen["member"], done("member.txt", 2 * mib, Some(1)), "{seen}");
     assert_eq!(
         (
@@ -12441,4 +12441,29 @@ fn uploads_continue_in_the_browser() {
         ]),
         "{seen}"
     );
+    // The files of an action: its form, an island that calls it, and uploads that are steered.
+    assert_eq!(
+        seen["form"],
+        serde_json::json!({
+            "refused": { "said": "Choose another title.", "stored": 1, "kept": "posted.txt" },
+            "said": true, "stored": 1, "sentAgain": 0, "reference": true, "cleared": true, "progress": 0
+        }),
+        "{seen}"
+    );
+    assert_eq!(
+        seen["formRefused"],
+        serde_json::json!({ "said": "clips accepts text/plain; this file is image/png", "runs": 0, "busy": null }),
+        "{seen}"
+    );
+    assert_eq!(
+        seen["island"],
+        serde_json::json!({ "shown": ["island.txt stored", "one.txt stored", "two.txt stored"], "stored": 3, "uploads": 3, "ids": true, "alert": false }),
+        "{seen}"
+    );
+    assert_eq!(
+        seen["steered"],
+        serde_json::json!({ "paused": "1 clips, idle", "sentOnce": true, "stored": 0, "last": "2 clips, idle" }),
+        "{seen}"
+    );
+    assert_eq!(seen["pageErrors"], serde_json::json!([]), "{seen}");
 }

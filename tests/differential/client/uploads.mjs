@@ -1,6 +1,6 @@
 // The generated client's uploads in Chromium, against a built app on WordPress: the connection drops in the
 // middle, the last answer is lost, the page reloads halfway, and another login replaces the visitor's.
-// Prints one JSON line. Usage: node uploads.mjs <site url>
+// Also the files of an action: from its form, from an island, and with `useUpload`. Prints one JSON line. Usage: node uploads.mjs <site url>
 import { createHash } from "node:crypto";
 import { launch, signIn } from "./chromium.mjs";
 
@@ -37,6 +37,105 @@ try {
   }, { name, size, options });
   const stored = () => page.evaluate(async () => (await fetch("/wp-json/test/v1/stored", { cache: "no-store" })).json());
   const digest = (size) => createHash("sha256").update(new Uint8Array(size).map((_, i) => 97 + ((i + (i >> 12) + (i >> 20)) % 26))).digest("hex");
+
+  const seen = {};
+
+  /** Files an action takes, from a form, an island and `useUpload`, on the page `sp/app/report` in a signed-out browser. */
+  const actions = async () => {
+    const out = {};
+    const visitor = await browser.newContext();
+    const page = await visitor.newPage();
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(String(e)));
+    const sent = { uploads: 0, bytes: 0, runs: [] };
+    page.on("request", (r) => {
+      if (r.method() === "PATCH") sent.bytes += Number(r.headers()["content-length"] ?? r.postDataBuffer()?.length ?? 0);
+      if (r.method() === "POST" && /\/files\/clips$/.test(r.url())) sent.uploads++;
+      if (/actions\/submitReport$|submit-report\/run$/.test(r.url())) sent.runs.push(r.postData());
+    });
+    const text = (name, size) => ({ name, mimeType: "text/plain", buffer: Buffer.from(new Uint8Array(size).map((_, i) => 97 + ((i + (i >> 12) + (i >> 20)) % 26))) });
+    const count = async () => (await stored()).length;
+    await page.goto(new URL("report/", url).href, { waitUntil: "networkidle" });
+
+    // The form of an action: the first post is refused, and the next one sends the stored file again, not its bytes.
+    const form = page.locator("form.posted");
+    const before = await count();
+    await form.locator('[name="title"]').fill("refused");
+    await form.locator('[name="attachment"]').setInputFiles(text("posted.txt", 2 * MIB));
+    await form.getByRole("button", { name: "Send" }).click();
+    await form.getByRole("alert").waitFor();
+    const uploaded = sent.bytes;
+    const refused = { said: await form.getByRole("alert").textContent(), stored: (await count()) - before, kept: await form.locator('[name="attachment"]').evaluate((i) => i.files[0]?.name) };
+    await form.locator('[name="title"]').fill("A form");
+    await form.getByRole("button", { name: "Send" }).click();
+    await form.getByRole("status").waitFor();
+    out.form = {
+      refused,
+      said: /^Report \d+ has file \d+$/.test(await form.getByRole("status").textContent()),
+      stored: (await count()) - before,
+      sentAgain: sent.bytes - uploaded,
+      reference: sent.runs.every((body) => /^\d+\.0\.[a-f0-9]{64}$/.test(new URLSearchParams(body).get("attachment"))),
+      cleared: await form.locator('[name="attachment"]').evaluate((i) => i.files.length === 0),
+      progress: await form.locator("progress").count(),
+    };
+
+    // A file the bucket refuses: the action does not run, and the form says why.
+    const runs = sent.runs.length;
+    await form.locator('[name="title"]').fill("A picture");
+    await form.locator('[name="attachment"]').setInputFiles({ name: "a.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64") });
+    await form.getByRole("button", { name: "Send" }).click();
+    await form.locator("[data-sp-form-error]").waitFor();
+    out.formRefused = { said: await form.locator("[data-sp-form-error]").textContent(), runs: sent.runs.length - runs, busy: await form.getAttribute("aria-busy") };
+
+    // An island's action with the files themselves. It fails once after they are stored.
+    const report = page.locator("form.report");
+    const had = await count();
+    await report.locator('[name="title"]').fill("refused");
+    await report.getByLabel("Attachment").setInputFiles(text("island.txt", 1000));
+    await report.getByLabel("Scans").setInputFiles([text("one.txt", 10), text("two.txt", 20)]);
+    const smalls = sent.uploads;
+    await report.getByRole("button", { name: "Send" }).click();
+    await report.getByRole("alert").waitFor();
+    const shown = await report.locator("li").allTextContents();
+    await report.locator('[name="title"]').fill("Again");
+    await report.getByRole("button", { name: "Send" }).click();
+    await report.locator("output:not(:empty)").waitFor();
+    out.island = { shown, stored: (await count()) - had, uploads: sent.uploads - smalls, ids: /^\d+:\d+,\d+$/.test(await report.locator("output").textContent()), alert: await report.getByRole("alert").isVisible().catch(() => false) };
+
+    // `useUpload`: paused in the middle, continued, and another one cancelled.
+    const clips = page.locator(".clips");
+    const row = (name) => clips.locator("li", { hasText: name });
+    let hold = Promise.withResolvers();
+    let parts = 0;
+    await page.route("**/clips/tus/*", async (route) => {
+      if (route.request().method() === "PATCH" && ++parts > 1) await hold.promise;
+      await route.continue().catch(() => {});
+    });
+    const start = sent.bytes;
+    await clips.getByLabel("Clips").setInputFiles(text("steered.txt", 4 * MIB));
+    await row(`steered.txt uploading ${MIB} of`).waitFor();
+    await row("steered.txt").getByRole("button", { name: "Pause" }).click();
+    await row("steered.txt paused").waitFor();
+    const paused = await clips.locator("b").textContent();
+    hold.resolve();
+    await row("steered.txt").getByRole("button", { name: "Resume" }).click();
+    await row("steered.txt stored").waitFor();
+    hold = Promise.withResolvers();
+    parts = 0;
+    const kept = await count();
+    await clips.getByLabel("Clips").setInputFiles(text("dropped.txt", 4 * MIB));
+    await row(`dropped.txt uploading ${MIB} of`).waitFor();
+    await row("dropped.txt").getByRole("button", { name: "Cancel" }).click();
+    await row("dropped.txt cancelled").waitFor();
+    hold.resolve();
+    await page.waitForTimeout(300);
+    out.steered = { paused, sentOnce: sent.bytes - start < 12 * MIB, stored: (await count()) - kept, last: await clips.locator("b").textContent() };
+    await clips.getByRole("button", { name: "Clear" }).click();
+    await clips.getByText("0 clips, idle").waitFor();
+    out.pageErrors = errors.filter((e) => !/invalid|refused|title/i.test(e));
+    await visitor.close();
+    return out;
+  };
 
   // The network goes away for real once the first part arrived, and comes back.
   const tunnel = upload("tunnel.txt", 6 * MIB + 5);
@@ -99,8 +198,10 @@ try {
   const switched = await switching;
   await page.unroute("**/clips/tus/*");
 
-  const files = (await stored()).map((f) => ({ name: f.filename, size: Number(f.size), intact: f.sha256 === digest(Number(f.size)) })).filter((f) => f.name !== "as-called.txt");
-  process.stdout.write(JSON.stringify({ dropped, answerLost, lost, stopped, resumed, resumedFrom, small, island, member, switched, files }));
+  Object.assign(seen, await actions());
+
+  const files = (await stored()).map((f) => ({ name: f.filename, size: Number(f.size), intact: f.sha256 === digest(Number(f.size)) })).filter((f) => /^(tunnel|lost|reload|small|member|switched)\.txt$/.test(f.name));
+  process.stdout.write(JSON.stringify({ dropped, answerLost, lost, stopped, resumed, resumedFrom, small, attached: island, member, switched, files, ...seen }));
 } finally {
   await browser.close();
 }

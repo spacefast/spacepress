@@ -14,7 +14,7 @@
 //
 // SpacePress's own pages (`sp/app/`) never run React; they keep data live with `<Live>` and `useLive`.
 
-import type { Client, Query, SpacePressError } from "./index.ts";
+import type { Client, PrivateFile, Query, SpacePressError, SpacePressUploadList, SpacePressUploads } from "./index.ts";
 
 // Not by name: an app may have a type `ClientCache` of its own, which `index.ts` then exports.
 type ClientCache = Client["cache"];
@@ -23,6 +23,7 @@ const QUERY_CACHE = Symbol.for("sp/queryCache");
 const QUERY_STATE = Symbol.for("sp/queryState");
 const CACHE_STATE = Symbol.for("sp/cacheState");
 const READ = Symbol.for("sp/read");
+const UPLOADS = Symbol.for("sp/uploads");
 
 type CachedSnapshot = { has: true; data: unknown } | { error: SpacePressError } | undefined;
 
@@ -113,7 +114,13 @@ export interface Mutation<A extends unknown[], R> {
   pending: boolean;
   /** The error of the last call that failed; cleared by the next call or `reset()`. */
   error: Error | undefined;
+  /** Clears `error`, and takes the uploads that are over off `uploads`. */
   reset(): void;
+  /**
+   * For an action with `f.upload()` inputs, given itself (`useMutation(client.actions.submitReport)`): the uploads of
+   * the files the last call sent. The next `mutate` with the same `File` continues one that failed.
+   */
+  uploads: Omit<SpacePressUploads<PrivateFile>, "start">;
 }
 
 export interface Hooks {
@@ -129,7 +136,28 @@ export interface Hooks {
   useLive<Args, T>(queryFn: (args?: Args) => Query<T>, args?: Args | "skip" | null | false, options?: UseQueryOptions<T>): QueryState<T>;
   /** Wraps a write: `useMutation((title: string) => first.todos.create({ title }), { optimistic })`. */
   useMutation<A extends unknown[], R>(run: (...args: A) => Promise<R>, options?: UseMutationOptions<A>): Mutation<A, R>;
+  /**
+   * Uploads to show and steer: `useUpload(client.files.photos)`, or `useUpload(client.files.photos, { for:
+   * "submitReport.attachment" })` for files an action takes. `start(files)` begins. They go on when the component leaves.
+   */
+  useUpload<T, O>(bucket: { uploads(options?: O): SpacePressUploadList<T> }, options?: O): SpacePressUploads<T>;
 }
+
+const nothing: ReturnType<SpacePressUploadList<PrivateFile>["getSnapshot"]> = { files: [], loaded: 0, total: 0, pending: false };
+const none = () => {};
+/** What a write that takes no files shows. */
+const noUploads: SpacePressUploadList<PrivateFile> = {
+  getSnapshot: () => nothing,
+  subscribe: () => none,
+  start: () => Promise.reject(new TypeError("This mutation takes no files")),
+  add: none,
+  pause: none,
+  resume: none,
+  retry: none,
+  cancel: none,
+  remove: none,
+  clear: none,
+};
 
 export function createHooks(React: ReactLike, client?: Pick<Client, "cache">): Hooks {
   // No hook reads or writes a ref while rendering (the React Compiler's rule): the store is made
@@ -197,7 +225,19 @@ export function createHooks(React: ReactLike, client?: Pick<Client, "cache">): H
     return React.useSyncExternalStore(store.subscribe, store.snapshot, store.server);
   }
 
+  /** The first render's list stays: a new bucket object every render is the same bucket. */
+  function useList<T>(make: () => SpacePressUploadList<T>): { list: SpacePressUploadList<T>; uploads: SpacePressUploads<T> } {
+    const [list] = React.useState(make);
+    const { getSnapshot, subscribe, add: _, ...steer } = list;
+    return { list, uploads: { ...React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot), ...steer } };
+  }
+
+  function useUpload<T, O>(bucket: { uploads(options?: O): SpacePressUploadList<T> }, options?: O): SpacePressUploads<T> {
+    return useList(() => bucket.uploads(options)).uploads;
+  }
+
   function useMutation<A extends unknown[], R>(run: (...args: A) => Promise<R>, options: UseMutationOptions<A> = {}): Mutation<A, R> {
+    const { list, uploads } = useList<PrivateFile>(() => (run as unknown as { [UPLOADS]?: () => SpacePressUploadList<PrivateFile> })[UPLOADS]?.() ?? noUploads);
     const [state, setState] = React.useState<{ pending: number; error: Error | undefined }>({ pending: 0, error: undefined });
     const latest = React.useRef({ run, options });
     useLatestEffect(() => {
@@ -235,7 +275,8 @@ export function createHooks(React: ReactLike, client?: Pick<Client, "cache">): H
       setState((s) => ({ pending: s.pending + 1, error: undefined }));
       try {
         latest.current.options.optimistic?.(store, ...args);
-        const result = await latest.current.run(...args);
+        list.clear();
+        const result = await (latest.current.run as (...args: unknown[]) => Promise<R>)(...args, ...(list !== noUploads && args.length === 1 ? [{ uploads: list }] : []));
         for (const update of updates) update.settle();
         setState((s) => ({ ...s, pending: s.pending - 1 }));
         return result;
@@ -246,9 +287,12 @@ export function createHooks(React: ReactLike, client?: Pick<Client, "cache">): H
         throw e;
       }
     }, []);
-    const reset = React.useCallback(() => setState((s) => ({ ...s, error: undefined })), []);
-    return { mutate, pending: state.pending > 0, error: state.error, reset };
+    const reset = React.useCallback(() => {
+      list.clear();
+      setState((s) => ({ ...s, error: undefined }));
+    }, []);
+    return { mutate, pending: state.pending > 0, error: state.error, reset, uploads };
   }
 
-  return { useQuery, useLive: useQuery, useMutation };
+  return { useQuery, useLive: useQuery, useMutation, useUpload };
 }

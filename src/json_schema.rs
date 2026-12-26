@@ -53,6 +53,8 @@ fn column_schema(c: &Column, output: bool, complete: bool) -> Value {
         // ajv, which knows date-time, email, hostname, ipv4, ipv6, uri and uuid, and refuses others.
         ColType::Date => json!({ "type": "string" }),
         ColType::Json => c.shape.clone().unwrap_or_else(|| json!({ "type": ANY })),
+        // `f.upload()` takes the reference an upload answered.
+        ColType::File if c.purpose.is_some() => json!({ "type": "string" }),
         ColType::Media | ColType::File => media(),
         ColType::MediaList => json!({ "type": "array", "items": media() }),
         // `ref(kind).many()`: target ids; a `with` load puts the rows in their place.

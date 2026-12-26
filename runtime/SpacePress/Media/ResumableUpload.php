@@ -23,7 +23,7 @@ use function SpacePress\db;
  *   POST       …/tus        → 201: begins an upload, or answers where the same one stands
  *   GET/HEAD   …/tus/{id}   → its offset
  *   PATCH      …/tus/{id}   → 204 with the new offset; the last part stores the file and answers it
- *   DELETE     …/tus/{id}   → 204: forgets an unfinished upload
+ *   DELETE     …/tus/{id}   → 204: ends an unfinished upload; 200 with the file of one that is stored, which stays
  *
  * The caller names the upload with a random secret, sent in a header. The {id} in its address is a hash of
  * that, because addresses are logged: alone it only says where the upload stands. Adding or removing parts takes
@@ -82,9 +82,10 @@ final class ResumableUpload {
 			throw new HttpError( 403, 'forbidden', "Send the upload's id as Idempotency-Key" );
 		}
 		if ( 'DELETE' === $method ) {
-			if ( null === $row['resultId'] ) {
-				self::forget( $id );
+			if ( null !== $row['resultId'] ) {
+				return self::state( $row, 200, self::row_id( $target, self::key( $headers ) ?? '' ) === $id ? array( 'file' => $target->stored( $row['resultId'], $row['spec'] ) ) : array() );
 			}
+			self::cancel( $row );
 
 			return Response::raw( '', 204, self::NO_STORE + self::tus() );
 		}
@@ -119,16 +120,20 @@ final class ResumableUpload {
 				if ( null !== $row['resultId'] ) {
 					$target->check( null, $spec, $viewer );
 
-					return self::finished( $target, $row, $size, $digest );
+					return self::finished( $target, $row, $spec, $size, $digest );
+				}
+				if ( isset( $row['spec']['cancelled'] ) ) {
+					// The request was on its way when the visitor cancelled it.
+					throw new HttpError( 410, 'upload_cancelled', 'This upload was cancelled' );
 				}
 				$stored = null !== $store ? $store() : $target->store( $path, $size, $sha256, $spec, $viewer );
 				// The end of a long name says what type it has.
-				self::save( $id, array( 'filename' => mb_substr( $spec['filename'], -200, null, 'UTF-8' ) ), $size, $size, $digest, $stored );
+				self::save( $id, array( 'filename' => mb_substr( $spec['filename'], -200, null, 'UTF-8' ) ) + array_intersect_key( $spec, array( 'for' => true ) ), $size, $size, $digest, $stored );
 				// Parts of the same upload that an earlier attempt sent.
 				Storage::connection()->afterCommit( static fn () => self::unlink( $id ) );
 				Storage::connection()->afterCommit( static fn () => self::sweep() );
 
-				return $target->stored( $stored ) ?? throw self::gone();
+				return $target->stored( $stored, $spec ) ?? throw self::gone();
 			}
 		);
 	}
@@ -155,7 +160,7 @@ final class ResumableUpload {
 		if ( null !== $digest && 1 !== preg_match( '/\A[a-f0-9]{64}\z/', $digest ) ) {
 			throw HttpError::invalidInput( 'Expected a lowercase SHA-256 digest', '/digest' );
 		}
-		$spec = array( 'filename' => $meta['filename'] ?? 'upload' ) + array_intersect_key( $meta, array_flip( array( 'key', 'alt', 'title' ) ) );
+		$spec = array( 'filename' => $meta['filename'] ?? 'upload' ) + array_intersect_key( $meta, array_flip( array( 'key', 'for', 'alt', 'title' ) ) );
 		if ( strlen( self::encode( $spec ) ) > self::MAX_SPEC ) {
 			throw new HttpError( 400, 'invalid_input', 'Upload-Metadata is too long' );
 		}
@@ -164,7 +169,7 @@ final class ResumableUpload {
 		$target->check( null === $row['resultId'] ? $size : null, $spec, $viewer );
 		$headers = array( 'Location' => Facade::url( '/' . implode( '/', array_map( 'rawurlencode', explode( '/', $target->name() ) ) ) . '/tus/' . $id ) );
 		if ( null !== $row['resultId'] ) {
-			return self::state( $row, 201, array( 'file' => self::finished( $target, $row, $size, $digest ) ), $headers );
+			return self::state( $row, 201, array( 'file' => self::finished( $target, $row, $spec, $size, $digest ) ), $headers );
 		}
 		// Only a digest proves that these are the bytes the parts came from, unless the client says it sent those itself.
 		$same     = ( null !== $digest || isset( $meta['same'] ) ) && $row['digest'] === $digest && $row['size'] === $size && self::live( $row );
@@ -248,16 +253,16 @@ final class ResumableUpload {
 		Storage::connection()->afterCommit( static fn () => self::unlink( $row['id'] ) );
 		self::save( $row['id'], $row['spec'], $row['size'], $row['size'], $digest, $stored );
 
-		return $target->stored( $stored ) ?? throw self::gone();
+		return $target->stored( $stored, $row['spec'] ) ?? throw self::gone();
 	}
 
 	/** A repeated request for a finished upload is answered only for the same file. */
-	private static function finished( UploadTarget $target, array $row, int $size, ?string $digest ): array {
-		if ( $size !== $row['size'] || ( null !== $digest && $digest !== $row['digest'] ) ) {
-			throw new HttpError( 409, 'idempotency_mismatch', 'This upload id was used for a different file' );
+	private static function finished( UploadTarget $target, array $row, array $spec, int $size, ?string $digest ): array {
+		if ( $size !== $row['size'] || ( null !== $digest && $digest !== $row['digest'] ) || ( $spec['for'] ?? null ) !== ( $row['spec']['for'] ?? null ) ) {
+			throw new HttpError( 409, 'idempotency_mismatch', 'This upload id was used for a different file or action' );
 		}
 
-		return $target->stored( $row['resultId'] ) ?? throw self::gone();
+		return $target->stored( $row['resultId'], $spec ) ?? throw self::gone();
 	}
 
 	/** @param array{file?: ?array} $more the stored file, for a request that proves whose upload it is */
@@ -447,9 +452,18 @@ final class ResumableUpload {
 		}
 	}
 
+	/** Its bytes go at once. The row stays for an hour without them, so that a whole file still on its way is not stored. */
+	private static function cancel( array $row ): void {
+		if ( self::unlink( $row['id'] ) ) {
+			self::save( $row['id'], array( 'cancelled' => true ) + $row['spec'], $row['size'], 0, null );
+		} else {
+			self::forget( $row['id'] );
+		}
+	}
+
 	/** Whether an unfinished upload can continue: it has not expired, and its bytes are still here. */
 	private static function live( array $row ): bool {
-		if ( $row['expiresAt'] < self::now() ) {
+		if ( $row['expiresAt'] < self::now() || isset( $row['spec']['cancelled'] ) ) {
 			return false;
 		}
 		$path = self::path( $row['id'] );

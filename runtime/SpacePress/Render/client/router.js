@@ -12,6 +12,10 @@
 // A form whose action succeeded starts over once its page is in, with the values the server
 // rendered, as a page load would leave it; a form whose submit was refused keeps what was typed.
 //
+// A file field of an `f.upload()` input is uploaded first, in parts that continue after a dropped connection,
+// and the form posts a reference to the stored file. A submit after a failure uploads nothing twice. While files
+// go, the form shows a `<progress>`, `sp:upload` events on it carry each file's state, and resetting it cancels them.
+//
 // Once a post may have reached the server, it is never sent again: a failure after that shows a
 // message in the form. Only when the router module can't load (nothing was sent) does the browser
 // post the form itself.
@@ -112,7 +116,10 @@ if (new URL(window.location.href).searchParams.has(MARKER)) {
 // The browser's own submit, when the router can't load: nothing has been sent. The pressed button
 // is enabled for the moment the browser reads it; the submit event this fires is let through.
 const native = new WeakSet();
-const nativeSubmit = (form, submitter) => {
+const nativeSubmit = (form, submitter, refs = []) => {
+  // Its uploaded files are in the post as their references.
+  const attach = ({ formData }) => { for (const [name, ref] of refs) formData.set(name, ref); };
+  form.addEventListener("formdata", attach);
   native.add(form);
   const pressed = submitter?.isConnected && submitter.form === form ? submitter : null;
   const wasDisabled = pressed?.disabled;
@@ -123,13 +130,14 @@ const nativeSubmit = (form, submitter) => {
     native.delete(form);
     HTMLFormElement.prototype.submit.call(form);
   } finally {
+    form.removeEventListener("formdata", attach);
     if (pressed) pressed.disabled = wasDisabled;
   }
 };
 
 // A failure after the post may have reached the server: said in the form, in a live region, and
 // not sent again. Also said on a form whose answer a later submit's answer overtook.
-const showError = (form, message) => {
+const showError = (form, message = (getConfig("sp/router") ?? {}).failed || "Something went wrong sending this form. Reload the page to see whether it went through.") => {
   let box = form.querySelector(":scope > [data-sp-form-error]");
   if (!box) {
     box = document.createElement("p");
@@ -139,9 +147,68 @@ const showError = (form, message) => {
     box.setAttribute("aria-live", "assertive");
     form.append(box);
   }
+  box.textContent = message;
+};
+const overtaken = () => (getConfig("sp/router") ?? {}).overtaken || "Another form on this page was sent after this one, and its result is the one shown.";
+
+// The form's chosen files that are uploaded before it posts.
+const chosenFiles = (form) => [...form.elements].filter((el) => el.type === "file" && !el.disabled && el.name && el.hasAttribute("data-sp-upload") && el.files.length > 0);
+const pageClient = Symbol.for("sp/pageClient");
+const formUpload = (input) => `form ${input.getAttribute("data-sp-for")}`;
+
+/** Uploads the files of `inputs`. Resolves to each one's reference by field name, once every file is stored. */
+const uploadFiles = async (form, inputs) => {
   const config = getConfig("sp/router") ?? {};
-  box.textContent = (message === "overtaken" ? config.overtaken : config.failed) ||
-    (message === "overtaken" ? "Another form on this page was sent after this one, and its result is the one shown." : "Something went wrong sending this form. Reload the page to see whether it went through.");
+  const files = inputs.map((input) => [input, input.files[0]]);
+  const { createClient, uploadList, uploadOnce } = await import(inputs[0].getAttribute("data-sp-client"));
+  const client = (globalThis[pageClient] ??= createClient());
+  const list = uploadList();
+  const bar = document.createElement("progress");
+  bar.setAttribute("data-sp-form-progress", "");
+  bar.setAttribute("aria-label", config.uploading || "Uploading");
+  form.append(bar);
+  const stop = list.subscribe(() => {
+    const state = list.getSnapshot();
+    if (state.total > 0) {
+      bar.max = state.total;
+      bar.value = state.loaded;
+    }
+    form.dispatchEvent(new CustomEvent("sp:upload", { bubbles: true, detail: state }));
+  });
+  const cancel = () => list.cancel();
+  form.addEventListener("reset", cancel);
+  let failed = null;
+  try {
+    return new Map(await Promise.all(files.map(async ([input, file]) => {
+      const purpose = input.getAttribute("data-sp-for");
+      const task = uploadOnce(file, formUpload(input), () => client.files[input.getAttribute("data-sp-upload")].uploadTask(file, { for: purpose }));
+      list.add(task);
+      try {
+        return [input.name, (await task.result).ref];
+      } catch (error) {
+        failed ??= input;
+        throw error;
+      }
+    })));
+  } catch (error) {
+    if (error?.code === "upload_cancelled") return null;
+    // The site's own words when it refused the file; else what to do about a connection that failed.
+    failed?.setAttribute("aria-invalid", "true");
+    throw new Error((error?.status >= 400 && error.status < 500 && error.message) || config.upload || "The file could not be uploaded. Send the form again to continue.", { cause: error });
+  } finally {
+    stop();
+    form.removeEventListener("reset", cancel);
+    bar.remove();
+  }
+};
+
+/** An action that succeeded has the files: the same ones chosen again are new. So is one the site no longer takes. */
+const releaseFiles = async (form, files) => {
+  const stale = form.isConnected && form.getAttribute("data-sp-form-state") !== "success";
+  for (const [input, file, url] of files) {
+    if (stale && !input.hasAttribute("data-sp-upload-again")) continue;
+    (await import(url)).uploadUsed(file, formUpload(input));
+  }
 };
 
 // After a submit's page is swapped in: a polite announcement of what came back. A paragraph the
@@ -192,7 +259,9 @@ const settle = (form, html) => {
     } else if (el.type === "checkbox" || el.type === "radio") {
       el.defaultChecked = from.defaultChecked;
       el.checked = from.defaultChecked;
-    } else if (el.type !== "file" && el.type !== "hidden") {
+    } else if (el.type === "file") {
+      el.value = "";
+    } else if (el.type !== "hidden") {
       el.defaultValue = from.defaultValue;
       el.value = from.defaultValue;
     }
@@ -256,9 +325,9 @@ store("sp/router", {
       if (native.delete(form) || event.defaultPrevented) return;
       // A page core marks as not client-navigable would be loaded again by the router, and the
       // flash is read once: the browser posts it, as without JavaScript.
-      if (getConfig("core/router")?.clientNavigationDisabled) return;
-      const url = submitUrl(form, submitter);
-      if (!url) return;
+      const url = getConfig("core/router")?.clientNavigationDisabled ? null : submitUrl(form, submitter);
+      const inputs = submitter?.hasAttribute("formaction") ? [] : chosenFiles(form);
+      if (!url && inputs.length === 0) return;
       event.preventDefault();
       // One submit at a time per form: another while one is in flight does nothing.
       if (form.hasAttribute(PENDING)) return;
@@ -305,6 +374,27 @@ store("sp/router", {
       // Where the visitor is now: a navigation while the post is in flight wins over its answer.
       const from = pagePath(window.location.href);
       const navigations = forms.navigations;
+      const files = inputs.map((input) => [input, input.files[0], input.getAttribute("data-sp-client")]);
+      let refs;
+      if (files.length > 0) {
+        try {
+          refs = yield uploadFiles(form, inputs);
+        } catch (error) {
+          done();
+          showError(form, error.message);
+          return;
+        }
+        // Cancelled, or the visitor left the page: the form is not sent.
+        if (refs === null || forms.navigations !== navigations || !form.isConnected) {
+          done();
+          return;
+        }
+        for (const [name, ref] of refs) body.set(name, ref);
+      }
+      if (!url) {
+        nativeSubmit(form, submitter, refs);
+        return;
+      }
       const ticket = begin();
       let keepPending = false;
       try {
@@ -314,7 +404,7 @@ store("sp/router", {
         } catch {
           // Nothing was sent: the browser posts the form, which stays pending while the page loads.
           keepPending = true;
-          nativeSubmit(form, submitter);
+          nativeSubmit(form, submitter, refs);
           return;
         }
         let html = null;
@@ -344,7 +434,7 @@ store("sp/router", {
         yield forms.live;
         if (forms.navigations !== navigations || pagePath(window.location.href) !== from || !form.isConnected) return;
         if (ticket < forms.last) {
-          showError(form, "overtaken");
+          showError(form, overtaken());
           return;
         }
         // An answer at another address with a different document marker cannot share this
@@ -388,6 +478,7 @@ store("sp/router", {
         // A form whose action succeeded starts over, as it does when the browser loads the page
         // without this script (Forms::outcome marks the form).
         if (form.isConnected && form.getAttribute("data-sp-form-state") === "success") settle(form, html);
+        if (files.length > 0) yield releaseFiles(form, files);
         announce();
       } finally {
         if (!keepPending) done();

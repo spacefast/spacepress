@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { sharedState, uploadFile, useEvent, useLive, useMount } from "spacepress/react";
+import { sharedState, useEvent, useLive, useMount, useUpload } from "spacepress/react";
 import { api } from "../_generated/api";
 import styles from "./WorkshopBoard.module.css";
 
@@ -12,7 +12,7 @@ export function WorkshopBoard() {
   const toggle = useRef<HTMLButtonElement>();
   const [ready, setReady] = useState(false);
   const [open, setOpen] = useState(false);
-  const [uploadedName, setUploadedName] = useState("");
+  const handouts = useUpload(api.handouts);
   const openWorkshops = useLive(api.events.list({
     where: { registrationOpen: true }, columns: { id: true }, limit: 100,
   }));
@@ -29,12 +29,6 @@ export function WorkshopBoard() {
       display.dismissals += 1;
     }
   });
-  const onHandout = async (event: Event) => {
-    const file = (event.target as HTMLInputElement).files?.[0];
-    if (!file) return;
-    const saved = await uploadFile("handouts", file);
-    setUploadedName(saved.filename);
-  };
 
   return (
     <aside className={styles.board}>
@@ -44,9 +38,18 @@ export function WorkshopBoard() {
       <p className={styles.count} hidden={!open}>{count} workshops have open registration.</p>
       <label hidden={!open}>
         Upload handout
-        <input type="file" accept="application/pdf" onChange={onHandout} />
+        <input type="file" accept="application/pdf" multiple
+          onChange={(event: Event) => handouts.start((event.target as HTMLInputElement).files)} />
       </label>
-      <p hidden={!open}>{uploadedName}</p>
+      <ul hidden={!open}>
+        {handouts.files.map((file) => (
+          <li key={file.uploadId}>
+            {file.name}: {file.phase} <progress value={file.loaded} max={file.total} />
+            <button type="button" hidden={file.phase !== "failed"} onClick={() => handouts.retry(file.uploadId)}>Continue</button>
+            <button type="button" hidden={file.phase !== "uploading"} onClick={() => handouts.cancel(file.uploadId)}>Cancel</button>
+          </li>
+        ))}
+      </ul>
     </aside>
   );
 }

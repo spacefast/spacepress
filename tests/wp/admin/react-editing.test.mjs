@@ -120,7 +120,11 @@ test('Space Canvas edits one imported route without changing a shared React view
   await writeFile(join(app, 'Intro.tsx'), `"use client";
     import { useId } from "react";
     export default function Intro({ count }: { count?: number }) {
-      return <section id={useId()}><p>Day &amp; night</p><output>{count}</output></section>;
+      // A transparent edge of the artwork overlaps the headline.
+      return <section id={useId()} style={{position:"relative"}}>
+        <div aria-hidden="true" style={{position:"absolute", inset:0}} />
+        <p>Day &amp; night</p><output>{count}</output>
+      </section>;
     }`);
   for (const [file, from, count] of [['app/page.tsx', '../Intro', 8], ['app/other/page.tsx', '../../Intro', 3]]) {
     await writeFile(join(app, file), `import Intro from "${from}"; export default function Page() { return <Intro count={${count}} />; }`);

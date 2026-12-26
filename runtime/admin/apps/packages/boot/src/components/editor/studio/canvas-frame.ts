@@ -109,6 +109,9 @@ const STYLES = `
 	}
 	/* The page looks as visitors see it. What can be changed shows under the pointer. */
 	.is-root-container :is([data-sp-edit], [data-sp-edit-media], [data-sp-edit-url]):not(:hover, :focus-visible, [data-sp-revealed], [data-studio-chosen]) { outline-color: transparent !important; }
+	/* Imported copy can overlap the transparent edge of an earlier positioned
+	   illustration. Keep the text above it for taps, without moving the artwork. */
+	.is-root-container .sp-react-island-canvas span[data-sp-edit] { position: relative; }
 	/* A React page is one block, so its frame says nothing. */
 	body[data-sp-editor-mode="content"] .is-root-container > .block-editor-block-list__block:only-child:is(.is-selected, :hover) { outline: 0 !important; }
 	.components-resizable-box__handle { display: none !important; }

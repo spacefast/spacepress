@@ -59,15 +59,21 @@ try {
 
     // The form of an action: the first post is refused, and the next one sends the stored file again, not its bytes.
     const form = page.locator("form.posted");
+    const idle = (where = page) => where.waitForFunction(() => !document.querySelector("form.posted").hasAttribute("aria-busy"));
+    /** Sends the form and waits until it is over: what an earlier send said is still on the page meanwhile. */
+    const send = async () => {
+      await form.getByRole("button", { name: "Send" }).click();
+      await idle();
+    };
     const before = await count();
     await form.locator('[name="title"]').fill("refused");
     await form.locator('[name="attachment"]').setInputFiles(text("posted.txt", 2 * MIB));
-    await form.getByRole("button", { name: "Send" }).click();
+    await send();
     await form.getByRole("alert").waitFor();
     const uploaded = sent.bytes;
     const refused = { said: await form.getByRole("alert").textContent(), stored: (await count()) - before, kept: await form.locator('[name="attachment"]').evaluate((i) => i.files[0]?.name) };
     await form.locator('[name="title"]').fill("A form");
-    await form.getByRole("button", { name: "Send" }).click();
+    await send();
     await form.getByRole("status").waitFor();
     out.form = {
       refused,
@@ -83,7 +89,7 @@ try {
     const runs = sent.runs.length;
     await form.locator('[name="title"]').fill("A picture");
     await form.locator('[name="attachment"]').setInputFiles({ name: "a.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64") });
-    await form.getByRole("button", { name: "Send" }).click();
+    await send();
     await form.locator("[data-sp-form-error]").waitFor();
     out.formRefused = { said: await form.locator("[data-sp-form-error]").textContent(), runs: sent.runs.length - runs, busy: await form.getAttribute("aria-busy") };
 
@@ -97,7 +103,7 @@ try {
       };
     });
     await form.locator('[name="attachment"]').setInputFiles(text("accepted.txt", 10));
-    await form.getByRole("button", { name: "Send" }).click();
+    await send();
     await form.getByRole("status").waitFor();
     out.mark = [marked, await page.evaluate(() => window.markAtPost)];
 
@@ -117,7 +123,7 @@ try {
     await form.getByRole("button", { name: "Send" }).click();
     await arrived.promise;
     await form.evaluate((f) => f.reset());
-    await page.waitForFunction(() => !document.querySelector("form.posted").hasAttribute("aria-busy"));
+    await idle();
     await page.waitForTimeout(200);
     out.reset = { runs: sent.runs.length - sentBefore, error: await form.locator("[data-sp-form-error]").count() };
     answer.resolve();
@@ -139,7 +145,7 @@ try {
     await asked.promise;
     await second.evaluate((f) => f.reset());
     loading.resolve();
-    await other.waitForFunction(() => !document.querySelector("form.posted").hasAttribute("aria-busy"));
+    await idle(other);
     await other.waitForTimeout(200);
     early.push(posts.length);
     await second.evaluate((f) => {
@@ -155,7 +161,7 @@ try {
       document.addEventListener("sp:upload", (e) => window.names.push(...e.detail.files.map((f) => f.name)));
     });
     await second.getByRole("button", { name: "Send" }).click();
-    await other.waitForFunction(() => !document.querySelector("form.posted").hasAttribute("aria-busy"));
+    await idle(other);
     await other.waitForTimeout(200);
     early.push(await other.evaluate(() => [...new Set(window.names)]), posts.filter((name) => name === "submitReport").length);
     out.early = early;
@@ -166,7 +172,7 @@ try {
     await page.route(small, async (route) => { await route.fetch(); await route.abort(); });
     await form.locator('[name="title"]').fill("Lost");
     await form.locator('[name="attachment"]').setInputFiles(text("unknown.txt", 10));
-    await form.getByRole("button", { name: "Send" }).click();
+    await send();
     await form.locator("[data-sp-form-error]").waitFor();
     out.unknown = await form.locator("[data-sp-form-error]").textContent();
     await page.unroute(small);
@@ -175,7 +181,7 @@ try {
     // The page's client is from before the bucket was added.
     await page.evaluate(() => { globalThis[Symbol.for("sp/pageClient")] = { files: {} }; });
     await form.locator('[name="attachment"]').setInputFiles(text("older.txt", 10));
-    await form.getByRole("button", { name: "Send" }).click();
+    await send();
     await form.getByRole("status").waitFor();
     out.olderClient = await form.locator("[data-sp-form-error]").count();
     await page.evaluate(() => { delete globalThis[Symbol.for("sp/pageClient")]; });

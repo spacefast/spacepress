@@ -150,8 +150,8 @@ function mutationUploads(target) {
   return action?.[UPLOADS]?.() ?? noUploads;
 }
 
-/** A bucket's list, from `api.<bucket>`, its name or `client.files.<bucket>`. */
-function bucketUploads(bucket, options) {
+/** Resolve the bucket before choosing its list, from `api.<bucket>`, its name or `client.files.<bucket>`. */
+function uploadBucket(bucket) {
   const name = typeof bucket === "string" ? bucket : bucket?.bucket;
   const files = typeof bucket?.uploads === "function" ? bucket : boundClient?.files?.[name];
   if (!files?.uploads) {
@@ -159,7 +159,7 @@ function bucketUploads(bucket, options) {
       `useUpload("${name ?? ""}") requires a bound SpacePress client (call setClient(createClient()) in external React apps).`,
     );
   }
-  return files.uploads(options);
+  return files;
 }
 
 const withUploads = (list, args) => (list !== noUploads && args.length === 1 ? [...args, { uploads: list }] : args);
@@ -229,15 +229,16 @@ export function createHooks(React) {
   }
 
   /** A different bucket, action or field must never reuse the previous list. */
-  function useList(make, target, purpose) {
-    const list = React.useMemo(make, [target, purpose]);
+  function useList(make, target, purpose, transport) {
+    const list = React.useMemo(make, [target, purpose, transport]);
     const { getSnapshot, subscribe, add: _, ...steer } = list;
     return { list, uploads: { ...React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot), ...steer } };
   }
 
   function useUploadHook(bucket, options) {
-    const target = typeof bucket?.uploads === "function" ? bucket[UPLOADS] ?? bucket : bucket?.bucket ?? bucket;
-    return useList(() => bucketUploads(bucket, options), target, options?.for).uploads;
+    const files = uploadBucket(bucket);
+    const target = files[UPLOADS];
+    return useList(() => files.uploads(options), target?.route ?? files, options?.for, target?.transport).uploads;
   }
 
   function useMutationHook(target, options = {}) {
@@ -377,5 +378,5 @@ function steerable({ getSnapshot, subscribe: _, add: __, ...steer }) {
  * `photos.start(files)`. Compiles to reactive Interactivity API state in `"use client"` components.
  */
 export function useUpload(bucket, options) {
-  return steerable(bucketUploads(bucket, options));
+  return steerable(uploadBucket(bucket).uploads(options));
 }

@@ -3184,7 +3184,16 @@ export function createClient(SCHEMA, options = {}) {
                 {
                     upload: (file, opts = {})=>upload(bucketRoute(bucket), file, opts, purposeFields(opts)),
                     uploadTask: (file, opts = {})=>uploadTask(bucketRoute(bucket), file, opts, purposeFields(opts)),
-                    [UPLOADS]: bucket,
+                    [UPLOADS]: {
+                        route: JSON.stringify([
+                            root,
+                            api,
+                            bucket,
+                            options.url === undefined,
+                            session !== null
+                        ]),
+                        transport: options.headers || options.auth || options.nonce !== undefined ? clientKey : options.fetch
+                    },
                     uploads: (opts = {})=>uploadList((file)=>uploadTask(bucketRoute(bucket), file, {}, purposeFields(opts))),
                     get: (id)=>request("GET", `${bucketRoute(bucket)}/${seg(id)}`),
                     delete: (id)=>request("DELETE", `${bucketRoute(bucket)}/${seg(id)}`)

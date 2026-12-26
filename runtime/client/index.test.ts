@@ -945,7 +945,7 @@ function reportSite(act: (input: any, calls: number) => Response, options: Param
     inputs.push(body);
     return act(body, inputs.length);
   };
-  return { site, inputs, client: mod.createClient({ url, fetch }) };
+  return { site, inputs, fetch, client: mod.createClient({ url, fetch }) };
 }
 const refusedWith = (status: number, code: string, pointer?: string) => json(status, { type: "about:blank", title: code, status, code, detail: code, pointer });
 
@@ -1019,7 +1019,7 @@ test("the hooks show the uploads of a bucket and of an action's files", async ()
   const generated = await import(pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), "react.ts")).href);
   const packaged = await import(pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), "../../packages/client/src/react.mjs")).href);
   for (const { createHooks } of [generated, packaged]) {
-    const { site, client } = reportSite((_, calls) => (calls === 1 ? refusedWith(500, "down") : json(200, { ok: true })));
+    const { site, client, fetch } = reportSite((_, calls) => (calls === 1 ? refusedWith(500, "down") : json(200, { ok: true })));
     const one = renderer();
     const hooks = createHooks(one.React);
     const clips = () => one.render(() => hooks.useUpload(client.files.decks));
@@ -1030,7 +1030,7 @@ test("the hooks show the uploads of a bucket and of an action's files", async ()
     assert.deepEqual([clips().files.map((f: any) => `${f.name} ${f.phase} ${f.file.id}`), clips().loaded], [["a.txt stored 1", "b.txt stored 2"], 2]);
 
     // The same bucket of a client made in render is the same list.
-    const again = one.render(() => hooks.useUpload(mod.createClient({ url, fetch: site.fetch }).files.decks));
+    const again = one.render(() => hooks.useUpload(mod.createClient({ url, fetch }).files.decks));
     assert.equal(again.files.length, 2);
     // Another input of the same bucket is another list: its files name that input.
     const named = one.render(() => hooks.useUpload(client.files.decks, { for: "submitReport.attachment" }));
@@ -1056,6 +1056,58 @@ test("the hooks show the uploads of a bucket and of an action's files", async ()
     await one.render(() => hooks.useUpload(next)).start(new File(["x"], "next.txt"));
     assert.deepEqual(other.site.files.map((file) => file.filename), ["next.txt"]);
     assert.equal(one.render(() => hooks.useUpload(next)).files.length, 1);
+  }
+});
+
+test("switching clients sends the next file to the selected site and transport", async () => {
+  const generated = await import(pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), "react.ts")).href);
+  const packaged = await import(pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), "../../packages/client/src/react.mjs")).href);
+  const sdk = await import(pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), "../../packages/client/src/index.mjs")).href);
+  for (const kind of ["generated", "packaged", "bound"]) {
+    const one = renderer();
+    const hooks = (kind === "generated" ? generated : packaged).createHooks(one.React);
+    const requests: string[][] = [];
+    const transport = (label: string) => {
+      const site = uploadSite();
+      return (input: string, init: RequestInit) => {
+        if (init.body instanceof FormData) {
+          const file = init.body.get("file");
+          assert.ok(file instanceof File);
+          requests.push([label, input, file.name]);
+        }
+        return site.fetch(input, init);
+      };
+    };
+    const first = transport("a");
+    const second = transport("b");
+    const show = (url: string, fetch: typeof first, api = "spacepress/v1") => {
+      const options = { url, api, fetch };
+      const client = kind === "generated"
+        ? mod.createClient(options)
+        : sdk.createClient({ app: "blog", collections: {}, globals: [], actions: [], buckets: ["decks"] }, options);
+      if (kind === "bound") packaged.setClient(client);
+      return one.render(() => hooks.useUpload(kind === "bound" ? "decks" : client.files.decks));
+    };
+    try {
+      const a = "https://first.invalid/wp-json";
+      const b = "https://second.invalid/wp-json";
+      await show(a, first).start(new File(["1"], "first.txt"));
+      assert.equal(show(a, first).files[0].name, "first.txt");
+      assert.deepEqual(show(b, first).files, []);
+      await show(b, first).start(new File(["2"], "second.txt"));
+      assert.deepEqual(show(b, second).files, []);
+      await show(b, second).start(new File(["3"], "third.txt"));
+      assert.deepEqual(show(b, second, "custom/v1").files, []);
+      await show(b, second, "custom/v1").start(new File(["4"], "fourth.txt"));
+      assert.deepEqual(requests, [
+        ["a", a + "/spacepress/v1/files/decks", "first.txt"],
+        ["a", b + "/spacepress/v1/files/decks", "second.txt"],
+        ["b", b + "/spacepress/v1/files/decks", "third.txt"],
+        ["b", b + "/custom/v1/files/decks", "fourth.txt"],
+      ]);
+    } finally {
+      if (kind === "bound") packaged.setClient(null);
+    }
   }
 });
 

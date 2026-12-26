@@ -2789,7 +2789,12 @@ export function createClient(options: ClientOptions = {}): Client {
         {
           upload: (file: Blob, opts: SpacePressUploadOptions & { for?: string } = {}) => upload(bucketRoute(bucket), file, opts, purposeFields(opts)),
           uploadTask: (file: Blob, opts: SpacePressUploadTaskOptions & { for?: string } = {}) => uploadTask(bucketRoute(bucket), file, opts, purposeFields(opts)),
-          [UPLOADS]: bucket,
+          // A list closes over this client. Only equivalent destinations and transports may
+          // share it across renders. Keep clients with their own credentials isolated.
+          [UPLOADS]: {
+            route: JSON.stringify([root, api, bucket, options.url === undefined, session !== null]),
+            transport: options.headers || options.auth || options.nonce !== undefined ? clientKey : options.fetch,
+          },
           uploads: (opts: { for?: string } = {}) => uploadList((file) => uploadTask(bucketRoute(bucket), file, {}, purposeFields(opts))),
           get: (id: number) => request("GET", `${bucketRoute(bucket)}/${seg(id)}`),
           delete: (id: number) => request("DELETE", `${bucketRoute(bucket)}/${seg(id)}`),
@@ -2850,7 +2855,7 @@ const QUERY_STATE = Symbol.for("sp/queryState");
 const CACHE_STATE = Symbol.for("sp/cacheState");
 /** On a function that asks at once (a query action, a global's `get`): the same read, not sent yet. A hook calls it on every render. */
 const READ = Symbol.for("sp/read");
-/** On an action with `f.upload()` inputs: makes the list that shows their uploads, which a hook passes with each call. On a bucket: its name. */
+/** On an action with `f.upload()` inputs: makes the list that shows their uploads, which a hook passes with each call. On a bucket: its upload destination and transport. */
 const UPLOADS = Symbol.for("sp/uploads");
 
 /**

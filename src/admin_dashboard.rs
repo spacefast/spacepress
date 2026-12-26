@@ -10,7 +10,7 @@ use crate::diag::{Diag, Result, Span, suggest};
 use crate::eval::{Evaluator, to_json};
 use crate::extract::Extracted;
 use crate::schema::Action;
-use crate::value::{ActionVal, Value};
+use crate::value::{ActionVal, FnForm, Value};
 use crate::wordpress::abilities::kebab;
 use serde_json::{Map, Value as Json, json};
 use std::rc::Rc;
@@ -57,6 +57,94 @@ pub const BUILTIN_WIDGETS: &[&str] = &[
     "sp/app-status",
     "sp/store-pulse",
 ];
+
+/// A view is an ordinary screen and an ordinary widget. Project its already validated
+/// read, never its write actions, into the compact presentation.
+pub(crate) fn view_widget(
+    id: &str,
+    screen: &Rc<ActionVal>,
+    declaration: &Json,
+    ev: &Evaluator<'_>,
+    out: &mut Extracted,
+) -> Result<()> {
+    let Value::Object(cfg) = &screen.config else {
+        unreachable!()
+    };
+    let cfg = cfg.borrow();
+    let span = ev.key_span(&screen.config, "widget").unwrap_or(screen.span);
+    let at = |key| cfg.get("widget").and_then(|v| ev.key_span(v, key)).unwrap_or(span);
+    let opts = match cfg.get("widget") {
+        Some(Value::Undef) | None => Default::default(),
+        Some(v) => options(
+            v,
+            span,
+            "adminView() `widget`",
+            &["display", "fields", "width", "height", "linkLabel"],
+            ev,
+        )?,
+    };
+    let view = &declaration["view"];
+    let display = text(&opts, "display", at("display"), "the widget's")?.unwrap_or_else(|| "list".into());
+    if !matches!(display.as_str(), "list" | "table") {
+        return Err(Diag::new(at("display"), "a view's widget displays a `list` or `table`"));
+    }
+    let label = text(&opts, "linkLabel", at("linkLabel"), "the widget's")?
+        .map_or_else(|| declaration["title"].clone(), Json::String);
+    let mut widget = json!({
+        "id": id, "type": format!("sp-widget/{id}"),
+        "title": declaration["title"], "capability": declaration["capability"],
+        "ability": view["ability"], "display": display,
+        "link": { "label": label, "to": format!("/screens/{id}") },
+    });
+    for key in ["input", "items"] {
+        if let Some(value) = view.get(key) {
+            widget[key] = value.clone();
+        }
+    }
+    for key in ["width", "height"] {
+        if let Some(value) = opts.get(key) {
+            widget[key] = json!(span_int(value, at(key), key)?);
+        }
+    }
+    let fields = view["fields"].as_array().expect("a validated screen has fields");
+    let mut selected = Vec::new();
+    if let Some(value) = opts.get("fields") {
+        let fspan = at("fields");
+        let Value::Array(names) = value else {
+            return Err(Diag::new(fspan, "`widget.fields` is a list of field names"));
+        };
+        for name in names.borrow().iter() {
+            let Value::Str(key) = name else {
+                return Err(Diag::new(fspan, "`widget.fields` takes field names from `view.fields`"));
+            };
+            let Some(field) = fields.iter().find(|f| f["id"].as_str() == Some(key.as_ref())) else {
+                return Err(Diag::new(fspan, format!("the view has no field `{key}`")));
+            };
+            if selected.contains(field) {
+                return Err(Diag::new(fspan, format!("widget field `{key}` is repeated")));
+            }
+            selected.push(field.clone());
+        }
+        if selected.is_empty() {
+            return Err(Diag::new(fspan, "`widget.fields` needs at least one field"));
+        }
+    } else {
+        selected.clone_from(fields);
+    }
+    for field in &mut selected {
+        // Widget cells display arrays as text and do not have a choice editor.
+        if let Some(obj) = field.as_object_mut() {
+            obj.remove("elements");
+            if obj.get("type").and_then(Json::as_str) == Some("array") {
+                obj.remove("type");
+            }
+        }
+    }
+    widget["fields"] = Json::Array(selected);
+    out.widget_values.insert(Rc::as_ptr(screen) as usize, id.to_string());
+    out.schema.widgets.insert(id.to_string(), widget);
+    Ok(())
+}
 
 pub fn widgets(v: &Value, span: Span, ev: &Evaluator<'_>, out: &mut Extracted) -> Result<()> {
     let Value::Object(entries) = v else {
@@ -403,7 +491,11 @@ impl DashboardExtractor<'_, '_> {
 
     fn resolve_widget_type(&self, v: &Value, span: Span) -> Result<String> {
         match v {
-            Value::Widget(w) => self
+            Value::Screen(s) if s.form != FnForm::AdminView => {
+                Err(Diag::new(span, "adminScreen() has no dashboard widget")
+                    .help("use adminView() to show the same query on a dashboard"))
+            }
+            Value::Widget(w) | Value::Screen(w) => self
                 .out
                 .widget_values
                 .get(&(Rc::as_ptr(w) as usize))

@@ -60,7 +60,7 @@ function LoadingPage({ title, state }: { title: string; state: LoadState<unknown
 	);
 }
 
-function useRouteHref() {
+export function useRouteHref() {
 	const router = useRouter() as
 		| {
 				buildLocation?: (opts: {

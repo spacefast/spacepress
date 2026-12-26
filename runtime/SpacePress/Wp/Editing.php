@@ -175,6 +175,21 @@ final class Editing {
 		return null !== $path && self::valid_path( $path ) && ! Feeds::owns_path( $path ) ? $path : null;
 	}
 
+	/** Resolve a loop's records with the same permissions as the page editor, reading its menu once. */
+	public static function loop_records( string $collection ): ?\Closure {
+		$plugin = Runtime::plugin();
+		$viewer = CoreAccess::viewer();
+		if ( null === $plugin || null !== $plugin->unavailable() || null === $viewer?->user
+			|| null !== AgentScope::current() || null !== $plugin->schema->frontend() ) {
+			return null;
+		}
+		$destinations = self::destinations( $plugin, $viewer );
+		return static function ( int $id ) use ( $plugin, $viewer, $collection, $destinations ): ?array {
+			$post = get_post( $id );
+			return $post instanceof \WP_Post ? self::record( $plugin, $viewer, $post, $collection, $destinations ) : null;
+		};
+	}
+
 	private static function record( Plugin $plugin, Viewer $viewer, \WP_Post $post, ?string $collection, array $destinations ): ?array {
 		$id = $post->ID;
 		if ( in_array( $post->post_status, array( 'trash', 'inherit' ), true ) || ! current_user_can( 'read_post', $id ) || ! current_user_can( 'edit_post', $id ) ) {

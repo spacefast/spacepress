@@ -182,6 +182,15 @@
 		// The attributes the canvas shows. Leaving a text as it was needs no new preview.
 		const shown = useRef(null);
 		useEffect(() => {
+			if (!state.html?.includes('data-sp-record=')) return;
+			const refresh = () => {
+				shown.current = null;
+				setAttempt((n) => n + 1);
+			};
+			window.addEventListener('sp:records-changed', refresh);
+			return () => window.removeEventListener('sp:records-changed', refresh);
+		}, [state.html]);
+		useEffect(() => {
 			if (paused || shown.current === key) {
 				return undefined;
 			}
@@ -427,6 +436,13 @@
 				const template = node.ownerDocument.createElement('template');
 				template.innerHTML = preview.html;
 				inline.annotate(template.content, fields, latest.current);
+				for (const card of template.content.querySelectorAll('[data-sp-collection][data-sp-record]')) {
+					card.tabIndex = 0;
+					if (!card.hasAttribute('title')) {
+						card.setAttribute('data-sp-edit-record-title', '');
+						card.title = __('Open in Data');
+					}
+				}
 				// The elements in use, to find again among the new ones.
 				const alike = (old) => Array.from(node.querySelectorAll(old.localName)).filter((other) => sameElement(old, other));
 				const again = (old) => {

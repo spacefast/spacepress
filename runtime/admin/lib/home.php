@@ -96,6 +96,12 @@ function sp_admin_home_data( array $menu ) {
 			if ( $action ) {
 				$actions[ $action['path'] ] = $action;
 			}
+		} elseif ( preg_match( '#^/screens/([a-z0-9][a-z0-9-]*)$#D', $path, $matches ) ) {
+			$screen = sp_admin_screens()[ $matches[1] ] ?? null;
+			if ( ! $screen || false === $screen['menu'] || ! current_user_can( $screen['capability'] ) ) {
+				continue;
+			}
+			$section = 'data';
 		} elseif ( '/media' === $path && current_user_can( 'upload_files' ) ) {
 			$section = 'data';
 		} elseif ( str_starts_with( $path, '/globals/' ) || in_array( $path, array( '/settings/general', '/settings/reading', '/users' ), true ) ) {

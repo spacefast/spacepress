@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace SpacePress\Render;
 
+use SpacePress\Content\Blocks;
 use SpacePress\Html;
 use SpacePress\JsArray;
 use SpacePress\JsObject;
 use SpacePress\Seam;
 use SpacePress\Viewer;
 use SpacePress\Wp\CoreAccess;
+use SpacePress\Wp\Editing;
 use SpacePress\Wp\Feeds;
 use SpacePress\Wp\KindUrls;
 
@@ -45,7 +47,7 @@ final class CollectionLoop {
 	/**
 	 * The loops being rendered, by token: a loop's item may render another loop.
 	 *
-	 * @var array<string, array{rows: array<int, array{0: JsObject, 1: int}>, items: JsArray, item: \Closure, vars: array<string, mixed>, error: ?\Throwable}>
+	 * @var array<string, array{rows: array<int, array{0: JsObject, 1: int}>, items: JsArray, item: \Closure, record: ?\Closure, vars: array<string, mixed>, error: ?\Throwable}>
 	 */
 	private static array $loops = array();
 
@@ -162,13 +164,14 @@ final class CollectionLoop {
 		$around = array() === self::$loops ? null : ( $GLOBALS['post'] ?? null );
 		self::register();
 		self::$loops[ $token ] = array(
-			'rows'  => $by_id,
-			'items' => $items,
-			'item'  => $item,
-			'error' => null,
+			'rows'   => $by_id,
+			'items'  => $items,
+			'item'   => $item,
+			'record' => Blocks::marking() ? Editing::loop_records( $kind ) : null,
+			'error'  => null,
 			// The posts the kind's read selected. Their status already passed the
 			// kind's draft visibility, so core's own status filter must not drop them again.
-			'vars'  => array(
+			'vars'   => array(
 				'post_type'           => $type,
 				'post__in'            => array() === $ids ? array( 0 ) : $ids,
 				// selected() restores the order. SQL FIELD() would take one argument per
@@ -394,7 +397,25 @@ final class CollectionLoop {
 		}
 		[$row, $index] = $loop['rows'][ $id ];
 		try {
-			return Html::child( ( $loop['item'] )( $row, $index, $loop['items'] ) );
+			$html   = Html::child( ( $loop['item'] )( $row, $index, $loop['items'] ) );
+			$record = $loop['record'] ? ( $loop['record'] )( $id ) : null;
+			if ( null === $record ) {
+				return $html;
+			}
+			// A card can have several roots. Keep its markup and any nested loop's own links.
+			$tags = \WP_HTML_Processor::create_fragment( $html );
+			if ( null === $tags ) {
+				return $html;
+			}
+			$top = null;
+			while ( $tags->next_tag() ) {
+				$top ??= $tags->get_current_depth();
+				if ( $tags->get_current_depth() === $top ) {
+					$tags->set_attribute( 'data-sp-collection', $record['collection'] );
+					$tags->set_attribute( 'data-sp-record', (string) $record['id'] );
+				}
+			}
+			return $tags->get_updated_html();
 		} catch ( \Throwable $error ) {
 			// Thrown through core's loop it would leave the block context of this item installed
 			// for the rest of the request: render() throws it once the loop has unwound.

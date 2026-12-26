@@ -135,7 +135,12 @@ test('Space Canvas edits one imported route without changing a shared React view
   assert.deepEqual(report.canvas[0].fields, ['introParagraph']);
   // An imported page and an app-defined queue share the editor, but only page changes are staged.
   await cp(join(root, 'tests/fixtures/copy-checks'), app, { recursive: true });
-  const { url, browser, users } = await serveApp(t, app, "<?php add_filter('pre_http_request', static fn () => new WP_Error('offline'));");
+  const { url, browser, users } = await serveApp(t, app, `<?php
+    add_filter('pre_http_request', static fn () => new WP_Error('offline'));
+    add_action('sp_admin_init', static function () {
+      wp_register_script_module('review-queue', plugins_url('spacepress-admin/review-queue.js'), array('@spacepress-admin/screens'));
+      sp_admin_register_init_module('review-queue');
+    });`, [['review-queue.js', join(app, 'review-queue.js')]]);
   // The PHP shutdown hooks still read the built plugin when the server stops.
   t.after(() => rm(app, { recursive: true, force: true }));
   const guest = await browser.newPage();
@@ -166,32 +171,51 @@ test('Space Canvas edits one imported route without changing a shared React view
   await expect(settings.getByRole('group', { name: 'Arrange' })).toHaveCount(0);
   await settings.getByRole('button', { name: 'Done' }).click();
   await expect(settings).toHaveCount(0);
+  // A single-component page exposes Fields even before anyone selects text.
+  const button = (name) => page.getByRole('button', { name, exact: true });
+  const fields = page.getByRole('complementary', { name: 'Page fields' });
+  const input = fields.getByRole('textbox', { name: 'Intro paragraph' });
+  await button('Fields').click();
+  await expect(button('Edit')).toHaveAttribute('aria-pressed', 'true');
+  await expect(button('Fields')).toHaveAttribute('aria-expanded', 'true');
+  await expect(input).toHaveValue('Day & night');
+  await input.press('Escape');
+  await expect(button('Fields')).toBeFocused();
+  await expect(button('Fields')).toHaveAttribute('aria-expanded', 'false');
   await field.click();
   await field.fill('Morning');
   await page.keyboard.press('Enter');
-  const button = (name) => page.getByRole('button', { name, exact: true });
-  await button('Data').click();
-  const data = page.getByRole('complementary', { name: 'Page data' });
-  const input = data.getByRole('textbox', { name: 'Intro paragraph' });
+  await button('Fields').click();
   await expect(input).toHaveValue('Morning');
   await input.fill('Dawn');
-  await button('Edit').click();
+  await fields.getByRole('button', { name: 'Done' }).click();
   await expect(field).toHaveText('Dawn');
   await button('Undo').click();
   await expect(field).toHaveText('Morning');
   await button('Redo').click();
   await expect(field).toHaveText('Dawn');
-  await button('Data').click();
+  await button('Fields').click();
+  await expect(input).toHaveValue('Dawn');
+  const spaceMenu = () => page.getByRole('group', { name: 'Space', exact: true }).locator('[aria-haspopup]').click();
+  await spaceMenu();
+  await page.getByRole('menuitem', { name: 'Copy Reviews', exact: true }).click();
+  const records = page.getByRole('dialog', { name: 'Copy Reviews' });
+  const list = records.frameLocator('iframe');
+  await expect(list.getByText('Story', { exact: true }).first()).toBeVisible({ timeout: 20000 });
+  await records.getByRole('button', { name: 'Close' }).click();
   await expect(input).toHaveValue('Dawn');
   const openChecks = async () => {
-    await page.getByRole('group', { name: 'Space', exact: true }).locator('[aria-haspopup]').click();
+    await spaceMenu();
     await page.getByRole('menuitem', { name: 'Copy Checks', exact: true }).click();
   };
   const dialog = page.getByRole('dialog', { name: 'Copy Checks' });
   const homeRow = dialog.getByRole('row').filter({ hasText: 'Home' });
   await openChecks();
-  await homeRow.getByRole('button', { name: 'Actions' }).click();
-  await page.getByRole('menuitem', { name: 'Mark Reviewed' }).click();
+  const queue = dialog.getByRole('region', { name: 'Review queue canvas' });
+  await expect(queue).toContainText('3 waiting');
+  await queue.getByRole('button', { name: 'Review home' }).click();
+  await expect(queue).toContainText('2 waiting');
+  await expect(queue.getByRole('button', { name: 'Review home' })).toHaveCount(0);
   await expect(homeRow).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
@@ -217,7 +241,12 @@ test('Space Canvas edits one imported route without changing a shared React view
   await page.goto(url + '/wp-admin/new/');
   const reviewCopy = page.getByRole('link', { name: 'Review Copy' });
   await expect(reviewCopy).toBeEnabled();
+  const widget = page.getByRole('region', { name: 'Review queue widget' });
+  await expect(widget).toContainText('2 waiting');
+  await expect(widget.getByText('Story')).toBeVisible();
+  await expect(widget.getByRole('button', { name: 'Review home' })).toHaveCount(0);
   await reviewCopy.click();
+  await expect(page.getByRole('region', { name: 'Review queue page' })).toContainText('2 waiting');
   await expect(page.getByRole('row').filter({ hasText: 'Story' })).toBeVisible();
   await expect(page.getByRole('row').filter({ hasText: 'Home' })).toHaveCount(0);
   execFileSync(compiler, ['sync', app, '--site', url, '--no-commit', '--json'], {

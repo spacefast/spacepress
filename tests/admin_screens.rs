@@ -61,6 +61,18 @@ fn assert_refused(out: &Output, message: &str, offset: usize) -> String {
     stderr
 }
 
+fn built_schema(dir: &Path) -> serde_json::Value {
+    let out = first().arg("build").arg(dir).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let schema = Command::new("php")
+        .args(["-r", "echo json_encode(require $argv[1]);"])
+        .arg(dir.join(SCHEMA_PHP))
+        .output()
+        .unwrap();
+    assert!(schema.status.success(), "{}", String::from_utf8_lossy(&schema.stderr));
+    serde_json::from_slice(&schema.stdout).unwrap()
+}
+
 const VIEW: &str = r#"view: {
     action: listPending,
     items: "rows",
@@ -101,15 +113,7 @@ export const orderForm = adminScreen({{
 }});
 "#
     ));
-    let out = first().arg("build").arg(tmp.path()).output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let schema = Command::new("php")
-        .args(["-r", "echo json_encode(require $argv[1]);"])
-        .arg(tmp.path().join(SCHEMA_PHP))
-        .output()
-        .unwrap();
-    assert!(schema.status.success(), "{}", String::from_utf8_lossy(&schema.stderr));
-    let schema: serde_json::Value = serde_json::from_slice(&schema.stdout).unwrap();
+    let schema = built_schema(tmp.path());
     assert_eq!(
         schema["screens"]["pending-orders"],
         serde_json::json!({
@@ -148,6 +152,71 @@ export const orderForm = adminScreen({{
         form["form"]["submit"],
         serde_json::json!({ "id": "save", "label": "Save", "ability": "shop/mark-shipped", "input": { "id": "{item.id}", "note": "{item.note}" } })
     );
+}
+
+#[test]
+fn an_admin_view_shares_its_read_and_access_but_keeps_writes_on_the_page() {
+    let tmp = project(
+        r#"import { adminDashboard, adminView } from "spacepress/admin";
+
+export const pendingOrders = adminView({
+  title: "Pending orders",
+  access: "editor",
+  view: {
+    action: listPending, input: { limit: 3 }, items: "rows",
+    fields: { id: { label: "Order" }, total: { label: "Total", type: "number" } },
+  },
+  actions: [{ id: "ship", label: "Ship", action: markShipped, input: { id: item("id") } }],
+  widget: { display: "table", fields: ["total"], linkLabel: "Review orders", width: 2 },
+});
+export const allOrders = adminView({
+  title: "Orders", view: { action: listPending, fields: { id: {}, total: {} } },
+});
+export const sales = adminDashboard({ title: "Sales", widgets: [pendingOrders, { widget: allOrders, height: 3 }] });
+"#,
+    );
+    let schema = built_schema(tmp.path());
+    let screen = &schema["screens"]["pending-orders"];
+    assert_eq!(screen["actions"][0]["ability"], "shop/mark-shipped");
+    assert_eq!(screen["view"]["fields"][0]["id"], "id");
+    assert_eq!(screen["capability"], "edit_others_posts");
+    assert_eq!(
+        schema["widgets"]["pending-orders"],
+        serde_json::json!({
+            "id": "pending-orders", "type": "sp-widget/pending-orders", "title": "Pending orders",
+            "ability": "shop/list-pending", "input": { "limit": 3 }, "items": "rows",
+            "capability": "edit_others_posts", "display": "table", "width": 2,
+            "fields": [{ "id": "total", "label": "Total", "type": "number" }],
+            "link": { "label": "Review orders", "to": "/screens/pending-orders" },
+        })
+    );
+    let default = &schema["widgets"]["all-orders"];
+    assert_eq!(default["fields"], schema["screens"]["all-orders"]["view"]["fields"]);
+    assert_eq!(default["display"], "list");
+    assert_eq!(default["link"]["label"], "Orders");
+    assert_eq!(default["capability"], "manage_options");
+    let placements = &schema["dashboards"]["sales"]["widgets"];
+    assert_eq!(placements[0]["type"], "sp-widget/pending-orders");
+    assert_eq!(placements[1]["type"], "sp-widget/all-orders");
+    assert_eq!(placements[1]["height"], 3);
+}
+
+#[test]
+fn compact_views_cannot_change_the_query_or_grant_extra_access() {
+    for (widget, problem) in [
+        ("access: 'subscriber'", "has no option `access`"),
+        ("action: markShipped", "has no option `action`"),
+        ("fields: ['private']", "the view has no field `private`"),
+        ("fields: []", "needs at least one field"),
+        ("fields: ['id', 'id']", "widget field `id` is repeated"),
+        ("width: 5", "must be an integer from 1 to 4"),
+    ] {
+        let tmp = project(&format!(
+            r#"import {{ adminView }} from "spacepress/admin";
+export const orders = adminView({{ title: "Orders", view: {{ action: listPending, fields: {{ id: {{}} }} }}, widget: {{ {widget} }} }});"#
+        ));
+        assert_refused(&check(tmp.path()), problem, 1);
+    }
 }
 
 #[test]

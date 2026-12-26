@@ -102,6 +102,8 @@ const STYLES = `
 	.is-root-container .block-editor-block-list__block:hover:not(.is-selected, :has(.block-editor-block-list__block:hover), :has([data-sp-edit]:hover, [data-sp-edit-media]:hover, [data-sp-edit-url]:hover)) {
 		outline: calc(${ LINE } * .8) solid rgb(47 98 214 / .5); outline-offset: calc(${ LINE } * 2);
 	}
+	.is-root-container [data-sp-record] { cursor: pointer; }
+	.is-root-container [data-sp-record]:is(:hover, :focus-visible) { outline: 2px solid var(--wp-admin-theme-color, #3858e9); outline-offset: 3px; }
 	.is-root-container [data-sp-edit]:not([data-sp-shared]):is(:hover, :focus-visible),
 	.is-root-container [data-sp-edit-media]:not([data-sp-shared]):is(:hover, :focus-visible),
 	.is-root-container [data-sp-edit-url]:not([data-sp-shared]):is(:hover, :focus-visible) {

@@ -13,6 +13,7 @@
 		"@spacepress-admin/boot": "workspace:*",
 		"@spacepress-admin/dashboard": "workspace:*",
 		"@spacepress-admin/schema": "workspace:*",
+		"@spacepress-admin/screens": "workspace:*",
 		"@wordpress/api-fetch": "catalog:",
 		"@wordpress/components": "catalog:",
 		"@wordpress/data": "catalog:",

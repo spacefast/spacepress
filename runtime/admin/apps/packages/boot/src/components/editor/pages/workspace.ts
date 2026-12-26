@@ -164,9 +164,10 @@ export function takeSnapshot( key: string, body: HTMLElement, edits: unknown, at
 		for ( const name of [ 'aria-label', 'aria-multiline', 'aria-haspopup', 'aria-readonly' ] ) node.removeAttribute( name );
 	}
 	for ( const node of root.querySelectorAll( '*' ) ) {
+		if ( node.hasAttribute( 'data-sp-edit-record-title' ) ) node.removeAttribute( 'title' );
 		for ( const { name } of Array.from( node.attributes ) ) {
 			if ( name === 'contenteditable' || name === 'inert' || name === 'data-studio-chosen' || name === 'data-studio-noted' || name === 'draggable' || name === 'tabindex' || name === 'role' && node.getAttribute( name ) === 'textbox' ||
-				name.startsWith( 'data-sp-edit' ) || name.startsWith( 'on' ) ) node.removeAttribute( name );
+				name === 'data-sp-collection' || name === 'data-sp-record' || name.startsWith( 'data-sp-edit' ) || name.startsWith( 'on' ) ) node.removeAttribute( name );
 		}
 	}
 	root.querySelector( 'body' )?.removeAttribute( 'data-sp-mark-fields' );

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { InspectorControls, LinkControl, store as blockStore } from '@wordpress/block-editor';
 import { getBlockType, hasBlockSupport } from '@wordpress/blocks';
 import { Dropdown, Icon } from '@wordpress/components';
@@ -163,7 +163,7 @@ function Style( { clientId, name, attributes, body, height, choosePicture }: { c
 }
 
 /** The selected block: where it is, what can be done with it and how it looks. */
-export function Inspector( { body, index, height, locked, field, narrow }: { body: HTMLElement; index: number; height?: number; locked: boolean; field: Chosen | null; narrow: boolean } ) {
+export function Inspector( { body, index, height, locked, field, narrow, closeFields }: { closeFields: () => void; body: HTMLElement; index: number; height?: number; locked: boolean; field: Chosen | null; narrow: boolean } ) {
 	const { selectBlock, clearSelectedBlock, moveBlocksUp, moveBlocksDown, duplicateBlocks, removeBlock, updateBlockAttributes } = useDispatch( blockStore );
 	const found = useSelect( ( select ) => {
 		const blocks = select( blockStore );
@@ -190,6 +190,25 @@ export function Inspector( { body, index, height, locked, field, narrow }: { bod
 	const [ picking, setPicking ] = useState( false );
 	const [ opened, setOpened ] = useState( ! narrow );
 	const { data, setWhole } = useStudio();
+	const panel = useRef< HTMLElement >( null );
+	// Announce the form without opening a touch keyboard or moving the selected field.
+	useEffect( () => {
+		if ( data ) panel.current?.focus( { preventScroll: true } );
+	}, [ data ] );
+	// InspectorControls can portal its fields from the block tree. Listen on
+	// the actual panel so Escape also reaches us from those inputs.
+	useEffect( () => {
+		const region = panel.current;
+		if ( ! region || ! data || picking ) return;
+		const escape = ( event: KeyboardEvent ) => {
+			if ( event.key !== 'Escape' || event.defaultPrevented || event.isComposing ) return;
+			if ( event.target instanceof HTMLInputElement && event.target.type === 'search' && event.target.value ) return;
+			event.stopPropagation();
+			closeFields();
+		};
+		region.addEventListener( 'keydown', escape );
+		return () => region.removeEventListener( 'keydown', escape );
+	}, [ data, picking, closeFields ] );
 	useEffect( () => () => setWhole( null ), [ clientId, setWhole ] );
 	useEffect( () => setPicking( false ), [ clientId ] );
 	// On a phone the settings stay out of the way until something on the page needs them.
@@ -207,7 +226,8 @@ export function Inspector( { body, index, height, locked, field, narrow }: { bod
 	const describe = ( alt: string ) => void updateBlockAttributes( block.clientId, { alt } );
 	const current = name === 'core/image' ? attributes.url : ( styleAt( attributes.style, [ 'background', 'backgroundImage' ] ) as { url?: string } | undefined )?.url;
 	return (
-		<aside className="studio-panel studio-inspector" data-field={ !! field || undefined } data-open={ data || opened || undefined } aria-label={ data ? __( 'Page data', 'spacepress-admin' ) : __( 'Selected block', 'spacepress-admin' ) }>
+		<aside ref={ panel } className="studio-panel studio-inspector" data-field={ !! field || undefined } data-open={ data || opened || undefined }
+			aria-label={ data ? __( 'Page fields', 'spacepress-admin' ) : __( 'Selected block', 'spacepress-admin' ) } tabIndex={ data ? -1 : undefined }>
 			{ picking ? <Pictures value={ current as string | undefined } of={ name === 'core/image' ? { at: block.clientId, alt: plain( attributes.alt ), describe } : undefined } choose={ choose } back={ () => setPicking( false ) } /> : <>
 				<div className="studio-trail">
 					<nav aria-label={ __( 'Where the block is', 'spacepress-admin' ) }><ol>
@@ -218,7 +238,7 @@ export function Inspector( { body, index, height, locked, field, narrow }: { bod
 								...( field.section ? [ <button key="section" type="button" title={ field.section } onClick={ () => setWhole( 'section' ) }>{ field.section }</button> ] : [] ), field.label ] : [ blockName( name, ! trail.length ) ] ),
 						].slice( -3 ).map( ( crumb, at, shown ) => <li key={ at } aria-current={ at === shown.length - 1 ? 'true' : undefined }>{ crumb }</li> ) }
 					</ol></nav>
-					{ field && ! data && <button type="button" className="studio-text studio-done" onClick={ () => void clearSelectedBlock() }>{ __( 'Done', 'spacepress-admin' ) }</button> }
+					{ ( data || field ) && <button type="button" className="studio-text studio-done" onClick={ data ? closeFields : () => void clearSelectedBlock() }>{ __( 'Done', 'spacepress-admin' ) }</button> }
 					{ narrow && ! data && ! field && <Tool icon={ chevronDown } className="studio-sheet-toggle" label={ opened ? __( 'Hide settings', 'spacepress-admin' ) : __( 'Show settings', 'spacepress-admin' ) } aria-expanded={ opened } onClick={ () => setOpened( ! opened ) } /> }
 				</div>
 				{ ! data && ! field && ! locked && ( narrow || found.up || found.down || found.remove || found.duplicate ) && <div role="group" aria-label={ __( 'Arrange', 'spacepress-admin' ) } className="studio-arrange">

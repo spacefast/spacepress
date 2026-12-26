@@ -649,12 +649,42 @@ let guestCount = 0;
 // A page from a runtime that doesn't announce it has no such element, and nothing waits.
 let read = typeof document === "undefined" || !document.querySelector('[data-wp-init="callbacks.ready"]');
 const readable = (el) => read || !el.closest("[data-wp-router-region]");
+// WordPress can finish reading after load. On an imported page drawn entirely in the browser,
+// a visitor's first Tab would leave the document before it had a single stop. Give that focus
+// to the first control we draw, unless the visitor has moved on in the meantime.
+function firstTab() {
+  const stops = "a[href],area[href],button,input,select,textarea,summary,iframe,audio[controls],video[controls],[contenteditable],[tabindex]";
+  const pending = new AbortController();
+  const { signal } = pending;
+  let tab = false;
+  const cancel = () => pending.abort();
+  window.addEventListener("keydown", (event) => {
+    if (event.key !== "Tab" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey ||
+        !event.isTrusted || event.defaultPrevented || event.target !== document.body ||
+        !waiting.size || document.querySelector(stops + ",[data-sp-ssr]")) return;
+    event.preventDefault();
+    tab = true;
+    for (const name of ["pointerdown", "keydown", "focusin", "blur"]) window.addEventListener(name, cancel, { signal });
+  }, { once: true, signal });
+  return () => {
+    const focus = tab && !signal.aborted && document.activeElement === document.body;
+    cancel();
+    if (!focus) return;
+    const candidates = [...document.querySelectorAll(stops)].filter((el) => el.tabIndex >= 0);
+    candidates.sort((a, b) => (a.tabIndex || Infinity) - (b.tabIndex || Infinity));
+    for (const el of candidates) {
+      el.focus();
+      if (document.activeElement !== document.body) break;
+    }
+  };
+}
 function whenRead() {
   if (read) return;
   if (document.documentElement.dataset.spRouter === "ready") { read = true; return; }
   // Register every nested island before committing the outer one. A visitor can
   // already be clicking a control whose server element the redraw will replace.
-  const go = () => { if (!read) { read = true; flushSync(retry); } };
+  const focus = imported && firstTab();
+  const go = () => { if (!read) { read = true; flushSync(retry); if (focus) focus(); } };
   document.addEventListener("sp:router-ready", go, { once: true });
   // The router's script can fail to load. Importing it again gives the same module, or the same error.
   const { src } = document.getElementById("spacepress-router-js-module") ?? {};

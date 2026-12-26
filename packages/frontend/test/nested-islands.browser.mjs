@@ -79,6 +79,7 @@ test('an island inside another one\'s children reads its context and keeps its s
   const routed = (body) => `<div data-wp-router-region="sp/main">${body}</div><span hidden data-wp-init="callbacks.ready"></span>
     <script type="module" id="spacepress-router-js-module" src="/router.js"></script>`;
   pages.routed = routed(outer.rendered.replace('data-sp-ssr="1"', 'data-sp-ssr="1" data-sp-redraw="1"')) + script('Outer') + script('Inner');
+  pages.blank = routed(wrap(inner('c'))) + script('Outer') + script('Inner');
   pages.routedLazy = routed(plain('Lazy').replace('data-sp-ssr="1"', 'data-sp-ssr="1" data-sp-redraw="1"')) + script('Lazy');
   const held = [];
   const server = createServer(async (request, response) => {
@@ -240,10 +241,33 @@ test('an island inside another one\'s children reads its context and keeps its s
     assert.deepEqual(await page.evaluate(() => [document.activeElement.id, document.querySelector('#page').value, document.querySelector('#focused').textContent]), ['page', 'hello', '0']);
     await page.close();
   });
+  await t.test('the first Tab on an empty page reaches the nested control when the router finishes reading', async () => {
+    const page = await open('blank');
+    await page.waitForLoadState('load');
+    assert.equal(await page.locator('button').count(), 0);
+    await page.keyboard.press('Tab');
+    await page.evaluate(() => document.dispatchEvent(new CustomEvent('sp:router-ready')));
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'c');
+    await page.keyboard.press('Enter');
+    await shows(page, 'c', 'c 1 1');
+    await page.close();
+  });
+  await t.test('a pointer action cancels a Tab made before the first control appeared', async () => {
+    const page = await open('blank');
+    await page.waitForLoadState('load');
+    await page.keyboard.press('Tab');
+    await page.mouse.click(10, 10);
+    await page.evaluate(() => document.dispatchEvent(new CustomEvent('sp:router-ready')));
+    await shows(page, 'c', 'c 0 0');
+    assert.equal(await page.evaluate(() => document.activeElement === document.body), true);
+    await page.close();
+  });
   await t.test('a routed redraw hands the first click to the nested control as soon as the region is ready', async () => {
     const page = await open('routed');
     await page.waitForLoadState('load');
     assert.equal(await page.textContent('#a'), 'a -1 0');
+    await page.keyboard.press('Tab');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'a');
     await page.evaluate(() => {
       document.dispatchEvent(new CustomEvent('sp:router-ready'));
       window.first = document.querySelector('#a');

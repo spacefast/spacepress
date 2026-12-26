@@ -124,7 +124,6 @@ try {
     await arrived.promise;
     await form.evaluate((f) => f.reset());
     await idle();
-    await page.waitForTimeout(200);
     out.reset = { runs: sent.runs.length - sentBefore, error: await form.locator("[data-sp-form-error]").count() };
     answer.resolve();
     await page.unroute(small);
@@ -146,7 +145,6 @@ try {
     await second.evaluate((f) => f.reset());
     loading.resolve();
     await idle(other);
-    await other.waitForTimeout(200);
     early.push(posts.length);
     await second.evaluate((f) => {
       const twin = f.querySelector('[name="attachment"]').cloneNode();
@@ -162,7 +160,6 @@ try {
     });
     await second.getByRole("button", { name: "Send" }).click();
     await idle(other);
-    await other.waitForTimeout(200);
     early.push(await other.evaluate(() => [...new Set(window.names)]), posts.filter((name) => name === "submitReport").length);
     out.early = early;
     await other.close();
@@ -199,7 +196,37 @@ try {
       out.tabs.push([/has file \d+$/.test(await tab.locator('form.posted [role="status"]').textContent()), await form.getAttribute("aria-busy")]);
       await tab.close();
     }
+    // A required field is emptied while the file goes: the browser refuses the form, and it can be sent once it is filled.
+    await form.locator('[name="title"]').evaluate((i) => { i.required = true; });
+    const arriving = Promise.withResolvers();
+    const go = Promise.withResolvers();
+    await page.route(small, async (route) => { arriving.resolve(); await go.promise; await route.continue(); });
+    await form.locator('[name="title"]').fill("Emptied");
+    await form.locator('[name="attachment"]').setInputFiles(text("emptied.txt", 10));
+    await form.getByRole("button", { name: "Send" }).click();
+    await arriving.promise;
+    await form.locator('[name="title"]').fill("");
+    go.resolve();
+    await idle();
+    await page.unroute(small);
+    const invalid = await form.locator('[name="title"]').evaluate((i) => !i.checkValidity());
+    await form.locator('[name="title"]').fill("Filled again");
+    const reopened = visitor.waitForEvent("page");
+    await form.getByRole("button", { name: "Send" }).click();
+    const last = await reopened;
+    await last.locator('form.posted [role="status"], form.posted [role="alert"]').waitFor();
+    out.emptied = [invalid, await last.locator('form.posted [role="status"]').count()];
+    await last.close();
     await form.evaluate((f) => f.removeAttribute("target"));
+    await form.locator('[name="title"]').evaluate((i) => { i.required = false; });
+
+    // Taking the file away takes this page's mark away.
+    await form.locator('[name="title"]').fill("A picture");
+    await form.locator('[name="attachment"]').setInputFiles({ name: "b.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64") });
+    await send();
+    const again = await form.locator('[name="attachment"]').getAttribute("aria-invalid");
+    await form.locator('[name="attachment"]').setInputFiles([]);
+    out.removed = [again, await form.locator('[name="attachment"]').getAttribute("aria-invalid")];
 
     // An island's action with the files themselves. It fails once after they are stored.
     const report = page.locator("form.report");
@@ -242,7 +269,7 @@ try {
     await row("dropped.txt").getByRole("button", { name: "Cancel" }).click();
     await row("dropped.txt cancelled").waitFor();
     hold.resolve();
-    await page.waitForTimeout(300);
+    await page.unroute("**/clips/tus/*");
     out.steered = { paused, sentOnce: sent.bytes - start < 12 * MIB, stored: (await count()) - kept, last: await clips.locator("b").textContent() };
     await clips.getByRole("button", { name: "Clear" }).click();
     await clips.getByText("0 clips, idle").waitFor();

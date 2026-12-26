@@ -333,7 +333,7 @@ const saved = await task.result;
 
 The bucket's `create` rule, `maxBytes` and quota apply when the upload starts, to every part, and when the file is stored. `maxBytes` is the real limit: it also applies where PHP's `upload_max_filesize` is lower. Set it with that in mind for a bucket that anyone may upload to. Media files keep the limit WordPress shows on its upload screen.
 
-An upload belongs to the account that began it: after another sign-in it fails with `409` and the code `session_changed`. A signed-out visitor is known only by the `uploadId`, so keep it secret and use a new one for each file.
+An upload belongs to the account that began it: after another sign-in it fails with `409` and the code `session_changed`. A signed-out visitor is known only by the `uploadId`, so keep it secret. Use a new one for each file and after a cancel.
 
 Unfinished uploads may take 10 GB of a site's disk together, and a quarter of that for one visitor. Visitors without an account of their own share half of it. A site plugin can change the total with the `sp_uploads_partial_bytes` filter.
 

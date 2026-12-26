@@ -75,7 +75,7 @@ record, expired, and the next cleanup tries again. Stored files are never remove
 record of a finished upload lasts seven days, like other receipts.
 
 A site with S3 uploads and no private local directory (`sp_private_dir`) does not offer tus and keeps the
-multipart request.
+multipart request. Its `GET …/tus` answers `chunkBytes: 0`, so a client knows that it can send the whole file again under the same id.
 
 ## Checking the bytes
 

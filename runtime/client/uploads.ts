@@ -17,15 +17,9 @@ export interface SpacePressUploadOptions {
   /**
    * Names this upload: 22 to 64 random letters, digits, `-` or `_`, such as `crypto.randomUUID()`. Keep it
    * with the file, and the same call continues the upload later, also after a page reload, or returns
-   * the file it already stored. Keep it secret, and use a new one for each file. Default: a new one.
+   * the file it already stored. Keep it secret, and use a new one for each file and after a cancel. Default: a new one.
    */
   uploadId?: string;
-  /**
-   * The `f.upload()` input of a mutation this file is for, as `action.field` (`items.photo` below a group or
-   * repeater). The site refuses the upload when the visitor may not run the action or the input takes
-   * another bucket. The stored file has a `ref`, which only that input takes, from the same visitor.
-   */
-  for?: string;
   /** Stops sending and rejects. The site keeps the parts for a day, for the same `uploadId`. */
   signal?: AbortSignal;
   onProgress?: (progress: SpacePressUploadProgress) => void;
@@ -129,9 +123,8 @@ export async function sendFile(send: SpacePressUploadSend, file: Blob, options: 
   return attemptFile(send, file, options, fields, {});
 }
 
-async function attemptFile(send: SpacePressUploadSend, file: Blob, options: SpacePressUploadOptions, given: Record<string, string>, trace: UploadTrace): Promise<unknown> {
+async function attemptFile(send: SpacePressUploadSend, file: Blob, options: SpacePressUploadOptions, fields: Record<string, string>, trace: UploadTrace): Promise<unknown> {
   const { signal, onProgress } = options;
-  const fields = options.for === undefined ? given : { ...given, for: options.for };
   const id = options.uploadId ?? randomId();
   if (!/^[\w-]{22,64}$/.test(id)) throw new TypeError("uploadId takes 22 to 64 random letters, digits, - or _: crypto.randomUUID()");
   signal?.throwIfAborted();
@@ -155,11 +148,13 @@ async function attemptFile(send: SpacePressUploadSend, file: Blob, options: Spac
     const form = new FormData();
     form.append("file", file, filename);
     for (const [name, value] of Object.entries(fields)) form.append(name, value);
+    const sentBefore = trace.whole;
     trace.whole = true;
     try {
       return await send({ path: "", method: "POST", headers: { "idempotency-key": id }, body: form, signal: limited });
     } catch (e) {
-      if (refusal(e)) trace.whole = false;
+      // A refusal is about this request, not about an earlier one whose answer was lost.
+      if (refusal(e)) trace.whole = sentBefore;
       throw e;
     }
   };
@@ -177,10 +172,13 @@ async function attemptFile(send: SpacePressUploadSend, file: Blob, options: Spac
   }
 
   let limit: number | undefined;
+  /** The site stores a whole file once for each upload id, so it can be sent again. An older one doesn't say. */
+  let once = false;
   while (limit === undefined) {
     try {
       const answer = (await timed(signal, (limited) => send({ path: "/tus", method: "GET", signal: limited }))) as { chunkBytes?: unknown } | null | undefined;
       limit = Number.isSafeInteger(answer?.chunkBytes) ? (answer?.chunkBytes as number) : 0;
+      once = answer?.chunkBytes === 0;
     } catch (e) {
       if (codeOf(e) === "session_changed") throw e;
       if (passing(e)) await failed(e);
@@ -189,11 +187,11 @@ async function attemptFile(send: SpacePressUploadSend, file: Blob, options: Spac
   }
   if (limit <= 0) {
     try {
-      if (lost !== undefined) throw lost;
+      if (lost !== undefined && !once) throw lost;
       progress(0);
       return stored(await whole());
     } catch (e) {
-      throw trace.task && trace.whole && !signal?.aborted ? unknownOutcome() : e;
+      throw trace.task && trace.whole && !once && !signal?.aborted ? unknownOutcome() : e;
     }
   }
 
@@ -255,7 +253,8 @@ async function attemptFile(send: SpacePressUploadSend, file: Blob, options: Spac
       progress(offset);
     } catch (e) {
       if (signal?.aborted) throw signal.reason;
-      if (refusal(e)) trace.last = false;
+      // Only what refused the part itself says that it isn't stored.
+      if (bytes !== undefined && refusal(e)) trace.last = false;
       offset = undefined;
       if (codeOf(e) === "too_many_uploads" && reached === 0 && !through) {
         // No room for parts, and none sent: as one request, unless the server can't take that much at once.
@@ -294,11 +293,11 @@ async function attemptFile(send: SpacePressUploadSend, file: Blob, options: Spac
  * Ends an upload that is no longer wanted: the site forgets its parts. Resolves to the file when the site had
  * stored it already, which cancelling does not undo.
  */
-async function forgetFile(send: SpacePressUploadSend, file: Blob, options: SpacePressUploadOptions, given: Record<string, string>): Promise<unknown> {
+async function forgetFile(send: SpacePressUploadSend, file: Blob, options: SpacePressUploadOptions, fields: Record<string, string>): Promise<unknown> {
   // Beginning an empty file stores it.
   if (file.size === 0) throw unknownOutcome();
-  const { uploadId = "", filename, for: purpose } = options;
-  const metadata = uploadMetadata({ filename: nameOf(file, filename), uploadId, ...given, ...(purpose === undefined ? {} : { for: purpose }) });
+  const { uploadId = "", filename } = options;
+  const metadata = uploadMetadata({ filename: nameOf(file, filename), uploadId, ...fields });
   // Only a request that names the upload by its secret is told which file it became, and a site finishes the part it is storing first.
   const state = (await timed(undefined, (signal) => send({ path: "/tus", method: "POST", headers: { ...TUS, "upload-length": String(file.size), ...metadata }, signal }))) as { id?: unknown; file?: unknown } | null | undefined;
   if (state?.file) return state.file;
@@ -365,7 +364,7 @@ export function uploadTask<T = unknown>(send: SpacePressUploadSend, file: Blob, 
 /** @internal `around` runs each attempt: what comes before it, and how its errors are reported. */
 export function steeredUpload<T>(send: SpacePressUploadSend, file: Blob, given: SpacePressUploadTaskOptions, fields: Record<string, string>, around: (attempt: () => Promise<unknown>, signal: AbortSignal) => Promise<unknown>): SpacePressUploadTask<T> {
   const uploadId = given.uploadId ?? randomId();
-  const options = { filename: given.filename, for: given.for, uploadId };
+  const options = { filename: given.filename, uploadId };
   // Under an id the caller kept, an earlier page may have sent parts.
   const trace: UploadTrace = { task: true, begun: given.uploadId !== undefined };
   const changes = listeners();
@@ -420,7 +419,7 @@ export function steeredUpload<T>(send: SpacePressUploadSend, file: Blob, given: 
     }
   };
   run();
-  return {
+  const task: SpacePressUploadTask<T> = {
     uploadId,
     getSnapshot: () => state,
     subscribe: changes.add,
@@ -457,7 +456,11 @@ export function steeredUpload<T>(send: SpacePressUploadSend, file: Blob, given: 
       });
     },
   };
+  traces.set(task, trace);
+  return task;
 }
+
+const traces = new WeakMap<object, UploadTrace>();
 
 /** The uploads of one form or page together. */
 export interface SpacePressUploadListState<T = unknown> extends SpacePressUploadProgress {
@@ -572,7 +575,10 @@ export function uploadOnce<T>(file: Blob, purpose: string, begin: () => SpacePre
   sentFor.set(file, tasks);
   const known = tasks.get(purpose);
   const { phase, error } = known?.getSnapshot() ?? {};
-  if (known !== undefined && phase !== "cancelled" && phase !== "cancelling" && !(phase === "failed" && !passing(error) && refusal(error))) {
+  const trace = known && traces.get(known);
+  // While the site may have stored it, only the same upload finds that file.
+  const refused = phase === "failed" && !passing(error) && refusal(error) && !trace?.whole && !trace?.last;
+  if (known !== undefined && phase !== "cancelled" && phase !== "cancelling" && !refused) {
     known.retry();
     known.resume();
     return known;

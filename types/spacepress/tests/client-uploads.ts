@@ -50,3 +50,14 @@ const sent: f.input<typeof input> = { scan: file };
 // @ts-expect-error an id says nothing about whose file it is
 const guessed: f.input<typeof input> = { scan: 12 };
 void sent, guessed, table;
+
+// A hand-written recursive input, and an action used as a callback.
+type Tree = { name: string; children: Tree[] };
+declare const save: ActionRef<Tree, number>;
+void useMutation(save).mutate({ name: "a", children: [] });
+import type { BoundClient } from "@spacepress/client";
+declare const bound: BoundClient<{ actions: { rename: { input: { title: string }; output: string }; submit: { input: { scan: Blob }; output: number } } }>;
+void [{ title: "x" }].map(bound.actions.rename);
+void bound.actions.submit({ scan: file }, { uploads: list });
+const forwarded = (options: UploadOptions) => bucket.upload(file, options);
+void forwarded;

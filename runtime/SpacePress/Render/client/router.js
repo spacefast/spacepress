@@ -119,7 +119,8 @@ if (new URL(window.location.href).searchParams.has(MARKER)) {
   window.history.replaceState(window.history.state, "", withoutMarker(window.location.href));
 }
 
-// The browser's own submit, when the router can't load: nothing has been sent. The pressed button
+// The browser's own submit, when the router can't load: nothing has been sent. False when the browser refused it, such as
+// for a required field emptied since: it then sends no submit event. The pressed button
 // is enabled for the moment the browser reads it; the submit event this fires is let through.
 const native = new WeakSet();
 const nativeSubmit = (form, submitter, refs = []) => {
@@ -135,10 +136,12 @@ const nativeSubmit = (form, submitter, refs = []) => {
   } catch {
     native.delete(form);
     HTMLFormElement.prototype.submit.call(form);
+    return true;
   } finally {
     form.removeEventListener("formdata", attach);
     if (pressed) pressed.disabled = wasDisabled;
   }
+  return !native.delete(form);
 };
 
 // A failure after the post may have reached the server: said in the form, in a live region, and
@@ -163,7 +166,21 @@ const pageClient = Symbol.for("sp/pageClient");
 const formUpload = (input) => `form ${input.getAttribute("data-sp-for")}`;
 
 // The fields this script marked as refused. The server's own mark stays: the router would not set it again.
-const refused = new WeakSet();
+const refused = new WeakMap();
+const refuse = (input) => {
+  if (input.hasAttribute("aria-invalid")) return;
+  const { form } = input;
+  const accept = () => {
+    refused.delete(input);
+    input.removeAttribute("aria-invalid");
+    input.removeEventListener("change", accept);
+    form.removeEventListener("reset", accept);
+  };
+  refused.set(input, accept);
+  input.setAttribute("aria-invalid", "true");
+  input.addEventListener("change", accept);
+  form.addEventListener("reset", accept);
+};
 
 /** Uploads the files of `inputs`. Resolves to each one's reference by field name, once every file is stored, or to null after a reset. */
 const uploadFiles = async (form, inputs) => {
@@ -188,7 +205,7 @@ const uploadFiles = async (form, inputs) => {
     // The client of a page opened before a deploy doesn't know a new bucket. The form's own module does.
     const takes = (input) => typeof shared.files?.[input.getAttribute("data-sp-upload")]?.uploadTask === "function";
     const client = inputs.every(takes) ? shared : createClient();
-    for (const input of inputs) if (refused.delete(input)) input.removeAttribute("aria-invalid");
+    for (const input of inputs) refused.get(input)?.();
     bar.setAttribute("data-sp-form-progress", "");
     bar.setAttribute("aria-label", config.uploading || "Uploading");
     form.append(bar);
@@ -217,10 +234,7 @@ const uploadFiles = async (form, inputs) => {
     return reset ? null : refs;
   } catch (error) {
     if (reset || error?.code === "upload_cancelled") return null;
-    if (failed && !failed.hasAttribute("aria-invalid")) {
-      failed.setAttribute("aria-invalid", "true");
-      refused.add(failed);
-    }
+    if (failed) refuse(failed);
     if (error?.code === "outcome_unknown") throw new Error(config.choose || "The connection dropped, and the site can't say whether it has the file. Choose the file again, then send the form.", { cause: error });
     // The site's own words when it refused the file; else what to do about a connection that failed.
     throw new Error((error?.status >= 400 && error.status < 500 && error.message) || config.upload || "The file could not be uploaded. Send the form again to continue.", { cause: error });
@@ -543,16 +557,16 @@ store("sp/router", {
           return;
         }
         // Cancelled, or the visitor left the page: the form is not sent.
-        if (refs === null || forms.navigations !== navigations || !form.isConnected) {
+        if (refs === null || forms.navigations !== navigations || pagePath(window.location.href) !== from || !form.isConnected) {
           done();
           return;
         }
         for (const [name, ref] of refs) body.set(name, ref);
       }
       if (!url) {
-        nativeSubmit(form, submitter, refs);
+        const posted = nativeSubmit(form, submitter, refs);
         // This page stays when the post opens elsewhere, and can come back from the browser's cache.
-        if (["", "_self"].includes(attr(submitter, "formtarget") ?? attr(form, "target") ?? "")) window.addEventListener("pageshow", done, { once: true });
+        if (posted && ["", "_self"].includes(attr(submitter, "formtarget") ?? attr(form, "target") ?? "")) window.addEventListener("pageshow", done, { once: true });
         else done();
         return;
       }
@@ -564,8 +578,7 @@ store("sp/router", {
           ({ actions } = yield import("@wordpress/interactivity-router"));
         } catch {
           // Nothing was sent: the browser posts the form, which stays pending while the page loads.
-          keepPending = true;
-          nativeSubmit(form, submitter, refs);
+          keepPending = nativeSubmit(form, submitter, refs);
           return;
         }
         let html = null;

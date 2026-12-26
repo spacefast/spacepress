@@ -639,7 +639,7 @@ export default function Contact() {
 
 ### Send a file with a form
 
-A file field posts to a mutation input declared with [`f.upload(bucket)`](/docs/core/actions-jobs-routes#take-a-file-in-a-mutation). Add no `encType`.
+A file field posts to a mutation input declared with [`f.upload(bucket)`](/docs/core/actions-jobs-routes#take-a-file-in-a-mutation). Add no `encType`, and write the field in the form's own JSX: one that another component renders isn't uploaded.
 
 ```tsx
 <form action={submitReport}>

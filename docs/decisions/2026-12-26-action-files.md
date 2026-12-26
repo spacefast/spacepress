@@ -24,6 +24,9 @@ may not run. The rule is checked again when the action runs. The file is stored 
 transaction, so a refused action keeps it. The client remembers the upload of each `File` object by input and account,
 and a repeated call sends the same reference, so an `Idempotency-Key` sees the same body.
 
+When another write makes a signed-out visitor a guest during the upload, the action still goes signed out: the file is
+the signed-out visitor's.
+
 A file whose action never succeeds stays in the bucket, as one whose ID nobody used did before. Nothing removes it by itself.
 
 ## Cancelling

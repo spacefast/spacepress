@@ -68,12 +68,8 @@ const nameOf = (file, given)=>given ?? ("name" in file && typeof file.name === "
 export async function sendFile(send, file, options = {}, fields = {}) {
     return attemptFile(send, file, options, fields, {});
 }
-async function attemptFile(send, file, options, given, trace) {
+async function attemptFile(send, file, options, fields, trace) {
     const { signal, onProgress } = options;
-    const fields = options.for === undefined ? given : {
-        ...given,
-        for: options.for
-    };
     const id = options.uploadId ?? randomId();
     if (!/^[\w-]{22,64}$/.test(id)) throw new TypeError("uploadId takes 22 to 64 random letters, digits, - or _: crypto.randomUUID()");
     signal?.throwIfAborted();
@@ -98,6 +94,7 @@ async function attemptFile(send, file, options, given, trace) {
         const form = new FormData();
         form.append("file", file, filename);
         for (const [name, value] of Object.entries(fields))form.append(name, value);
+        const sentBefore = trace.whole;
         trace.whole = true;
         try {
             return await send({
@@ -110,7 +107,7 @@ async function attemptFile(send, file, options, given, trace) {
                 signal: limited
             });
         } catch (e) {
-            if (refusal(e)) trace.whole = false;
+            if (refusal(e)) trace.whole = sentBefore;
             throw e;
         }
     };
@@ -125,6 +122,7 @@ async function attemptFile(send, file, options, given, trace) {
         }
     }
     let limit;
+    let once = false;
     while(limit === undefined){
         try {
             const answer = await timed(signal, (limited)=>send({
@@ -133,6 +131,7 @@ async function attemptFile(send, file, options, given, trace) {
                     signal: limited
                 }));
             limit = Number.isSafeInteger(answer?.chunkBytes) ? answer?.chunkBytes : 0;
+            once = answer?.chunkBytes === 0;
         } catch (e) {
             if (codeOf(e) === "session_changed") throw e;
             if (passing(e)) await failed(e);
@@ -141,11 +140,11 @@ async function attemptFile(send, file, options, given, trace) {
     }
     if (limit <= 0) {
         try {
-            if (lost !== undefined) throw lost;
+            if (lost !== undefined && !once) throw lost;
             progress(0);
             return stored(await whole());
         } catch (e) {
-            throw trace.task && trace.whole && !signal?.aborted ? unknownOutcome() : e;
+            throw trace.task && trace.whole && !once && !signal?.aborted ? unknownOutcome() : e;
         }
     }
     const digest = await digestOf(file, signal);
@@ -231,7 +230,7 @@ async function attemptFile(send, file, options, given, trace) {
             progress(offset);
         } catch (e) {
             if (signal?.aborted) throw signal.reason;
-            if (refusal(e)) trace.last = false;
+            if (bytes !== undefined && refusal(e)) trace.last = false;
             offset = undefined;
             if (codeOf(e) === "too_many_uploads" && reached === 0 && !through) {
                 if (sentWhole) throw e;
@@ -266,16 +265,13 @@ async function attemptFile(send, file, options, given, trace) {
         }
     }
 }
-async function forgetFile(send, file, options, given) {
+async function forgetFile(send, file, options, fields) {
     if (file.size === 0) throw unknownOutcome();
-    const { uploadId = "", filename, for: purpose } = options;
+    const { uploadId = "", filename } = options;
     const metadata = uploadMetadata({
         filename: nameOf(file, filename),
         uploadId,
-        ...given,
-        ...purpose === undefined ? {} : {
-            for: purpose
-        }
+        ...fields
     });
     const state = await timed(undefined, (signal)=>send({
             path: "/tus",
@@ -307,7 +303,6 @@ export function steeredUpload(send, file, given, fields, around) {
     const uploadId = given.uploadId ?? randomId();
     const options = {
         filename: given.filename,
-        for: given.for,
         uploadId
     };
     const trace = {
@@ -400,7 +395,7 @@ export function steeredUpload(send, file, given, fields, around) {
         }
     };
     run();
-    return {
+    const task = {
         uploadId,
         getSnapshot: ()=>state,
         subscribe: changes.add,
@@ -441,7 +436,10 @@ export function steeredUpload(send, file, given, fields, around) {
             });
         }
     };
+    traces.set(task, trace);
+    return task;
 }
+const traces = new WeakMap();
 export function uploadList(begin = ()=>{
     throw new TypeError("These are the uploads of an action: pass the file in its input");
 }) {
@@ -539,7 +537,9 @@ export function uploadOnce(file, purpose, begin) {
     sentFor.set(file, tasks);
     const known = tasks.get(purpose);
     const { phase, error } = known?.getSnapshot() ?? {};
-    if (known !== undefined && phase !== "cancelled" && phase !== "cancelling" && !(phase === "failed" && !passing(error) && refusal(error))) {
+    const trace = known && traces.get(known);
+    const refused = phase === "failed" && !passing(error) && refusal(error) && !trace?.whole && !trace?.last;
+    if (known !== undefined && phase !== "cancelled" && phase !== "cancelling" && !refused) {
         known.retry();
         known.resume();
         return known;
@@ -1360,7 +1360,7 @@ export function createClient(SCHEMA, options = {}) {
             cursor: parsed.cursor ?? null
         } : parsed.data;
     }
-    async function ability(name, input, annotations = {}, onRevisions, signal) {
+    async function ability(name, input, annotations = {}, onRevisions, signal, anonymous = false) {
         const full = `${app}/${name}`;
         const route = `/wp-abilities/v1/abilities/${full}/run`;
         const method = annotations.readonly ? "GET" : annotations.destructive && annotations.idempotent ? "DELETE" : "POST";
@@ -1369,13 +1369,15 @@ export function createClient(SCHEMA, options = {}) {
                 input
             },
             raw: true,
-            onRevisions
+            onRevisions,
+            anonymous
         });
         return request(method, route, {
             query: inputQuery(input),
             raw: true,
             onRevisions,
-            signal
+            signal,
+            anonymous
         });
     }
     function renew(sent) {
@@ -3084,10 +3086,15 @@ export function createClient(SCHEMA, options = {}) {
                 title
             } : {}
         });
+    const purposeFields = (opts)=>opts.for === undefined ? {} : {
+            for: opts.for
+        };
     const bucketRoute = (bucket)=>`${API}/files/${seg(bucket)}`;
     const withFiles = async (name, fields, input, options)=>{
         const copy = JSON.parse(JSON.stringify(input));
-        const owner = `${clientKey} ${currentSid()}`;
+        const from = currentSid();
+        const owner = `${clientKey} ${from}`;
+        let unowned = false;
         const sent = [];
         const waits = [];
         const attach = async (value, bucket, purpose)=>{
@@ -3099,11 +3106,12 @@ export function createClient(SCHEMA, options = {}) {
                     value,
                     key
                 ]);
-                const task = uploadOnce(value, key, ()=>uploadTask(bucketRoute(bucket), value, {
+                const task = uploadOnce(value, key, ()=>uploadTask(bucketRoute(bucket), value, {}, {
                         for: purpose
                     }));
                 options?.uploads?.add(task);
                 file = await task.result;
+                unowned ||= file.ownerId === null;
             }
             if (typeof file?.ref !== "string") throw authError(422, "invalid_file_ref", `Pass a File, or a file uploaded with { for: "${purpose}" }`);
             return file.ref;
@@ -3130,8 +3138,10 @@ export function createClient(SCHEMA, options = {}) {
         };
         for (const [path, bucket] of Object.entries(fields))walk(input, copy, path.split("."), bucket, `${name}.${path}`, "");
         await Promise.all(waits);
+        const anonymous = unowned && from !== currentSid() && currentSid() === guestSid && guestFromSid === from;
         return {
             input: copy,
+            anonymous,
             used: ()=>sent.forEach(([file, key])=>uploadUsed(file, key))
         };
     };
@@ -3159,11 +3169,9 @@ export function createClient(SCHEMA, options = {}) {
         files: Object.fromEntries(SCHEMA.buckets.map((bucket)=>[
                 bucket,
                 {
-                    upload: (file, opts = {})=>upload(bucketRoute(bucket), file, opts),
-                    uploadTask: (file, opts = {})=>uploadTask(bucketRoute(bucket), file, opts),
-                    uploads: (opts = {})=>uploadList((file)=>uploadTask(bucketRoute(bucket), file, {
-                                for: opts.for
-                            })),
+                    upload: (file, opts = {})=>upload(bucketRoute(bucket), file, opts, purposeFields(opts)),
+                    uploadTask: (file, opts = {})=>uploadTask(bucketRoute(bucket), file, opts, purposeFields(opts)),
+                    uploads: (opts = {})=>uploadList((file)=>uploadTask(bucketRoute(bucket), file, {}, purposeFields(opts))),
                     get: (id)=>request("GET", `${bucketRoute(bucket)}/${seg(id)}`),
                     delete: (id)=>request("DELETE", `${bucketRoute(bucket)}/${seg(id)}`)
                 }
@@ -3171,13 +3179,13 @@ export function createClient(SCHEMA, options = {}) {
         actions: Object.fromEntries(SCHEMA.actions.map((name)=>{
             const meta = SCHEMA.abilities.actions[name];
             const { files } = meta;
-            const send = (input)=>wrote((onRevisions)=>ability(meta.ability, input, meta, onRevisions));
+            const send = (input, anonymous = false)=>wrote((onRevisions)=>ability(meta.ability, input, meta, onRevisions, undefined, anonymous));
             const run = async (input, options)=>{
                 const given = isObject(input) ? input : {};
                 if (files === undefined) return send(given);
                 const ready = await withFiles(name, files, given, options);
                 try {
-                    const result = await send(ready.input);
+                    const result = await send(ready.input, ready.anonymous);
                     ready.used();
                     return result;
                 } catch (e) {

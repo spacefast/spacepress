@@ -228,20 +228,20 @@ export function createHooks(React) {
     return React.useSyncExternalStore(store.subscribe, store.snapshot, store.server);
   }
 
-  /** The first render's list stays: a new bucket object every render is the same bucket. */
-  function useList(make) {
-    const [list] = React.useState(make);
+  /** One list for as long as `deps` stay. */
+  function useList(make, deps) {
+    const list = React.useMemo(make, deps);
     const { getSnapshot, subscribe, add: _, ...steer } = list;
     return { list, uploads: { ...React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot), ...steer } };
   }
 
   function useUploadHook(bucket, options) {
-    return useList(() => bucketUploads(bucket, options)).uploads;
+    return useList(() => bucketUploads(bucket, options), [bucket, options?.for]).uploads;
   }
 
   function useMutationHook(target, options = {}) {
     const run = resolveAction(target);
-    const { list, uploads } = useList(() => mutationUploads(target));
+    const { list, uploads } = useList(() => mutationUploads(target), []);
     const [state, setState] = React.useState({ pending: 0, error: undefined });
     const latest = React.useRef({ run, options });
     useLatestEffect(() => {

@@ -922,7 +922,7 @@ final class Facade {
 		$previous      = self::$running;
 		self::$running = $name;
 		try {
-			$response = Abilities\Register::withSentInput( $name, $input, static fn () => self::run( $request ) );
+			$response = Abilities\Register::withSentInput( $name, $input, static fn () => self::run( $request ), null === $receipt ? null : $request );
 		} finally {
 			self::$running = $previous;
 		}

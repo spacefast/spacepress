@@ -20,6 +20,9 @@ final class Receipts {
 
 	public const MAX_KEY = 64;
 
+	/** In-process request metadata. A NUL byte cannot occur in an HTTP field name. */
+	public const AGENT_APPROVAL = "\0agent-approval";
+
 	/** One receipt: its primary key, bound as (scope bytes, key bytes, user id). */
 	private const WHERE = 'WHERE "scope" = ? AND "key" = ? AND "userId" = ?';
 
@@ -155,6 +158,9 @@ final class Receipts {
 			return self::withFingerprint( $hash, $next );
 		}
 
+		if ( isset( $headers[ self::AGENT_APPROVAL ] ) && str_starts_with( $scope, 'action:' ) ) {
+			$scope .= ':approval';
+		}
 		return self::aroundHash( $scope, $key, $hash, $viewer, $next );
 	}
 

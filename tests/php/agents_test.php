@@ -44,6 +44,14 @@ if ( 'interrupt' === ( $argv[1] ?? '' ) ) {
 	exit( 1 );
 }
 
+if ( 'upgrading' === ( $argv[1] ?? '' ) ) {
+	wpDefine( $argv[2] );
+	require ABSPATH . 'wp-settings.php';
+	\SpacePress\Wp\Plugin::instance()->refuse( 'Storage upgrade in progress.' );
+	do_action_ref_array( 'sp_agent_recover', json_decode( $argv[3], true, 512, JSON_THROW_ON_ERROR ) );
+	exit( 0 );
+}
+
 $build = getenv( 'SP_AGENT_BUILD' );
 if ( ! $build || ! is_file( "$build/spacepress-manifest.json" ) ) {
 	throw new RuntimeException( 'Set SP_AGENT_BUILD to the built agent-support wp-content directory.' );
@@ -179,6 +187,11 @@ $decision['decision'] = 'approve';
 eq( 'An old approval cannot authorize the next request', $request( $decision )[0], 409 );
 eq( 'No change occurred', $flagged(), false );
 $decision['approvalId'] = $next['pending']['id'];
+// Even a caller choosing the same key for the same action owns a different receipt.
+$_SERVER['HTTP_IDEMPOTENCY_KEY'] = 'agent-' . $decision['approvalId'];
+$direct = Facade::ability( $site->plugin(), 'flag-order', '{"orderId":7,"flagged":false}', 'Unknown tool.' );
+unset( $_SERVER['HTTP_IDEMPOTENCY_KEY'] );
+eq( 'A direct run can use the same key with its own inputs', $direct['flagged'], false );
 [$status, $approved]    = $request( $decision );
 eq( 'Approval applies the tool and resumes with its result', array( $status, $approved['pending'], $flagged(), end( $approved['messages'] )['content'] ), array( 200, null, true, 'Flagged.' ) );
 $site->actAs( 'editor' );
@@ -205,12 +218,24 @@ $deliveries             = static fn () => as_get_scheduled_actions(
 		'per_page' => -1,
 	)
 );
-$before                 = $deliveries();
-$child                  = proc_open( array( PHP_BINARY, '-d', 'memory_limit=512M', __FILE__, 'interrupt', $site->dir, (string) get_current_user_id(), wp_json_encode( $decision ) ), array(), $pipes );
-eq( 'Interrupt the approval after the write commits', proc_close( $child ), 75 );
-eq( 'The flag was set but the approval response is unfinished', array( $flagged(), $request()[1]['running'] ), array( true, true ) );
+$store = \AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions::get_store();
+$interrupt = static function ( array $decision ) use ( $site, $deliveries, $flagged, $request, $store ) {
+	$before = $deliveries();
+	$child  = proc_open( array( PHP_BINARY, '-d', 'memory_limit=512M', __FILE__, 'interrupt', $site->dir, (string) get_current_user_id(), wp_json_encode( $decision ) ), array(), $pipes );
+	eq( 'Interrupt the approval after the write commits', proc_close( $child ), 75 );
+	eq( 'The flag was set but the approval response is unfinished', array( $flagged(), $request()[1]['running'] ), array( true, true ) );
+	$recovery = array_diff_key( $deliveries(), $before );
+	eq( 'The interrupted turn has a scheduled recovery', count( $recovery ), 1 );
+	// Advance the abandoned lease instead of waiting for wall time.
+	eq( 'Expire the interrupted request’s lease', $GLOBALS['wpdb']->update( $store->table_name(), array( 'lock_expires_at' => 0 ), array( 'owner_key' => (string) get_current_user_id() ) ), 1 );
+	return reset( $recovery );
+};
+$original = $interrupt( $decision );
+$before   = $deliveries();
+$child    = proc_open( array( PHP_BINARY, '-d', 'memory_limit=512M', __FILE__, 'upgrading', $site->dir, wp_json_encode( $original->get_args() ) ), array(), $pipes );
+eq( 'A recovery arrives during a storage upgrade', proc_close( $child ), 0 );
 $recovery = array_diff_key( $deliveries(), $before );
-eq( 'The interrupted turn has a scheduled recovery', count( $recovery ), 1 );
+eq( 'Storage upgrades keep the same run and deadline', array_map( static fn ( $delivery ) => $delivery->get_args(), array_values( $recovery ) ), array( $original->get_args() ) );
 
 // A later edit makes an accidental second execution observable.
 wp_get_ability( 'agent-support/flag-order' )->execute(
@@ -221,9 +246,6 @@ wp_get_ability( 'agent-support/flag-order' )->execute(
 );
 eq( 'The shopper clears the flag before recovery', $flagged(), false );
 
-// Advance the abandoned lease instead of waiting for wall time.
-$store = \AgentsAPI\Core\Database\Chat\WP_Agent_Conversation_Sessions::get_store();
-eq( 'Expire the interrupted request’s lease', $GLOBALS['wpdb']->update( $store->table_name(), array( 'lock_expires_at' => 0 ), array( 'owner_key' => (string) get_current_user_id() ) ), 1 );
 $site->actAs( null );
 reset( $recovery )->execute();
 eq( 'The recovery restores the scheduler’s original identity', get_current_user_id(), 0 );
@@ -233,6 +255,16 @@ eq( 'Recovery resumes the original result without overwriting the later edit', a
 reset( $recovery )->execute();
 eq( 'Late delivery does not repeat the turn', $request(), array( 200, $recovered ) );
 
+$waiting = $ask( 'Flag order 7.' );
+$decision['approvalId'] = $waiting['pending']['id'];
+$interrupted = $interrupt( $decision );
+$deny = static fn ( mixed $allowed, string $name ): mixed => 'agent-support/flag-order' === $name ? false : $allowed;
+add_filter( 'wp_ability_permission_result', $deny, 10, 2 );
+$interrupted->execute();
+remove_filter( 'wp_ability_permission_result', $deny, 10 );
+$after = $request()[1];
+eq( 'A denied retry cannot claim the earlier write failed or reveal its result', array( $flagged(), $after['running'], end( $after['messages'] )['content'] ), array( true, false, 'The request was interrupted. Check the current state before trying again.' ) );
+wp_get_ability( 'agent-support/flag-order' )->execute( array( 'orderId' => 7, 'flagged' => false ) );
 $waiting = $ask( 'Flag order 7.' );
 $decision['approvalId'] = $waiting['pending']['id'];
 $fail = static fn () => static fn () => new WP_Error( 'offline', 'Provider unavailable.' );
@@ -247,15 +279,19 @@ remove_filter( 'wp_agent_provider_turn_dispatch', $fail, 20 );
 $waiting = $ask( 'Flag order 7.' );
 $decision['approvalId'] = $waiting['pending']['id'];
 $session = $store->list_sessions( \AgentsAPI\Core\Workspace\WP_Agent_Workspace_Scope::from_parts( 'spacepress', 'agent-support' ), get_current_user_id() )[0];
-$metadata = $session['metadata'];
-$metadata['spacepress']['revision'] = 'earlier-build';
-$store->update_session_summary( $session['session_id'], $metadata, '', '' );
+$functions = $site->plugin()->dir . '/sp/app/functions.php';
+$original_functions = file_get_contents( $functions );
+file_put_contents( $functions, $original_functions . "\n// New build.\n" );
+eq( 'Reading after a changed build retires the approval', $request()[1]['pending'], null );
+file_put_contents( $functions, $original_functions );
+eq( 'A rollback does not restore an expired proposal', $request()[1]['pending'], null );
 eq( 'A changed build invalidates the approval', $request( $decision )[0], 409 );
-eq( 'The old proposal no longer blocks chat', $request()[1]['pending'], null );
+$waiting = $ask( 'Flag order 7.' );
+$session = $store->get_session( $session['session_id'] );
+$metadata = $session['metadata'];
 $metadata['spacepress']['run'] = wp_generate_uuid4();
 $metadata['spacepress']['decision'] = 'approve';
 $metadata['spacepress']['expires'] = time() - 1;
-$metadata['spacepress']['revision'] = $session['metadata']['spacepress']['revision'];
 $store->update_session_summary( $session['session_id'], $metadata, '', '' );
 wp_get_ability( 'agent-support/flag-order' )->execute( array( 'orderId' => 7, 'flagged' => false ) );
 eq( 'Missed recovery does not strand a thread', $request()[1]['running'], false );

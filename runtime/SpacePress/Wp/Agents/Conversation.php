@@ -46,8 +46,17 @@ final class Conversation {
 		);
 		add_action(
 			self::RECOVER,
-			static function ( string $app, string $name, int $user, string $run ) use ( $plugin ): void {
-				if ( $plugin->schema->name() !== $app || ! isset( $plugin->schema->raw()['agents'][ $name ] ) || null !== $plugin->unavailable() ) {
+			static function ( string $app, string $name, int $user, string $run, int $expires = 0 ) use ( $plugin ): void {
+				if ( $plugin->schema->name() !== $app || ! isset( $plugin->schema->raw()['agents'][ $name ] ) ) {
+					return;
+				}
+				if ( null !== $plugin->unavailable() ) {
+					// Keep the same run through a storage upgrade, bounded by its original deadline.
+					$retry = time() + MINUTE_IN_SECONDS;
+					$args  = array( $app, $name, $user, $run, $expires );
+					if ( $retry < $expires && ! as_schedule_single_action( $retry, self::RECOVER, $args, ActionSchedulerQueue::group( $plugin ) ) ) {
+						throw self::unavailable();
+					}
 					return;
 				}
 				$previous = get_current_user_id();
@@ -60,7 +69,7 @@ final class Conversation {
 				}
 			},
 			10,
-			4
+			5
 		);
 	}
 
@@ -99,15 +108,18 @@ final class Conversation {
 		return self::view( $thread->read() );
 	}
 
-	private function read( ?string $recovery = null ): ?array {
+	private function read( bool $locked = false ): ?array {
 		$session = Sessions::get_owned_session( $this->store, $this->id, $this->workspace, Store::user_owner( $this->user ) );
 		if ( null !== $session && ( $session['agent_slug'] !== $this->slug || ! is_array( $session['messages'] ) ) ) {
 			throw self::unavailable();
 		}
 		$state = $session['metadata']['spacepress'] ?? array();
 		if ( isset( $state['revision'] ) && ( $state['revision'] !== $this->revision || ( isset( $state['run'] ) && time() >= $state['expires'] ) ) ) {
-			// A delayed worker must never redispatch after the app or its receipts have changed.
-			// Project an expired run on reads too, in case the scheduled delivery never arrived.
+			// Retire the proposal durably before reporting expiry, even on a read. Otherwise
+			// rolling back the build could make the same approval valid again.
+			if ( ! $locked ) {
+				return $this->with_lock( 30, fn () => $this->read( true ) );
+			}
 			$notice = match ( true ) {
 				'approve' === ( $state['decision'] ?? null ) => 'The request was interrupted. Check the current state before trying again.',
 				isset( $state['pending'] ) => 'This request expired without approval. No change was made.',
@@ -128,9 +140,7 @@ final class Conversation {
 			}
 			$session['messages'][]             = Message::text( 'assistant', $notice );
 			$session['metadata']['spacepress'] = array();
-			if ( null !== $recovery && ( $state['run'] ?? null ) === $recovery ) {
-				$this->save( $session['messages'], $session['metadata'] );
-			}
+			$this->save( $session['messages'], $session['metadata'] );
 		}
 		return $session;
 	}
@@ -177,39 +187,48 @@ final class Conversation {
 			throw self::unavailable();
 		}
 		// One 30s dispatch per step, with headroom for the WordPress calls.
-		$ttl             = 60 + 35 * $this->agent['maxSteps'];
+		$ttl = 60 + 35 * $this->agent['maxSteps'];
+		$this->with_lock(
+			$ttl,
+			function () use ( $turn, $recovery, $ttl ): void {
+				$session  = $this->read( true ) ?? throw self::unavailable();
+				$metadata = $session['metadata'];
+				$messages = $session['messages'];
+				$state    = $metadata['spacepress'] ?? array();
+				if ( null !== $recovery ) {
+					if ( ( $state['run'] ?? null ) !== $recovery ) {
+						return;
+					}
+				} else {
+					if ( isset( $state['run'] ) ) {
+						throw new HttpError( 409, 'agent_busy', 'This conversation is still running.' );
+					}
+					$this->start( $turn, $state, $messages );
+					$state['run']      = wp_generate_uuid4();
+					$state['revision'] = $this->revision;
+					$state['expires']  = time() + 2 * $ttl + 60;
+					// Arm a single recovery before recording the intent. A late delivery for a
+					// completed or superseded turn does nothing, even after a process restart.
+					$args = array( $this->plugin->schema->name(), $this->name, $this->user, $state['run'], $state['expires'] );
+					if ( ! as_schedule_single_action( time() + $ttl + 1, self::RECOVER, $args, ActionSchedulerQueue::group( $this->plugin ) ) ) {
+						throw self::unavailable();
+					}
+					$metadata['spacepress'] = $state;
+					$this->save( $messages, $metadata );
+				}
+				$this->run( $messages, $metadata, null !== $recovery );
+			}
+		);
+	}
+
+	private function with_lock( int $ttl, callable $work ): mixed {
 		$this->lease_end = time() + $ttl;
 		$token           = $this->store->acquire_session_lock( $this->id, $ttl );
 		if ( null === $token ) {
 			throw new HttpError( 409, 'agent_busy', 'This conversation is busy. Reload it to continue.' );
 		}
 		try {
-			$session  = $this->read( $recovery ) ?? throw self::unavailable();
-			$metadata = $session['metadata'];
-			$messages = $session['messages'];
-			$state    = $metadata['spacepress'] ?? array();
-			if ( null !== $recovery ) {
-				if ( ( $state['run'] ?? null ) !== $recovery ) {
-					return;
-				}
-			} else {
-				if ( isset( $state['run'] ) ) {
-					throw new HttpError( 409, 'agent_busy', 'This conversation is still running.' );
-				}
-				$this->start( $turn, $state, $messages );
-				$state['run']      = wp_generate_uuid4();
-				$state['revision'] = $this->revision;
-				$state['expires']  = time() + 2 * $ttl + 60;
-				// Arm a single recovery before recording the intent. A late delivery for a
-				// completed or superseded turn does nothing, even after a process restart.
-				$args = array( $this->plugin->schema->name(), $this->name, $this->user, $state['run'] );
-				if ( ! as_schedule_single_action( time() + $ttl + 1, self::RECOVER, $args, ActionSchedulerQueue::group( $this->plugin ) ) ) {
-					throw self::unavailable();
-				}
-				$metadata['spacepress'] = $state;
-				$this->save( $messages, $metadata );
-			}
-			$this->run( $messages, $metadata );
+			return $work();
 		} finally {
 			$this->store->release_session_lock( $this->id, $token );
 		}
@@ -236,7 +255,7 @@ final class Conversation {
 		$state['decision'] = $turn['decision'];
 	}
 
-	private function run( array $messages, array $metadata ): void {
+	private function run( array $messages, array $metadata, bool $recovering ): void {
 		$state = $metadata['spacepress'];
 		$tools = new Tools( $this->plugin, $this->agent['tools'] );
 		// Let WordPress select a configured model with function support.
@@ -254,6 +273,14 @@ final class Conversation {
 		if ( isset( $state['decision'] ) ) {
 			// A receipt and its write commit together. Recovery uses the same approval ID.
 			$tools->resolve( $messages, $state['pending'], $state['decision'] );
+			if ( $recovering && 'approve' === $state['decision'] && ! end( $messages )['payload']['success'] ) {
+				// Permission to read the receipt may have changed after a successful commit.
+				// Never turn a failed retry into a claim that the original write was refused.
+				$messages[]             = Message::text( 'assistant', 'The request was interrupted. Check the current state before trying again.' );
+				$metadata['spacepress'] = array();
+				$this->save( $messages, $metadata );
+				return;
+			}
 			$options['max_turns'] = 1;
 		} else {
 			$options['max_turns']         = $this->agent['maxSteps'];

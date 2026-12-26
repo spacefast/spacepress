@@ -8,6 +8,7 @@ use SpacePress\Abilities\Module;
 use SpacePress\Access;
 use SpacePress\Extensions;
 use SpacePress\HttpError;
+use SpacePress\Jobs\Receipts;
 use SpacePress\Schema;
 use SpacePress\Wp\Runtime;
 
@@ -149,11 +150,18 @@ final class Register {
 		if ( null !== $selected && $selected !== $name ) {
 			return self::wrong_run_name();
 		}
-		self::$stack[]      = array( $request, self::state() );
-		self::$untyped      = null;
-		self::$responded    = array();
-		self::$run_route    = ! \SpacePress\Wp\Facade::dispatching() && self::client_operation( $name ) ? $name : null;
-		self::$headers      = array( $name, \SpacePress\Wp\RouteRequest::headers( $request ) );
+		self::$stack[]   = array( $request, self::state() );
+		self::$untyped   = null;
+		self::$responded = array();
+		self::$run_route = ! \SpacePress\Wp\Facade::dispatching() && self::client_operation( $name ) ? $name : null;
+		$headers         = \SpacePress\Wp\RouteRequest::headers( $request );
+		// Only the exact request created for this approval owns an agent receipt.
+		// A client-supplied header or a nested ability call cannot select this scope.
+		unset( $headers[ Receipts::AGENT_APPROVAL ] );
+		if ( ( self::$given[2] ?? null ) === $request ) {
+			$headers[ Receipts::AGENT_APPROVAL ] = '1';
+		}
+		self::$headers      = array( $name, $headers );
 		self::$raw          = self::raw_input( $request, $name );
 		self::$query_string = null === self::$raw && in_array( $request->get_method(), array( 'GET', 'DELETE' ), true );
 
@@ -243,14 +251,14 @@ final class Register {
 	 * Run $fn with $json (a raw JSON object) as ability $name's input as sent, so `{}` inside a json()
 	 * value survives the array core hands to the ability (the facade's actions).
 	 */
-	public static function withSentInput( string $name, string $json, callable $fn ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP method name. Preserve the existing PHP parameter name.
+	public static function withSentInput( string $name, string $json, callable $fn, ?\WP_REST_Request $approved = null ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP method name. Preserve the existing PHP parameter name.
 		$previous = self::$given;
 		try {
 			$decoded = trim( $json ) === '' ? new \SpacePress\JsObject() : \SpacePress\Js::decodeJson( $json );
 		} catch ( \JsonException ) {
 			$decoded = null;
 		}
-		self::$given = null === $decoded ? null : array( $name, $decoded );
+		self::$given = null === $decoded ? null : array( $name, $decoded, $approved );
 		try {
 			return $fn();
 		} finally {
@@ -269,7 +277,7 @@ final class Register {
 		return $input;
 	}
 
-	/** @var array{string, mixed}|null the facade's input as sent for one ability it runs ({@see withSentInput()}) */
+	/** @var array{string, mixed, ?\WP_REST_Request}|null the facade's input as sent for one ability it runs ({@see withSentInput()}) */
 	private static ?array $given = null;
 
 	/** rest_post_dispatch: the request that carried the input is over; its operation's headers go out with it. */

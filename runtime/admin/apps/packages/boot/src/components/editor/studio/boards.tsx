@@ -9,6 +9,7 @@ import type { PageSwitcher } from '../pages/use-page-switcher';
 import type { Page } from '../pages/workspace';
 import { FacesOn } from '../together/people';
 import type { Person } from '../together/use-people';
+import { useStudio } from './context';
 import { PageFrame, UnsavedDot, type PageCopy } from './page-frame';
 import { followHeight, WINDOW } from './canvas-frame';
 import type { Stage } from './use-stage';
@@ -58,6 +59,7 @@ type BoardProps = {
 };
 
 function Board( { page, index, copy, home: isHome, width, active, editorHeight, editable, unsaved, people, onHeight, open, preview, openTools }: BoardProps ) {
+	const { body } = useStudio();
 	const [ measured, setMeasured ] = useState( WINDOW );
 	const stop = useRef< () => void >( undefined );
 	useEffect( () => () => stop.current?.(), [] );
@@ -67,15 +69,15 @@ function Board( { page, index, copy, home: isHome, width, active, editorHeight, 
 		<section className="studio-board" data-active={ active || undefined } style={ at( index, height ) } aria-label={ page.title }>
 			<header aria-current={ active ? 'page' : undefined }>
 				{ isHome && <Icon icon={ home } size={ 15 } /> }
-				<span className="studio-board__name">{ page.title }</span>
+				<span className="studio-board__name" title={ page.title }>{ ! editable && page.path && ! isHome ? page.path : page.title }</span>
 				{ unsaved && <UnsavedDot /> }
 				<FacesOn people={ people } page={ page.key } />
 				{ page.path === null && <span className="studio-board__status">{ page.status === 'future' ? __( 'Scheduled', 'spacepress-admin' ) : __( 'Draft', 'spacepress-admin' ) }</span> }
-				<PageTools page={ page } preview={ preview } openTools={ active ? openTools : undefined } />
+				{ editable && <PageTools page={ page } preview={ preview } openTools={ active ? openTools : undefined } /> }
 			</header>
 			<div className="studio-board__sheet">
 				{ /* Stays under the editor, so the page is there when the editor comes and goes. */ }
-				<PageFrame page={ page } copy={ copy } inert="true" aria-hidden style={ { width, height: measured } }
+				<PageFrame page={ page } copy={ copy } editorBody={ active ? body : null } inert="true" aria-hidden style={ { width, height: measured } }
 					onLoad={ ( frame ) => { stop.current?.(); stop.current = followHeight( frame, setMeasured ); } } />
 				{ ( ! active || ! editable ) && (
 					<button type="button" onClick={ ( event ) => { const box = event.currentTarget.getBoundingClientRect(); open( event.detail ? ( event.clientY - box.top ) / box.height * height : 0 ); } }

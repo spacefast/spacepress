@@ -10,11 +10,12 @@ import { __, sprintf } from '@wordpress/i18n';
 import { grid } from '@wordpress/icons';
 import { IconButton } from '@wordpress/ui';
 
-type Component = { fields: Record< string, unknown >; required: string[] };
+type Component = { reactIsland?: string; fields: Record< string, unknown >; required: string[] };
 
 declare global {
 	interface Window {
 		spContentBlocks?: Record< string, Component >;
+		spReactBlocks?: Record< string, { renderHtml?: ( props: Record< string, unknown >, children: boolean ) => string } >;
 		spInline?: {
 			get: ( value: unknown, path: string ) => unknown;
 			field: ( fields: Record< string, ContentField >, path: string ) => ContentField | undefined;

@@ -25,7 +25,7 @@ function useSections( body: HTMLElement | null, height: number | undefined ): Se
 			return element ? [ { key: selector, name, at: () => topOf( element ) } ] : [];
 		};
 		const blockAt = ( id: string ) => body.querySelector( `[data-block="${ id }"]` );
-		const drawn = blocks.length === 1 && blocks[ 0 ].name.startsWith( 'sp/' ) || !! body.querySelector( '.is-root-container > .sp-inline-block:only-child' );
+		const drawn = blocks.length === 1 && blocks[ 0 ].name.startsWith( 'sp/' ) || !! body.querySelector( '.is-root-container > :is(.sp-inline-block, .sp-react-island-block):only-child' );
 		return [
 			...part( 'header[data-sp-part], [data-sp-part] header', __( 'Header', 'spacepress-admin' ) ),
 			...( drawn && blocks.length === 1 && ! blocks[ 0 ].innerBlocks.length ? drawnSections( body.querySelector( '.sp-inline-preview, .sp-react-island-canvas' ) ) : blocks.flatMap( ( block ) => blockSections( block, blockAt ) ) )
@@ -60,20 +60,33 @@ export function Outline( { people, switcher, homePath, body, height, open, revea
 	const [ last, setLast ] = useState( '' );
 	const sections = useSections( body, height );
 	const { setWhole } = useStudio();
+	// Filter the outline only. Changing the board list would move the page under the editor.
+	const [ query, setQuery ] = useState( '' );
+	const needle = query.trim().toLocaleLowerCase();
+	const matches = ( text: string ) => text.toLocaleLowerCase().includes( needle );
+	const pageMatches = ( page: Page ) => matches( page.title ) || matches( page.path ?? '' );
+	const matchingSections = sections.filter( ( section ) => matches( section.name ) );
+	const shown = pages.map( ( page, index ) => ( { page, index } ) ).filter( ( { page } ) =>
+		pageMatches( page ) || ( page.key === key && matchingSections.length > 0 ) );
 	return (
 		<nav ref={ region } className="studio-panel studio-outline" onKeyDown={ ( event ) => { if ( event.key === 'Escape' ) { event.stopPropagation(); close(); } } } aria-label={ __( 'Pages and sections', 'spacepress-admin' ) }>
+			{ ( pages.length + sections.length > 6 || query || more ) && <div className="studio-find">
+				<input type="search" aria-label={ __( 'Find pages and sections', 'spacepress-admin' ) } placeholder={ __( 'Find a page or section', 'spacepress-admin' ) }
+					value={ query } onChange={ ( event ) => setQuery( event.target.value ) } />
+			</div> }
+			{ ! shown.length && ! loading && needle && <p role="status">{ __( 'No matches in these pages.', 'spacepress-admin' ) }</p> }
 			<ul>
-				{ pages.map( ( page, index ) => (
+				{ shown.map( ( { page, index } ) => (
 					<li key={ page.path ?? page.key }>
 						<button type="button" aria-current={ page.key === key ? 'page' : undefined } aria-busy={ opening === page.key } onClick={ () => open( page, index ) }>
 							<Icon icon={ page.path !== null && page.path === homePath ? home : pageIcon } size={ 16 } />
-							<span>{ page.title }</span>
+							<span>{ page.title }{ page.path && page.path !== '/' && <small aria-hidden="true">{ page.path }</small> }</span>
 							<FacesOn people={ people } page={ page.key } />
 							{ unsaved.has( page.key ) && <UnsavedDot /> }
 						</button>
 						{ page.key === key && sections.length > 0 && (
 							<ul>
-								{ sections.map( ( section ) => (
+								{ ( pageMatches( page ) ? sections : matchingSections ).map( ( section ) => (
 									<li key={ section.key }>
 										<button type="button" aria-current={ ( section.clientId ? selected.includes( section.clientId ) : section.key === last ) ? 'true' : undefined } onClick={ () => {
 											setWhole( 'all' );

@@ -156,6 +156,16 @@ test('Space Canvas edits one imported route without changing a shared React view
   await page.goto(url + '/wp-admin/new/types/page/edit/' + home.id);
   const field = page.frameLocator('iframe[name="editor-canvas"]').locator('[data-sp-edit="introParagraph"]');
   await expect(field).toHaveText('Day & night', { timeout: 30000 });
+  const preview = page.getByRole('region', { name: 'Preview', exact: true }).frameLocator('iframe');
+  await page.getByRole('button', { name: 'Preview', exact: true }).click();
+  await expect(preview.locator('section p')).toHaveText('Day & night');
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await field.click();
+  const settings = page.getByRole('complementary', { name: 'Selected block' });
+  await expect(settings.getByRole('button', { name: 'Done' })).toBeVisible();
+  await expect(settings.getByRole('group', { name: 'Arrange' })).toHaveCount(0);
+  await settings.getByRole('button', { name: 'Done' }).click();
+  await expect(settings).toHaveCount(0);
   await field.click();
   await field.fill('Morning');
   await page.keyboard.press('Enter');

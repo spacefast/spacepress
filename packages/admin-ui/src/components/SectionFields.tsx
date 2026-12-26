@@ -246,6 +246,9 @@ export function SectionFields({ fields, sections, required, values, held, active
   }, [fields, sections]);
   const [open, setOpen] = useState<number | null>(null);
   const [query, setQuery] = useState("");
+  // Keep the result set stable while typing into a match, even when the
+  // replacement no longer contains the original search term.
+  const [filter, setFilter] = useState<{ term: string; keys: Set<string> } | null>(null);
   const root = useRef<HTMLDivElement>(null);
   // The button that opened or closed a section is gone afterwards. A section opened from the page keeps focus there.
   const focusNext = useRef<string | null>(null);
@@ -310,11 +313,25 @@ export function SectionFields({ fields, sections, required, values, held, active
       </div>
     );
   }
-  const lines = groups[current]!;
+  const section = groups[current]!;
+  const searchable = single && onFocusField && section.length > 8;
+  const lines = searchable && filter ? section.filter(([key]) => filter.keys.has(key!)) : section;
+  function find(term: string) {
+    const needle = term.trim().toLowerCase();
+    const matches = section.filter((line) => line.some((key) =>
+      [fields[key]?.label ?? key, ...texts(values[key], fields[key]), string(values[key])]
+        .some((value) => value.toLowerCase().includes(needle))));
+    setFilter(term ? { term, keys: new Set(matches.map(([key]) => key!)) } : null);
+    root.current?.scrollIntoView?.({ block: "start" });
+  }
   return (
     <div ref={root} className="sp-ui-content">
       {waiting}
       {locked}
+      {searchable && <div className="sp-ui-content-search">
+        <SearchInput aria-label="Find a field" placeholder="Find a field or text" value={filter?.term ?? ""} onValueChange={find} />
+      </div>}
+      {!lines.length && <p role="status" className="sp-ui-empty">No matching fields.</p>}
       {!single && (
         <div className="sp-ui-content-head">
           <IconButton {...buttonProps("ghost", "compact")} icon={chevronLeft} label="All sections" onClick={() => { focusNext.current = `[data-section="${current}"]`; setOpen(null); }} />

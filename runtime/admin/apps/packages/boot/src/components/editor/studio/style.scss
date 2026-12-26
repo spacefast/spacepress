@@ -224,6 +224,7 @@ body:has( .studio ) .block-editor-block-popover { display: none !important; }
 
 .studio-board {
 	@include on-page;
+	container-type: inline-size;
 	width: calc( var( --w ) * var( --z, 1 ) * 1px );
 
 	> header {
@@ -274,6 +275,9 @@ body:has( .studio ) .block-editor-block-popover { display: none !important; }
 	}
 }
 
+@container ( width < 220px ) {
+	.studio-board__tools { display: none; }
+}
 .studio-editor {
 	@include on-page;
 	width: calc( var( --w ) * 1px );
@@ -808,43 +812,119 @@ body:has( .studio ) .spacepress-admin-notices__snackbar {
 
 // ---------------------------------------------------------------- narrow screens
 
-@media ( max-width: 1000px ) {
-	.studio-space .studio-text > span { max-width: 96px; }
+
+.studio-find {
+	position: sticky;
+	top: -5px;
+	z-index: 1;
+	padding: 4px 2px 8px;
+	background: var( --studio-paper );
+	input[type="search"] {
+		&::placeholder { color: var( --studio-soft ); opacity: 1; }
+		width: 100%;
+		min-width: 0;
+		padding: 8px;
+		border: 0;
+		border-radius: 8px;
+		background: var( --studio-quiet );
+		color: inherit;
+		font: inherit;
+		&:focus { outline: 2px solid var( --studio-blue ); outline-offset: -2px; }
+	}
 }
-@media ( max-width: 781px ) {
-	.studio-header { inset-inline: 8px; flex-wrap: wrap; justify-content: space-between; gap: 6px; }
-	.studio-space .studio-text { padding-inline: 6px; > span { max-width: 74px; } }
-	.studio-modes { order: 1; }
-	// The second row starts here, whatever the words in it are.
-	.studio-space-between { order: 2; flex: 0 0 100%; margin-block-start: -6px; }
-	.studio-version { order: 3; flex: 1 1 0; min-width: 0; max-width: max-content; .components-dropdown { min-width: 0; } .studio-text { max-width: 100%; > span { overflow: hidden; text-overflow: ellipsis; } } }
-	.studio-save { order: 4; }
+.studio-outline {
+	scroll-padding-block-start: 54px;
+	p { margin: 8px; color: var( --studio-soft ); }
+	button small { display: block; overflow: hidden; text-overflow: ellipsis; color: var( --studio-soft ); font-size: 12px; }
+	li > button:has( small ) { padding-block: 6px; }
+}
+.studio-inspector[data-field] .studio-trail { align-items: center; gap: 6px; }
+.studio-inspector .studio-done { color: var( --sp-fg ); font-weight: 600; }
+.studio:not( [data-fields] ) .studio-inspector[data-field] {
+	.studio-fields { margin-block-start: 6px; padding-block-start: 0; border: 0; }
+	.studio-fields > div > .studio-row.is-tall {
+		display: block;
+		// Its label is already the last breadcrumb.
+		> span { position: absolute; clip-path: inset( 50% ); width: 1px; height: 1px; overflow: hidden; }
+	}
+}
+
+@media ( max-width: 1000px ) {
+	.studio-header {
+		inset: 0 0 auto;
+		align-items: center;
+		justify-content: space-between;
+		gap: 4px;
+		padding: 4px 8px;
+		background: var( --studio-paper );
+		border-bottom: 1px solid var( --studio-pressed );
+		pointer-events: auto;
+
+		.studio-pill { height: 44px; padding: 0; box-shadow: none; }
+		.studio-tool, .spacepress-admin-site-icon-link { width: 40px; height: 44px; }
+		.studio-text { height: 44px; padding-inline: 5px; }
+		.studio-segments { background: var( --studio-quiet ); padding: 3px; border-radius: 12px; }
+		.studio-segments button {
+			min-width: 44px;
+			height: 38px;
+			padding-inline: 9px;
+			border-radius: 9px;
+			&[aria-pressed="true"] { background: var( --studio-paper ); box-shadow: 0 1px 3px rgb( 0 0 0 / 0.13 ); }
+		}
+	}
+	.studio-space .studio-text > span { max-width: 70px; }
+	.studio-space-between { flex: 1 1 0; }
+	@media ( min-width: 782px ) {
+		.studio-header .studio-version { flex: 0 1 auto; min-width: 142px; }
+		.studio-space { min-width: 0; .components-dropdown, .studio-text { min-width: 0; max-width: 100%; } }
+	}
+	.studio-version { flex: 1 1 0; min-width: 0; max-width: max-content; .components-dropdown { min-width: 0; } .studio-text { max-width: 100%; > span { overflow: hidden; text-overflow: ellipsis; } } }
 	.studio-rule { margin-inline: 2px; }
-	@media ( max-width: 350px ) { .studio-space .studio-text > span, .studio-rule { display: none; } .studio-version .studio-text { padding-inline: 6px; gap: 3px; } }
-	.studio-split button { padding-inline: 9px; }
-	.studio-sizes { display: none; }
-	.studio-tool { width: 30px; height: 30px; }
-	.studio-pill { height: 36px; border-radius: 18px; }
-	.studio-segments button, .studio-text { height: 30px; }
-	.studio-stage { inset-block-start: 40px; }
-	// Leave room to scroll even the last line above the sheet and the keyboard.
-	.studio-stage { padding-block-end: var( --studio-below, 0px ); }
-	.studio-preview { inset: 92px 8px 8px; }
-	.studio-panel { inset-block-start: 92px; }
-	.studio-notices { inset-block-start: 92px; }
-	.studio-outline { width: min( 260px, calc( 100% - 20px ) ); }
+	.studio-split {
+		button { height: 38px; padding-inline: 10px; }
+		button:first-child { border-radius: 10px 3px 3px 10px; }
+		.components-dropdown button { width: 38px; border-radius: 3px 10px 10px 3px; }
+	}
+	.studio-zoom {
+		height: 44px;
+		border-radius: 22px;
+		inset-block-end: max( 10px, env( safe-area-inset-bottom ) );
+		.studio-tool, .studio-text { min-width: 44px; height: 44px; }
+	}
+	.studio-board > header { height: 36px; }
+	.studio-board__tools :is( .studio-tool, .components-button.studio-tool ) { min-width: 36px; height: 36px; }
+	.studio-stage { inset-block-start: 8px; padding-block-end: var( --studio-below, 0px ); }
+	.studio-preview { inset: 56px 8px 8px; }
+	.studio-panel, .studio-notices { inset-block-start: 58px; }
+	.studio-outline {
+		width: min( 304px, calc( 100% - 20px ) );
+		max-height: calc( 100% - 70px - var( --studio-keyboard, 0px ) );
+		z-index: 7;
+		font-size: 14px;
+		button, ul ul button { min-height: 44px; font-size: inherit; }
+		input[type="search"] { font-size: 16px; min-height: 44px; }
+	}
+	.studio .studio-row :is( textarea, select, input[type="text"] ) { padding: 10px 12px; font-size: 16px; min-height: 44px; height: auto; }
 	.studio-inspector {
+		font-size: 14px;
+		.studio-trail {
+			align-items: center;
+			ol { align-items: center; }
+			li::before { align-self: center; }
+			button { min-height: 44px; }
+		}
+		.studio-sheet-toggle, .studio-done { min-width: 44px; }
+		.studio-reset { min-height: 40px; }
 		inset: auto 0 var( --studio-keyboard, 0px );
 		width: auto;
 		max-height: 52%;
-		padding: 8px 14px calc( 12px + env( safe-area-inset-bottom ) );
+		padding: 4px 14px calc( 8px + env( safe-area-inset-bottom ) );
 		border-radius: 18px 18px 0 0;
 		z-index: 6;
 		&:not( [data-open] ) .studio-settings { display: none; }
 		// The keyboard leaves room for the text or for its settings.
 		[data-keyboard] &:not( :focus-within ) .studio-settings { display: none; }
 		[data-keyboard] & { max-height: 30dvh; }
-		.studio-trail { align-items: center; }
 		// On a phone, keep both handles off the lines above and below the selection.
 		.studio-arrange { align-items: center; }
 		.studio-block-tools {
@@ -873,6 +953,29 @@ body:has( .studio ) .spacepress-admin-notices__snackbar {
 	.studio:is( :has( .studio-inspector ), :has( .studio-notes ), [data-keyboard] ) .studio-zoom { display: none; }
 }
 
+@media ( max-width: 781px ) {
+	.studio-header { flex-wrap: wrap; column-gap: 4px; row-gap: 0; }
+	.studio-modes { order: 1; }
+	.studio-space-between { order: 2; flex: 0 0 100%; }
+	.studio-version { order: 3; }
+	.studio-save { order: 4; }
+	.studio-sizes { display: none; }
+	.studio-stage { inset-block-start: 48px; }
+	.studio-preview, .studio-outline, .studio-notices { inset-block-start: 100px; }
+	.studio-outline { max-height: calc( 100% - 110px - var( --studio-keyboard, 0px ) ); }
+	.studio-space .studio-text > span { max-width: 54px; }
+	@media ( max-width: 365px ) {
+		.studio-space .studio-text > span, .studio-rule { display: none; }
+		.studio-header .studio-tool, .studio-header .spacepress-admin-site-icon-link { width: 34px; }
+		.studio-header .studio-segments button { padding-inline: 6px; }
+		.studio-split button { padding-inline: 6px; }
+		.studio-version .studio-text { padding-inline: 3px; gap: 2px; svg { display: none; } }
+		.studio-header { padding-inline: 4px; }
+		.studio-inspector[data-field] .studio-trail li:first-child:has( + li + li ) { display: none; }
+		.studio-inspector[data-field] .studio-trail li:nth-last-child(2)::before { display: none; }
+	}
+}
+
 // The same InspectorControls slot expands into the workspace. Keep the document
 // mounted behind it so switching views retains the caret, history and draft.
 .studio[data-fields] {
@@ -889,20 +992,29 @@ body:has( .studio ) .spacepress-admin-notices__snackbar {
 		box-shadow: none;
 		overscroll-behavior: contain;
 		scroll-padding: 20px;
+		.sp-ui-content-search {
+			position: sticky;
+			z-index: 1;
+			top: calc( 58px - clamp( 16px, 4vw, 36px ) );
+			padding-block: 6px;
+			background: var( --studio-paper );
+		}
 		.studio-settings { display: block; }
 		.studio-trail {
 			position: sticky;
 			top: calc( -1 * clamp( 16px, 4vw, 36px ) );
 			margin-block-start: calc( -1 * clamp( 16px, 4vw, 36px ) );
-			padding-block: 18px;
+			height: 58px;
+			align-items: center;
+			padding-block: 0;
 			isolation: isolate;
 			z-index: 1;
 			background: var( --studio-paper );
 			border-block-end: 1px solid var( --studio-pressed );
 			font-size: 16px;
 		}
-		.studio-fields { margin: 0; border: 0; }
-		.sp-ui-content [data-active] { outline: 2px solid var( --sp-primary ); outline-offset: 3px; border-radius: 9px; scroll-margin-block: 76px; }
+		.studio-fields { margin: 0; border: 0; padding-block-start: 0; }
+		.sp-ui-content [data-active] { outline: 2px solid var( --sp-primary ); outline-offset: 3px; border-radius: 9px; scroll-margin-block: 118px; }
 		.sp-ui-content { gap: 18px; font-size: 15px; }
 		.sp-ui-content :is( label, legend, .sp-ui-content-label ) { color: var( --sp-fg ); font-size: 14px; }
 		.sp-ui-content :is( input, textarea ) { padding: 10px 12px; font-size: 16px; min-height: 44px; }
@@ -910,16 +1022,10 @@ body:has( .studio ) .spacepress-admin-notices__snackbar {
 	}
 	@media ( max-width: 781px ) {
 		.studio-inspector {
-			inset: 104px 0 var( --studio-keyboard, 0px );
+			inset: 98px 0 var( --studio-keyboard, 0px );
 			width: 100%;
 			padding-block-end: calc( 20px + env( safe-area-inset-bottom ) );
 			border-radius: 16px 16px 0 0;
 		}
 	}
-}
-@media ( max-width: 781px ) {
-	.studio-space:has( + .studio-modes button:nth-child(3) ) .studio-text > span { max-width: 52px; }
-	.studio-modes .studio-pill { height: 44px; border-radius: 22px; }
-	.studio-modes .studio-segments button { padding-inline: 7px; min-width: 44px; height: 44px; border-radius: 22px; }
-	.studio-header { align-items: center; }
 }

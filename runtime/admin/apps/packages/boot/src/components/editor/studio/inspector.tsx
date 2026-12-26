@@ -207,20 +207,21 @@ export function Inspector( { body, index, height, locked, field, narrow }: { bod
 	const describe = ( alt: string ) => void updateBlockAttributes( block.clientId, { alt } );
 	const current = name === 'core/image' ? attributes.url : ( styleAt( attributes.style, [ 'background', 'backgroundImage' ] ) as { url?: string } | undefined )?.url;
 	return (
-		<aside className="studio-panel studio-inspector" data-open={ data || opened || undefined } aria-label={ data ? __( 'Page data', 'spacepress-admin' ) : __( 'Selected block', 'spacepress-admin' ) }>
+		<aside className="studio-panel studio-inspector" data-field={ !! field || undefined } data-open={ data || opened || undefined } aria-label={ data ? __( 'Page data', 'spacepress-admin' ) : __( 'Selected block', 'spacepress-admin' ) }>
 			{ picking ? <Pictures value={ current as string | undefined } of={ name === 'core/image' ? { at: block.clientId, alt: plain( attributes.alt ), describe } : undefined } choose={ choose } back={ () => setPicking( false ) } /> : <>
 				<div className="studio-trail">
 					<nav aria-label={ __( 'Where the block is', 'spacepress-admin' ) }><ol>
 						{ [
-							<button key="page" type="button" onClick={ () => void clearSelectedBlock() }>{ __( 'Content', 'spacepress-admin' ) }</button>,
-							...trail.map( ( [ id, parent ] ) => <button key={ id } type="button" onClick={ () => void selectBlock( id, null ) }>{ blockName( parent, id === trail[ 0 ][ 0 ] ) }</button> ),
+							...( data ? [] : [ <button key="page" type="button" onClick={ () => void clearSelectedBlock() }>{ __( 'Content', 'spacepress-admin' ) }</button> ] ),
+							...( data ? [] : trail ).map( ( [ id, parent ] ) => <button key={ id } type="button" onClick={ () => void selectBlock( id, null ) }>{ blockName( parent, id === trail[ 0 ][ 0 ] ) }</button> ),
 							...( field ? [ <button key="block" type="button" onClick={ () => setWhole( 'all' ) }>{ blockName( name, ! trail.length ) }</button>,
 								...( field.section ? [ <button key="section" type="button" title={ field.section } onClick={ () => setWhole( 'section' ) }>{ field.section }</button> ] : [] ), field.label ] : [ blockName( name, ! trail.length ) ] ),
 						].slice( -3 ).map( ( crumb, at, shown ) => <li key={ at } aria-current={ at === shown.length - 1 ? 'true' : undefined }>{ crumb }</li> ) }
 					</ol></nav>
-					{ narrow && ! data && <Tool icon={ chevronDown } className="studio-sheet-toggle" label={ opened ? __( 'Hide settings', 'spacepress-admin' ) : __( 'Show settings', 'spacepress-admin' ) } aria-expanded={ opened } onClick={ () => setOpened( ! opened ) } /> }
+					{ field && ! data && <button type="button" className="studio-text studio-done" onClick={ () => void clearSelectedBlock() }>{ __( 'Done', 'spacepress-admin' ) }</button> }
+					{ narrow && ! data && ! field && <Tool icon={ chevronDown } className="studio-sheet-toggle" label={ opened ? __( 'Hide settings', 'spacepress-admin' ) : __( 'Show settings', 'spacepress-admin' ) } aria-expanded={ opened } onClick={ () => setOpened( ! opened ) } /> }
 				</div>
-				{ ! data && ! locked && ( narrow || found.up || found.down || found.remove || found.duplicate ) && <div role="group" aria-label={ __( 'Arrange', 'spacepress-admin' ) } className="studio-arrange">
+				{ ! data && ! field && ! locked && ( narrow || found.up || found.down || found.remove || found.duplicate ) && <div role="group" aria-label={ __( 'Arrange', 'spacepress-admin' ) } className="studio-arrange">
 					{ narrow && <BlockTools body={ body } index={ index } docked /> }
 					<Tool icon={ arrowUp } label={ __( 'Move up', 'spacepress-admin' ) } disabled={ ! found.up } onClick={ () => void moveBlocksUp( [ block.clientId ], rootOf( trail ) ) } />
 					<Tool icon={ arrowDown } label={ __( 'Move down', 'spacepress-admin' ) } disabled={ ! found.down } onClick={ () => void moveBlocksDown( [ block.clientId ], rootOf( trail ) ) } />

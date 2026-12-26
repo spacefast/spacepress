@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { store as blockStore } from '@wordpress/block-editor';
 import { privateApis as editorPrivateApis } from '@wordpress/editor';
-import { useViewportMatch } from '@wordpress/compose';
+import { useMediaQuery, useViewportMatch } from '@wordpress/compose';
 import { store as coreStore } from '@wordpress/core-data';
 import { useDispatch, useRegistry, useSelect } from '@wordpress/data';
 import { addFilter, removeFilter } from '@wordpress/hooks';
@@ -59,7 +59,8 @@ export function Studio( { postType, postId, isPreview, entityEditorPath, childre
 	children: ReactNode;
 } ) {
 	const registry = useRegistry();
-	const narrow = useViewportMatch( 'medium', '<' );
+	const small = useViewportMatch( 'medium', '<' );
+	const narrow = useMediaQuery( '(max-width: 1000px)' );
 	const { canvas: all } = useSession();
 	const [ canvas, setCanvas ] = useState< Canvas | null >( null );
 	const mounted = canvas?.postType === postType && canvas.postId === postId ? canvas : null;
@@ -88,7 +89,10 @@ export function Studio( { postType, postId, isPreview, entityEditorPath, childre
 	const listed = at >= 0;
 	const current = pages.find( ( page ) => page.key === key );
 
-	const [ phone, setPhone ] = useState( narrow );
+	// Screen size controls are hidden on phones. Always fit a phone there,
+	// then restore the chosen device when the controls are available again.
+	const [ devicePhone, setPhone ] = useState( false );
+	const phone = small || devicePhone;
 	const [ outline, setOutline ] = useState( false );
 	const [ previewing, setPreviewing ] = useState< Page | null >( null );
 	const [ sharing, setSharing ] = useState( false );
@@ -148,7 +152,7 @@ export function Studio( { postType, postId, isPreview, entityEditorPath, childre
 	const openTools = ( area: 'edit-post/block' | 'edit-post/document' ) => {
 		setPreviewing( null );
 		setTools( true );
-		if ( ! narrow ) setTimeout( () => void enableComplementaryArea( 'core', area ) );
+		if ( ! small ) setTimeout( () => void enableComplementaryArea( 'core', area ) );
 	};
 	const { reload, save } = versions;
 	useRecovery( { ready: on && versions.ready, build: versions.build, draft: versions.draft, collect: versions.collect } );
@@ -218,7 +222,7 @@ export function Studio( { postType, postId, isPreview, entityEditorPath, childre
 		setAside( true );
 		return true;
 	}, [ all, narrow, aside ] );
-	const hush = useClear( { on: live && stage.editable && ! previewing, stage: area, body, narrow, makeRoom } );
+	const { hush, revealField } = useClear( { on: live && stage.editable && ! previewing, stage: area, body, narrow, makeRoom } );
 	const chosen = useSelect( ( select ) => !! select( blockStore ).getSelectedBlockClientId(), [] );
 	// The page goes back to the middle once nothing is chosen, and not while someone chooses the next thing.
 	useEffect( () => {
@@ -276,7 +280,10 @@ export function Studio( { postType, postId, isPreview, entityEditorPath, childre
 			setWhole( null );
 			if ( ! chosen ) void registry.dispatch( blockStore ).selectBlock( component, null );
 			setDataBlock( component );
-		} else setDataBlock( null );
+		} else {
+			setDataBlock( null );
+			revealField();
+		}
 	};
 	const comments = useSelect( ( select ) => !! select( spAdminStore ).getDashboardContext()?.page_comments, [] );
 	const near = people.some( ( person ) => person.here );
@@ -337,7 +344,8 @@ export function Studio( { postType, postId, isPreview, entityEditorPath, childre
 	const zoomBy = ( by: 1 | -1 ) => {
 		const id = registry.select( blockStore ).getSelectedBlockClientId();
 		const element = live && body?.ownerDocument.defaultView?.frameElement;
-		const block = id && body?.querySelector( `[data-block="${ id }"]` )?.getBoundingClientRect();
+		const selected = id && body?.querySelector( `[data-block="${ id }"]` );
+		const block = selected && ( selected.querySelector( '[data-studio-chosen]' ) ?? selected ).getBoundingClientRect();
 		const box = area?.getBoundingClientRect();
 		if ( ! element || ! block || ! box ) return stage.step( by );
 		const outer = element.getBoundingClientRect();
@@ -399,7 +407,7 @@ export function Studio( { postType, postId, isPreview, entityEditorPath, childre
 							style={ on ? { '--i': all ? index : 0, '--h': frame.height ?? 640 } as CSSProperties : undefined }>
 							{ ( ! switcher.enabled || versions.ready ) && children }
 						</div>
-						{ editing && body && ! narrow && <BlockTools body={ body } index={ all ? index : 0 } height={ frame.height } /> }
+						{ editing && body && ! narrow && ! field && <BlockTools body={ body } index={ all ? index : 0 } height={ frame.height } /> }
 					</div>
 				</div>
 				{ on && outline && ! previewing && ! data && <Outline people={ people } switcher={ switcher } homePath={ homePath } body={ live ? body : null } height={ frame.height } region={ outlineRegion } close={ closeOutline } open={ open } reveal={ ( at ) => {

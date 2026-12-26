@@ -98,8 +98,21 @@ test('work on pages in the visual editor', { concurrency: true }, async (t) => {
     t.test('opening the outline on a portrait tablet leaves the page editable', async () => {
       const { page, button, heading, close } = await editor({ viewport: { width: 820, height: 1180 }, hasTouch: true });
       await button('Pages and sections').tap();
-      await expect(page.getByRole('navigation', { name: 'Pages and sections' })).toBeVisible();
+      const outline = page.getByRole('navigation', { name: 'Pages and sections' });
+      await expect(outline).toBeVisible();
+      await button('Pages and sections').tap();
+      const bounds = () => page.locator('.studio-editor').boundingBox();
+      await expect.poll(async () => (await bounds()).width).toBeCloseTo(796, 0);
+      await button('Zoom in').tap();
+      await page.setViewportSize({ width: 320, height: 700 });
+      await expect.poll(async () => (await bounds()).width).toBeCloseTo(296, 0);
+      await expect.poll(() => page.locator('.studio-stage').evaluate((stage) => stage.scrollWidth)).toBe(320);
+      await page.setViewportSize({ width: 820, height: 1180 });
+      await expect.poll(async () => (await bounds()).width).toBeCloseTo(796, 0);
+      await button('Pages and sections').tap();
+      await expect(outline).toBeVisible();
       await heading.tap();
+      await expect(outline).toHaveCount(0);
       await expect(page.getByRole('complementary', { name: 'Selected block' })).toBeVisible();
       await close();
     }),
@@ -121,6 +134,13 @@ test('work on pages in the visual editor', { concurrency: true }, async (t) => {
           const to = await canvas.locator('h2.wp-block-heading').first().boundingBox();
           const step = (share) => [x + 20 * share, y + (to.y - 10 - y) * share];
           await (touch ? touch.down(x, y) : page.mouse.move(x, y).then(() => page.mouse.down()));
+          if (touch) {
+            // Lifting a block from its dock must not edge-scroll away from the destination.
+            await touch.move(x, y - 10);
+            await expect(page.locator('.studio-chip')).toBeVisible();
+            await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+            assert.equal((await canvas.locator('h2.wp-block-heading').first().boundingBox()).y, to.y);
+          }
           for (let i = 1; i <= 10; i++) await (touch ? touch.move(...step(i / 10)) : page.mouse.move(...step(i / 10)));
           await expect(page.locator('.studio-chip')).toHaveText(/Before “One”/);
           await expect(page.locator('.studio-drop')).toBeVisible();
@@ -157,6 +177,11 @@ test('work on pages in the visual editor', { concurrency: true }, async (t) => {
     t.test('on a phone the list of pages goes away once it has been used', async () => {
       const { page, canvas, outline, toggle, button, close } = await pageWith(section('First', 'One.'), PHONE);
       await toggle();
+      const search = outline.getByRole('searchbox');
+      await search.fill('/not-a-page');
+      await expect(outline.getByRole('status')).toHaveText('No matches in these pages.');
+      await search.fill('/programme');
+      await expect(outline.getByRole('button')).toHaveCount(1);
       await outline.getByRole('button', { name: 'Programme' }).click();
       await expect(canvas.locator('.sessions h2')).toHaveText('Saturday');
       await expect(outline).toHaveCount(0);

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 
 import { SectionFields, type ContentField, type SectionFieldsProps } from "./components/SectionFields.js";
 
@@ -138,4 +138,24 @@ it("skips the outline for one section and keeps fields a build left out of its s
   expect(screen.getByLabelText("Title")).toHaveValue("Card");
   rerender(<SectionFields {...props} sections={[[["heading_1"]]]} />);
   expect(within(screen.getByRole("list", { name: "Page sections" })).getAllByRole("button")).toHaveLength(2);
+});
+
+it("keeps a matched field editable while its text changes", () => {
+  const many = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`line${i}`, text(`Line ${i}`)]));
+  const form = (value: string) => <SectionFields {...props} fields={many} sections={[]} values={{ line8: value }} onFocusField={() => {}} />;
+  const { rerender } = render(form("Old headline"));
+  const search = screen.getByLabelText("Find a field");
+  fireEvent.change(search, { target: { value: "HEADLINE" } });
+  expect(screen.queryByLabelText("Line 1")).toBeNull();
+  const match = screen.getByLabelText("Line 8");
+  act(() => match.focus());
+  rerender(form("New title"));
+  expect(match).toHaveFocus();
+  expect(match).toHaveValue("New title");
+  fireEvent.change(search, { target: { value: "Line 1" } });
+  expect(screen.getByLabelText("Line 1")).toBeVisible();
+  fireEvent.change(search, { target: { value: "missing" } });
+  expect(screen.getByText("No matching fields.")).toBeVisible();
+  fireEvent.change(search, { target: { value: "" } });
+  expect(screen.getByLabelText("Line 8")).toHaveValue("New title");
 });

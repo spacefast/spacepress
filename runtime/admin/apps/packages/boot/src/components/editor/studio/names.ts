@@ -47,6 +47,17 @@ function nameElement( element: Element, key: string ): Named[] {
 
 /** A React page is one block. Its sections are the elements a visitor sees below each other. */
 export function drawnSections( root: Element | null ): Named[] {
+	// A React island can wrap the entire page in a single layout alongside
+	// preload links and decorations. Its visible headings are the outline.
+	if ( root?.matches( '.sp-react-island-canvas' ) ) {
+		const headings = Array.from( root.querySelectorAll< HTMLElement >( HEADING ) ).filter( ( element ) => {
+			const box = element.getBoundingClientRect();
+			return box.height > 0 && box.bottom > 0 && box.right > 0;
+		} );
+		if ( headings.length ) return headings.map( ( element, index ) => ( {
+			key: 'heading' + index, element, name: element.innerText.replace( /\s+/g, ' ' ).trim(),
+		} ) ).filter( ( section ) => section.name );
+	}
 	while ( root?.children.length === 1 && ! root.children[ 0 ].matches( HEADING ) ) root = root.children[ 0 ];
 	const listed = Array.from( root?.children ?? [] ).filter( drawn );
 	const headed = listed.filter( headingIn );

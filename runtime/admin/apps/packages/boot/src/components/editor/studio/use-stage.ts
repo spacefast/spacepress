@@ -32,7 +32,8 @@ export function zooms( { count, width, outline, narrow }: Omit< Layout, 'aside' 
 	const row = count * width + ( count - 1 ) * GAP;
 	return {
 		inset, edge,
-		overview: Math.min( 0.5, bounded( ( room.width - inset - edge * 2 ) / row ) ),
+		// On touch screens leave room for a readable label and a deliberate tap.
+		overview: Math.min( 0.5, Math.max( narrow ? 136 / width : 0, bounded( ( room.width - inset - edge * 2 ) / row ) ) ),
 		focus: bounded( Math.min( 1, narrow ? ( room.width - edge * 2 ) / width : ( room.width * 0.604 ) / width ) ),
 		single: Math.max( EDITABLE, Math.min( 1, ( room.width - inset - edge - ( narrow ? edge : INSPECTOR ) ) / width ) ),
 	};
@@ -49,7 +50,15 @@ export function useStage( layout: Layout, active: boolean, body: HTMLElement | n
 	const still = useReducedMotion();
 	const { width, all } = layout;
 	const { inset, edge, overview, focus, single } = zooms( layout, room );
-	const zoom = chosen ?? ( all ? overview : single );
+	// A zoom chosen for the previous device can put the new page off screen.
+	const previousWidth = useRef( width );
+	const resized = previousWidth.current !== width;
+	const zoom = ( resized ? null : chosen ) ?? ( all ? overview : single );
+	useLayoutEffect( () => {
+		if ( ! resized ) return;
+		previousWidth.current = width;
+		setChosen( null );
+	}, [ resized, width ] );
 	// One page alone stands in the middle of the room there is.
 	const space = all ? 0 : room.width - inset - edge - ( layout.aside && ! layout.narrow ? INSPECTOR : edge );
 	const startAt = useCallback( ( scale: number ) => inset + edge + Math.max( 0, ( space - width * scale ) / 2 ), [ inset, edge, space, width ] );
@@ -90,9 +99,10 @@ export function useStage( layout: Layout, active: boolean, body: HTMLElement | n
 				stage.scrollTo( ( from.left + atX - from.start ) / from.zoom * z + x - atX, ( from.top + atY - TOP ) / from.zoom * z + TOP - atY );
 			}
 		};
-		if ( first || still || to?.now ) {
+		if ( first || still || resized || to?.now ) {
 			place( zoom, start );
 			if ( ! first || to ) scroll( 1, zoom, start );
+			if ( resized && ! all ) stage.scrollLeft = 0;
 			aim.current = null;
 			return;
 		}
@@ -110,7 +120,7 @@ export function useStage( layout: Layout, active: boolean, body: HTMLElement | n
 		};
 		frame.current = requestAnimationFrame( step );
 		return () => cancelAnimationFrame( frame.current );
-	}, [ stage, room.width, room.height, zoom, start, width, still, place, aimed ] );
+	}, [ stage, room.width, room.height, zoom, start, width, still, place, aimed, resized, all ] );
 
 	const move = useCallback( ( next: number | null, to: Aim ) => {
 		aim.current = to;

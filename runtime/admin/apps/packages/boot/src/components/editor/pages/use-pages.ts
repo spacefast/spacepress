@@ -62,6 +62,7 @@ export function usePages( { postType, postId }: OpenPage, enabled: boolean, keep
 	const [ batches, setBatches ] = useState( 1 );
 	const [ search, setSearch ] = useState( '' );
 	const current = pageKey( postType, postId );
+	const [ { react, unused }, setKnown ] = useState< { react: ReactPage[]; unused: number[] } >( { react: [], unused: [] } );
 	const { records, more, loading } = useSelect( ( select ) => {
 		const found: PageRecord[] = [];
 		if ( ! active ) return { records: found, more: false, loading: false };
@@ -70,7 +71,9 @@ export function usePages( { postType, postId }: OpenPage, enabled: boolean, keep
 		let last: object = QUERY;
 		let loading = false;
 		for ( let page = 1; page <= batches; page++ ) {
-			last = { ...QUERY, page, ...( search && { search } ) };
+			// WordPress can count the default privacy policy in the total but omit it
+			// for editors. Core-data then treats the entire batch as incomplete.
+			last = { ...QUERY, page, ...( unused.length && { exclude: unused } ), ...( search && { search } ) };
 			found.push( ...( core.getEntityRecords( ...args( last ) ) as PageRecord[] | null ) ?? [] );
 			loading ||= ! core.hasFinishedResolution( 'getEntityRecords', args( last ) );
 		}
@@ -86,8 +89,7 @@ export function usePages( { postType, postId }: OpenPage, enabled: boolean, keep
 			more: ( core.getEntityRecordsTotalPages( ...args( last ) ) ?? 1 ) > batches,
 			loading,
 		};
-	}, [ active, batches, search, current, keep ] );
-	const [ { react, unused }, setKnown ] = useState< { react: ReactPage[]; unused: number[] } >( { react: [], unused: [] } );
+	}, [ active, batches, search, current, keep, unused ] );
 	const [ reads, setReads ] = useState( 0 );
 	useEffect( () => {
 		if ( ! active ) return;

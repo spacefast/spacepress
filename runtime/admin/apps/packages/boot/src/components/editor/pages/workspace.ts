@@ -112,8 +112,23 @@ export function keepSnapshot( key: string, edits: unknown ) {
 const CONTROLS = 'script, style[data-studio], .block-list-appender, .block-editor-block-list__insertion-point, .components-placeholder, .components-spinner, [data-rich-text-placeholder], .collaborators-overlay-full';
 const STATES = [ 'is-selected', 'has-child-selected', 'is-highlighted', 'is-hovered', 'is-focused', 'is-typing', 'is-collaborator-selected' ];
 
-/** A copy without scripts. `urlOf` answers for a block that shows its link as plain text while it is edited. */
-export function takeSnapshot( key: string, body: HTMLElement, edits: unknown, urlOf: ( clientId: string ) => string | undefined ) {
+/** Use the component's save renderer for a still image, without running visitor scripts. */
+export function renderStill( doc: Document, name: string, props: unknown, children: boolean ) {
+	const draw = window.spReactBlocks?.[ name ]?.renderHtml;
+	if ( ! draw || ! props || typeof props !== 'object' || Array.isArray( props ) ) return;
+	const template = doc.createElement( 'template' );
+	try {
+		template.innerHTML = draw( { ...props }, children );
+	} catch {
+		// Browser-only components keep their existing content.
+		return;
+	}
+	for ( const script of template.content.querySelectorAll( 'script' ) ) script.remove();
+	if ( template.content.childElementCount || template.content.textContent?.trim() ) return template.content;
+}
+
+/** A copy without scripts. Read the current attributes before discarding editor controls. */
+export function takeSnapshot( key: string, body: HTMLElement, edits: unknown, attributesOf: ( clientId: string ) => Record< string, unknown > | null ) {
 	const doc = body.ownerDocument;
 	const root = doc.documentElement.cloneNode( true ) as HTMLElement;
 	// A sheet that is turned off is turned off in this document only. The copy would use it again.
@@ -123,7 +138,16 @@ export function takeSnapshot( key: string, body: HTMLElement, edits: unknown, ur
 	for ( const node of root.querySelectorAll( CONTROLS ) ) node.remove();
 	for ( const name of STATES ) for ( const node of root.querySelectorAll( '.' + name ) ) node.classList.remove( name );
 	for ( const node of root.querySelectorAll( '[data-block]' ) ) {
-		const url = urlOf( node.getAttribute( 'data-block' ) ?? '' );
+		const attributes = attributesOf( node.getAttribute( 'data-block' ) ?? '' );
+		// Do not freeze animations mid-frame. Keep nested blocks in the live copy
+		// because their content belongs to the editor, outside the adapter's props.
+		const canvas = node.querySelector( ':scope > .sp-react-island-canvas' );
+		const name = node.getAttribute( 'data-type' );
+		if ( canvas && name && ! canvas.querySelector( 'sp-slot, [data-block]' ) ) {
+			const output = renderStill( doc, name, attributes, false );
+			if ( output ) canvas.replaceChildren( output );
+		}
+		const url = typeof attributes?.url === 'string' ? attributes.url : undefined;
 		const label = url && node.querySelector( '.wp-block-button__link' );
 		if ( ! label ) continue;
 		const link = doc.createElement( 'a' );

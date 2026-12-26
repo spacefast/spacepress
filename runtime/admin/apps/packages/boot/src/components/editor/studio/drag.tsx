@@ -142,6 +142,9 @@ export function DragHandle( { body, index, clientId, label }: { body: HTMLElemen
 		const narrow = !! stage.closest( '[data-narrow]' );
 		let places: Place[] = [];
 		let read = -Infinity;
+		// Dragging up from the dock crosses the lower scroll zone on the way
+		// to the page. Only scroll down once the finger has left that zone.
+		let canScrollDown = ! narrow;
 		let turn = requestAnimationFrame( function follow( time ) {
 			const now = pointer.current;
 			if ( ! now ) return;
@@ -158,7 +161,8 @@ export function DragHandle( { body, index, clientId, label }: { body: HTMLElemen
 			}
 			const { top, bottom } = clearRoom( stage, { left: now.x, right: now.x }, narrow );
 			const edge = Math.min( 90, ( bottom - top ) / 6 );
-			const over = now.y < top + edge ? now.y - top - edge : now.y > bottom - edge ? now.y - bottom + edge : 0;
+			if ( now.from.y < bottom - edge || now.y < bottom - edge ) canScrollDown = true;
+			const over = now.y < top + edge ? now.y - top - edge : canScrollDown && now.y > bottom - edge ? now.y - bottom + edge : 0;
 			if ( over ) stage.scrollBy( 0, Math.max( -14, Math.min( 14, over / 4 ) ) );
 			turn = requestAnimationFrame( follow );
 		} );

@@ -105,10 +105,7 @@ export function usePageSwitcher( current: OpenPage, body: HTMLElement | null, ha
 		const edits: unknown = registry.select( coreStore ).getEntityRecordEdits( 'postType', postType, postId )?.blocks;
 		if ( ! body || ( hasLayout && ! body.querySelector( '[data-sp-layout]' ) ) || body.querySelector( '.components-spinner' ) ) return keepSnapshot( key, edits );
 		const blocks = registry.select( blockStore );
-		takeSnapshot( key, body, edits, ( id ) => {
-			const url: unknown = blocks.getBlockAttributes( id )?.url;
-			return typeof url === 'string' ? url : undefined;
-		} );
+		takeSnapshot( key, body, edits, ( id ) => blocks.getBlockAttributes( id ) );
 	}, [ body, key, postType, postId, hasLayout, registry ] );
 	useEffect( () => enabled ? onPageSwitch( capture ) : undefined, [ enabled, capture ] );
 

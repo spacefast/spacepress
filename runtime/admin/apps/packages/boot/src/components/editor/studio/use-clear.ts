@@ -3,7 +3,7 @@ import { store as blockStore } from '@wordpress/block-editor';
 import { useSelect } from '@wordpress/data';
 
 type Box = { left: number; top: number; right: number; bottom: number };
-type Mode = 'caret' | 'block' | 'pointer';
+type Mode = 'caret' | 'block' | 'pointer' | 'field';
 
 const GAP = 8;
 /** A second click has to find what the first one found, so nothing moves before it can have come. */
@@ -81,7 +81,9 @@ export function useClear( { on, stage, body, narrow, makeRoom }: {
 		const whole: Box = { left: Math.min( chosen.left, ...tools.map( ( { left } ) => left ) ), right: chosen.right, top: Math.min( chosen.top, ...tools.filter( ( { bottom } ) => bottom <= chosen.top + 2 ).map( ( { top } ) => top ) ), bottom: chosen.bottom };
 		const room = clearRoom( stage, whole, small );
 		if ( room.bottom - room.top < 24 ) return;
-		const down = state.mode === 'pointer' && line ? shift( line.top, line.bottom, room.top, room.bottom, [ line.top, line.bottom ] )
+		const down = state.mode === 'field' && ( chosen.top < room.top || chosen.bottom > room.bottom )
+			? chosen.top - room.top - Math.max( 0, ( room.bottom - room.top - ( chosen.bottom - chosen.top ) ) / 2 )
+			: state.mode === 'pointer' && line ? shift( line.top, line.bottom, room.top, room.bottom, [ line.top, line.bottom ] )
 			: shift( whole.top, whole.bottom, room.top, room.bottom, line ? [ line.top, line.bottom ] : [ whole.top, whole.top + room.bottom - room.top ] );
 		// After a click only the clicked place counts, so the page stays under the pointer. Its controls may
 		// stand over the edge of a block that takes all of the width.
@@ -208,8 +210,15 @@ export function useClear( { on, stage, body, narrow, makeRoom }: {
 		};
 	}, [ on, stage, body, ask ] );
 
-	/** The page is about to be shown at a place someone knows. A selection that comes back must not move it. */
-	return useCallback( () => { now.current.quiet = performance.now() + 900; clearTimeout( now.current.timer ); }, [] );
+	// A restored visit keeps its scroll position. Returning from Data is an
+	// explicit selection, even if the last interaction on the canvas was a swipe.
+	const hush = useCallback( () => { now.current.quiet = performance.now() + 900; clearTimeout( now.current.timer ); }, [] );
+	const revealField = () => {
+		if ( ! body?.querySelector( '[data-studio-chosen]' ) ) return;
+		Object.assign( now.current, { quiet: 0, browsing: false, pressed: -Infinity } );
+		ask( 'field', 0 );
+	};
+	return { hush, revealField };
 }
 
 /** The line that the caret is on, in the page's own pixels. */

@@ -331,18 +331,6 @@ const NESTED = `
 	}
 `;
 
-// The iframe shows the admin through a page that sets no background, so text can
-// vanish into it. Give the page the browser's own, as in a tab.
-function paintBackdrop( doc: Document ) {
-	const { documentElement: html, body, defaultView: view } = doc;
-	const clear = ( element: Element ) => {
-		const style = view?.getComputedStyle( element );
-		return ! style || ( /^(?:transparent|rgba\(0, 0, 0, 0\))?$/.test( style.backgroundColor ) && [ '', 'none' ].includes( style.backgroundImage ) );
-	};
-	if ( clear( html ) && clear( body ) ) html.style.backgroundColor = 'Canvas';
-	return () => { html.style.backgroundColor = ''; };
-}
-
 // For a theme without theme.json, WordPress adds wp-admin's own `common` and `forms` sheets to the
 // canvas, and a reset that needs them. No visitor gets them, and their unlayered rules (`.hidden`,
 // `p`, `ul`) beat every rule a site keeps in a cascade layer, as Tailwind does.
@@ -374,6 +362,12 @@ export function attachCanvasStyles( body: HTMLElement, styles: string[] ) {
 	const doc = body.ownerDocument;
 	// App CSS can style the document canvas, never wp-admin itself.
 	if ( doc === document ) return;
+	// Paint behind the document. Sampling the page during Gutenberg's background
+	// transition can mistake a dark page for a transparent one and cover it in white.
+	const frame = doc.defaultView?.frameElement;
+	const backdrop = frame instanceof HTMLIFrameElement ? frame.style : undefined;
+	const previous = backdrop?.backgroundColor;
+	if ( backdrop && ! previous ) backdrop.backgroundColor = 'Canvas';
 	// A bare header can be taller than the viewport when Gutenberg autofocuses
 	// the new title. Project it only once its styles have loaded or failed.
 	let unmount: ( () => void ) | undefined;
@@ -382,9 +376,7 @@ export function attachCanvasStyles( body: HTMLElement, styles: string[] ) {
 	function render( layout: string | null | undefined, component = false, images?: LayoutImages ) {
 		project = () => {
 			unmount?.();
-			const release = layout ? mountSiteLayout( body, layout, component, images ) : undefined;
-			const unpaint = paintBackdrop( doc );
-			unmount = () => { unpaint(); release?.(); };
+			unmount = layout ? mountSiteLayout( body, layout, component, images ) : undefined;
 		};
 		update();
 	}
@@ -448,6 +440,7 @@ export function attachCanvasStyles( body: HTMLElement, styles: string[] ) {
 		project = undefined;
 		unmount?.();
 		canvas.remove();
+		if ( backdrop && ! previous ) backdrop.backgroundColor = '';
 		restoreAdminStyles?.();
 		if ( marked ) body.classList.remove( 'spacepress-app' );
 		for ( const link of sheets ) {

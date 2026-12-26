@@ -50,7 +50,7 @@ try {
     const sent = { uploads: 0, bytes: 0, runs: [] };
     page.on("request", (r) => {
       if (r.method() === "PATCH") sent.bytes += Number(r.headers()["content-length"] ?? r.postDataBuffer()?.length ?? 0);
-      if (r.method() === "POST" && /\/files\/clips$/.test(r.url())) sent.uploads++;
+      if (r.method() === "POST" && /\/files\/clips\/attachment$/.test(r.url())) sent.uploads++;
       if (/actions\/submitReport$|submit-report\/run$/.test(r.url())) sent.runs.push(r.postData());
     });
     const text = (name, size) => ({ name, mimeType: "text/plain", buffer: Buffer.from(new Uint8Array(size).map((_, i) => 97 + ((i + (i >> 12) + (i >> 20)) % 26))) });
@@ -111,7 +111,7 @@ try {
     const answer = Promise.withResolvers();
     const arrived = Promise.withResolvers();
     const released = Promise.withResolvers();
-    const small = /\/files\/clips$/;
+    const small = /\/files\/clips\/attachment$/;
     await page.route(small, async (route) => {
       const response = await route.fetch();
       arrived.resolve();
@@ -159,7 +159,7 @@ try {
       await delayed.close();
     }
 
-    // Older runtimes ignore the purpose. Ask the real bucket for its ordinary, unsigned
+    // Simulate an intermediary returning an ordinary, unsigned
     // receipt. Neither form path may send it as a reference, even on a second click.
     out.unsigned = [];
     for (const fallback of [false, true]) {
@@ -174,7 +174,13 @@ try {
       mixed.on("request", (r) => {
         if (r.method() === "POST" && !small.test(r.url())) posts.push([r.isNavigationRequest(), new URLSearchParams(r.postData()).get("attachment")]);
       });
-      await mixed.route(small, (route) => route.continue({ postData: route.request().postData().replace('name="for"', 'name="old"') }));
+      await mixed.route(small, async (route) => {
+        const response = await route.fetch({
+          url: route.request().url().slice(0, -"/attachment".length),
+          postData: route.request().postData().replace('name="for"', 'name="old"'),
+        });
+        await route.fulfill({ response });
+      });
       await title.fill("Keep this title");
       await attachment.setInputFiles(text("unsigned.txt", 10));
       const before = await count();
@@ -227,7 +233,7 @@ try {
     });
     const firstPart = Promise.withResolvers();
     const continuePart = Promise.withResolvers();
-    await group.route("**/clips/tus/*", async (route) => {
+    await group.route("**/clips/attachment/tus/*", async (route) => {
       if (route.request().method() === "PATCH") {
         firstPart.resolve();
         await continuePart.promise;
@@ -284,7 +290,7 @@ try {
     await other.close();
 
     // A site without the parts route, and a lost answer: only another choice of the file can send it again.
-    await page.route(/\/clips\/tus$/, (route) => route.fulfill({ status: 404, contentType: "application/json", body: '{"code":"not_found","detail":"No such route"}' }));
+    await page.route(/\/clips\/attachment\/tus$/, (route) => route.fulfill({ status: 404, contentType: "application/json", body: '{"code":"not_found","detail":"No such route"}' }));
     await page.route(small, async (route) => { await route.fetch(); await route.abort(); });
     await form.locator('[name="title"]').fill("Lost");
     await form.locator('[name="attachment"]').setInputFiles(text("unknown.txt", 10));
@@ -292,7 +298,7 @@ try {
     await form.locator("[data-sp-form-error]").waitFor();
     out.unknown = await form.locator("[data-sp-form-error]").textContent();
     await page.unroute(small);
-    await page.unroute(/\/clips\/tus$/);
+    await page.unroute(/\/clips\/attachment\/tus$/);
 
     // The page's client is from before the bucket was added.
     await page.evaluate(() => { globalThis[Symbol.for("sp/pageClient")] = { files: {} }; });

@@ -17,6 +17,10 @@ upload carries it, and that answer needs the secret `uploadId`.
 
 `f.file(bucket)` in an input still takes an ID, with no new checks: existing apps rely on it.
 
+An action uses the bucket's `/attachment` path for the whole file and every part. Its upload records also belong to
+that path. Older workers ignore extra metadata on ordinary uploads. They refuse the separate path, so a client can
+retry on an updated worker without creating a file that has no reference. Ordinary uploads keep their existing paths.
+
 ## Order and retries
 
 The action's access rule is checked when the upload begins, on every part and at the commit, so nobody fills a bucket for an action they

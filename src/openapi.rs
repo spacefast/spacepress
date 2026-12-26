@@ -1361,6 +1361,43 @@ impl Builder<'_> {
             .errors(&[403, 409, 413, 503]),
         );
         self.resumable("Files", &base, &format!("files.{name}"), create, &file);
+        let purposes: Vec<_> = self
+            .schema
+            .actions
+            .values()
+            .flat_map(|action| {
+                crate::schema::upload_inputs(&action.input)
+                    .into_iter()
+                    .filter(move |(_, bucket)| *bucket == name)
+                    .map(move |(path, _)| format!("{}.{path}", action.name))
+            })
+            .collect();
+        if !purposes.is_empty() {
+            let attachment = format!("{base}/attachment");
+            let mut key = upload_key();
+            key["required"] = json!(true);
+            let mut form = upload(
+                "The file and the action input it is for.",
+                json!({ "for": { "type": "string", "enum": purposes } }),
+            );
+            form["content"]["multipart/form-data"]["schema"]["required"] = json!(["file", "for"]);
+            self.paths.add(
+                &attachment,
+                "post",
+                Op::new(
+                    "Files",
+                    format!("files.{name}.attachment.upload"),
+                    format!("Upload a file for an action to {name}"),
+                    "Requires permission to upload and to run the action. Keep the same path for each part and retry so older sites cannot store a file without its action reference.",
+                )
+                .rule(create)
+                .params([key])
+                .body(form)
+                .ok(201, envelope("The stored file and its action reference.", file.clone()))
+                .errors(&[400, 403, 409, 413, 422, 503]),
+            );
+            self.resumable("Files", &attachment, &format!("files.{name}.attachment"), create, &file);
+        }
         self.paths.add(
             &format!("{base}/{{id}}"),
             "get",

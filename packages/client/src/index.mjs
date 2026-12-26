@@ -3018,7 +3018,8 @@ export function createClient(SCHEMA, options = {}) {
             previewLink
         };
     }
-    const visitorUploads = (route)=>{
+    const visitorUploads = (base, fields)=>{
+        const route = fields?.for === undefined ? base : base + "/attachment";
         const from = currentSid();
         let visitor = !held();
         const anonymous = visitor;
@@ -3071,12 +3072,12 @@ export function createClient(SCHEMA, options = {}) {
         const opts = {
             ...given
         };
-        const { send, run } = visitorUploads(route);
+        const { send, run } = visitorUploads(route, fields);
         return run(()=>sendFile(send, file, opts, fields), opts.signal);
     };
     const enter = turnstile(3);
     const uploadTask = (route, file, given, fields = {})=>{
-        const { send, run } = visitorUploads(route);
+        const { send, run } = visitorUploads(route, fields);
         return steeredUpload(send, file, given, fields, async (attempt, signal)=>{
             const leave = await enter(signal);
             try {

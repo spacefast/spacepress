@@ -12,12 +12,12 @@ final class BucketTarget implements UploadTarget {
 
 	private readonly array $bucket;
 
-	public function __construct( private readonly string $bucket_name ) {
+	public function __construct( private readonly string $bucket_name, private readonly bool $attachment = false ) {
 		$this->bucket = Files::bucket( $bucket_name );
 	}
 
 	public function name(): string {
-		return 'files/' . $this->bucket_name;
+		return 'files/' . $this->bucket_name . ( $this->attachment ? '/attachment' : '' );
 	}
 
 	public function check( ?int $size, array $spec, Viewer $viewer ): void {
@@ -32,6 +32,9 @@ final class BucketTarget implements UploadTarget {
 	}
 
 	private function allow_purpose( array $spec, Viewer $viewer ): void {
+		if ( $this->attachment && ! isset( $spec['for'] ) ) {
+			throw HttpError::invalidInput( 'Name the action input this file is for', '/for' );
+		}
 		if ( isset( $spec['for'] ) ) {
 			FileInput::allow( $spec['for'], $this->bucket_name, $viewer );
 		}

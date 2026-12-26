@@ -490,7 +490,9 @@ function uploadSite(options: { chunkBytes?: unknown; older?: boolean; whole?: bo
   const fetch = async (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
     init.signal?.throwIfAborted();
     const body = init.body;
-    const request = { method: init.method ?? "GET", path: String(input).split("/files/decks")[1], bytes: body instanceof ArrayBuffer ? body.byteLength : body instanceof FormData ? (body.get("file") as File).size : 0 };
+    const route = String(input).split("/files/decks")[1];
+    if (options.older && route.startsWith("/attachment")) return refuse(404, "not_found");
+    const request = { method: init.method ?? "GET", path: route.replace(/^\/attachment(?=\/|$)/, ""), bytes: body instanceof ArrayBuffer ? body.byteLength : body instanceof FormData ? (body.get("file") as File).size : 0 };
     sent.push(request);
     const early = options.fault?.(request, "in");
     if (early) return early;
@@ -963,6 +965,17 @@ function reportSite(act: (input: any, calls: number) => Response, options: Param
   return { site, inputs, fetch, client: mod.createClient({ url, fetch }) };
 }
 const refusedWith = (status: number, code: string, pointer?: string) => json(status, { type: "about:blank", title: code, status, code, detail: code, pointer });
+
+test("an older worker refuses files for actions without storing them as ordinary files", async () => {
+  const { client, inputs, site } = reportSite(() => json(200, {}), { older: true });
+  for (const size of [5, MIB + 1]) {
+    const attachment = new File([pattern(size)], "report.txt");
+    await assert.rejects(client.actions.submitReport({ attachment }), { code: "not_found" });
+    await assert.rejects(client.files.decks.upload(attachment, { for: "submitReport.attachment" }), { code: "not_found" });
+  }
+  assert.deepEqual([site.files, inputs], [[], []]);
+  assert.deepEqual(await client.files.decks.upload(new File(["plain"], "plain.txt")), { id: 1 });
+});
 
 test("an action uploads the files in its input first, and a retry after a failure uploads nothing twice", async () => {
   const { site, inputs, client } = reportSite((_, calls) => (calls === 1 ? refusedWith(500, "down") : json(200, { ok: calls })));

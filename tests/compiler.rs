@@ -1818,7 +1818,18 @@ fn action_files_and_steered_uploads() {
         "{types}"
     );
     assert!(read("client/schema.ts").contains("\"more.note\": \"notes\""));
-    assert!(read("openapi.json").contains("f.upload()"));
+    let openapi: serde_json::Value = serde_json::from_str(&read("openapi.json")).unwrap();
+    let paths = &openapi["paths"];
+    let form = &paths["/files/notes/attachment"]["post"]["requestBody"]["content"]["multipart/form-data"]["schema"];
+    assert_eq!(
+        form["properties"]["for"]["enum"],
+        serde_json::json!(["submit.more.note"])
+    );
+    assert_eq!(form["required"], serde_json::json!(["file", "for"]));
+    assert_eq!(
+        paths["/files/scans/attachment/tus/{uploadId}"]["patch"]["operationId"],
+        "files.scans.attachment.uploadPart"
+    );
 
     std::fs::write(
         dir.path().join("sp/app/page.tsx"),

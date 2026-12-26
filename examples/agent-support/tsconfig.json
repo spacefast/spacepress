@@ -1,0 +1,18 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "jsxImportSource": "spacepress",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "paths": {
+      "spacepress": ["../../types/spacepress/index.d.ts"],
+      "spacepress/*": ["../../types/spacepress/*.d.ts"],
+      "spacepress/server/wp": ["../../types/spacepress/server-wp.d.ts"]
+    }
+  },
+  "include": ["*.ts", "app/**/*.tsx", "components/**/*.tsx", "../../types/spacepress/assets.d.ts"]
+}

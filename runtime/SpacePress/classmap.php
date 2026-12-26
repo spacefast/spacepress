@@ -225,6 +225,8 @@ return array(
 	'SpacePress\\Wp\\Address'                      => __DIR__ . '/Wp/Address.php',
 	'SpacePress\\Wp\\AgentScope'                   => __DIR__ . '/Wp/AgentScope.php',
 	'SpacePress\\Wp\\AgentSkills'                  => __DIR__ . '/Wp/AgentSkills.php',
+	'SpacePress\\Wp\\Agents\\Conversation'         => __DIR__ . '/Wp/Agents/Conversation.php',
+	'SpacePress\\Wp\\Agents\\Tools'                => __DIR__ . '/Wp/Agents/Tools.php',
 	'SpacePress\\Wp\\AppRouter'                    => __DIR__ . '/Wp/AppRouter.php',
 	'SpacePress\\Wp\\Authors'                      => __DIR__ . '/Wp/Authors.php',
 	'SpacePress\\Wp\\BrandUpgrade'                 => __DIR__ . '/Wp/BrandUpgrade.php',

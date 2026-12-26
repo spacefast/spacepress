@@ -1,4 +1,4 @@
-// `create-spacepress --import`: turns a Next.js or TanStack Start app into a SpacePress app.
+// `create-spacepress --import`: turns an Astro, Next.js or TanStack Start app into a SpacePress app.
 // Everything is planned and compiled in a temporary copy. The project changes only if that works. Planning runs the
 // app's own Sass and MDX packages and the functions that read its content files, so an import, or a dry run, trusts them
 // as the app's build does.
@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { Edits, ImportError, parseModule, source, walk } from './ast.mjs';
+import { planAstro } from './astro.mjs';
 import { canvasPages } from './canvas.mjs';
 import { CONTENT } from './content.mjs';
 import { lasting } from './kept.mjs';
@@ -61,7 +62,8 @@ function planOnce(root, {
   if (clientRouting && (isNext(project) || !isTanStack(project))) throw new ImportError(`${routerFlag} requires a TanStack Start project`);
   if (isNext(project)) { state.framework = 'Next.js'; planNext(state); }
   else if (isTanStack(project)) { state.framework = 'TanStack Start'; if (clientRouting) clientRouter(state, clientRouting === 'native'); else planTanStack(state); }
-  else throw new ImportError(`${project.root} isn't a Next.js or TanStack Start app: package.json lists neither next nor @tanstack/react-start.`);
+  else if (project.dependency('astro')) { state.framework = 'Astro'; planAstro(state, canvas); }
+  else throw new ImportError(`${project.root} isn't an Astro, Next.js or TanStack Start app: package.json must list astro, next or @tanstack/react-start.`);
   // Files the browser build loads by a name worked out while the code runs are browser code like any other.
   for (const file of named) {
     browserModule(state, file);
@@ -153,7 +155,13 @@ function output(state, canvas) {
   // Tailwind's plugins load it from beside them.
   const needsTailwind = (dep) => { try { return Boolean(manifestAt(join(project.root, 'node_modules', dep)).peerDependencies?.tailwindcss); } catch { return false; } };
   if (state.tailwind && Object.keys({ ...manifest.dependencies, ...manifest.devDependencies }).some((dep) => !FRAMEWORK_PACKAGES.test(dep) && needsTailwind(dep))) used.add('tailwindcss');
-  for (const key of ['dependencies', 'devDependencies']) for (const dep of Object.keys(manifest[key] ?? {})) if (FRAMEWORK_PACKAGES.test(dep) && !used.has(dep)) delete manifest[key][dep];
+  const frameworkPackages = state.framework === 'Astro' ? /^astro$/ : FRAMEWORK_PACKAGES;
+  if (state.framework === 'Astro') {
+    // A project may still use astro/tsconfigs, astro/client or a standalone component.
+    const removed = new Set(state.remove);
+    if (project.files.some((file) => !removed.has(file) && (/\.astro$/.test(file) || /(?:[tj]sconfig[^/]*\.json|\.d\.ts)$/.test(file) && project.read(file).includes('astro/')))) used.add('astro');
+  }
+  for (const key of ['dependencies', 'devDependencies']) for (const dep of Object.keys(manifest[key] ?? {})) if (frameworkPackages.test(dep) && !used.has(dep)) delete manifest[key][dep];
   // The build brings Tailwind 4. A config that imports Tailwind's types keeps a matching copy.
   if (state.tailwind3) for (const key of ['dependencies', 'devDependencies']) if (manifest[key]?.tailwindcss) manifest[key].tailwindcss = '^4';
   manifest.scripts = scripts(state, manifest.scripts ?? {});
@@ -299,6 +307,17 @@ function scripts(state, before) {
   const after = {};
   const changed = [];
   for (const [name, command] of Object.entries(before)) {
+    if (state.framework === 'Astro') {
+      if (!/\bastro\b/.test(command) && !/^(?:pre|post)?(?:dev|start|preview|build)$/.test(name)) {
+        after[name] = command;
+        continue;
+      }
+      const match = /^astro(?:\s+(dev|build|check|preview))?$/.exec(command.trim());
+      if (!match) { state.block('package.json', `port the "${name}" script before importing. Run Astro directly without extra commands or options`); continue; }
+      if (match[1] && match[1] !== 'preview') after[name] = `spacepress ${match[1]}`;
+      changed.push(`${name}: "${command}" ${after[name] ? '→ "' + after[name] + '"' : 'removed'}`);
+      continue;
+    }
     const kept = [];
     let last = '';
     for (const part of command.split(/(\s*(?:&&|\|\||;|\||(?<!>)&(?![>\d]))\s*)/)) {
@@ -667,7 +686,7 @@ function packageManager(root) {
 }
 const run = (command, args, cwd) => new Promise((done, fail) => { const child = spawn(command, args, { cwd, stdio: ['ignore', 2, 2] }); child.once('error', fail); child.once('exit', done); });
 
-export const usage = `Import a Next.js or TanStack Start app:
+export const usage = `Import an Astro, Next.js or TanStack Start app:
   npx create-spacepress@latest --import [directory]
 
   --native-router Replace Start and TanStack Router with SpacePress pages and navigation
@@ -706,7 +725,8 @@ export async function importApp(args, version) {
     if (status.trim()) throw new Error('Commit or stash your changes first, so the import is the only thing in `git diff`. Or pass --allow-dirty. Nothing was changed.');
   }
   if (!existsSync(join(root, 'node_modules'))) throw new Error('Install this app\'s dependencies first. The importer compiles against them. Nothing was changed.');
-  const workspace = clientRouting && workspaceRoot(root);
+  const manifest = existsSync(join(root, 'package.json')) && manifestAt(root);
+  const workspace = (clientRouting || manifest.dependencies?.astro || manifest.devDependencies?.astro) && workspaceRoot(root);
   if (workspace && workspace !== root && !flags.has('--dry-run') && !flags.has('--no-install')) {
     throw new Error('Use --no-install inside a pnpm workspace. The shared lockfile is outside the import backup. Run pnpm install from the workspace after reviewing the import.');
   }

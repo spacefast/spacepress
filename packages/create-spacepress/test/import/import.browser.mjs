@@ -63,6 +63,29 @@ async function imported(name, more = {}) {
 
 // The apps install, import and build at the same time.
 describe('create-spacepress --import', { concurrency: true }, () => {
+test('a static Astro layout becomes editable Pages with each document head and public image intact', async () => {
+  const { project, url, page, errors, open } = await imported('astro');
+  await open('/');
+  assert.equal(await page.title(), 'Hills & valleys');
+  assert.deepEqual(await page.getByRole('heading', { level: 1 }).allTextContents(), ['Hills & valleys']);
+  assert.equal(await page.getAttribute('meta[name=description]', 'content'), 'Café &amp; brood — € 8,50');
+  assert.equal(await page.getAttribute('html', 'lang'), 'en');
+  assert.equal(await page.$eval('main', (main) => getComputedStyle(main).maxWidth), '720px');
+  assert.equal(await page.$eval('img[alt="The ridge"]', (img) => img.naturalWidth), 72);
+  assert.equal(await page.textContent('main p'), 'Open');
+  assert.equal(await page.textContent('footer'), '2027');
+  await page.getByText('Take the ridge →').click();
+  await page.waitForURL(url + '/notes/ridge/?x=1&y=2#top');
+  assert.equal(await page.title(), 'South &amp; ridge');
+  assert.deepEqual(await page.getByRole('heading', { level: 1 }).allTextContents(), ['South &amp; ridge']);
+  assert.equal(await page.getAttribute('meta[name=description]', 'content'), 'From the old bridge.');
+  assert.equal(await page.textContent('main p'), 'Keep left at the fork & look for the red marker.');
+  assert.equal((await fetch(url + '/notes/missing/')).status, 404);
+  assert.deepEqual(errors, []);
+  const { stdout } = await exec(bin, ['check', project, '--json'], { env });
+  assert.deepEqual(JSON.parse(stdout).routePlan.filter((route) => route.type === 'page').map(({ pattern, editing }) => [pattern, editing]).sort(), [['/', 'page'], ['/notes/ridge', 'page']]);
+});
+
 test('an imported Next.js app serves its pages, islands, metadata and API routes', async () => {
   const { project, url, page, errors, open } = await imported('next');
   await open('/');

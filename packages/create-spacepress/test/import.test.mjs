@@ -392,11 +392,68 @@ test('the command changes nothing when it refuses, and says what to do', async (
   assert.deepEqual((await readdir(directory, { recursive: true })).sort(), before);
   assert.match(await readFile(join(directory, 'package.json'), 'utf8'), /"next"/);
   const other = await app(t, {}, { react: '19.0.0' });
-  await assert.rejects(exec(process.execPath, [command, '--import', other, '--allow-dirty'], { env }), (error) => /isn't a Next\.js or TanStack Start app/.test(error.stderr));
+  await assert.rejects(exec(process.execPath, [command, '--import', other, '--allow-dirty'], { env }), (error) => /isn't an Astro, Next\.js or TanStack Start app/.test(error.stderr));
 });
 
 const page = 'export default function Page() { return <p>Hi</p>; }';
 const refuses = async (t, files, expected, dependencies) => assert.match(reasons(plan(await app(t, files, dependencies))), expected, Object.keys(files).join(', '));
+
+const astro = { astro: '7.5.3' };
+
+test('Astro pages become editable blocks and undo restores the app after each import', async (t) => {
+  const root = await app(t, {
+    'package.json': JSON.stringify({ name: 'trails', scripts: { build: 'astro build', preview: 'astro preview', lint: 'tsc --noEmit' }, dependencies: { ...astro, vite: '8' } }),
+    'src/pages/index.astro': '---\nimport Wrapper from "../layouts/Wrapper.astro";\n---\n<Wrapper title="Valley"><a href="/ridge">View ridge</a></Wrapper>',
+    'src/layouts/Wrapper.astro': '<main><h1>{Astro.props.title}</h1><slot /></main>',
+    'src/pages/ridge.astro': '<h1>Ridge</h1>',
+    'public/path.svg': '<svg />',
+  }, astro);
+  const originals = new Map(await Promise.all(['package.json', 'src/pages/index.astro', 'src/layouts/Wrapper.astro', 'src/pages/ridge.astro', 'public/path.svg'].map(async (file) => [file, await readFile(join(root, file))])));
+  for (let cycle = 0; cycle < 2; cycle++) {
+    const state = plan(root);
+    assert.deepEqual(state.blocks, []);
+    assert.deepEqual(state.canvas, [
+      { route: '/', file: 'sp/app/page.md', fields: ['heading', 'href', 'label'] },
+      { route: '/ridge', file: 'sp/app/ridge/page.md', fields: ['heading'] },
+    ]);
+    await apply(state, root);
+    const manifest = JSON.parse(await readFile(join(root, 'package.json')));
+    assert.deepEqual(manifest.scripts, { build: 'spacepress build', dev: 'spacepress dev', check: 'spacepress check', lint: 'tsc --noEmit' });
+    assert.equal(manifest.dependencies.vite, '8');
+    assert.equal(manifest.dependencies.astro, undefined);
+    assert.deepEqual(await readFile(join(root, 'public/path.svg')), originals.get('public/path.svg'));
+    const output = join(root, 'sp/dist');
+    await mkdir(output, { recursive: true });
+    await writeFile(join(output, 'index.html'), String(cycle));
+    const { savedIn } = await undo(root);
+    assert.equal(await readFile(join(root, savedIn, 'sp/dist/index.html'), 'utf8'), String(cycle));
+    for (const [file, bytes] of originals) assert.deepEqual(await readFile(join(root, file)), bytes);
+  }
+  assert.equal(await readFile(join(root, KEPT, 'sp/dist/index.html'), 'utf8'), '0');
+});
+
+test('a static Astro conversion refuses unported behavior without running project code', async (t) => {
+  const page = { 'src/pages/index.astro': '<h1>Home</h1>' };
+  for (const [file, content, reason] of [
+    ['server.js', 'throw Error("must not run")', /custom npm start server/],
+    ['package.json', JSON.stringify({ dependencies: astro, scripts: { predev: 'node gate.js' } }), /port the "predev" script/],
+    ['src/middleware/index.ts', 'throw Error("must not run")', /request handlers/],
+    ['src/pages/api.ts', 'export function GET() {}', /fixed .astro page/],
+    ['src/pages/[slug].astro', '<h1>Post</h1>', /fixed, non-reserved/],
+    ['src/pages/index.astro', '---\nconst response = await fetch("https:\/\/example.invalid");\n---\n<h1>Home</h1>', /fixed string or number/],
+    ['src/pages/index.astro', '<h1>{Astro.request.url}</h1>', /fixed string or number/],
+    ['src/pages/index.astro', '<p>{1 + true}</p>', /fixed string or number/],
+    ['src/pages/index.astro', '<p>{`hello${null},${undefined}`}</p>', /fixed string or number/],
+    ['src/pages/index.astro', '<p style="white-space:pre-wrap">One  two</p>', /whitespace-sensitive/],
+    ['src/pages/index.astro', '<h1>Home</h1><script>alert(1)</script>', /<script>/],
+    ['src/pages/index.astro', '<Counter client:load />', /client:load/],
+    ['src/pages/index.astro', '---\nimport Page from "./index.astro";\n---\n<Page />', /cyclic/],
+    ['astro.config.mjs', 'export default { integrations: [secure()] }', /integrations/],
+    ['astro.config.mjs', 'export default { base: "/site" }', /base/],
+    ['package.json', JSON.stringify({ dependencies: astro, scripts: { build: 'node gate.js && astro build' } }), /port the "build" script/],
+  ]) await refuses(t, { ...page, [file]: content }, reason, astro);
+  await refuses(t, page, /EmDash/, { ...astro, emdash: '1' });
+});
 
 test('access checks that would stop running are refused', async (t) => {
   const gate = { 'node_modules/@clerk/nextjs/package.json': '{"peerDependencies":{"react":"*"}}', 'node_modules/gatekit/package.json': '{"peerDependencies":{"react":"*"},"exports":{".":{"react-server":"./s.js","default":"./c.js"}}}', 'node_modules/wrap/package.json': '{"peerDependencies":{"react":"*"},"main":"i.js"}', 'node_modules/wrap/i.js': 'module.exports = {}' };

@@ -652,7 +652,9 @@ const readable = (el) => read || !el.closest("[data-wp-router-region]");
 function whenRead() {
   if (read) return;
   if (document.documentElement.dataset.spRouter === "ready") { read = true; return; }
-  const go = () => { if (!read) { read = true; retry(); } };
+  // Register every nested island before committing the outer one. A visitor can
+  // already be clicking a control whose server element the redraw will replace.
+  const go = () => { if (!read) { read = true; flushSync(retry); } };
   document.addEventListener("sp:router-ready", go, { once: true });
   // The router's script can fail to load. Importing it again gives the same module, or the same error.
   const { src } = document.getElementById("spacepress-router-js-module") ?? {};
@@ -801,7 +803,9 @@ function guestRoot(host, el) {
 function replacingRoot(el) {
   const root = createRoot(document.createElement("div"), options);
   const guest = newGuest(el);
-  return { render: (tree) => root.render(createElement(Guest, { guest, tree })), unmount: () => root.unmount() };
+  // There is no mounted parent here. Until this tree can commit, including
+  // any lazy parts, the server's HTML stays in the separate portal target.
+  return { render: (tree) => root.render(createElement(Guest, { guest, tree, now: true })), unmount: () => root.unmount() };
 }
 
 function ServerSlot({ html, slot, host }) {

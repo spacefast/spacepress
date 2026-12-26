@@ -76,10 +76,15 @@ test('an island inside another one\'s children reads its context and keeps its s
   pages.order = wrap(themed) + ['Outer', 'Theme', 'Plain'].map(script).join('');
   pages.menu = `<a id="menu" href="#m">menu</a><main></main>${['Outer', 'Search', 'Dialog'].map(script).join('')}`;
   pages.home = `<main></main>${inner('b')}${script('Inner')}`;
+  const routed = (body) => `<div data-wp-router-region="sp/main">${body}</div><span hidden data-wp-init="callbacks.ready"></span>
+    <script type="module" id="spacepress-router-js-module" src="/router.js"></script>`;
+  pages.routed = routed(outer.rendered.replace('data-sp-ssr="1"', 'data-sp-ssr="1" data-sp-redraw="1"')) + script('Outer') + script('Inner');
+  pages.routedLazy = routed(plain('Lazy').replace('data-sp-ssr="1"', 'data-sp-ssr="1" data-sp-redraw="1"')) + script('Lazy');
   const held = [];
   const server = createServer(async (request, response) => {
     const url = new URL(request.url, 'http://x');
     if (url.pathname === '/wait.js' || url.pathname === '/slow.png') { held.push(response); return; }
+    if (url.pathname === '/router.js') { response.setHeader('content-type', 'text/javascript'); response.end(''); return; }
     if (url.pathname === '/gone.js') { response.statusCode = 404; response.end(); return; }
     if (pages[url.pathname.slice(1)]) { response.setHeader('content-type', 'text/html'); response.end(`<!doctype html><body>${pages[url.pathname.slice(1)]}`); return; }
     if (url.pathname.startsWith('/spacepress-islands/')) { response.setHeader('content-type', 'text/javascript'); response.end(await readFile(path.join(root, 'public', url.pathname))); return; }
@@ -235,7 +240,20 @@ test('an island inside another one\'s children reads its context and keeps its s
     assert.deepEqual(await page.evaluate(() => [document.activeElement.id, document.querySelector('#page').value, document.querySelector('#focused').textContent]), ['page', 'hello', '0']);
     await page.close();
   });
-  for (const name of ['lazy', 'alone']) await t.test(`${name}: the server's HTML of a part stays until its file is here`, async () => {
+  await t.test('a routed redraw hands the first click to the nested control as soon as the region is ready', async () => {
+    const page = await open('routed');
+    await page.waitForLoadState('load');
+    assert.equal(await page.textContent('#a'), 'a -1 0');
+    await page.evaluate(() => {
+      document.dispatchEvent(new CustomEvent('sp:router-ready'));
+      window.first = document.querySelector('#a');
+      window.first.click();
+    });
+    await shows(page, 'a', 'a 1 1');
+    assert.equal(await page.evaluate(() => window.first === document.querySelector('#a')), true);
+    await page.close();
+  });
+  for (const name of ['lazy', 'alone', 'routedLazy']) await t.test(`${name}: the server's HTML of a part stays until its file is here`, async () => {
     assert.match(html['demo/Lazy'], /id="part">part<.*id="loading">wait</s);
     const page = await browser.newPage();
     const said = [];
@@ -243,11 +261,17 @@ test('an island inside another one\'s children reads its context and keeps its s
     page.on('pageerror', (error) => said.push(String(error)));
     let release;
     const wait = new Promise((done) => { release = done; });
+    const requested = page.waitForRequest(/\/part-[^/]*\.js/);
     await page.route(/\/part-[^/]*\.js/, async (route) => { await wait; await route.continue(); });
     await page.addInitScript(() => { const look = () => { const now = Boolean(document.querySelector('#part')); if (window.had && !now) window.gone = true; window.had ||= now; requestAnimationFrame(look); }; requestAnimationFrame(look); });
     await page.goto(`http://127.0.0.1:${server.address().port}/${name}`, { waitUntil: 'commit' });
     await page.waitForSelector('#part');
-    await page.waitForTimeout(200);
+    if (name === 'routedLazy') {
+      await page.waitForLoadState('load');
+      await page.evaluate(() => document.dispatchEvent(new CustomEvent('sp:router-ready')));
+    }
+    await requested;
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
     release();
     await page.waitForFunction(() => document.body.dataset.ready === '1' && document.querySelector('#own #part'), null, { timeout: 5000 });
     assert.equal(await page.evaluate(() => Boolean(window.gone)), false, 'the part was never missing');

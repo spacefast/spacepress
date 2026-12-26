@@ -387,6 +387,7 @@ store("sp/router", {
   callbacks: {
     // On the element after the region (Navigation::ready): React may draw in the region now.
     ready() {
+      if (document.documentElement.dataset.spRouter === "ready") return;
       document.documentElement.dataset.spRouter = "ready";
       document.dispatchEvent(new CustomEvent("sp:router-ready"));
     },

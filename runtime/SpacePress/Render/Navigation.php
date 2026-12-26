@@ -62,10 +62,11 @@ final class Navigation {
 	/**
 	 * Printed after the region on a page that can navigate. WordPress reads the interactive elements of a
 	 * page in order, so by the time this one starts it has read the region, and React may draw in it
-	 * (client/router.js, @spacepress/frontend).
+	 * (client/router.js, @spacepress/frontend). Run at once, before the next paint.
+	 * Earlier island bundles still look for the init marker before they agree to wait.
 	 */
 	public static function ready(): string {
-		return self::loads() ? '<span hidden data-wp-interactive="' . esc_attr( self::NAMESPACE ) . '" data-wp-init="callbacks.ready"></span>' . "\n" : '';
+		return self::loads() ? '<span hidden data-wp-interactive="' . esc_attr( self::NAMESPACE ) . '" data-wp-init="callbacks.ready" data-wp-run="callbacks.ready"></span>' . "\n" : '';
 	}
 
 	/**

@@ -22,7 +22,7 @@ export default defineConfig({ name: "shop" });"#,
         sp.join("tools.ts"),
         r#"import { query, mutation, env } from "spacepress";
 export const findOrder = query({ access: "authenticated" }, () => "ready");
-export const flagOrder = mutation({ idempotent: true, destructive: true }, () => "flagged");
+export const flagOrder = mutation({ idempotent: true, destructive: true }, () => "flagged".toUpperCase());
 export const hidden = query({ agents: false }, () => "hidden");
 export const charge = mutation({}, () => "paid");
 export const signed = mutation({
@@ -95,13 +95,18 @@ fn a_chunked_handler_change_invalidates_the_approval_revision() {
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         let app = dir.path().join("sp/dist/wp-content/plugins/spacepress-app-shop/sp/app");
         assert!(app.join("chunks/index.php").is_file());
-        fs::read(app.join("functions.php")).unwrap()
+        (
+            fs::read(app.join("schema.php")).unwrap(),
+            fs::read(app.join("functions.php")).unwrap(),
+        )
     };
-    let before = build();
+    let (schema, loader) = build();
     let tools = dir.path().join("sp/tools.ts");
     let changed = fs::read_to_string(&tools).unwrap().replace("flagged", "updated");
     fs::write(tools, changed).unwrap();
-    assert_ne!(before, build());
+    let (next_schema, next_loader) = build();
+    assert_eq!(schema, next_schema);
+    assert_ne!(loader, next_loader);
 }
 
 #[test]

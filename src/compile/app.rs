@@ -30,6 +30,7 @@ impl Compiler<'_, '_> {
     fn component_prop(&mut self, component: &str, k: &str, v: Option<&Expr>, want: &Ty) -> Result<Option<String>> {
         let Some(v) = v else { return Ok(None) };
         let out = self.value(v)?;
+        let out = self.checked_scalar(out, want);
         if !assignable(&out.ty, want) {
             return err(
                 v.span,
@@ -176,6 +177,7 @@ impl Compiler<'_, '_> {
     /// `useFormState(subscribe)`: what the last submit of that action's form left for
     /// this page (docs/spec/rendering.md §4.2), read once.
     fn use_form_state(&mut self, args: &[ArrEl], span: Span) -> Result<Out> {
+        self.route_varies();
         let help = "pass the action the form posts to: `useFormState(subscribe)`";
         let [ArrEl::Item(arg)] = args else {
             return err_help(span, "`useFormState()` takes the form's action", help);
@@ -555,7 +557,7 @@ impl Compiler<'_, '_> {
 
     /// `notFound()` and `redirect(url, status?)`: they never return.
     pub(super) fn app_call(&mut self, name: &str, args: &[ArrEl], span: Span) -> Result<Out> {
-        self.kept_refuses(span, &format!("`{name}()`"))?;
+        self.apart_refuses(span, &format!("`{name}()`"))?;
         if !matches!(name, "notFound" | "headings" | "blocks" | "footnotes" | "apiReference") {
             self.route_opaque(name);
         }
@@ -595,6 +597,7 @@ impl Compiler<'_, '_> {
                     );
                 }
                 let u = self.value(url)?;
+                let u = self.checked_scalar(u, &Ty::Str);
                 if !assignable(&u.ty, &Ty::Str) {
                     return err(
                         url.span,
@@ -643,6 +646,11 @@ impl Compiler<'_, '_> {
             self.route_opaque(name);
         }
         let named = named_props(name, props, span, "write each prop out")?;
+        // A search form and page links are built from the request's address, and a `requireAuth` link
+        // asks who the visitor is.
+        if matches!(name, "Search" | "Pagination") || prop(&named, "requireAuth").is_some() {
+            self.route_varies();
+        }
         let allowed: &[&str] = match name {
             "EmailHtml" => &["lang", "children"],
             "EmailBody" | "EmailText" => &["children"],
@@ -1034,6 +1042,15 @@ impl Compiler<'_, '_> {
                 let mut attrs = Vec::new();
                 for (k, v) in &named {
                     let out = self.value(v)?;
+                    let want = match *k {
+                        "priority" => Ty::union([Ty::Bool, Ty::Undefined]),
+                        "width" | "height" => Ty::union([Ty::Num, Ty::Str, Ty::Undefined]),
+                        "alt" | "sizes" | "loading" | "decoding" | "className" | "id" => {
+                            Ty::union([Ty::Str, Ty::Null, Ty::Undefined])
+                        }
+                        _ => Ty::Unknown,
+                    };
+                    let out = self.checked_scalar(out, &want);
                     if *k == "priority" && !assignable(&out.ty, &Ty::union([Ty::Bool, Ty::Undefined])) {
                         return err(
                             v.span,

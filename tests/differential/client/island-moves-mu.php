@@ -35,5 +35,12 @@ add_action(
 	},
 	0
 );
+// A plugin's description belongs to the document, even on a page without an app description.
+add_action(
+	'wp_head',
+	static function (): void {
+		echo '<script>document.head.prepend(Object.assign(document.createElement("meta"), { name: "description", content: "Plugin" }));</script>';
+	}
+);
 // A CDN plugin: script modules are served from an address of its own.
 add_filter( 'script_module_loader_src', static fn ( $src ) => str_contains( (string) $src, 'spacepress-islands' ) ? $src . '&cdn=1' : $src );

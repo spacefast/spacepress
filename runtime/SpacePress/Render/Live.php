@@ -17,6 +17,9 @@ final class Live {
 
 	private static int $depth = 0;
 
+	/** Where {@see Html::keyed()} leaves the author's `key` until the region knows what is in it. */
+	public const ROW_KEY = ' data-sp-live-key="';
+
 	/** The browser compares island contexts to decide whether to replace a live subtree. */
 	public static function rendering(): bool {
 		return self::$depth > 0;
@@ -47,6 +50,11 @@ final class Live {
 		} finally {
 			--self::$depth;
 		}
+		// Rows with a component in the region stay in their place, as without a key: only the component knows what
+		// the visitor did with it. A region inside this one has decided for itself already.
+		$html = self::hasComponent( $html )
+			? ( preg_replace( '~' . self::ROW_KEY . '[0-9a-f]{16}"~', '', $html ) ?? $html )
+			: str_replace( self::ROW_KEY, ' data-wp-key="', $html );
 		$attrs = array( 'data-sp-live' => $id );
 		if ( null !== self::$capture ) {
 			// The regions after it render too: an edit that breaks one of them changes the whole page.
@@ -68,6 +76,25 @@ final class Live {
 		}
 
 		return Html::element( 'div', $attrs, Html::raw( $html ) );
+	}
+
+	/** Whether $html has a component in it, by the rule of client/live-region.js. A link or a form is none. */
+	private static function hasComponent( string $html ): bool {
+		if ( 1 !== preg_match( '~ data-(?:sp-react-island\b|wp-interactive(?!="sp/router"))~', $html ) ) {
+			return false;
+		}
+		if ( ! class_exists( \WP_HTML_Tag_Processor::class ) ) {
+			return true;
+		}
+		// A record's text can say the same.
+		$tags = new \WP_HTML_Tag_Processor( $html );
+		while ( $tags->next_tag() ) {
+			if ( null !== $tags->get_attribute( 'data-sp-react-island' ) || ! in_array( $tags->get_attribute( 'data-wp-interactive' ), array( null, 'sp/router' ), true ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/** Render the HTTP page once and seed its regions from the exact HTML and reads it produced. */

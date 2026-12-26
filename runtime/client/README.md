@@ -125,8 +125,22 @@ const saved = await client.files.attachments.upload(file, {
 - Continuing after a reload needs HTTPS, where the browser can check that the file is the same.
 - An older site gets the whole file in one request.
 
+`client.files.<bucket>.uploadTask(file)` is the same upload to show and steer: `subscribe(listener)`,
+`getSnapshot()` with `phase`, `loaded`, `total`, `file` and `error`, `pause()`, `resume()`, `retry()`, `cancel()`
+and the promise `result`. `cancel()` never deletes a stored file. `client.files.<bucket>.uploads()` is a list of
+them, which `useUpload(client.files.<bucket>)` in `./react` shows.
+
+An action whose input has `f.upload(bucket)` takes the `File` itself. The client uploads it first. If the action
+fails, the same call with the same `File` uploads nothing again. Pass `{ uploads: list }` as the second argument to show
+the uploads.
+
+```ts
+const uploads = uploadList();
+await client.actions.submitReport({ title: "Leak", scan: file }, { uploads });
+```
+
 A client of your own for the same REST API can use the uploads alone:
-`sendFile(uploadRequests(url, fetch), file, options)`, where `url` is the bucket's REST route
+`sendFile(uploadRequests(url, fetch), file, options)`, or `uploadTask` with the same arguments, where `url` is the bucket's REST route
 (`https://example.test/wp-json/spacepress/v1/files/attachments`).
 
 ## Live updates
@@ -156,6 +170,27 @@ See `docs/realtime.md` in the SpacePress repo.
 TanStack Start, an Astro island). It imports no React of its own. In an app with a store it also has
 `createCartHooks(React)`. SpacePress's own pages don't run
 React. See `docs/realtime.md`.
+
+For generated query and mutation references, bind the hooks to the same client. Each client
+keeps its own session and subscriptions. Share one instance across views of the same Space.
+For example, given an `outstanding` query and a `checkProof` mutation in your app,
+
+```ts
+import { api } from "./sp/_generated/api";
+import { createHooks } from "./sp/_generated/client/react";
+
+const { useQuery, useAction } = createHooks(React, client);
+
+function useCopyChecks() {
+  const checks = useQuery(api.outstanding({}));
+  const review = useAction(api.checkProof);
+  return { checks, review };
+}
+```
+
+Call `await review.run({ id })` from an event handler. It uses the same mutation lifecycle
+as `useMutation`, including `pending`, `error` and `reset()`. The successful write refreshes
+the subscribed query. This example uses React hooks in an external frontend.
 
 Calling a global's `get()` sends its request at once. In a component, pass the function, as in
 `useQuery(client.globals.settings.get)`: `get()` would send one on every render.

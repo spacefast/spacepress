@@ -41,7 +41,7 @@ final class LibraryTarget implements UploadTarget {
 		return Facade::store_media( $path, $spec['filename'], $spec['alt'] ?? null, $spec['title'] ?? null );
 	}
 
-	public function stored( int $id ): ?array {
+	public function stored( int $id, array $spec ): ?array {
 		return get_post_type( $id ) === 'attachment' ? Facade::media( $id ) : null;
 	}
 }

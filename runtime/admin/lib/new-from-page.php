@@ -5,6 +5,7 @@
  * @package SpacePress_Admin
  */
 
+use SpacePress\Wp\Address;
 use SpacePress\Wp\AgentScope;
 use SpacePress\Wp\AppRouter;
 use SpacePress\Wp\ContentPages;
@@ -47,7 +48,7 @@ function sp_admin_copy_page( WP_REST_Request $request ): WP_REST_Response|WP_Err
 			$slug
 		)
 	);
-	if ( ( null !== $router && ! $router->allows_native_page( '/' . $slug ) ) || $slug_taken ) {
+	if ( ( null !== $router && ! $router->allows_native_page( Address::of( '/' . $slug ) ) ) || $slug_taken ) {
 		return new WP_Error( 'page_slug_taken', __( 'This address is already in use. Choose another slug.', 'spacepress-admin' ), array( 'status' => 409 ) );
 	}
 

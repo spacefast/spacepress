@@ -1,0 +1,20 @@
+.spacepress-review-items {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+
+	li { margin: 0; padding-block: 16px; border-block-end: 1px solid var( --sp-border ); }
+	li > :is( .components-button, strong ) {
+		font-size: 14px;
+		font-weight: 600;
+
+		&.components-button:not( :hover ) { text-decoration: none; }
+		&[aria-current] { box-shadow: -12px 0 0 var( --sp-bg ), -15px 0 0 var( --wp-admin-theme-color ); }
+	}
+	p { margin: 8px 0 0; overflow-wrap: anywhere; }
+	del { color: var( --sp-muted-fg ); }
+	ins { font-weight: 600; text-decoration: none; }
+
+	&__shared, &__more { color: var( --sp-muted-fg ); }
+	&__stale { color: var( --sp-admin-destructive-text, #b42318 ); }
+}

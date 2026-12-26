@@ -2,10 +2,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { compiler, expect, root, serveApp, signIn } from './serve-app.mjs';
+import { compiler, editingTools, expect, root, serveApp, signIn } from './serve-app.mjs';
 
 test('import a React page, edit the mounted component and sync content without state', async (t) => {
   const temp = await mkdtemp(join(tmpdir(), 'sp-react-edit-'));
@@ -61,6 +61,8 @@ test('import a React page, edit the mounted component and sync content without s
   };
   const heading = canvas.locator('.sp-react-island-canvas h2[data-sp-edit]');
   await expect(heading).toHaveText('Field notes', { timeout: 30000 });
+  // The studio has no live components. Gutenberg's own tools do.
+  await editingTools(host);
   await mode('Content');
   await heading.click();
   await heading.fill('Edited report');
@@ -103,4 +105,152 @@ test('import a React page, edit the mounted component and sync content without s
   assert.match(saved, /<Report heading="Edited report"/);
   assert.match(saved, /"title":"Refunds"/);
   assert.doesNotMatch(saved, /Count 1|data-sp-edit/);
+});
+
+test('Space Canvas edits one imported route without changing a shared React view on another', async (t) => {
+  const app = await mkdtemp(join(tmpdir(), 'sp-import-edit-'));
+  await mkdir(join(app, 'app/other'), { recursive: true });
+  await mkdir(join(app, 'node_modules/@types'), { recursive: true });
+  for (const dep of ['react', 'react-dom']) {
+    await symlink(join(root, 'packages/frontend/node_modules', dep), join(app, 'node_modules', dep), 'dir');
+  }
+  await symlink(join(root, 'runtime/admin/apps/node_modules/@types/react'), join(app, 'node_modules/@types/react'), 'dir');
+  await writeFile(join(app, 'package.json'), JSON.stringify({ name: 'travel', dependencies: { next: '16', react: '19', 'react-dom': '19' } }));
+  await writeFile(join(app, 'app/layout.tsx'), 'export default function Layout({ children }: { children: React.ReactNode }) { return <html><body>{children}</body></html>; }');
+  await writeFile(join(app, 'Intro.tsx'), `"use client";
+    import { useId } from "react";
+    export default function Intro({ count }: { count?: number }) {
+      // A transparent edge of the artwork overlaps the headline.
+      return <section id={useId()} style={{position:"relative"}}>
+        <div aria-hidden="true" style={{position:"absolute", inset:0}} />
+        <p>Day &amp; night</p><output>{count}</output>
+      </section>;
+    }`);
+  for (const [file, from, count] of [['app/page.tsx', '../Intro', 8], ['app/other/page.tsx', '../../Intro', 3]]) {
+    await writeFile(join(app, file), `import Intro from "${from}"; export default function Page() { return <Intro count={${count}} />; }`);
+  }
+  const report = JSON.parse(execFileSync(process.execPath, [
+    'packages/create-spacepress/bin/create-spacepress.mjs', '--import', app, '--allow-dirty', '--no-install', '--canvas=/:Intro.tsx', '--json',
+  ], { cwd: root, env: { ...process.env, SP_BIN: compiler }, encoding: 'utf8' }));
+  assert.deepEqual(report.canvas[0].fields, ['introParagraph']);
+  // An imported page and an app-defined queue share the editor, but only page changes are staged.
+  await cp(join(root, 'tests/fixtures/copy-checks'), app, { recursive: true });
+  const { url, browser, users } = await serveApp(t, app, `<?php
+    add_filter('pre_http_request', static fn () => new WP_Error('offline'));
+    add_action('sp_admin_init', static function () {
+      wp_register_script_module('review-queue', plugins_url('spacepress-admin/review-queue.js'), array('@spacepress-admin/screens'));
+      sp_admin_register_init_module('review-queue');
+    });`, [['review-queue.js', join(app, 'review-queue.js')]]);
+  // The PHP shutdown hooks still read the built plugin when the server stops.
+  t.after(() => rm(app, { recursive: true, force: true }));
+  const guest = await browser.newPage();
+  const visit = async (path, text, count) => {
+    await guest.goto(url + path);
+    await expect(guest.locator('section p')).toHaveText(text);
+    await expect(guest.locator('section output')).toHaveText(count);
+    await expect(guest.locator('[data-sp-edit]')).toHaveCount(0);
+  };
+  await visit('/', 'Day & night', '8');
+  const page = await browser.newPage();
+  await page.goto(url + '/');
+  await signIn(page, 'admin');
+  await page.locator('#wp-submit').click();
+  await page.waitForURL(url + '/');
+  const pages = await (await fetch(url + '/wp-json/wp/v2/pages?_fields=id,link')).json();
+  const home = pages.find(({ link }) => new URL(link).pathname === '/');
+  await page.goto(url + '/wp-admin/new/types/page/edit/' + home.id);
+  const field = page.frameLocator('iframe[name="editor-canvas"]').locator('[data-sp-edit="introParagraph"]');
+  await expect(field).toHaveText('Day & night', { timeout: 30000 });
+  const preview = page.getByRole('region', { name: 'Preview', exact: true }).frameLocator('iframe');
+  await page.getByRole('button', { name: 'Preview', exact: true }).click();
+  await expect(preview.locator('section p')).toHaveText('Day & night');
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await field.click();
+  const settings = page.getByRole('complementary', { name: 'Selected block' });
+  await expect(settings.getByRole('button', { name: 'Done' })).toBeVisible();
+  await expect(settings.getByRole('group', { name: 'Arrange' })).toHaveCount(0);
+  await settings.getByRole('button', { name: 'Done' }).click();
+  await expect(settings).toHaveCount(0);
+  // A single-component page exposes Fields even before anyone selects text.
+  const button = (name) => page.getByRole('button', { name, exact: true });
+  const fields = page.getByRole('complementary', { name: 'Page fields' });
+  const input = fields.getByRole('textbox', { name: 'Intro paragraph' });
+  await button('Fields').click();
+  await expect(button('Edit')).toHaveAttribute('aria-pressed', 'true');
+  await expect(button('Fields')).toHaveAttribute('aria-expanded', 'true');
+  await expect(input).toHaveValue('Day & night');
+  await input.press('Escape');
+  await expect(button('Fields')).toBeFocused();
+  await expect(button('Fields')).toHaveAttribute('aria-expanded', 'false');
+  await field.click();
+  await field.fill('Morning');
+  await page.keyboard.press('Enter');
+  await button('Fields').click();
+  await expect(input).toHaveValue('Morning');
+  await input.fill('Dawn');
+  await fields.getByRole('button', { name: 'Done' }).click();
+  await expect(field).toHaveText('Dawn');
+  await button('Undo').click();
+  await expect(field).toHaveText('Morning');
+  await button('Redo').click();
+  await expect(field).toHaveText('Dawn');
+  await button('Fields').click();
+  await expect(input).toHaveValue('Dawn');
+  const spaceMenu = () => page.getByRole('group', { name: 'Space', exact: true }).locator('[aria-haspopup]').click();
+  await spaceMenu();
+  await page.getByRole('menuitem', { name: 'Copy Reviews', exact: true }).click();
+  const records = page.getByRole('dialog', { name: 'Copy Reviews' });
+  const list = records.frameLocator('iframe');
+  await expect(list.getByText('Story', { exact: true }).first()).toBeVisible({ timeout: 20000 });
+  await records.getByRole('button', { name: 'Close' }).click();
+  await expect(input).toHaveValue('Dawn');
+  const openChecks = async () => {
+    await spaceMenu();
+    await page.getByRole('menuitem', { name: 'Copy Checks', exact: true }).click();
+  };
+  const dialog = page.getByRole('dialog', { name: 'Copy Checks' });
+  const homeRow = dialog.getByRole('row').filter({ hasText: 'Home' });
+  await openChecks();
+  const queue = dialog.getByRole('region', { name: 'Review queue canvas' });
+  await expect(queue).toContainText('3 waiting');
+  await queue.getByRole('button', { name: 'Review home' }).click();
+  await expect(queue).toContainText('2 waiting');
+  await expect(queue.getByRole('button', { name: 'Review home' })).toHaveCount(0);
+  await expect(homeRow).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(input).toHaveValue('Dawn');
+  await openChecks();
+  await expect(dialog.getByRole('row').filter({ hasText: 'Story' })).toBeVisible();
+  await expect(homeRow).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await page.getByRole('button', { name: 'Save Version', exact: true }).click();
+  const review = page.getByRole('button', { name: 'Review & publish' });
+  await expect(review).toBeEnabled({ timeout: 20000 });
+  await visit('/', 'Day & night', '8');
+  await page.reload();
+  await expect(field).toHaveText('Dawn', { timeout: 30000 });
+  await review.click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Publish', exact: true }).click();
+  await expect(page.locator('.studio-live')).toContainText('is live', { timeout: 20000 });
+  await visit('/', 'Dawn', '8');
+  await visit('/other', 'Day & night', '3');
+  // The same queue opens from the collapsed dashboard, outside Customize mode.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(url + '/wp-admin/new/');
+  const reviewCopy = page.getByRole('link', { name: 'Review Copy' });
+  await expect(reviewCopy).toBeEnabled();
+  const widget = page.getByRole('region', { name: 'Review queue widget' });
+  await expect(widget).toContainText('2 waiting');
+  await expect(widget.getByText('Story')).toBeVisible();
+  await expect(widget.getByRole('button', { name: 'Review home' })).toHaveCount(0);
+  await reviewCopy.click();
+  await expect(page.getByRole('region', { name: 'Review queue page' })).toContainText('2 waiting');
+  await expect(page.getByRole('row').filter({ hasText: 'Story' })).toBeVisible();
+  await expect(page.getByRole('row').filter({ hasText: 'Home' })).toHaveCount(0);
+  execFileSync(compiler, ['sync', app, '--site', url, '--no-commit', '--json'], {
+    cwd: root, env: { ...process.env, SP_APP_PASSWORD: users.admin.appPassword },
+  });
+  assert.match(await readFile(join(app, report.canvas[0].file), 'utf8'), /introParagraph="Dawn"/);
 });

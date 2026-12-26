@@ -1,6 +1,8 @@
-import { Button, Stack } from '@wordpress/ui';
+import { Stack } from '@wordpress/ui';
+import { Button } from '@spacepress-admin/design-system';
 import { __ } from '@wordpress/i18n';
 import { useDashboardContext } from '../dashboard/context';
+import './style.scss';
 
 export type DashboardActionType =
 	| 'customize'
@@ -44,13 +46,14 @@ const DashboardActions = ( {
 
 	return (
 		<Stack
+			className={ editMode ? 'spacepress-dashboard-edit-actions' : undefined }
 			direction={ direction }
 			gap={ gap }
 			align={ align }
 			justify={ justify }
 		>
 			{ isCommittedLayoutEmpty ? (
-				<Button variant="outline" size="compact" onClick={ addWidget }>
+				<Button variant="tint" size="sm" onClick={ addWidget }>
 					{ __( 'Add widgets', 'spacepress-admin' ) }
 				</Button>
 			) : (
@@ -58,15 +61,15 @@ const DashboardActions = ( {
 					{ editMode && (
 						<>
 							<Button
-								variant="minimal"
-								size="compact"
+								variant="ghost"
+								size="sm"
 								onClick={ addWidget }
 							>
 								{ __( 'Add widget', 'spacepress-admin' ) }
 							</Button>
 							<Button
-								variant="minimal"
-								size="compact"
+								variant="ghost"
+								size="sm"
 								onClick={ () => {
 									onClick?.( 'cancel' );
 									onCancel();
@@ -78,8 +81,8 @@ const DashboardActions = ( {
 					) }
 
 					<Button
-						variant={ editMode ? 'solid' : 'outline' }
-						size="compact"
+						variant={ editMode ? 'default' : 'tint' }
+						size="sm"
 						disabled={ editMode && ! hasChanges }
 						onClick={ () => {
 							onClick?.( editMode ? 'done' : 'customize' );

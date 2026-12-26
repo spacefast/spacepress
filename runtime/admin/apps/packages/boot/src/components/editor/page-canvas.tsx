@@ -7,8 +7,11 @@ import { CANVAS_PREFERENCES, ModePicker, useCanvasPreference, type useCanvasMode
 import { ComponentLibrary } from './component-library';
 import { RevisionVersions } from './revision-versions';
 import { NewFromPage } from './new-from-page';
+import { leavePage } from './studio/back';
+import { useStudio } from './studio/context';
+import { Button } from '@wordpress/components';
 import { IconButton } from '@wordpress/ui';
-import { arrowLeft, styles } from '@wordpress/icons';
+import { arrowLeft, closeSmall, styles } from '@wordpress/icons';
 import { EditorHistoryRedo, EditorHistoryUndo, PostLastRevision, store as editorStore, privateApis as editorPrivateApis } from '@wordpress/editor';
 import { unlock } from '@spacepress-admin/admin-toolkit';
 import { store as blockStore } from '@wordpress/block-editor';
@@ -19,8 +22,6 @@ import { __ } from '@wordpress/i18n';
 import { store as preferencesStore } from '@wordpress/preferences';
 import { store as adminStore } from '../../store';
 import type { PageEditing } from '../../store/types';
-import { isEmbedded } from '../../embed';
-import { returnPath } from '../../return-link';
 
 // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment -- unlock() returns untyped private APIs
 const { interfaceStore, MoreMenuPreferenceItem, ViewMoreMenuGroup } = unlock( editorPrivateApis );
@@ -129,14 +130,15 @@ export function usePageCanvas( postType: string, postId: string, preview: boolea
 		return ! preview && postType === 'sp_tsx_page' && ! blocks.hasSelectedBlock() ? blocks.getBlockOrder()[ 0 ] ?? null : null;
 	}, [ preview, postType ] );
 	const { enableComplementaryArea } = useDispatch( interfaceStore );
+	const { on: inStudio } = useStudio();
 	const arrived = useRef< string | null >( null );
 	useEffect( () => {
 		if ( ! only || arrived.current === postId ) return;
 		arrived.current = postId;
 		void selectBlock( only, null );
 		// Gutenberg remembers a sidebar that a phone-sized window closed.
-		if ( window.matchMedia( '(min-width: 782px)' ).matches ) void enableComplementaryArea( 'core', 'edit-post/block' );
-	}, [ only, postId, selectBlock, enableComplementaryArea ] );
+		if ( ! inStudio && window.matchMedia( '(min-width: 782px)' ).matches ) void enableComplementaryArea( 'core', 'edit-post/block' );
+	}, [ only, postId, selectBlock, enableComplementaryArea, inStudio ] );
 	const [ images, setImages ] = useState< ImageSlot[] >( [] );
 	const live = useRef< ReturnType< typeof attachCanvasStyles > >( undefined );
 	useLayoutEffect( () => {
@@ -207,18 +209,7 @@ export function PageNavigation( { page, site, pageStyles, body, deck, canvas, ch
 	pageStyles: string[];
 	children: ReactNode;
 } ) {
-	function leave() {
-		if ( isEmbedded() && window.parent !== window ) {
-			window.parent.postMessage( { type: 'spacepress:close-editor' }, window.location.origin );
-		} else {
-			try {
-				window.sessionStorage.setItem( 'spacepress:back-to-page', '1' );
-			} catch {
-				// The hosting bar can restore scroll only if this tab permits storage.
-			}
-			window.location.assign( returnPath() ?? '/' );
-		}
-	}
+	const studio = useStudio();
 	// Gutenberg leaves out Undo and Redo below this width.
 	const roomy = useViewportMatch( 'medium' );
 	// This bar stays while a revision is shown. Its Options menu has no Appearance.
@@ -230,8 +221,11 @@ export function PageNavigation( { page, site, pageStyles, body, deck, canvas, ch
 		<nav className="spacepress-page-navigation" data-fixed={ canvas.fixed || undefined } data-sp-page-exit={ page ? '' : undefined } aria-label={ __( 'Page editing', 'spacepress-admin' ) }>
 			{ page ? (
 				<IconButton variant="minimal" tone="neutral" icon={ arrowLeft }
-					label={ __( 'Back to page', 'spacepress-admin' ) } onClick={ leave } />
+					label={ __( 'Back to page', 'spacepress-admin' ) } onClick={ leavePage } />
 			) : children }
+			{ studio.available && ! revisions && ( roomy
+				? <Button size="compact" onClick={ studio.showStudio }>{ __( 'Back to Space Canvas', 'spacepress-admin' ) }</Button>
+				: <IconButton variant="minimal" tone="neutral" icon={ closeSmall } label={ __( 'Back to Space Canvas', 'spacepress-admin' ) } onClick={ studio.showStudio } /> ) }
 			{ body && ! canvas.fixed && <ModePicker { ...canvas } /> }
 			{ ! roomy && ! revisions && <><EditorHistoryUndo size="compact" /><EditorHistoryRedo size="compact" /></> }
 			<ViewMoreMenuGroup>

@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react';
-import { Button, IconButton, Stack } from '@wordpress/ui';
-import { Modal } from '@wordpress/components';
+import { IconButton, Stack } from '@wordpress/ui';
+import { Button, Dialog } from '@spacepress-admin/design-system';
 import { DataForm, type Form } from '@spacepress-admin/dataviews';
 import { __, sprintf } from '@wordpress/i18n';
 import { settings } from '@wordpress/icons';
@@ -77,34 +77,26 @@ export default function DashboardWidgetSettings( {
 				onClick={ () => setIsEditMode( true ) }
 			/>
 
-			{ isEditMode && (
-				<Modal
-					size="medium"
-					title={ settingsTitle }
-					onRequestClose={ () => setIsEditMode( false ) }
-				>
-					<Stack direction="column" gap="lg">
-						<DataForm
-							data={ dashBoardWidgetData }
-							fields={ widgetType.attributes }
-							form={ form }
-							onChange={ handleFormChange }
-						/>
-
-						<Stack direction="row" gap="sm" justify="flex-end">
-							<Button
-								variant="minimal"
-								onClick={ () => setIsEditMode( false ) }
-							>
-								{ __( 'Cancel', 'spacepress-admin' ) }
-							</Button>
-							<Button variant="solid" onClick={ handleSave }>
-								{ __( 'Save', 'spacepress-admin' ) }
-							</Button>
-						</Stack>
-					</Stack>
-				</Modal>
-			) }
+			<Dialog.Root title={ settingsTitle } open={ isEditMode } onOpenChange={ setIsEditMode }>
+				<Dialog.Popup size="medium">
+					<Dialog.Header>
+						<Dialog.Heading />
+						<Dialog.CloseIcon />
+					</Dialog.Header>
+					<DataForm
+						data={ dashBoardWidgetData }
+						fields={ widgetType.attributes }
+						form={ form }
+						onChange={ handleFormChange }
+					/>
+					<Dialog.Footer>
+						<Button variant="ghost" onClick={ () => setIsEditMode( false ) }>
+							{ __( 'Cancel', 'spacepress-admin' ) }
+						</Button>
+						<Button onClick={ handleSave }>{ __( 'Save', 'spacepress-admin' ) }</Button>
+					</Dialog.Footer>
+				</Dialog.Popup>
+			</Dialog.Root>
 		</Stack>
 	);
 }

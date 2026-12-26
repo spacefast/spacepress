@@ -96,7 +96,26 @@ fn projected_suffix<'a>(path: &'a [Step], prefix: &[Step]) -> Option<&'a [Step]>
 }
 
 fn callable_at(value: &Place, callee: &Place) -> bool {
-    value.binding == callee.binding && projected_suffix(&value.path, &callee.path).is_some_and(<[Step]>::is_empty)
+    value.binding == callee.binding
+        && projected_suffix(&value.path, &callee.path)
+            .is_some_and(|rest| matches!(rest, [] | [Step::DynamicDescendants]))
+}
+
+/// All JavaScript together, once following it value by value takes too long ([`Graph::collapsed`]).
+const JAVASCRIPT: Span = Span {
+    file: crate::diag::NO_FILE,
+    start: 0,
+    end: 1,
+};
+
+/// How many places functions may be followed to before the JavaScript in a program is taken as one. A parser that
+/// links its nodes to one another puts each of its functions at every path through them.
+const FOLLOWED_ABOVE: usize = 30_000;
+
+/// Why a solve has to start again.
+enum Restart {
+    Widen(IndexMap<Span, Widening>),
+    Collapse,
 }
 
 /// A place's number in the solver's table of places. Event sets and function summaries hold
@@ -247,6 +266,8 @@ pub(super) struct Effects {
     loop_writes: IndexMap<Span, Vec<Id>>,
     /// Every reachable write, by the binding it starts from.
     binding_writes: IndexMap<Span, IndexSet<Vec<Step>>>,
+    /// The same for every function, reached or not.
+    assigned: IndexMap<Span, IndexSet<Vec<Step>>>,
 }
 
 impl Effects {
@@ -374,14 +395,33 @@ impl Effects {
         // A solve that finds a binding past its widening threshold stops; the next
         // solve starts again from the initial graph with that binding widened. See `WIDEN_ABOVE`.
         let mut widened = IndexMap::new();
-        let effects = loop {
+        let mut apart = None;
+        let mut effects = loop {
             let mut attempt = graph.clone();
             attempt.widened = widened.clone();
             match attempt.solve() {
                 Ok(effects) => break effects,
-                Err(more) => widened.extend(more),
+                Err(Restart::Widen(more)) => widened.extend(more),
+                Err(Restart::Collapse) => {
+                    let reassigned: Vec<Span> = graph
+                        .write_events
+                        .values()
+                        .flat_map(|set| &set.order)
+                        .map(|id| &graph.places[*id as usize])
+                        .filter(|place| place.path.is_empty())
+                        .map(|place| place.binding)
+                        .collect();
+                    apart = Some((reassigned, graph.captured.clone()));
+                    graph = graph.collapsed();
+                    widened = IndexMap::new();
+                }
             }
         };
+        // What JavaScript assigns and captures is written in its text.
+        if let Some((reassigned, captured)) = apart {
+            effects.reassigned.extend(reassigned);
+            effects.captured.extend(captured);
+        }
         #[cfg(debug_assertions)]
         debug_dump(&effects, PROJECTIONS.with(std::cell::Cell::get), &widened);
         effects
@@ -398,13 +438,15 @@ impl Effects {
             .map_or_else(|| ty.clone(), |p| self.read_view_type(p.binding, &p.path, ty))
     }
 
+    /// Whether any function here assigns the module's variable `name`, reached or not: a function that is stored
+    /// on an object can be called where no call edge shows it.
     pub fn module_binding_reassigned(&self, cell: &Value, name: &str) -> bool {
         let Value::Object(cell) = cell else {
             unreachable!("a module binding cell is an object");
         };
         self.captured_data
             .get(&(1, Rc::as_ptr(cell) as usize))
-            .and_then(|place| self.binding_writes.get(&place.binding))
+            .and_then(|place| self.assigned.get(&place.binding))
             .is_some_and(|paths| {
                 paths.iter().any(|path| match path.as_slice() {
                     [] | [Step::Descendants | Step::DynamicDescendants] => true,
@@ -985,6 +1027,10 @@ impl AliasGroup {
 
 /// Coarsens a place of a widened binding to its first step and everything below it.
 fn coarsened(mut p: Place, widened: &IndexMap<Span, Widening>) -> Place {
+    if p.binding == JAVASCRIPT {
+        p.path = vec![Step::DynamicDescendants];
+        return p;
+    }
     if let Some(widening) = widened.get(&p.binding)
         && p.path.len() > 1
     {
@@ -1254,6 +1300,7 @@ struct Graph {
     /// True if any function performs a non-builtin member/index call or a `for..of` reassignment.
     has_potential_mutation: bool,
     classes: IndexSet<usize>,
+    javascript_classes: IndexSet<Span>,
     class_bases: IndexMap<Span, Span>,
     class_origins: IndexMap<Span, IndexSet<(Vec<Step>, ClassOrigin)>>,
     methods: IndexSet<Span>,
@@ -1386,6 +1433,10 @@ impl Graph {
             return value;
         }
         self.functions.insert(f.span, Vec::new());
+        // Its first parameter is the receiver, which a call gives apart from its arguments.
+        if f.receives_this {
+            self.methods.insert(owner);
+        }
         if let Some(index) = f.params.iter().position(|parameter| parameter.rest) {
             self.rest_parameters.insert(f.span, index);
         }
@@ -1626,6 +1677,7 @@ impl Graph {
         let identity = match value {
             Value::Array(a) => (0, Rc::as_ptr(a) as usize),
             Value::Object(o) => (1, Rc::as_ptr(o) as usize),
+            Value::Coll(c) => (2, Rc::as_ptr(c) as *const () as usize),
             _ => return None,
         };
         if let Some(place) = self.captured_data.get(&identity) {
@@ -1647,10 +1699,16 @@ impl Graph {
                 .iter()
                 .map(|(k, v)| (Step::Field(k.clone()), v.clone()))
                 .collect(),
+            Value::Coll(c) => c
+                .entries
+                .iter()
+                .flat_map(|(k, v)| [k, v])
+                .map(|v| (Step::Index, v.clone()))
+                .collect(),
             _ => unreachable!(),
         };
         for (step, value) in children {
-            if let Some(child) = self.data_place(&value) {
+            if let Some(child) = self.value_place(&value) {
                 self.copies.insert((child, place.at(step), Span::NONE));
             }
         }
@@ -1662,7 +1720,8 @@ impl Graph {
             Value::Class(c) => Some(self.class_place(c)),
             Value::Prototype(c) => Some(self.class_place(c).at(Step::Field("prototype".into()))),
             Value::Closure(c) => Some(self.function(&c.func, &mut Vec::new(), &c.env)),
-            Value::Array(_) | Value::Object(_) => self.data_place(value),
+            Value::PerRequest(c) => Some(self.function(&c.func, &mut Vec::new(), &c.env).at(Step::Result)),
+            Value::Array(_) | Value::Object(_) | Value::Coll(_) => self.data_place(value),
             _ => None,
         }
     }
@@ -1706,7 +1765,12 @@ impl Graph {
         if self.javascript_modules.contains(&env.module)
             && let Some(cell) = super::module_binding_cell(name, &binding, scope, env.module)
         {
-            return self.data_place(&cell).map(|p| p.at(Step::Field(name.to_string())));
+            let place = self.data_place(&cell).map(|p| p.at(Step::Field(name.to_string())));
+            if matches!(binding.value, Value::Closure(_)) {
+                let function = self.value_place(&binding.value);
+                self.copy(function, place.clone(), Span::NONE);
+            }
+            return place;
         }
         self.value_place(&binding.value)
     }
@@ -1716,13 +1780,16 @@ impl Graph {
         if !self.classes.insert(Rc::as_ptr(class) as usize) {
             return place;
         }
+        if self.javascript_modules.contains(&class.env.module) {
+            self.javascript_classes.insert(place.binding);
+        }
         self.external.insert(place.binding);
         self.reachable.insert(Span::NONE);
         self.class_origins
             .entry(place.binding)
             .or_default()
             .insert((vec![], ClassOrigin::Class(place.binding)));
-        for (name, value) in &class.statics {
+        for (name, value) in class.statics.borrow().iter() {
             let data = self.data_place(value);
             self.copy(data, Some(place.at(Step::Field(name.clone()))), Span::NONE);
         }
@@ -1963,6 +2030,8 @@ impl Graph {
                 }
                 if matches!(e.kind, ExprKind::New { .. })
                     && let Some(class) = callee_value.as_ref()
+                    // `new` of an ordinary JavaScript function is a call of it with a new object as `this`.
+                    && !(class.path.is_empty() && self.javascript_functions.contains(&class.binding))
                 {
                     let prior = self.prior(owner);
                     self.calls.push(Call {
@@ -1995,14 +2064,24 @@ impl Graph {
                 let builtin = matches!(&callee.kind, ExprKind::Member { prop, .. } if matches!(prop.as_str(),
                     "indexOf" | "lastIndexOf" | "includes" | "join" | "slice" | "at" | "concat" | "flat"
                     | "push" | "pop" | "shift" | "unshift" | "splice" | "reverse" | "toReversed" | "fill"
-                    | "with" | "keys" | "values" | "entries" | "fromEntries" | "hasOwn" | "isArray"
+                    | "keys" | "values" | "entries" | "fromEntries" | "hasOwn" | "isArray"
                     | "trim" | "trimStart" | "trimEnd" | "toLowerCase" | "toUpperCase" | "startsWith" | "endsWith"
                     | "substring" | "substr" | "charAt" | "charCodeAt" | "codePointAt" | "split" | "repeat" | "padStart" | "padEnd"
                     | "abs" | "ceil" | "floor" | "round" | "trunc" | "min" | "max" | "pow" | "sqrt" | "sign"
-                    | "isFinite" | "isInteger" | "isNaN" | "parseInt" | "parseFloat" | "parse" | "stringify"));
+                    | "isFinite" | "isInteger" | "isNaN" | "parseInt" | "parseFloat" | "parse" | "stringify"))
+                    // A reviver or replacer is called.
+                    && !(matches!(&callee.kind, ExprKind::Member { prop, .. } if matches!(prop.as_str(), "parse" | "stringify"))
+                        && args.get(1).is_some_and(|arg| !matches!(arg.expr().kind, ExprKind::Null | ExprKind::Undefined | ExprKind::Str(_) | ExprKind::Num(_))));
                 let known_callback = match &callee.kind {
                     ExprKind::Member { prop, .. } => {
                         let index = match prop.as_str() {
+                            // The callback can change its `this`.
+                            "map" | "flatMap" | "forEach" | "filter" | "some" | "every" | "find" | "findLast"
+                            | "findIndex" | "findLastIndex"
+                                if args.len() > 1 =>
+                            {
+                                None
+                            }
                             "map" | "flatMap" | "forEach" | "filter" | "some" | "every" | "find" | "findLast"
                             | "findIndex" | "findLastIndex" | "reduce" | "sort" | "toSorted" => Some(0),
                             "replace" | "replaceAll" | "from" => Some(1),
@@ -2251,7 +2330,9 @@ impl Graph {
                     let receiver = if matches!(&e.kind, ExprKind::Call { callee, .. } if matches!(&callee.kind, ExprKind::Member { obj, .. } if matches!(&obj.kind, ExprKind::Ident(n) if n == "super")))
                     {
                         self.ident("this", names, env)
-                    } else if matches!(&e.kind, ExprKind::Call { callee, .. } if matches!(callee.kind, ExprKind::Member { .. }))
+                    } else if matches!(e.kind, ExprKind::New { .. }) {
+                        Some(value.clone())
+                    } else if matches!(&e.kind, ExprKind::Call { callee, .. } if matches!(callee.kind, ExprKind::Member { .. } | ExprKind::Index { .. }))
                     {
                         callee.parent()
                     } else {
@@ -2845,7 +2926,7 @@ impl Graph {
                     }
                     let mut target = dest.clone();
                     target.path.extend_from_slice(suffix);
-                    copied.push((bounded(target, self.max_depth), *origin));
+                    copied.push((derived(target, self.max_depth, &self.widened), *origin));
                 } else if !shallow
                     && let Some(suffix) = projected_suffix(&src.path, path)
                     && let Some(origin) = origin.project(suffix, &self.class_bases)
@@ -2868,7 +2949,7 @@ impl Graph {
                 {
                     let mut target = src.clone();
                     target.path.extend_from_slice(suffix);
-                    copied.push((bounded(target, self.max_depth), *origin));
+                    copied.push((derived(target, self.max_depth, &self.widened), *origin));
                 }
             }
         }
@@ -2898,6 +2979,257 @@ impl Graph {
             let methods = Place::new(class).at(Step::Field(":prototype".into()));
             self.copy_members(Some(methods), Some(receiver), owner, ClassCopyKind::PrototypeMethods);
         }
+    }
+
+    /// This graph with all JavaScript as one function and one value, which may hold, change and call anything
+    /// that ever reached it. Its own values are JavaScript values whatever happens to them, so typed code only
+    /// needs to know which of its values got there.
+    fn collapsed(&self) -> Graph {
+        let owned = |span: &Span| self.javascript_classes.contains(span) || self.javascript_owned(*span);
+        let owner = |span: Span| {
+            if self.javascript_functions.contains(&span) {
+                JAVASCRIPT
+            } else {
+                span
+            }
+        };
+        let whole = Place::new(JAVASCRIPT).at(Step::DynamicDescendants);
+        let place = |p: &Place| if owned(&p.binding) { whole.clone() } else { p.clone() };
+        let all = |places: &Places| places.iter().map(&place).collect::<Places>();
+        let kept = |spans: &IndexSet<Span>| {
+            spans
+                .iter()
+                .filter(|span| !owned(span))
+                .copied()
+                .collect::<IndexSet<_>>()
+        };
+        let foreign_event = |span: &Span| {
+            self.event_owners
+                .get(span)
+                .or_else(|| self.bindings.get(span))
+                .is_some_and(|owner| self.javascript_functions.contains(owner))
+        };
+        let foreign_function = |span: &Span| self.javascript_functions.contains(span);
+        let events = |spans: &IndexSet<Span>| {
+            spans
+                .iter()
+                .map(|span| if foreign_event(span) { JAVASCRIPT } else { *span })
+                .collect::<IndexSet<_>>()
+        };
+        let histories = |sets: &IndexMap<Span, IndexSet<Span>>, skip: &dyn Fn(&Span) -> bool| {
+            sets.iter()
+                .filter(|(span, _)| !skip(span))
+                .map(|(span, set)| (*span, events(set)))
+                .collect::<IndexMap<_, _>>()
+        };
+        let mut out = Graph {
+            precision: self.precision,
+            javascript_modules: self.javascript_modules.clone(),
+            javascript_functions: IndexSet::from([JAVASCRIPT]),
+            scalar_functions: kept(&self.scalar_functions),
+            property_read_functions: self.property_read_functions.iter().map(|span| owner(*span)).collect(),
+            has_potential_mutation: true,
+            classes: self.classes.clone(),
+            class_bases: self
+                .class_bases
+                .iter()
+                .filter(|(class, base)| !owned(class) && !owned(base))
+                .map(|(a, b)| (*a, *b))
+                .collect(),
+            class_origins: self
+                .class_origins
+                .iter()
+                .filter(|(class, _)| !owned(class))
+                .map(|(a, b)| (*a, b.clone()))
+                .collect(),
+            methods: kept(&self.methods),
+            captured: kept(&self.captured),
+            roots: self.roots.iter().map(|root| owner(*root)).collect(),
+            reachable: self
+                .reachable
+                .iter()
+                .map(|span| owner(*span))
+                .chain([JAVASCRIPT, Span::NONE])
+                .collect(),
+            history: histories(&self.history, &foreign_function),
+            created_prior: histories(&self.created_prior, &foreign_function),
+            created_by: self
+                .created_by
+                .iter()
+                .filter(|(child, _)| !foreign_function(child))
+                .map(|(child, parent)| (*child, owner(*parent)))
+                .collect(),
+            expression_events: histories(&self.expression_events, &foreign_event),
+            loop_events: histories(&self.loop_events, &foreign_event),
+            functions: self
+                .functions
+                .iter()
+                .filter(|(f, _)| !foreign_function(f))
+                .map(|(f, params)| (*f, params.clone()))
+                .collect(),
+            argument_values: self
+                .argument_values
+                .iter()
+                .filter(|(f, _)| !foreign_function(f))
+                .map(|(f, p)| (*f, p.clone()))
+                .collect(),
+            argument_reads: kept(&self.argument_reads),
+            rest_parameters: self
+                .rest_parameters
+                .iter()
+                .filter(|(f, _)| !foreign_function(f))
+                .map(|(f, at)| (*f, *at))
+                .collect(),
+            field_initializers: self
+                .field_initializers
+                .iter()
+                .filter(|(f, _)| !foreign_function(f))
+                .map(|(f, step)| (*f, step.clone()))
+                .collect(),
+            values: self.values.iter().map(|(p, f)| (place(p), owner(*f))).collect(),
+            slice_methods: all(&self.slice_methods),
+            copies: self
+                .copies
+                .iter()
+                .map(|(a, b, by)| (place(a), place(b), owner(*by)))
+                .filter(|(a, b, _)| a != b)
+                .collect(),
+            captured_data: self.captured_data.clone(),
+            external: kept(&self.external),
+            escaped: all(&self.escaped),
+            known_direct_calls: self
+                .known_direct_calls
+                .iter()
+                .filter(|(_, (by, _))| !foreign_function(by))
+                .map(|(event, call)| (*event, *call))
+                .collect(),
+            call_events: self
+                .call_events
+                .iter()
+                .filter(|(_, by)| !foreign_function(by))
+                .map(|(event, by)| (*event, *by))
+                .collect(),
+            event_owners: self
+                .event_owners
+                .iter()
+                .filter(|(_, by)| !foreign_function(by))
+                .map(|(event, by)| (*event, *by))
+                .collect(),
+            numeric: all(&self.numeric),
+            writes: all(&self.writes),
+            bindings: self
+                .bindings
+                .iter()
+                .filter(|(span, _)| !owned(span))
+                .map(|(span, by)| (*span, owner(*by)))
+                .collect(),
+            parameter_views: self
+                .parameter_views
+                .iter()
+                .filter(|(span, _)| !owned(span))
+                .map(|(span, p)| (*span, p.clone()))
+                .collect(),
+            ..Graph::default()
+        };
+        for (key, (src, dest)) in self.class_copy_kinds.iter().map(|(key, kind)| (key, (kind, &key.1))) {
+            if !owned(&key.0.binding) && !owned(&dest.binding) {
+                out.class_copy_kinds
+                    .insert((key.0.clone(), dest.clone(), owner(key.2)), *src);
+            }
+        }
+        // It calls whatever it holds with whatever it holds, and takes any number of arguments.
+        out.functions.insert(JAVASCRIPT, vec![whole.clone()]);
+        out.rest_parameters.insert(JAVASCRIPT, 0);
+        out.methods.insert(JAVASCRIPT);
+        out.external.insert(JAVASCRIPT);
+        out.captured.insert(JAVASCRIPT);
+        out.bindings.insert(JAVASCRIPT, JAVASCRIPT);
+        out.escaped.insert(whole.clone());
+        out.event_owners.insert(JAVASCRIPT, JAVASCRIPT);
+        out.call_events.insert(JAVASCRIPT, JAVASCRIPT);
+        out.history.insert(JAVASCRIPT, IndexSet::from([JAVASCRIPT]));
+        out.copies
+            .insert((Place::new(JAVASCRIPT).at(Step::Result), whole.clone(), JAVASCRIPT));
+        for set in [
+            EffectSet::Events,
+            EffectSet::WriteEvents,
+            EffectSet::FunctionNumeric,
+            EffectSet::FunctionWrites,
+        ] {
+            out.record(set, JAVASCRIPT, whole.clone());
+        }
+        for (set, from) in [
+            (EffectSet::Events, &self.events),
+            (EffectSet::WriteEvents, &self.write_events),
+            (EffectSet::FunctionNumeric, &self.function_numeric),
+            (EffectSet::FunctionWrites, &self.function_writes),
+        ] {
+            let by_event = matches!(set, EffectSet::Events | EffectSet::WriteEvents);
+            for (key, ids) in from {
+                let key = if if by_event {
+                    foreign_event(key)
+                } else {
+                    foreign_function(key)
+                } {
+                    JAVASCRIPT
+                } else {
+                    *key
+                };
+                for id in &ids.order {
+                    out.record(set, key, place(&self.places[*id as usize]));
+                }
+            }
+        }
+        // A borrowed `slice` shares the elements of what it was called on.
+        for (method, receiver, result, by) in &self.borrowed_slices {
+            if foreign_function(by) {
+                out.copies.insert((place(receiver), whole.clone(), JAVASCRIPT));
+            } else {
+                out.borrowed_slices
+                    .push((place(method), place(receiver), place(result), *by));
+            }
+        }
+        let arguments = vec![Some(whole.clone()); self.functions.values().map(Vec::len).max().unwrap_or(0)];
+        out.calls.push(Call {
+            receiver: Some(whole.clone()),
+            callee: whole.clone(),
+            construction: None,
+            args: arguments,
+            spreads: IndexSet::new(),
+            result: whole.clone(),
+            owner: JAVASCRIPT,
+            span: JAVASCRIPT,
+            prior: IndexSet::from([JAVASCRIPT]),
+        });
+        for call in &self.calls {
+            let foreign = foreign_function(&call.owner);
+            let callee = place(&call.callee);
+            // What it gives its own functions is its own from then on.
+            if foreign && callee.binding == JAVASCRIPT {
+                for given in call
+                    .args
+                    .iter()
+                    .chain([&call.receiver])
+                    .flatten()
+                    .filter(|p| !owned(&p.binding))
+                {
+                    out.copies.insert((given.clone(), whole.clone(), JAVASCRIPT));
+                }
+                continue;
+            }
+            out.calls.push(Call {
+                receiver: call.receiver.as_ref().map(&place),
+                construction: call.construction.filter(|_| callee.binding != JAVASCRIPT),
+                callee,
+                args: call.args.iter().map(|p| p.as_ref().map(&place)).collect(),
+                spreads: call.spreads.clone(),
+                result: place(&call.result),
+                owner: owner(call.owner),
+                span: if foreign { JAVASCRIPT } else { call.span },
+                prior: events(&call.prior),
+            });
+        }
+        out
     }
 
     /// Every (call, callee) pair: a call in reachable code and a function value at its callee.
@@ -3182,7 +3514,8 @@ impl Graph {
         over
     }
 
-    fn link_calls(&mut self) -> Vec<(usize, Span)> {
+    /// None when functions reach too many places to follow.
+    fn link_calls(&mut self) -> Option<Vec<(usize, Span)>> {
         let max_depth = self.max_depth;
         // Reachability, copies and class origins depend only on each other.
         // Finish discovering edges before closing any effects under aliases.
@@ -3233,8 +3566,11 @@ impl Graph {
                     if let Some(suffix) = projected_suffix(&value.path, &src.path) {
                         let mut target = (*dest).clone();
                         target.path.extend_from_slice(suffix);
-                        let value = (bounded(target, max_depth), function);
+                        let value = (derived(target, max_depth, &self.widened), function);
                         if self.values.insert(value.clone()) {
+                            if self.values.len() > FOLLOWED_ABOVE && !self.functions.contains_key(&JAVASCRIPT) {
+                                return None;
+                            }
                             pending.push(value);
                         }
                     }
@@ -3246,8 +3582,11 @@ impl Graph {
                     if let Some(suffix) = projected_suffix(&method.path, &src.path) {
                         let mut target = (*dest).clone();
                         target.path.extend_from_slice(suffix);
-                        let target = bounded(target, max_depth);
+                        let target = derived(target, max_depth, &self.widened);
                         if self.slice_methods.insert(target.clone()) {
+                            if self.slice_methods.len() > FOLLOWED_ABOVE && !self.functions.contains_key(&JAVASCRIPT) {
+                                return None;
+                            }
                             pending.push(target);
                         }
                     }
@@ -3271,7 +3610,7 @@ impl Graph {
                 break;
             }
         }
-        self.call_edges()
+        Some(self.call_edges())
     }
 
     /// Applies every rule until none adds a fact. Each rule only adds facts, and adds more when
@@ -3280,7 +3619,7 @@ impl Graph {
     /// sets are insertion-ordered, and `Solved` records how much of each set a rule has read.
     /// See docs/decisions/2026-11-08-effects-solver-scale.md.
     /// Solves with `self.widened` fixed, or returns the bindings that must be widened as well.
-    fn solve(mut self) -> std::result::Result<Effects, IndexMap<Span, Widening>> {
+    fn solve(mut self) -> std::result::Result<Effects, Restart> {
         self.max_depth = self
             .copies
             .iter()
@@ -3376,7 +3715,9 @@ impl Graph {
             }
         }
         let mut solved = Solved::default();
-        let edges = self.link_calls();
+        let Some(edges) = self.link_calls() else {
+            return Err(Restart::Collapse);
+        };
         for (a, b, owner) in &self.copies {
             if self.reachable.contains(owner) {
                 solved
@@ -3805,7 +4146,7 @@ impl Graph {
             let mut over = self.widening_candidates(&mut solved);
             over.extend(runaway);
             if !over.is_empty() {
-                return Err(over);
+                return Err(Restart::Widen(over));
             }
             if before == self.sizes() {
                 break;
@@ -3917,11 +4258,20 @@ impl Graph {
                 }
             }
         }
+        let mut assigned: IndexMap<Span, IndexSet<Vec<Step>>> = IndexMap::new();
+        let mut seen = IdSet::default();
+        for id in self.function_writes.values().flat_map(|paths| &paths.order) {
+            if seen.insert(*id) {
+                let p = &self.places[*id as usize];
+                assigned.entry(p.binding).or_default().insert(p.path.clone());
+            }
+        }
         let numbered = |sets: IndexMap<Span, IdSet>| sets.into_iter().map(|(key, set)| (key, set.order)).collect();
         let mut effects = Effects {
             used_broad_typed_effects,
             bindings: BindingIndex::new(&self.places),
             binding_writes,
+            assigned,
             reassigned: self
                 .write_events
                 .values()

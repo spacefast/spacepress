@@ -637,6 +637,23 @@ export default function Contact() {
 - **State attribute.** After a submit, the form has
   `data-sp-form-state="success"` or `"error"`.
 
+### Send a file with a form
+
+A file field posts to a mutation input declared with [`f.upload(bucket)`](/docs/core/actions-jobs-routes#take-a-file-in-a-mutation). Add no `encType`, and write the field in the form's own JSX: one that another component renders isn't uploaded.
+
+```tsx
+<form action={submitReport}>
+	<label>Title <input name="title" required /></label>
+	<label>Scan <input name="scan" type="file" accept="image/*,application/pdf" /></label>
+	{state.error && <p role="alert">{state.error.message}</p>}
+	<button>Send</button>
+</form>
+```
+
+The browser uploads the file first and then posts the form with a reference to it. While it uploads, the form has `aria-busy="true"` and ends with a `<progress data-sp-form-progress>`. It also dispatches `sp:upload` events, whose `detail` has `files`, `loaded` and `total`. Resetting the form cancels the upload. If the upload fails, the form explains why and stops before submitting. Submit again to continue a resumable upload. If the site may have stored the whole file but the reply was lost, check for the file first. Choose it again if the form asks you to and you still need to upload it. If the mutation refuses the form, the file stays chosen and isn't uploaded again.
+
+Without JavaScript the form still posts its other fields. A form with a chosen file then comes back with an error at that field.
+
 ### Show a WordPress comment thread
 
 Enable comments on the kind in `sp/schema.ts`. The SpacePress blog uses native WordPress posts.
@@ -674,7 +691,7 @@ the same WordPress comment thread.
 
 Put the island in its own `.tsx` file under `sp/components/`, start it with `"use client";`, and export a capitalized function by name. Import that component into the server page. Destructure any props at the top level, call hooks in the component body, and return a single HTML element such as `<div>` so the compiler can attach interactivity directives.
 
-Import standard React hooks (`useState`, `useEffect`, `useRef`) from `"react"`, SpacePress client hooks (`useLive`, `useMutation`, `useMount`, `useEvent`, `sharedState`, `uploadFile`) from `"spacepress/react"`, and typed references (`api`) from `"#sp/api"`. For supported hooks, SpacePress renders the initial HTML in PHP and compiles the interactive logic into a WordPress Interactivity API store. This path runs without React in the browser. [Components that import React libraries](#react-islands-with-npm-packages) use a different runtime.
+Import standard React hooks (`useState`, `useEffect`, `useRef`) from `"react"`, SpacePress client hooks (`useLive`, `useMutation`, `useMount`, `useEvent`, `sharedState`, `uploadFile`, `useUpload`) from `"spacepress/react"`, and typed references (`api`) from `"#sp/api"`. For supported hooks, SpacePress renders the initial HTML in PHP and compiles the interactive logic into a WordPress Interactivity API store. This path runs without React in the browser. [Components that import React libraries](#react-islands-with-npm-packages) use a different runtime.
 
 The compiler renders static labels, attributes and children once. For example,
 a counter can show a long description without copying it into the browser's
@@ -786,6 +803,46 @@ An `onDrop` handler can read `event.dataTransfer.files` too. The bucket's `creat
 
 A third argument takes `filename`, `onProgress`, `signal` and `uploadId`. The upload [continues after a dropped connection](/docs/core/actions-jobs-routes#continue-an-interrupted-upload).
 
+To show progress, or let the visitor pause and cancel, use `useUpload`:
+
+```tsx
+"use client";
+import { useUpload } from "spacepress/react";
+import { api } from "#sp/api";
+
+export function Photos() {
+  const photos = useUpload(api.photos);
+  return (
+    <div>
+      <input type="file" multiple onChange={(event: Event) => photos.start((event.target as HTMLInputElement).files)} />
+      <ul>
+        {photos.files.map((file) => (
+          <li key={file.uploadId}>
+            {file.name}: {file.phase} <progress value={file.loaded} max={file.total} />
+            <button hidden={file.phase !== "uploading"} onClick={() => photos.pause(file.uploadId)}>Pause</button>
+            <button hidden={file.phase !== "paused"} onClick={() => photos.resume(file.uploadId)}>Resume</button>
+            <button hidden={file.phase !== "failed"} onClick={() => photos.retry(file.uploadId)}>Try again</button>
+            <button onClick={() => photos.remove(file.uploadId)}>Remove</button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+```
+
+`photos` also has `loaded`, `total` and `pending` for all files together. `pause`, `resume`, `retry`, `cancel` and `remove` act on every upload when you pass no ID. `remove` takes an upload off the list and never deletes a stored file. `start` resolves to the stored files. See [the phases](/docs/core/actions-jobs-routes#continue-an-interrupted-upload).
+
+For a mutation with an [`f.upload()` input](/docs/core/actions-jobs-routes#take-a-file-in-a-mutation), pass the file to `mutate`. The handle then has the same `uploads`, without `start`:
+
+```tsx
+const submit = useMutation(api.submitReport);
+// in a handler
+await submit.mutate({ title, scan: input.files?.[0] });
+// in the markup
+<progress value={submit.uploads.loaded} max={submit.uploads.total} />
+```
+
 ### Browser code in handlers and effects
 
 Handlers and effects take ordinary browser code: loops (`for`, `for…of`, `for…in`, `while`, `do…while`) with `break`, `continue` and labels, `switch`, `try`, `throw`, and nested callbacks, including `async` ones such as a click listener that awaits `navigator.clipboard.writeText(…)`. They can call browser globals such as `fetch`, `localStorage`, `setTimeout`, `requestAnimationFrame`, `IntersectionObserver`, `performance` and `URL`, and set page properties such as `document.title` or `window.location.href`. State still changes only through its setter, and props are read-only. Write a browser API the build doesn't recognize as `window.<name>`.
@@ -848,10 +905,11 @@ export function Counter({ start }: { start: number }) {
 Import `Counter` in a page and render `<Counter start={0} />`. SpacePress loads
 the bundle when the component enters the viewport.
 
-The build uses React's JSX for this file without a JSX comment. If the island renders a
-component from a file without `"use client"`, `spacepress check` can still refuse it as a
-JSX component. Put `/** @jsxImportSource react */` on the first line of that component's file.
-If the component takes `children`, `check` can still refuse it.
+Put `"use client"` on the island entry. Components it imports can accept `children`
+without a `/** @jsxImportSource react */` comment. With React's types installed,
+`spacepress check` infers the element type for DOM events and refs in local components
+and linked workspace packages. Keep event handlers and refs in components that
+only run in the browser.
 
 SpacePress manages the React root for each island. An island inside another island's `children` renders through the outer one, so it can read the contexts the outer one provides. When the WordPress router
 keeps the island's DOM element, the island starts again or keeps its local state, as
@@ -962,6 +1020,71 @@ A Markdown page writes a list or object prop as JSON:
 ```md
 <Pricing heading="Plans" tiers={[{"name":"Free","price":0},{"name":"Pro","price":9}]} />
 ```
+
+### Sections people can move and restyle
+
+A section written into `page.tsx` stays where the code puts it. To let people move, copy, restyle or remove
+a section, put the page in `page.md` and make each section a component. Use a union of text literals for a
+choice of style, and `children` for text that can grow:
+
+```tsx
+// sp/components/note.tsx
+import type { ReactNode } from "spacepress/app";
+
+export function Note({ tone = "marsh", children }: { tone?: "marsh" | "reed"; children: ReactNode }) {
+  return <section className={"note " + tone}>{children}</section>;
+}
+```
+
+```md
+<Note tone="marsh">
+
+### Getting to the island
+
+The ferry leaves on the hour.
+
+</Note>
+```
+
+The component owns the styles. Gutenberg owns the order and the blocks inside. `tone` is a choice in the
+toolbar and the sidebar, and the heading and paragraph are ordinary blocks.
+
+### Edit several pages together
+
+In SpacePress Admin, open a page in **Space Canvas**. **Pages and sections** lists the other pages and
+the sections of the open one. **Show all pages** puts every page side by side. Unsaved changes and Undo cover
+every page you opened, and **Preview** shows all of them with your unsaved text.
+
+**Save Version** keeps the text and layout changes to every page as one private, numbered version. Visitors
+still see the live pages, and the version is there when you open the editor again. **Review & publish** then
+lists every page and shared text that would change. Only **Publish** in that list makes them live, all of them
+or none. Nothing is published if someone has saved one of the pages since. A change to a page's settings, such
+as its address, is not part of a version. Open the menu with your Space’s name and choose **Editing tools**
+to change those settings. Choose **Back to Space Canvas** to resume editing pages.
+
+Changes that you have not saved yet stay in the browser tab. After a reload or a crash the editor offers to put
+them back, unless the page or the code of the site has changed since. Signing out removes them.
+
+**Share for review**, in the same menu, moves the unsaved changes to a review that anyone who can edit all of
+its pages can preview and publish.
+
+#### Edit with other people
+
+With [collaborative editing](/docs/operations/admin#enable-experimental-collaborative-editing) on, people who
+can edit a page see each other's text, selections and pointers on it as they work. Their faces are in the
+toolbar and beside the page they have open. Choose one to go to that person or to follow them. Following ends
+when you click, scroll or type. Undo takes back only your own changes.
+
+- **Saving.** Everyone sees who saved the latest version. If the connection drops, you can keep typing.
+  **Save Version** comes back once the others have your changes.
+- **Publishing.** **Publish** makes the version you reviewed live. Changes made since then stay unsaved, and
+  the review says that they are there.
+- **Notes.** Select a block or some words and choose **Notes**. Only people who can edit the page see notes,
+  their replies and mentions. If the block is removed, the note asks for a new location. Open notes do not
+  stop you from publishing.
+
+Pages written in React, and shared text, are edited by one person at a time. If someone saves such a page while
+you have changes to it, the editor asks which one to keep. Notes work there too.
 
 ## Components from npm packages
 
@@ -1273,7 +1396,18 @@ password stay private, and so does a page whose plugin defines `DONOTCACHEPAGE`.
 
 For a fixed route with no query string, the compiler's purge map can cover the reads that the render made. Other shareable pages record their reads by URL, including query variants. Committed writes purge affected URLs and their Markdown twins.
 
-SpacePress renders editable TSX pages on request so saved changes can reach visitors immediately. It automatically prebuilds eligible code-only pages on apps without a WooCommerce store, locale routing, or compiled WordPress hooks. Set `export const prerender = false` to opt out. Set `export const prerender = true` to prebuild an eligible page explicitly.
+SpacePress renders editable TSX pages on request so saved changes can reach visitors immediately. With `output: "server"`, it also picks pages to prebuild by itself: those with a fixed path whose code gives every visitor the same output. The page can use components, props, constants and client components.
+
+SpacePress doesn't pick a page when the page, a layout or anything they call:
+
+- reads WordPress data, the visitor, the current time, a random value, an environment variable or an outside service
+- shows a form that posts to a mutation, or text that the editor can change
+
+If a page SpacePress picked still reads one of these while it is being saved, SpacePress doesn't store it and renders it on request. A shared cache can still keep that answer for its [usual time](#limit-how-long-a-page-is-shared). A plugin can print something that changes, such as a time in the page's head. SpacePress can't tell, so set `prerender = false` on such a page.
+
+A `page.md` stays a WordPress page. Apps with a WooCommerce store, locale routing, or compiled WordPress hooks prebuild only the pages that ask for it. Dates and numbers formatted without a time zone or locale use the server's settings, so name both on a prebuilt page.
+
+Set `export const prerender = false` to render a page on request. Set `export const prerender = true` to prebuild an eligible page explicitly.
 
 On WordPress, Action Scheduler runs `sp_prebuild` in the background. When
 a write invalidates a prebuilt page, WordPress renders it on request until

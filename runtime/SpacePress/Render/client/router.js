@@ -12,6 +12,10 @@
 // A form whose action succeeded starts over once its page is in, with the values the server
 // rendered, as a page load would leave it; a form whose submit was refused keeps what was typed.
 //
+// A file field of an `f.upload()` input is uploaded first, in parts that continue after a dropped connection,
+// and the form posts a reference to the stored file. A submit after a failure uploads nothing twice. While files
+// go, the form shows a `<progress>`, `sp:upload` events on it carry each file's state, and resetting it cancels them.
+//
 // Once a post may have reached the server, it is never sent again: a failure after that shows a
 // message in the form. Only when the router module can't load (nothing was sent) does the browser
 // post the form itself.
@@ -29,8 +33,14 @@ const SUBMITS = 'button:not([type]), button[type="submit"], input[type="submit"]
 // - `living`, `live`: whether a `<Live>` swap is in progress, and a promise for its end, which a
 //   submit waits for before rendering;
 // - `navigations`: how many `<Link>` navigations started, so a submit's answer that arrives after
-//   one is dropped (the router changes the URL only once the next page has loaded).
-const forms = (globalThis[Symbol.for("sp/forms")] ??= { pending: 0, idle: Promise.resolve(), ticket: 0, last: 0, renders: 0, living: false, live: Promise.resolve(), navigations: 0 });
+//   one is dropped (the router changes the URL only once the next page has loaded);
+// - `going`: a promise for the end of the `<Link>` navigation in progress, which a `<Live>` swap waits
+//   for, or null;
+// - `patched`, `typing`, `drawing`, `drawn`: set by client/live-region.js: how often an update has patched the page,
+//   whether someone is typing in a `<Live>` region, what the router should draw for a page's HTML, and what to call
+//   once it has;
+// - `refresh`: from there too, brings the patched regions of a page Back or Forward goes to up to date.
+const forms = (globalThis[Symbol.for("sp/forms")] ??= { pending: 0, idle: Promise.resolve(), ticket: 0, last: 0, renders: 0, living: false, live: Promise.resolve(), navigations: 0, going: null });
 forms.navigations ??= 0;
 let idleNow = () => {};
 const begin = () => {
@@ -46,8 +56,8 @@ const end = () => {
 // site sets on <html> itself stays until a page with its own language is shown.
 const page = document.querySelector("[data-wp-router-region][data-sp-lang]");
 if (page) {
-  new MutationObserver((changes) => {
-    for (const name of new Set(changes.map((change) => change.attributeName.slice("data-sp-".length)))) {
+  const apply = (names) => {
+    for (const name of names) {
       if (name === "islands") {
         // WordPress's router would load these as copies of its own, with a second React in them, and an
         // island in another one's children couldn't read its context. The browser loads a module once.
@@ -55,12 +65,56 @@ if (page) {
         continue;
       }
       const value = page.getAttribute(`data-sp-${name}`);
-      // A page cached by an earlier build says nothing of its language: keep the one shown.
+      // A page cached by an earlier build may omit this field. Keep the one shown.
       if (value === null) continue;
+      if (name === "next-head") {
+        // Keep plugin tags in place. A page may have several images or no card at all.
+        const { canonical, meta } = JSON.parse(value);
+        const tags = document.createDocumentFragment();
+        if (canonical) {
+          const link = document.createElement("link");
+          link.rel = "canonical";
+          link.href = canonical;
+          link.dataset.spNext = "";
+          tags.append(link);
+        }
+        for (const [key, content] of meta) {
+          const tag = document.createElement("meta");
+          tag.setAttribute(key.startsWith("og:") ? "property" : "name", key);
+          tag.content = content;
+          tag.dataset.spNext = "";
+          tags.append(tag);
+        }
+        const previous = document.head.querySelectorAll("link[data-sp-next],meta[data-sp-next]");
+        document.head.insertBefore(tags, previous[0] ?? null);
+        for (const tag of previous) tag.remove();
+        continue;
+      }
+      if (name === "title") {
+        document.title = value;
+        continue;
+      }
+      if (name === "description") {
+        // A plugin can add a description of its own, even before the app's tag.
+        const tag = document.head.querySelector("meta[data-sp-description]");
+        if (!value) tag?.remove();
+        else if (tag) tag.content = value;
+        else {
+          const meta = document.createElement("meta");
+          meta.name = "description";
+          meta.content = value;
+          meta.dataset.spDescription = "";
+          document.head.append(meta);
+        }
+        continue;
+      }
       if (value) document.documentElement.setAttribute(name, value);
       else document.documentElement.removeAttribute(name);
     }
-  }).observe(page, { attributes: true, attributeFilter: ["data-sp-lang", "data-sp-dir", "data-sp-islands"] });
+  };
+  if (page.hasAttribute("data-sp-title")) apply(["title", "description"]);
+  new MutationObserver((changes) => apply(new Set(changes.map((change) => change.attributeName.slice("data-sp-".length)))))
+    .observe(page, { attributes: true, attributeFilter: ["data-sp-lang", "data-sp-dir", "data-sp-title", "data-sp-description", "data-sp-next-head", "data-sp-islands"] });
 }
 
 const routerLink = (ref) =>
@@ -115,10 +169,17 @@ if (new URL(window.location.href).searchParams.has(MARKER)) {
   window.history.replaceState(window.history.state, "", withoutMarker(window.location.href));
 }
 
-// The browser's own submit, when the router can't load: nothing has been sent. The pressed button
+// The browser's own submit, when the router can't load: nothing has been sent. False when the browser refused it, such as
+// for a required field emptied since (it then sends no submit event), or the page's own listener did. The pressed button
 // is enabled for the moment the browser reads it; the submit event this fires is let through.
 const native = new WeakSet();
-const nativeSubmit = (form, submitter) => {
+const nativeSubmit = (form, submitter, refs = []) => {
+  // Its uploaded files are in the post as their references.
+  const attach = ({ formData }) => { for (const [name, ref] of refs) formData.set(name, ref); };
+  let prevented = false;
+  const last = (event) => { prevented = event.defaultPrevented; };
+  form.addEventListener("formdata", attach);
+  window.addEventListener("submit", last);
   native.add(form);
   const pressed = submitter?.isConnected && submitter.form === form ? submitter : null;
   const wasDisabled = pressed?.disabled;
@@ -128,14 +189,18 @@ const nativeSubmit = (form, submitter) => {
   } catch {
     native.delete(form);
     HTMLFormElement.prototype.submit.call(form);
+    return true;
   } finally {
+    form.removeEventListener("formdata", attach);
+    window.removeEventListener("submit", last);
     if (pressed) pressed.disabled = wasDisabled;
   }
+  return !native.delete(form) && !prevented;
 };
 
 // A failure after the post may have reached the server: said in the form, in a live region, and
 // not sent again. Also said on a form whose answer a later submit's answer overtook.
-const showError = (form, message) => {
+const showError = (form, message = (getConfig("sp/router") ?? {}).failed || "Something went wrong sending this form. Reload the page to see whether it went through.") => {
   let box = form.querySelector(":scope > [data-sp-form-error]");
   if (!box) {
     box = document.createElement("p");
@@ -145,9 +210,105 @@ const showError = (form, message) => {
     box.setAttribute("aria-live", "assertive");
     form.append(box);
   }
+  box.textContent = message;
+};
+const overtaken = () => (getConfig("sp/router") ?? {}).overtaken || "Another form on this page was sent after this one, and its result is the one shown.";
+
+// The form's chosen files that are uploaded before it posts.
+const chosenFiles = (form) => [...form.elements].filter((el) => el.type === "file" && !el.matches(":disabled") && el.name && el.hasAttribute("data-sp-upload") && el.files.length > 0);
+class MissingFileReference extends Error {}
+const pageClient = Symbol.for("sp/pageClient");
+const formUpload = (input) => `form ${input.getAttribute("data-sp-for")}`;
+
+// The fields this script marked as refused. The server's own mark stays: the router would not set it again.
+const refused = new WeakMap();
+const refuse = (input) => {
+  if (input.hasAttribute("aria-invalid")) return;
+  const { form } = input;
+  const accept = () => {
+    refused.delete(input);
+    input.removeAttribute("aria-invalid");
+    input.removeEventListener("change", accept);
+    form?.removeEventListener("reset", accept);
+  };
+  refused.set(input, accept);
+  input.setAttribute("aria-invalid", "true");
+  input.addEventListener("change", accept);
+  form?.addEventListener("reset", accept);
+};
+
+/** Uploads the files of `inputs`. Resolves to each one's reference by field name, once every file is stored, or to null after a reset. */
+const uploadFiles = async (form, inputs, signal) => {
   const config = getConfig("sp/router") ?? {};
-  box.textContent = (message === "overtaken" ? config.overtaken : config.failed) ||
-    (message === "overtaken" ? "Another form on this page was sent after this one, and its result is the one shown." : "Something went wrong sending this form. Reload the page to see whether it went through.");
+  const files = inputs.map((input) => [input, input.files[0]]);
+  let list;
+  const cancel = () => list.cancel();
+  const bar = document.createElement("progress");
+  let failed = null;
+  let stop = () => {};
+  try {
+    const { createClient, uploadList, uploadOnce } = await import(inputs[0].getAttribute("data-sp-client"));
+    if (signal.aborted) return null;
+    const shared = (globalThis[pageClient] ??= createClient());
+    // The client of a page opened before a deploy doesn't know a new bucket. The form's own module does.
+    const takes = (input) => typeof shared.files?.[input.getAttribute("data-sp-upload")]?.uploadTask === "function";
+    const client = inputs.every(takes) ? shared : createClient();
+    for (const input of inputs) refused.get(input)?.();
+    bar.setAttribute("data-sp-form-progress", "");
+    bar.setAttribute("aria-label", config.uploading || "Uploading");
+    form.append(bar);
+    list = uploadList();
+    signal.addEventListener("abort", cancel);
+    stop = list.subscribe(() => {
+      const state = list.getSnapshot();
+      if (state.total > 0) {
+        bar.max = state.total;
+        bar.value = state.loaded;
+      }
+      form.dispatchEvent(new CustomEvent("sp:upload", { bubbles: true, detail: state }));
+    });
+    const refs = new Map(await Promise.all(files.map(async ([input, file]) => {
+      // A listener of `sp:upload` can reset the form as soon as the first file starts.
+      if (signal.aborted) return [];
+      const purpose = input.getAttribute("data-sp-for");
+      const task = uploadOnce(file, formUpload(input), () => client.files[input.getAttribute("data-sp-upload")].uploadTask(file, { for: purpose }));
+      list.add(task);
+      try {
+        const ref = (await task.result)?.ref;
+        // An older bucket may store the file without signing a reference for this input.
+        if (typeof ref !== "string" || !ref.trim()) throw new MissingFileReference(config.attach || "Your file was saved, but this form couldn't attach it. Keep your answers and contact the site owner before trying again.");
+        return [input.name, ref];
+      } catch (error) {
+        failed ??= input;
+        throw error;
+      }
+    })));
+    return signal.aborted ? null : refs;
+  } catch (error) {
+    // A refused field stops its siblings. Leave failed and stored tasks alone so a retry can recover them.
+    for (const { uploadId, phase } of list?.getSnapshot().files ?? []) {
+      if (phase === "uploading" || phase === "paused") list.cancel(uploadId);
+    }
+    if (signal.aborted || error?.code === "upload_cancelled") return null;
+    if (failed) refuse(failed);
+    if (error instanceof MissingFileReference) throw error;
+    if (error?.code === "outcome_unknown") throw new Error(config.choose || "The connection dropped, and the site can't say whether it has the file. Choose the file again, then send the form.", { cause: error });
+    // The site's own words when it refused the file; else what to do about a connection that failed.
+    throw new Error((error?.status >= 400 && error.status < 500 && error.message) || config.upload || "The file could not be uploaded. Send the form again to continue.", { cause: error });
+  } finally {
+    stop();
+    signal.removeEventListener("abort", cancel);
+    bar.remove();
+  }
+};
+
+/** An action that succeeded has the files: the same ones chosen again are new. So is one the site no longer takes. */
+const releaseFiles = async (form, files) => {
+  const stale = form.isConnected && form.getAttribute("data-sp-form-state") !== "success";
+  for (const [input, file, url] of files) {
+    if (stale && !input.hasAttribute("data-sp-upload-again")) continue;
+    (await import(url)).uploadUsed(file, formUpload(input));
+  }
 };
 
 // After a submit's page is swapped in: a polite announcement of what came back. A paragraph the
@@ -198,7 +359,9 @@ const settle = (form, html) => {
     } else if (el.type === "checkbox" || el.type === "radio") {
       el.defaultChecked = from.defaultChecked;
       el.checked = from.defaultChecked;
-    } else if (el.type !== "file" && el.type !== "hidden") {
+    } else if (el.type === "file") {
+      el.value = "";
+    } else if (el.type !== "hidden") {
       el.defaultValue = from.defaultValue;
       el.value = from.defaultValue;
     }
@@ -263,6 +426,16 @@ const show = async (actions, href, options) => {
     loading--;
   }
 };
+// The page at `href`, or null if it isn't one the router would show.
+const pageAt = async (href) => {
+  try {
+    const response = await fetch(href, { signal: AbortSignal.timeout(10_000) });
+    const type = (response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+    return response.status === 200 && type === "text/html" && new URL(response.url).origin === window.location.origin ? await response.text() : null;
+  } catch {
+    return null;
+  }
+};
 // The address of the page WordPress's router shows. It has no page for an address an island added with
 // `pushState({ ...history.state, spShown })` for the page it is on, and would reload on Back to it.
 let shown = pagePath(window.location.href);
@@ -281,13 +454,21 @@ window.navigation?.addEventListener("currententrychange", (event) => {
 // Without the Navigation API its entry has no state at first. WordPress's own marks it, so Back to it has one.
 const { wpInteractivityId } = window.history.state ?? {};
 let pops = 0;
+// Whether the visitor has gone nowhere, and sent nothing, since this was called.
+const staying = () => {
+  const [left, navigations, ticket, { href }] = [pops, forms.navigations, forms.ticket, window.location];
+  return () => pops === left && forms.navigations === navigations && forms.ticket === ticket && window.location.href === href;
+};
 window.addEventListener("popstate", (event) => {
   // The router may draw again without a new `navigating`. What a script changed since it last did stays.
   if (was) was = states();
   if (!window.navigation && event.state === null) window.history.replaceState({ wpInteractivityId }, "");
   if (window.navigation ? entry !== "traverse" : event.state === null) return;
   pops++;
-  if (event.state?.spShown === undefined || event.state.spShown !== shown || loading) return;
+  if (event.state?.spShown === undefined || event.state.spShown !== shown || loading) {
+    void forms.refresh?.(staying());
+    return;
+  }
   event.stopImmediatePropagation();
   document.dispatchEvent(new CustomEvent("sp:navigated", { detail: { href: window.location.href, back: true } }));
 }, { capture: true });
@@ -326,11 +507,12 @@ const visit = async ({ href, replace = false, scroll = true }) => {
     const next = new URL(response.url);
     next.hash = new URL(href).hash;
     try {
-      await show(actions, next.href, { html, force: true, replace });
+      await show(actions, next.href, { html: forms.drawing?.(html) ?? html, force: true, replace });
     } catch {
       // As in `navigate` below: the page is in, and its fragment isn't a valid selector.
     }
     if (pops !== left || shown !== pagePath(next.href)) return;
+    forms.drawn?.();
     document.dispatchEvent(new CustomEvent("sp:navigated", { detail: { href: next.href, asked: href } }));
     if (scroll && latest()) settleScroll(next.href);
   } catch {
@@ -348,6 +530,7 @@ store("sp/router", {
   callbacks: {
     // On the element after the region (Navigation::ready): React may draw in the region now.
     ready() {
+      if (document.documentElement.dataset.spRouter === "ready") return;
       document.documentElement.dataset.spRouter = "ready";
       document.dispatchEvent(new CustomEvent("sp:router-ready"));
     },
@@ -368,13 +551,32 @@ store("sp/router", {
       // Counted before anything waits: a submit whose answer comes in after this click drops it.
       const navigation = ++forms.navigations;
       const ticket = forms.ticket;
-      const { actions } = yield import("@wordpress/interactivity-router");
       const href = ref.href;
+      let arrived;
+      const going = (forms.going = new Promise((resolve) => { arrived = resolve; }));
       try {
-        yield show(actions, href);
-      } catch {
-        // The router swapped the page and pushed its URL, then failed to scroll to a fragment that
-        // isn't a valid selector (`#1intro`); the fragment is found by id below instead.
+        const { actions } = yield import("@wordpress/interactivity-router");
+        // Once an update has patched the page, client/live-region.js needs the next one too.
+        const left = pops;
+        const patched = forms.patched?.();
+        const asks = patched || forms.typing?.();
+        const html = asks ? yield pageAt(href) : null;
+        if (asks) yield forms.live;
+        if (forms.navigations !== navigation || pops !== left) return;
+        if (asks && !html) return window.location.assign(href);
+        try {
+          yield show(actions, href, html ? { html: forms.drawing(html), force: true } : undefined);
+        } catch {
+          // The router swapped the page and pushed its URL, then failed to scroll to a fragment that
+          // isn't a valid selector (`#1intro`); the fragment is found by id below instead.
+        }
+        if (html && forms.navigations === navigation && shown === pagePath(href)) {
+          forms.drawn();
+          if (forms.patched() !== patched) void forms.refresh(staying());
+        }
+      } finally {
+        if (forms.going === going) forms.going = null;
+        arrived();
       }
       document.dispatchEvent(new CustomEvent("sp:navigated", { detail: { href } }));
       if (forms.navigations === navigation && forms.ticket === ticket && window.location.href === href) settleScroll(href);
@@ -391,9 +593,9 @@ store("sp/router", {
       if (native.delete(form) || event.defaultPrevented) return;
       // A page core marks as not client-navigable would be loaded again by the router, and the
       // flash is read once: the browser posts it, as without JavaScript.
-      if (getConfig("core/router")?.clientNavigationDisabled) return;
-      const url = submitUrl(form, submitter);
-      if (!url) return;
+      const url = getConfig("core/router")?.clientNavigationDisabled ? null : submitUrl(form, submitter);
+      const inputs = submitter?.hasAttribute("formaction") ? [] : chosenFiles(form);
+      if (!url && inputs.length === 0) return;
       event.preventDefault();
       // One submit at a time per form: another while one is in flight does nothing.
       if (form.hasAttribute(PENDING)) return;
@@ -440,16 +642,43 @@ store("sp/router", {
       // Where the visitor is now: a navigation while the post is in flight wins over its answer.
       const from = pagePath(window.location.href);
       const navigations = forms.navigations;
-      const ticket = begin();
+      const left = pops;
+      const files = inputs.map((input) => [input, input.files[0], input.getAttribute("data-sp-client")]);
+      // Reset still wins after a file was stored, including while the router module loads.
+      const transfer = files.length > 0 ? new AbortController() : null;
+      const reset = () => transfer.abort();
+      const current = () => !transfer || (!transfer.signal.aborted && forms.navigations === navigations &&
+        pops === left && pagePath(window.location.href) === from && form.isConnected);
+      let ticket;
       let keepPending = false;
       try {
+        let refs;
+        if (transfer) {
+          form.addEventListener("reset", reset);
+          try {
+            refs = yield uploadFiles(form, inputs, transfer.signal);
+          } catch (error) {
+            if (current()) showError(form, error.message);
+            return;
+          }
+          if (refs === null || !current()) return;
+          for (const [name, ref] of refs) body.set(name, ref);
+        }
         let actions;
-        try {
-          ({ actions } = yield import("@wordpress/interactivity-router"));
-        } catch {
-          // Nothing was sent: the browser posts the form, which stays pending while the page loads.
-          keepPending = true;
-          nativeSubmit(form, submitter);
+        if (url) {
+          ticket = begin();
+          try {
+            ({ actions } = yield import("@wordpress/interactivity-router"));
+          } catch {
+            // Nothing was sent. Fall back to the browser's own submit below.
+          }
+        }
+        if (!current()) return;
+        if (!actions) {
+          const posted = nativeSubmit(form, submitter, refs);
+          // This page stays when the post opens elsewhere, and can come back from the browser's cache.
+          keepPending = posted && ["", "_self"].includes(attr(submitter, "formtarget") ?? attr(form, "target") ?? "");
+          if (keepPending) window.addEventListener("pageshow", done, { once: true });
           return;
         }
         let html = null;
@@ -479,7 +708,7 @@ store("sp/router", {
         yield forms.live;
         if (forms.navigations !== navigations || pagePath(window.location.href) !== from || !form.isConnected) return;
         if (ticket < forms.last) {
-          showError(form, "overtaken");
+          showError(form, overtaken());
           return;
         }
         // An answer at another address with a different document marker cannot share this
@@ -514,19 +743,22 @@ store("sp/router", {
         // to it shows what the visitor last saw, and nothing fetches the page again. Coming back to
         // the page the form is on replaces its history entry instead of adding one.
         yield show(actions, href, {
-          html,
+          html: forms.drawing?.(html) ?? html,
           force: true,
           replace: pagePath(href) === from,
           screenReaderAnnouncement: false,
         });
+        forms.drawn?.();
         document.dispatchEvent(new CustomEvent("sp:navigated", { detail: { href } }));
         // A form whose action succeeded starts over, as it does when the browser loads the page
         // without this script (Forms::outcome marks the form).
         if (form.isConnected && form.getAttribute("data-sp-form-state") === "success") settle(form, html);
+        if (files.length > 0) yield releaseFiles(form, files);
         announce();
       } finally {
+        if (transfer) form.removeEventListener("reset", reset);
         if (!keepPending) done();
-        end();
+        if (ticket !== undefined) end();
       }
     }),
   },

@@ -1137,6 +1137,8 @@ struct Late;
 pub(crate) struct Types {
     /// What a read-only pass over the same records would write, one entry for each record.
     planned: Edits,
+    /// What that pass made of each file and its receipt, for a second record of the file.
+    pulled: HashMap<PathBuf, (String, String)>,
     accepted: Edits,
     /// The edits that are not written, and why.
     refused: Vec<(PathBuf, String, String)>,
@@ -1474,12 +1476,19 @@ fn sync_page(
         }
         return Ok(());
     }
-    let local = read_page_file(project, &path)?;
+    let planned = types.pulled.get(&path).filter(|_| check).cloned();
+    let local = match &planned {
+        Some((source, _)) => Some(source.clone()),
+        None => read_page_file(project, &path)?,
+    };
     // The site knows the last published file. Between publishes a second editor save must
     // also recognize the last pull, shared with sf sync --pages for this site and route.
     let key = bytes_digest(format!("{site_id}\n{file}").as_bytes());
     let marker = project.join(".sp/page-bases").join(format!("{key}.sha256"));
-    let previous = read_page_file(project, &marker)?;
+    let previous = match planned {
+        Some((_, receipt)) => Some(receipt),
+        None => read_page_file(project, &marker)?,
+    };
     // A later publish invalidates this pull. Restoring an old file is then a local edit.
     let base = record["base"].as_str().unwrap_or_default();
     let receipt = |hash: &str| bytes_digest(format!("{base}\n{hash}").as_bytes());
@@ -1575,6 +1584,7 @@ fn sync_page(
         ));
     }
     if check {
+        types.pulled.insert(path, (source.to_owned(), pulled));
         report.pending(format!("{name}: pull editor changes"));
     } else {
         check_sync_path(project, &path).map_err(|e| e.to_string())?;
@@ -1633,6 +1643,8 @@ fn sync_pages(
         }
     }
     types.imported = None;
+    // A watcher keeps the types from one pass to the next, and the files can have changed since.
+    types.pulled.clear();
     if !check {
         // Learn every edit before the first one is written, to check their types together.
         types.planned.clear();
@@ -3000,6 +3012,111 @@ mod tests {
         let mut types = Types::default();
         assert_eq!(types.error(project, &kind, &edits[3].1), None);
         assert!(types.unchecked().is_some() && types.unchecked().is_none());
+    }
+
+    #[test]
+    fn a_check_sees_what_a_sync_makes_of_edits_to_two_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path();
+        let page = project.join("sp/app/story/page.tsx");
+        std::fs::create_dir_all(page.parent().unwrap()).unwrap();
+        let code = |heading: &str, text: &str| {
+            format!(
+                "export const editable = true;\nexport default function Story() {{ return <main><h1>{heading}</h1><p>{text}</p></main>; }}\n"
+            )
+        };
+        let edit = |base: String, field: &str, text: &str| {
+            json!({ "kind": "tsx", "file": "app/story/page.tsx", "base": crate::editable_tsx::source_hash(&base),
+                "overrides": { field: text } })
+        };
+        let records = [
+            edit(code("Old", "Text"), "heading_1", "First"),
+            edit(code("First", "Text"), "text_1", "Later"),
+        ];
+        let sync = |check: bool| {
+            let mut report = Report::new(project);
+            let mut types = Types::default();
+            for record in &records {
+                sync_page(
+                    project,
+                    &project.join("sp"),
+                    "site",
+                    record,
+                    check,
+                    &mut types,
+                    &mut report,
+                )
+                .unwrap();
+            }
+            (report.pending.len(), report.conflicts.len())
+        };
+        std::fs::write(&page, code("Old", "Text")).unwrap();
+        assert_eq!(sync(true), (2, 0));
+        assert_eq!(std::fs::read_to_string(&page).unwrap(), code("Old", "Text"));
+        assert_eq!(sync(false), (0, 0));
+        assert_eq!(std::fs::read_to_string(&page).unwrap(), code("First", "Later"));
+        assert_eq!(sync(true), (0, 0));
+        // The later edit alone belongs to code that this file is not.
+        std::fs::write(&page, code("Else", "Text")).unwrap();
+        assert_eq!(sync(true), (0, 2));
+    }
+
+    #[test]
+    fn a_watcher_plans_from_the_files_as_they_are_in_each_pass() {
+        use std::io::{BufRead, BufReader, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let project = &dir.path().canonicalize().unwrap();
+        let write = |file: &str, text: &str| {
+            let path = project.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let code = |heading: &str, text: &str| {
+            format!(
+                "export const editable = true;\nexport default function Story() {{ return <main><h1>{heading}</h1><p>{text}</p></main>; }}\n"
+            )
+        };
+        write(
+            "spacepress.config.ts",
+            "import { defineConfig } from \"spacepress\"; export default defineConfig({ name: \"watched\" });",
+        );
+        let page = write("sp/app/story/page.tsx", &code("Title", "Text"));
+        // One answer for each pass: an editor changes the text, and later changes it again.
+        let answers = ["Edited", "Edited again"].map(|text| {
+            json!({ "data": { "next": null, "records": [{ "kind": "tsx", "file": "app/story/page.tsx",
+                "base": crate::editable_tsx::source_hash(&code("Title", "Text")), "overrides": { "text_1": text } }] } })
+            .to_string()
+        });
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let site = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for answer in answers {
+                let (stream, _) = listener.accept().unwrap();
+                let mut request = BufReader::new(&stream);
+                let mut line = String::new();
+                while request.read_line(&mut line).unwrap() > 2 {
+                    line.clear();
+                }
+                let length = answer.len();
+                write!(&stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{answer}").unwrap();
+            }
+        });
+        let client = Client::new(&site, super::super::client::Credential::Bearer("t".into())).unwrap();
+        let schema = json!({ "site": { "id": "site" }, "pageSyncTsx": true });
+        let types = &mut Types::default();
+        let mut pass = || {
+            let mut report = Report::new(project);
+            sync_pages(project, &client, &schema, false, types, &mut report).unwrap();
+            (report.applied, report.conflicts.len(), types.planned.len())
+        };
+        assert_eq!(pass().0, 1);
+        assert_eq!(std::fs::read_to_string(&page).unwrap(), code("Title", "Edited"));
+        // Somebody works on the file between two passes. What the first pass made of it is no plan any more.
+        write("sp/app/story/page.tsx", &code("Mine", "Own text"));
+        assert_eq!(pass(), (0, 1, 0));
+        assert_eq!(std::fs::read_to_string(&page).unwrap(), code("Mine", "Own text"));
+        server.join().unwrap();
     }
 
     #[test]

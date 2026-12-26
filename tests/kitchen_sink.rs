@@ -28,6 +28,9 @@ use oxc_span::SourceType;
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
+const PROXY: &str = "tests/fixtures/proxy uses them; tests/app_router.rs asks the site";
+const REQUEST_RULES: &str = "tests/fixtures/request-rules uses them; tests/app_router.rs asks the site";
+
 /// The modules an app imports from, with the file that declares each.
 const MODULES: &[(&str, &str)] = &[
     ("spacepress", "index.d.ts"),
@@ -81,6 +84,28 @@ const NOT_USED: &[(&str, &str)] = &[
     (
         "defineConfig.browser",
         "it bundles browser entries with Vite; tests/fixtures/react-islands uses it",
+    ),
+    // Rules that run before every page; the example's own addresses don't need any.
+    // What a proxy passes on, and the cookies a page reads.
+    ("spacepress/server::headers", PROXY),
+    ("spacepress/server::cookies", PROXY),
+    ("defineConfig.headers", REQUEST_RULES),
+    ("defineConfig.redirects", REQUEST_RULES),
+    ("defineConfig.rewrites", REQUEST_RULES),
+    ("defineConfig.trailingSlash", REQUEST_RULES),
+    (
+        "defineConfig.wordpressUrls",
+        "the example has feeds and Markdown copies; tests/app_router.rs turns them off",
+    ),
+    // The import writes it for code of a Next.js app that reads a variable or the time when a file loads.
+    (
+        "spacepress/app::perRequest",
+        "the example reads such values where it uses them; tests/compiler_contracts.rs covers it",
+    ),
+    // `reactApp` is for an app imported from Next.js or Vite.
+    (
+        "defineConfig.reactApp",
+        "the example wasn't imported from another framework; tests/import_split_and_dir.rs covers it",
     ),
     // The example defines its own routes in sp/app/; `permalinks` is for headless sites without sp/app/.
     ("defineConfig.permalinks", "the app defines routes in sp/app/"),

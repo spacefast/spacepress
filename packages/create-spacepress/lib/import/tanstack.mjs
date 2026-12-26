@@ -2,6 +2,7 @@
 import { posix } from 'node:path';
 import { Code, evaluate, isFunction, keyOf, property, references, shake, source, unwrap, walk } from './ast.mjs';
 import { SHIM, browserModule } from './client.mjs';
+import { startFunctions } from './start-functions.mjs';
 import { layoutGuard } from './guard.mjs';
 import { buildConfig, hostRules, startEntry } from './hosting.mjs';
 import { relativeImport } from './project.mjs';
@@ -76,11 +77,11 @@ export function planTanStack(plan) {
   for (const route of routes) if (/[A-Z]/.test(route.dir.replace(/\[[^\]]*\]|\([^)]*\)/g, ''))) plan.note(route.file, `${url(route.dir)} only answers in these capital letters. TanStack Router accepts any`);
   if (!root) { plan.block(dir, 'found no __root.tsx'); return; }
   plan.current = root;
-  convert(plan, root, { dir: '', root: true, layout: true });
+  convertStartRoute(plan, root, { dir: '', root: true, layout: true });
   for (const route of routes) {
     plan.current = route.file;
     const layout = layouts.has(route.id) && !route.index;
-    convert(plan, route.file, { dir: route.dir, layout });
+    convertStartRoute(plan, route.file, { dir: route.dir, layout });
     // TanStack serves a layout's own URL with an empty outlet.
     const last = route.parts.at(-1) ?? '';
     const page = `${posix.join('sp/app', route.dir)}/page.tsx`;
@@ -89,7 +90,7 @@ export function planTanStack(plan) {
   plan.current = undefined;
 }
 
-function routeOptions(program) {
+export function routeOptions(program) {
   for (const statement of program.body) {
     const item = (statement.declaration ?? statement).declarations?.[0];
     if (item?.id.name !== 'Route') continue;
@@ -97,15 +98,16 @@ function routeOptions(program) {
     // createRootRouteWithContext()({ ... }). A chained .update() could add a guard.
     const call = unwrap(item.init);
     const maker = call?.callee?.type === 'CallExpression' ? /^(createFileRoute|createRootRouteWithContext)$/.test(call.callee.callee.name ?? '') : call?.callee?.name === 'createRootRoute';
-    if (!maker) return undefined;
-    const options = unwrap(call?.arguments?.[0]);
-    if (options?.type === 'ObjectExpression') return { statement, options };
-    if (call?.type === 'CallExpression' && !call.arguments.length) return { statement, options: { type: 'ObjectExpression', properties: [] } };
+    if (!maker || call.type !== 'CallExpression') return undefined;
+    const root = call.callee.callee?.name !== 'createFileRoute';
+    const id = root ? undefined : unwrap(call.callee.arguments[0])?.value;
+    const options = call.arguments.length ? unwrap(call.arguments[0]) : { type: 'ObjectExpression', properties: [] };
+    if (options?.type === 'ObjectExpression') return { statement, options, root, id };
   }
   return undefined;
 }
 
-function convert(plan, file, { dir, root = false, layout = false }) {
+export function convertStartRoute(plan, file, { dir, root = false, layout = false, browser }) {
   const { project } = plan;
   const module = project.module(file);
   const found = routeOptions(module.program);
@@ -122,25 +124,30 @@ function convert(plan, file, { dir, root = false, layout = false }) {
   if (server) { handlers(plan, file, server, `${out}/route.ts`, type); if (!get('component')) return; plan.block(file, 'this route has both a page and handlers. Put the handlers in a route of their own'); return; }
   const known = new Set(['component', 'loader', 'head', 'beforeLoad', 'shellComponent', 'errorComponent', 'notFoundComponent', 'pendingComponent', 'pendingMs', 'pendingMinMs', 'staleTime', 'gcTime', 'preload', 'preloadStaleTime', 'shouldReload', 'wrapInSuspense', 'ssr', 'codeSplitGroupings', 'staticData']);
   for (const item of options.properties) if (!known.has(keyOf(item))) plan.block(file, `route option \`${keyOf(item) ?? 'spread'}\` has no automatic SpacePress equivalent`);
-  if (get('ssr')) plan.note(file, 'the `ssr` option was left out. SpacePress runs the loader on the server and puts its data in the HTML');
+  if (!browser && get('ssr')) plan.note(file, 'the `ssr` option was left out. SpacePress runs the loader on the server and puts its data in the HTML');
   if (get('errorComponent')) plan.note(file, 'errorComponent was left out. SpacePress shows sp/app/error.tsx when a page fails, and a plain message without one');
   if (get('notFoundComponent') && !root) plan.note(file, 'notFoundComponent was left out. SpacePress has one 404 page, sp/app/not-found.tsx');
   if (layout && get('beforeLoad')) plan.block(file, 'beforeLoad guards every page below this layout. Use `export const access` in the SpacePress layout instead');
 
   const declared = (node) => node?.type === 'Identifier' ? project.scope(file)(node.name) : undefined;
   const shell = get('shellComponent');
-  const view = get('component');
+  const view = browser?.ssr === 'data-only' ? undefined : get('component');
   const local = view?.type === 'Identifier' ? module.program.body.map((item) => item.declaration ?? item).flatMap((item) => item.declarations ?? [item]).find((item) => item.id?.name === view.name) : undefined;
   const fn = isFunction(view) ? view : isFunction(local) ? local : unwrap(local?.init);
   if (view && !isFunction(fn) && !declared(view)) plan.block(file, 'write this route\'s component as a function in this file');
   const hooks = fn && usesHooks(fn, module.program) || (view && plan.forced.has(file));
   const target = `${out}/${layout ? 'layout' : 'page'}.tsx`;
+  if (browser && (hooks || (view && !fn))) {
+    plan.block(file, 'ssr needs a local component that SpacePress can render. Move interactive hooks into a child component');
+    return;
+  }
   if (hooks && layout) { plan.block(file, 'this layout uses hooks. Move them into a component it renders'); return; }
 
   if (layout) layoutGuard(plan, file, [get('loader'), get('head')].filter(Boolean), [fn ?? view, shell].filter(Boolean));
 
   serverModule(plan, file, target, (edits, _module, api) => {
     api.except = statement;
+    api.browserRouter = Boolean(browser);
     const reads = (node) => node ? [node] : [];
     const loader = get('loader');
     const before = get('beforeLoad');
@@ -162,7 +169,7 @@ function convert(plan, file, { dir, root = false, layout = false }) {
       if (!node) continue;
       const call = isFunction(node) || node.type === 'ObjectMethod' ? node : undefined;
       const param = call?.params[0];
-      if (param && (param.type !== 'ObjectPattern' || param.properties.some((item) => keyOf(item) !== 'params'))) plan.block(file, `${name} reads more than the URL's params`);
+      if ((browser && call?.params.length > 1) || (param && (param.type !== 'ObjectPattern' || param.properties.some((item) => keyOf(item) !== 'params')))) plan.block(file, `${name} reads more than the URL's params`);
       if (param && !param.typeAnnotation) edits.insert(param.end, `: { params: ${type} }`);
       lines.push([name, node]);
       // A loader always runs as async, so awaiting it is right whether or not it was written that way.
@@ -177,14 +184,22 @@ function convert(plan, file, { dir, root = false, layout = false }) {
 
     // Route.useLoaderData() and Route.useParams() read values the page now has in hand.
     const inside = fn && !hooks ? fn : undefined;
+    // Keep common local declarations such as `const params = Route.useParams()`
+    // from referring to themselves when we inline the view in the server page.
+    let routeData = 'spacepressRoute';
+    while (module.text.includes(routeData)) routeData += '_';
+    let needsRouteData = false;
     walk(module.program, (node, ancestors) => {
-      if (api.dropped.has(node) || node === statement) return false;
+      if (api.dropped.has(node) || (node === statement && !(browser && inside && isFunction(view)))) return false;
       if (node.type === 'CallExpression' && node.callee.object?.name === 'Route') {
         const method = node.callee.property.name;
         if (!ancestors.includes(inside)) { if (!hooks) api.block(node, `only the route's own component can call Route.${method}()`); return false; }
-        if (method === 'useLoaderData') edits.replace(node.start, node.end, 'loaderData');
-        else if (method === 'useParams') edits.replace(node.start, node.end, 'params');
-        else api.block(node, `Route.${method}() has no automatic SpacePress equivalent`);
+        if (browser && node.arguments.length) api.block(node, 'read the full route data or params before selecting a value');
+        else if (method === 'useLoaderData' || method === 'useParams') {
+          const key = method === 'useLoaderData' ? 'loaderData' : 'params';
+          if (browser) needsRouteData = true;
+          edits.replace(node.start, node.end, browser ? routeData + '.' + key : key);
+        } else api.block(node, `Route.${method}() has no automatic SpacePress equivalent`);
         return false;
       }
       if (node.type === 'JSXElement' && node.openingElement.name.name === 'Outlet' && inside && !ancestors.includes(inside)) api.block(node, 'render <Outlet /> in the route\'s own component');
@@ -200,8 +215,23 @@ function convert(plan, file, { dir, root = false, layout = false }) {
       const loads = data.map((item) => `  ${item}\n`).join('');
       const body = loads || hooks || (fn && /\bparams\b/.test(edits.render(fn.body.start, fn.body.end))) ? joined + loads : '';
       const wrap = (inner) => shell ? `<${shell.name}>${inner}</${shell.name}>` : inner;
+      if (browser) {
+        const payload = loader ? ' data-sp-loader={JSON.stringify(loaderData)}' : '';
+        const html = browser.ssr === true && fn;
+        const inner = html && (fn.body.type === 'BlockStatement'
+          ? edits.render(fn.body.start + 1, fn.body.end - 1) : 'return ' + edits.render(fn.body.start, fn.body.end) + ';');
+        const scope = needsRouteData ? `  const ${routeData} = { params, loaderData: ${loader ? 'loaderData' : 'undefined'} };\n` : '';
+        const content = html ? scope + '  const content = (() => {' + inner + '})();\n' : '';
+        return `import { frontend } from ${JSON.stringify(relativeImport(target, 'sp/_generated/frontend.ts'))};\n${text}
+export const editable = false;
+export const metadata = frontend.main;
+export default async function Page(${props}) {
+${joined}${loads}${content}  return <div id="${browser.rootId}"${payload}${html ? ' data-sp-ssr="true"' : ''}>${html ? '{content}' : ''}</div>;
+}
+`;
+      }
       if (hooks) {
-        const made = routeIsland(plan, file, module, statement, fn, view, local);
+        const made = routeIsland(plan, file, module, statement, fn, local, before || loader);
         plan.unrendered.add(made.id);
         api.islandImport = `import { ${made.id} } from ${JSON.stringify(relativeImport(target, made.file))};\n`;
         return `${text}\nexport default async function Page(${props}) {\n${body}  return <${made.id} json={JSON.stringify({ params${loader ? ', loaderData' : ''} })} />;\n}\n`;
@@ -270,14 +300,13 @@ function usesHooks(fn, program) {
 }
 
 /** The route file's component on its own, reading loader data through the browser file's `Route`. */
-function routeIsland(plan, file, module, statement, fn, view, local) {
+function routeIsland(plan, file, module, statement, fn, local, guarded) {
   if (!local) { plan.block(file, 'give this route\'s interactive component a name'); return { id: 'Missing', file: 'sp/components/islands/missing.tsx' }; }
   const name = local.id.name;
-  const calls = [...references(local)].filter((item) => /createServerFn/.test((() => { const own = plan.project.scope(file)(item)?.node; return own ? JSON.stringify(own, (key, value) => ['loc', 'start', 'end'].includes(key) ? undefined : value) : ''; })()));
-  if (calls.length) { plan.block(file, `the browser calls ${calls.map((item) => `${item}()`).join(' and ')}, a server function. Move each one into a mutation() in sp/server.ts with an access rule, and call it with useMutation(api.<name>)`); return { id: 'Missing', file: 'sp/components/islands/missing.tsx' }; }
   browserModule(plan, file, { prepare(edits, _module, dropped) {
     shake(module, [local], edits, dropped, { except: statement });
     dropped.add(statement);
+    startFunctions(plan, file, module, edits, dropped, guarded || _module !== module);
     edits.replace(statement.start, statement.end, /\bRoute\./.test(module.text.slice(fn.start, fn.end)) ? `import { Route } from ${JSON.stringify(relativeImport(file, SHIM))};\n` : '');
     const own = module.program.body.find((item) => item.start <= local.start && item.end >= local.end);
     if (own.type !== 'ExportNamedDeclaration') edits.insert(own.start, 'export ');
@@ -288,26 +317,36 @@ function routeIsland(plan, file, module, statement, fn, view, local) {
 function handlers(plan, file, server, out, type) {
   const module = plan.project.module(file);
   const table = server.type === 'ObjectExpression' ? unwrap(property(server, 'handlers')?.value) : undefined;
-  if (server.type !== 'ObjectExpression' || server.properties.some((item) => keyOf(item) !== 'handlers')) plan.block(file, 'this route runs middleware or other server options. Put that check in the handler, or in `export const access`');
+  if (server.type !== 'ObjectExpression' || server.properties.length !== 1 || server.properties.some((item) => keyOf(item) !== 'handlers')) plan.block(file, 'this route runs middleware or other server options. Put that check in the handler, or in `export const access`');
   if (table?.type !== 'ObjectExpression' || !table.properties.length || table.properties.some((item) => !keyOf(item))) { plan.block(file, 'write this route\'s handlers as a plain object'); return; }
   const { statement } = routeOptions(module.program);
   const functions = table.properties.map((item) => [keyOf(item), item.type === 'ObjectMethod' ? item : unwrap(item.value), item]);
-  if (functions.some(([name, fn]) => !METHODS.includes(name) || !(isFunction(fn) || fn.type === 'ObjectMethod'))) { plan.block(file, 'write each handler as a function named for its method, with no middleware'); return; }
+  if (new Set(table.properties.map(keyOf)).size !== functions.length ||
+      functions.some(([name, fn]) => !METHODS.includes(name) || fn.generator || !(isFunction(fn) || (fn.type === 'ObjectMethod' && fn.kind === 'method')))) {
+    plan.block(file, 'write each handler once as a function named for its method, with no middleware');
+    return;
+  }
+  const input = (fn, key) => fn.params[0]?.properties?.find((item) => keyOf(item) === key)?.value;
+  let fallback = 'spacepressRequest';
+  while (module.text.includes(fallback)) fallback += '_';
   serverModule(plan, file, out, (edits, _module, api) => {
     api.except = statement;
     api.used = shake(module, functions.map(([, fn]) => fn), edits, api.dropped, { except: statement, refuse: api.block });
     api.dropped.delete(statement);
-    api.types.add('RouteRequest');
     for (const [name, fn] of functions) {
       const param = fn.params[0];
-      if (param && param.type !== 'ObjectPattern') { plan.block(file, `destructure { request, params } in the ${name} handler`); continue; }
+      if (fn.params.length > 1 || (param && param.type !== 'ObjectPattern')) { plan.block(file, `destructure { request, params } in the ${name} handler`); continue; }
       for (const item of param?.properties ?? []) if (!['request', 'params'].includes(keyOf(item)) || item.value.type !== 'Identifier') plan.block(file, `the ${name} handler reads \`${keyOf(item)}\`, which SpacePress routes don't have`);
-      if (param?.properties.some((item) => keyOf(item) === 'request')) requestBody(api, fn, param.properties.find((item) => keyOf(item) === 'request').value.name);
+      const request = input(fn, 'request');
+      if (request || input(fn, 'params')) api.types.add('RouteRequest');
+      if (request?.type === 'Identifier') requestBody(api, fn, request);
     }
     edits.replace(statement.start, statement.end, () => `export const access = "anyone";\n\n${functions.map(([name, fn]) => {
-      const keys = (fn.params[0]?.properties ?? []).map(keyOf);
+      const request = input(fn, 'request')?.name;
+      const params = input(fn, 'params')?.name;
+      const argument = request ?? fallback;
       const block = fn.body.type === 'BlockStatement' ? edits.render(fn.body.start + 1, fn.body.end - 1) : `\n  return ${edits.render(fn.body.start, fn.body.end)};\n`;
-      return `export async function ${name}(${keys.length ? 'request: RouteRequest' : ''}) {${keys.includes('params') ? `\n  const params = request.params as ${type};` : ''}${block}}`;
+      return `export async function ${name}(${request || params ? argument + ': RouteRequest' : ''}) {${params ? `\n  const ${params} = ${argument}.params as ${type};` : ''}${block}}`;
     }).join('\n\n')}`);
   });
 }

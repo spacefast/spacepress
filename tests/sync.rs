@@ -5068,6 +5068,31 @@ export default function Guide() {
 }
 "#;
 
+/// Cuts the end off the saved edits of the TSX page, or puts them back. Returns what was there.
+fn cut_tsx_edits(site: &Site, whole: Option<&str>) -> String {
+    let output = Command::new("php")
+        .args(["-d", "memory_limit=512M", "-r"])
+        .arg(
+            r#"
+            require $argv[1];
+            wpLoad($argv[2]);
+            global $wpdb;
+            $like = $wpdb->esc_like("sp_") . "%" . $wpdb->esc_like("_tsx_") . "%";
+            $row = $wpdb->get_row($wpdb->prepare("SELECT option_name, option_value FROM $wpdb->options WHERE option_name LIKE %s", $like));
+            $wpdb->update($wpdb->options, ["option_value" => $argv[3] ?? substr($row->option_value, 0, -20)], ["option_name" => $row->option_name]);
+            wp_cache_flush();
+            echo $row->option_value;
+        "#,
+        )
+        .arg(root().join("tests/php/wp.php"))
+        .arg(&site.dir)
+        .args(whole)
+        .output()
+        .unwrap();
+    assert!(output.status.success() && !output.stdout.is_empty(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
 /// Return the heading Gutenberg opened before submitting the new block via core REST.
 fn save_tsx(site: &Site, heading: &str) -> String {
     let output = Command::new("php")
@@ -5152,6 +5177,24 @@ fn editor_changes_to_mixed_pages_require_opt_in_for_tsx() {
         assert_eq!(response["data"]["records"].as_array().unwrap().len(), count);
         assert!(response["data"]["next"].is_null());
     }
+    // The same when the saved TSX edits were cut off: Markdown first, then the reason to stop.
+    let whole = cut_tsx_edits(&site, None);
+    let (status, response) = site.call("GET", "/sync/pages/export?after=0", None);
+    assert_eq!(status, 200, "{response}");
+    assert_eq!(response["data"]["records"], markdown["data"]["records"]);
+    assert_eq!(response["data"]["next"], next);
+    for query in [format!("after={next}"), "after=0&tsx=1&components=1".to_owned()] {
+        let (status, problem) = site.call("GET", &format!("/sync/pages/export?{query}"), None);
+        assert_eq!(status, 409, "{problem}");
+        assert_eq!(problem["code"], "tsx_edits_unreadable");
+    }
+    let out = sync(&project, &site, &["--no-commit"]);
+    assert_ne!(out.status.code(), Some(0), "{out:?}");
+    assert!(
+        format!("{out:?}").contains(TSX_FILE.trim_start_matches("sp/")),
+        "{out:?}"
+    );
+    cut_tsx_edits(&site, Some(&whole));
     let out = sync(&project, &site, &["--no-commit"]);
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     assert_eq!(data(&out)["applied"], 2);

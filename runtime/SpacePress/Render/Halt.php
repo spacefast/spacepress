@@ -11,7 +11,7 @@ namespace SpacePress\Render;
  */
 final class Halt extends \RuntimeException {
 
-	private function __construct( public readonly int $status, public readonly ?string $location ) {
+	private function __construct( public readonly int $status, public readonly ?string $location, public readonly ?array $matched_head = null ) {
 		parent::__construct( null === $location ? 'not found' : "redirect to $location" );
 	}
 
@@ -19,9 +19,9 @@ final class Halt extends \RuntimeException {
 		throw new self( 404, null );
 	}
 
-	/** The same stop, for the router's own checks (a kind URL whose item the visitor can't read). */
-	public static function notFoundSignal(): self {
-		return new self( 404, null );
+	/** @param ?array{title:string,description:string} $matched_head What Next.js restores in the browser after the 404. */
+	public static function notFoundSignal( ?array $matched_head = null ): self {
+		return new self( 404, null, $matched_head );
 	}
 
 	public static function redirect( string $url, int $status ): never {

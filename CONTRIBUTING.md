@@ -275,6 +275,74 @@ published (the runtime archive includes the revision, so a different revision pr
 checksum).
 See [Installation & Setup](www/content/docs/getting-started/installation.md) for installation details.
 
+## Editing a page or an app
+
+Start with `spacepress check --json`. Each `routePlan` entry uses the same
+`AppRoute::editing_owner()` as the PHP runtime and MCP `schema`. Use the
+compiled pattern and file together. Login and not-found screens carry
+`special` and can share a pattern with a normal page. The importer
+(`create-spacepress --import <directory> --dry-run --json`) reports ordinary
+pages in `editing[]` after compilation. A refusal or an older compiler can
+omit that list. Ownership says where content lives. The runtime still checks
+the viewer and record before offering an edit.
+
+| Owner | Where to extend editing |
+|---|---|
+| `page` | A stored Markdown page. For imported HTML and React blocks, start with `packages/blocks/src/compiler/import-page.ts` and `src/content_blocks.rs`. |
+| `item` | A collection route. Open the current record through `runtime/SpacePress/Wp/Editing.php` and use the collection’s fields and access rules. |
+| `tsx` | An opted-in server page. Use `src/editable_tsx/` for extraction and writeback. Native sync and Wasm share these operations. |
+| `code` | Change the source. Keep browser state, guards and event handlers in the app. A successful framework import alone grants no content edits. |
+
+The editor starts at `runtime/SpacePress/Content/Blocks.php`. Its
+`client/blocks.js` uses `client/inline.js` for dotted paths, field defaults,
+immutable list edits and clearing required values. The `spacepress.blockFields`
+filter connects `@spacepress/admin-ui` SectionFields and the focused Space Canvas
+panel to that same update function. Add a field rule there before adding
+another control. Run `spacepress check tests/fixtures/app-router --json`
+to see all four owners, and use `tests/wp/admin/react-editing.test.mjs`
+for the import, edit and sync journey.
+
+## Building one view for Data, Overview and Canvas
+
+Import `defineView` from `spacepress/admin` and export the view alongside the
+app's query and mutations. The [Copy Checks app](tests/fixtures/copy-checks/sp/server.ts) uses
+`outstanding` for the rows and `checkProof` for the command.
+
+```ts
+export const copyChecks = defineView({
+  title: "Copy Checks",
+  access: "editor",
+  view: { action: outstanding, items: "rows", fields: { title: {}, path: {} } },
+  actions: [{ id: "review", label: "Mark reviewed", action: checkProof, input: { id: item("id") } }],
+  widget: { fields: ["title"], linkLabel: "Review copy" },
+});
+export const overview = adminDashboard({ title: "Overview", access: "editor", home: true, widgets: [copyChecks] });
+```
+
+The compiler names both outputs `copy-checks`. The widget reads the same
+query and links to `/screens/copy-checks`. Selecting widget fields changes
+the display only. Protect private fields in the query, and enforce write
+access in the mutation. A record action takes effect independently of any
+page version open in Canvas. Use `adminScreen` for a standalone form and
+`adminWidget` for a standalone metric.
+
+A trusted WordPress admin plugin can customize these placements with React.
+Register its script module on `sp_admin_init` with `@spacepress-admin/screens`
+as a dependency and pass its module ID to `sp_admin_register_init_module`.
+The [example module](tests/fixtures/copy-checks/review-queue.js) exports
+`init()` and calls `registerView("copy-checks", Queue)`. The host supplies
+`rows`, `busy`, `refresh`, `placement` and the built-in renderer as
+`children`. Compose `ViewHeader` and `ViewAction` with your own elements.
+Only `page` and `canvas` provide commands. The compact `widget` is read-only.
+Pass a third argument like `["widget"]` to limit the override. Keep the
+returned cleanup function to restore the default. A second registration
+for the same view and placement fails before changing any placement.
+
+The compiler never loads browser modules from app code into the admin.
+Run `tests/wp/admin/react-editing.test.mjs` to exercise the plugin and
+`tests/wp/admin/canvas-records.test.mjs` for the round trip from a
+`CollectionLoop` card to its record.
+
 ## Layout
 
 | Path | What |

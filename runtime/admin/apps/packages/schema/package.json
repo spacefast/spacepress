@@ -20,6 +20,13 @@
 		"react": "catalog:",
 		"@wordpress/data": "catalog:",
 		"@spacepress-admin/attachment-importer": "workspace:*",
-		"@spacepress-admin/views": "workspace:*"
+		"@spacepress-admin/views": "workspace:*",
+		"@wordpress/blocks": "catalog:",
+		"@wordpress/block-editor": "catalog:",
+		"@spacepress-admin/lazy-editor": "workspace:*",
+		"@spacepress-admin/design-system": "workspace:*"
+	},
+	"devDependencies": {
+		"@wordpress/block-library": "catalog:"
 	}
 }

@@ -176,6 +176,9 @@ ACTIVATE
   )
   # Each activation is checked: a command that ends part way must not leave a half-set-up site.
   for slug in "${activation[@]}"; do
+    # The suites use WordPress's own posts, as a site the app ran on before does.
+    [[ $slug != spacepress-app-* ]] \
+      || sql "INSERT IGNORE INTO wp_options (option_name, option_value, autoload) VALUES ('sp_${slug#spacepress-app-}_schema', 'earlier build', 'off')" >/dev/null
     wp plugin activate "$slug" >/dev/null
     [[ $(wp plugin get "$slug" --field=status) == active ]] || { echo "$slug did not activate" >&2; exit 1; }
   done

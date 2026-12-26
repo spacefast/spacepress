@@ -13,7 +13,11 @@ export interface FrontendOptions {
 }
 
 export interface EntryMetadata {
+  /** The island's file, from the project's root. */
+  source: string;
   scripts: string[];
+  /** Its stylesheets in import order: `/spacepress-islands/…`, or a file the compiler wrote. */
+  styles: string[];
   links: { rel: "stylesheet" | "modulepreload"; href: string }[];
 }
 
@@ -45,6 +49,7 @@ export interface ReactIslandEntry {
   links: { rel: "stylesheet" | "modulepreload"; href: string }[];
   blockScripts?: string[];
   blockLinks?: { rel: "stylesheet" | "modulepreload"; href: string }[];
+  /** HTML by the props' key, for a project written by hand. */
   ssr?: Record<string, string>;
   loading?: string;
 }
@@ -54,5 +59,11 @@ export function buildReactIslands(options?: {
   root?: string;
   dir?: string;
   islands?: ReactIslandInput[];
+  /** The app's pages, which the build runs to find what each island is given (`reactApp`). */
+  pages?: { file: string; layouts: string[]; pattern: string; addresses?: string; missing?: boolean }[];
+  /** The app's sitemaps, which the build runs to find more addresses of its pages. */
+  sitemaps?: { file: string; path: string }[];
+  /** Stylesheets that PHP pages use too, by path: the compiler's file, its name for each class, and the files it composes from. */
+  styles?: Record<string, { file: string; classes: Record<string, string>; composed?: string[] }>;
   logLevel?: "info" | "warn" | "error" | "silent";
 }): Promise<Record<string, ReactIslandEntry>>;

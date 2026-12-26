@@ -4,11 +4,11 @@
 //
 // The SpacePress app is expected to declare what the templates read: `posts` and `pages` collections
 // (title, body, excerpt, cover, seoTitle, seoDescription), `category`, `tag` and `credits`
-// taxonomies on posts, and a `widgets` global. Missing pieces read as empty.
-import { annotatePreview } from "./edit.js";
+// taxonomies on posts, and optional emdash_theme settings or legacy globals.
+import { annotate } from "./edit.js";
 export { getEditMeta } from "./edit.js";
 import { parseHTML } from "linkedom";
-import { shapeContentRows } from "./content-fields.js";
+import { featuredImage, shapeContentRows, postText } from "./content-fields.js";
 
 import { connect } from "../index.js";
 import { API, and as andAll, chunks, env, fetchRenderedContent, nonEmpty } from "../shared.js";
@@ -28,7 +28,7 @@ let connection;
 // Always as an anonymous visitor: the pages this renders are public, whatever credentials the
 // server's environment holds for builds (SP_APP_PASSWORD would show drafts to everyone).
 const site = () => (connection ??= connect({ site: backendUrl(), anonymous: true }));
-// Only site chrome (settings, menus, media refs, widget areas) uses this helper.
+// Deduplicate reads only within the current request, including its signed preview.
 function get(path) {
   const reads = requestContext.getStore()?.reads;
   const pending = reads?.get(path);
@@ -60,6 +60,10 @@ export const wordpressBlockHtml = (block) => renderedBlocks.get(block);
 export function blocksFromHtml(html) {
   if (!html) return [];
   const { document } = parseHTML(`<!doctype html><html><body>${html}</body></html>`);
+  // Imported inline photos live beside WordPress even when Astro is served elsewhere.
+  for (const image of document.querySelectorAll('img[src^="/emdash-media/"]')) {
+    image.setAttribute("src", backendUrl() + image.getAttribute("src"));
+  }
   const blocks = [];
   let i = 0;
   for (const node of [...document.body.childNodes]) {
@@ -130,6 +134,8 @@ export async function resolveMedia(value) {
 function entry(kind, row, html, taxonomies) {
   const slugKey = kind?.slug;
   const { _rev, __html, ...fields } = row;
+  // Native WordPress pages reserve content for their body.
+  const blocks = [row.emdashContent, row.content, kind?.content && row[kind.content]].find(Array.isArray);
   return {
     id: String((slugKey ? row[slugKey] : null) ?? row.id),
     data: {
@@ -137,10 +143,10 @@ function entry(kind, row, html, taxonomies) {
       id: String(row.id),
       slug: slugKey ? row[slugKey] ?? null : null,
       createdAt: new Date(row.createdAt ?? row.publishedAt ?? row.updatedAt),
-      title: row.title ?? "",
-      content: Array.isArray(row.content) ? row.content : kind?.content && Array.isArray(row[kind.content]) ? row[kind.content] : blocksFromHtml(html ?? ""),
-      excerpt: row.excerpt ?? "",
-      featured_image: row.featured_image ?? contentImage(row.cover),
+      title: postText(kind, row.title),
+      content: blocks ?? blocksFromHtml(html ?? ""),
+      excerpt: postText(kind, row.excerpt, "excerpt"),
+      featured_image: featuredImage(row.featured_image ?? contentImage(row.cover), backendUrl()),
       publishedAt: row.publishedAt ? new Date(row.publishedAt) : null,
       updatedAt: new Date(row.updatedAt ?? row.publishedAt ?? Date.now()),
       seoTitle: row.seoTitle ?? "",
@@ -189,16 +195,22 @@ async function rows(kind, q, w) {
 }
 
 function shapeFields(spec, list) {
-  return shapeContentRows(list, spec?.columns, ids => get(`/media?include=${ids.join(",")}&limit=${ids.length}`), contentImage);
+  return shapeContentRows(list, spec?.columns, ids => get(`/media?include=${ids.join(",")}&limit=${ids.length}`), contentImage, backendUrl());
 }
 
 /** Rows as EmDash entries. `bodies()`: their rendered HTML by id, read alongside the media. */
-async function entries(kind, list, bodies) {
+async function entries(kind, list, bodies, staged) {
   const all = await kinds();
   const spec = all[kind];
   const [html, shaped] = await Promise.all([bodies(), shapeFields(spec, list)]);
   const taxonomies = entryTaxonomies(all, kind);
-  return shaped.map((row) => entry(spec, row, html.get(row.id), taxonomies));
+  const edit = requestContext.getStore()?.edit;
+  return shaped.map(row => {
+    const draft = !!staged && staged.id === row.id;
+    const result = entry(spec, row, draft ? staged.__html : html.get(row.id), taxonomies);
+    if (edit || draft) annotate(result, kind, draft);
+    return result;
+  });
 }
 
 /** A month (`2026-03`) as a publishedAt range. */
@@ -274,8 +286,13 @@ export async function getEmDashCollection(collection, options = {}) {
   const read = await collect(collection, options);
   if (!read) return { entries: [], total: 0, hasMore: bounded ? false : undefined, cacheHint: noCache };
   const { found, total, cursor } = read;
+  // An embedded list can preview a staged change to one visible card. Keep its membership
+  // and ordering public and never add a draft to the results.
+  const store = requestContext.getStore();
+  const staged = store?.edit && store.preview ? await previewed(collection, store.preview, { cards: found }) : null;
+  const list = staged ? found.map(row => row.id === staged.id ? staged : row) : found;
   const bodies = () => (options.rendered !== false ? rendered(collection, found.map((r) => r.id)) : new Map());
-  return { entries: await entries(collection, found, bodies), total,
+  return { entries: await entries(collection, list, bodies, staged), total,
     hasMore: bounded ? Boolean(cursor) : undefined, nextCursor: cursor ?? undefined, cacheHint: noCache };
 }
 
@@ -286,10 +303,11 @@ export async function getEmDashCollection(collection, options = {}) {
 export async function getEntryHeadlines(collection, options = {}) {
   const read = await collect(collection, options, {});
   if (!read) return [];
-  const slugKey = (await kinds())[collection]?.slug;
+  const kind = (await kinds())[collection];
+  const slugKey = kind?.slug;
   return read.found.map((row) => ({
     id: String((slugKey ? row[slugKey] : null) ?? row.id),
-    data: { title: row.title ?? "", publishedAt: row.publishedAt ? new Date(row.publishedAt) : null },
+    data: { title: postText(kind, row.title), publishedAt: row.publishedAt ? new Date(row.publishedAt) : null },
   }));
 }
 
@@ -301,26 +319,23 @@ export async function getEmDashEntry(collection, slug, options = {}) {
   const byId = /^\d+$/.test(key) ? { id: Number(key) } : null;
   const published = all[collection]?.columns?.status ? { status: "published" } : undefined;
   const match = field ? { [field]: key } : byId;
-  const staged = preview ? await previewed(collection, key, preview) : null;
+  const candidate = preview ? await previewed(collection, preview) : null;
+  const staged = candidate && String((field ? candidate[field] : candidate.id) ?? "") === key ? candidate : null;
   let row = staged;
   if (!row && match) [row] = (await rows(collection, { where: and(published, match), locale: options.locale, limit: 1 })).rows;
   if (!row && field && byId) [row] = (await rows(collection, { where: and(published, byId), locale: options.locale, limit: 1 })).rows;
   if (!row) return { entry: null, isPreview: false, cacheHint: noCache };
   // A staged version carries its own body; a published one is rendered by WordPress.
-  const { id, __html } = row;
-  const [result] = await entries(collection, [row], () => (__html !== undefined ? new Map([[id, __html]]) : rendered(collection, [id])));
-  if (staged) {
-    annotatePreview(result, collection);
-    if (all[collection]?.type === "post") {
-      // The read-only preview can link to the native editor. WordPress authenticates the edit.
-      requestContext.getStore().editorUrl = `${backendUrl()}/wp-admin/post.php?post=${encodeURIComponent(id)}&action=edit`;
-    }
+  const [result] = await entries(collection, [row], () => staged ? new Map() : rendered(collection, [row.id]), staged);
+  if (staged && all[collection]?.type === "post" && !requestContext.getStore().edit) {
+    // The read-only preview can link to the native editor. WordPress authenticates the edit.
+    requestContext.getStore().editorUrl = `${backendUrl()}/wp-admin/post.php?post=${encodeURIComponent(row.id)}&action=edit`;
   }
   return { entry: result, isPreview: Boolean(staged), cacheHint: noCache };
 }
 
 /** A draft through a signed preview link: SpacePress's staged-version preview, for the item the token names. */
-async function previewed(collection, slug, token) {
+async function previewed(collection, token, { cards, ids } = {}) {
   const [, payload] = /^([^.]+)\./.exec(token) ?? [];
   let claim;
   try {
@@ -329,11 +344,43 @@ async function previewed(collection, slug, token) {
     return null;
   }
   if (!Array.isArray(claim) || claim[0] !== collection || !Number.isInteger(claim[1])) return null;
-  const staged = await site().request("GET", `${API}/${collection}/${claim[1]}/staged?preview=${encodeURIComponent(token)}`).then((r) => r.data).catch(() => null);
-  const field = (await kinds())[collection]?.slug;
-  if (!staged?.row || String((field ? staged.row[field] : staged.row.id) ?? "") !== slug) return null;
-  // A staged version isn't rendered by WordPress: its block markup is shown as saved.
-  return { ...staged.row, __html: staged.row.body ?? "" };
+  const card = cards?.find(row => row.id === claim[1]);
+  if ((cards && !card) || (ids && !ids.includes(claim[1]))) return null;
+  const staged = await get(`/${collection}/${claim[1]}/staged?preview=${encodeURIComponent(token)}`).catch(() => null);
+  if (staged?.row?.id !== claim[1]) return null;
+  const all = await kinds();
+  const content = all[collection]?.content;
+  const body = staged.row[content ?? "body"];
+  const row = { ...staged.row, __html: typeof body === "string" ? body : "" };
+  // Staging returns IDs, not the public profile and term expansions. Reuse
+  // only matching, anonymously visible references in the draft's own order.
+  const terms = taxonomyFields(all, collection).filter(key => Array.isArray(row[key]) && row[key].length);
+  const author = authorProfileExpansion(all[collection], all).authorId && Number.isSafeInteger(row.authorId);
+  if (author || terms.length) {
+    const live = card ?? (await get(`/${collection}${query({ where: { id: row.id }, limit: 1, with: await withOf(collection) })}`))[0];
+    if (author && live?.authorId?.id === row.authorId) row.authorId = live.authorId;
+    await Promise.all(terms.map(async key => {
+      const taxonomy = all[collection].relations[key].collection;
+      row[key] = await previewTerms(taxonomy, row[key], live?.[key]);
+    }));
+  }
+  return row;
+}
+
+// A draft may reference terms absent from its public card, or have no card
+// yet. The preview token grants no access to the taxonomy itself.
+async function previewTerms(taxonomy, ids, expanded) {
+  const byId = new Map((expanded ?? []).map(term => [term.id, term]));
+  const missing = ids.filter(id => Number.isSafeInteger(id) && id > 0 && !byId.has(id));
+  for (const batch of chunks(missing)) {
+    const filter = query({ where: { id: { in: batch } }, limit: batch.length });
+    const terms = await get(`/${taxonomy}${filter}`).catch(error => {
+      if ([401, 403, 404].includes(error.status)) return [];
+      throw error;
+    });
+    for (const term of terms) byId.set(term.id, term);
+  }
+  return ids.map(id => byId.get(id)).filter(Boolean);
 }
 
 export async function getTermsForEntries(collection, ids, taxonomy) {
@@ -342,9 +389,13 @@ export async function getTermsForEntries(collection, ids, taxonomy) {
   // Only this taxonomy's expansion is read; the chunks are independent and land in chunk order.
   const all = await withOf(collection);
   const w = all[taxonomy] ? { [taxonomy]: all[taxonomy] } : {};
-  const pages = await Promise.all([...chunks(ids.map(Number))].map((chunk) =>
+  const requested = ids.map(Number);
+  const pages = await Promise.all([...chunks(requested)].map((chunk) =>
     rows(collection, { where: { id: { in: chunk } }, limit: chunk.length }, w)));
   for (const { rows: found } of pages) for (const row of found) out.set(String(row.id), termsOf(row, taxonomy));
+  const token = requestContext.getStore()?.preview;
+  const staged = token && await previewed(collection, token, { ids: requested });
+  if (staged) out.set(String(staged.id), termsOf(staged, taxonomy));
   return out;
 }
 
@@ -378,11 +429,20 @@ const mediaRef = async (id) => {
   return m ? { mediaId: String(m.id), alt: m.alt ?? "", url: m.url, width: m.width ?? undefined, height: m.height ?? undefined, contentType: m.mimeType ?? m.mime } : undefined;
 };
 
+// Imported templates share one published settings record. Keep existing native
+// WordPress menus and legacy global settings authoritative where present.
+async function templateSettings() {
+  const spec = (await kinds()).emdash_theme;
+  if (!spec?.columns?.menus || !spec.columns.widgetAreas) return;
+  const [theme] = await get(`/emdash_theme${query({ where: { slug: "main", status: "published" }, limit: 1 })}`);
+  return theme;
+}
+
 export async function getSiteSettings() {
   // `/site` depends only on the description, so both reads run at once. Settings are awaited
   // first, so a failure reports the same error as before.
   const settings = get("/settings");
-  const themeRead = site().describe().then(({ globals }) => (globals?.site ? get("/site") : undefined));
+  const themeRead = site().describe().then(({ globals }) => (globals?.site ? get("/site") : templateSettings()));
   themeRead.catch(() => {});
   const s = await settings;
   const theme = await themeRead;
@@ -396,7 +456,11 @@ export const getSiteSettingsWithCacheHint = async () => ({ data: await getSiteSe
 
 export async function getMenu(name) {
   const menus = await get("/menus?details=1").catch(() => []);
-  const menu = (menus ?? []).find((m) => m.location === name);
+  let menu = (menus ?? []).find((m) => m.location === name);
+  if (!menu) {
+    const saved = (await templateSettings())?.menus;
+    if (Array.isArray(saved)) menu = saved.find((m) => m.name === name);
+  }
   const tree = (items) => items.map((i) => ({ id: i.id == null ? undefined : String(i.id), type: i.item ? "content" : "custom", label: i.label, url: i.url ?? "#",
     target: i.target || undefined, titleAttr: i.titleAttr || undefined, cssClasses: i.cssClasses || undefined, children: tree(i.children ?? []) }));
   return menu ? { id: menu.id == null ? undefined : String(menu.id), name, label: menu.label || name, items: tree(menu.items ?? []) } : null;
@@ -420,6 +484,9 @@ export const getEntryTerms = async (collection, id, taxonomy) => {
   const columns = all[collection]?.columns ?? {};
   const fields = taxonomyFields(all, collection).filter((f) => columns[f]);
   if (!fields.length) return [];
+  const token = requestContext.getStore()?.preview;
+  const staged = token && await previewed(collection, token, { ids: [Number(id)] });
+  if (staged) return fields.flatMap(f => termsOf(staged, f));
   const w = await withOf(collection);
   const expand = Object.fromEntries(fields.filter((f) => w[f]).map((f) => [f, w[f]]));
   const [row] = (await rows(collection, { where: { id: { in: [Number(id)] } }, limit: 1 }, expand)).rows;
@@ -428,9 +495,12 @@ export const getEntryTerms = async (collection, id, taxonomy) => {
 export const getEntriesByTerm = async (collection, taxonomy, slug, options = {}) =>
   (await getEmDashCollection(collection, { where: { [taxonomy]: slug }, locale: options.locale })).entries;
 
-/** The widget areas, from the app's `widgets` global (`{ areas: [{ name, widgets }] }`). */
+/** Read existing widget globals first, then the imported template settings. */
 export async function getWidgetAreas() {
-  if (!(await site().describe()).globals?.widgets) return [];
+  if (!(await site().describe()).globals?.widgets) {
+    const areas = (await templateSettings())?.widgetAreas;
+    return Array.isArray(areas) ? areas : [];
+  }
   const g = await get("/widgets").catch(() => null);
   return Array.isArray(g?.areas) ? g.areas : [];
 }
@@ -468,8 +538,8 @@ export async function search(q, options = {}) {
     return found.rows.map(row => ({
       collection, id: String(row.id), slug: String((slug && row[slug]) || row.id),
       locale: row.locale ?? options.locale ?? getI18nConfig().defaultLocale,
-      title: row[spec.title ?? "title"] ?? "",
-      snippet: highlight(row[spec.title ?? "title"] ?? "", pattern),
+      title: postText(spec, row[spec.title ?? "title"]),
+      snippet: highlight(postText(spec, row[spec.title ?? "title"]), pattern),
     }));
   }));
   return { items: matches.flat().slice(0, limit) };

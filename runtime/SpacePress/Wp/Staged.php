@@ -530,7 +530,7 @@ final class Staged {
 				// The item's own page shows the staged version only where the theme renders it: not with
 				// `frontend: false` (no pages), and not where a `sp/app` page answers the URL.
 				$public = Plugin::instance()?->schema->frontend() !== false && is_post_publicly_viewable( $id ) ? get_permalink( $id ) : false;
-				if ( is_string( $public ) && AppRouter::instance()?->serves( $public ) ) {
+				if ( is_string( $public ) && AppRouter::instance()?->serves( Address::from( $public ) ) ) {
 					$public = false;
 				}
 

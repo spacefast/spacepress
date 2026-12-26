@@ -1770,8 +1770,8 @@ fn binary_globals_refuse_shared_memory_and_typed_code_with_fixes() {
             "inside the function",
         ),
         (
-            "helper.mjs",
-            "const holder = { values: Uint8Array.of(1) }; export function make(){ return holder; }",
+            "helper.ts",
+            "const holder = { run: () => 1 }; export function make(){ return holder; }",
             "exists only while the config is built",
             "call or read its members directly",
         ),
@@ -3347,7 +3347,7 @@ export function local() { return LOCAL; }
 // Built-in prototypes carry well-known symbol methods SpacePress doesn't model: refused, not guessed.
 export function unmodeled() {
   const list = [1];
-  return [() => Symbol.iterator in list, () => list[Symbol.iterator], () => Symbol.hasInstance in isObject].map((f) => { try { return f(); } catch (e) { return [e.name, e.message]; } });
+  return [() => Symbol.asyncIterator in list, () => list[Symbol.asyncIterator], () => Symbol.hasInstance in isObject].map((f) => { try { return f(); } catch (e) { return [e.name, e.message]; } });
 }
 class Holder {
   [Symbol.asyncIterator];
@@ -3381,7 +3381,7 @@ export function probe(importedMonitor) {
   const entry = Uint8Array.of(1, 2);
   const object = Object.fromEntries([[LOCAL, 3], [{ toString() { return fresh; } }, 4], entry]);
   const receiver = { add: 10 };
-  const callbacks = [];
+  const callbacks = [Symbol.iterator in list, typeof list[Symbol.iterator], [...list[Symbol.iterator]()]];
   new Map([[1, 2]]).forEach(function (v, k, owner) { callbacks.push(this.add + v + k, owner instanceof Map); }, receiver);
   new Set([3]).forEach(function (v, k, owner) { callbacks.push(this.add + v + k, owner instanceof Set); }, receiver);
   callbacks.push(Array.from([1, 2], function (v, i) { return this.add + v + i; }, receiver));
@@ -3601,12 +3601,8 @@ fn unsupported_builtin_overloads_are_located_in_both_phases() {
         "'b'.replace(/(?:a*|b)*/, 'X')",
         "'aba'.replace(/(?:a*|b)*/g, 'X')",
         "'b'.replace(/(?:a*|b)?/, 'X')",
-        r"/[\uD800]/.test('?')",
         r"/[^\uD800]/u.test('?')",
         r"/[\u{D800}]/u.test('?')",
-        r"/\uD83D\uDE42?/.test('a')",
-        "/🙂?/.test('a')",
-        r"/[a-\uD83D\uDE42]/.test('\uE000')",
         "'x'.replace(/(a*)?/, 'X')",
         r"'x'.replace(/(a*\b)?/, 'X')",
         r"'x'.replace(/(\b)?/, 'X')",
@@ -3713,7 +3709,7 @@ fn unsupported_features_have_positions_and_actionable_help() {
         ),
         (
             "function identity<T>(value: T): T { return value; } return identity('x');",
-            "generic runtime functions aren't supported",
+            "a generic function inside another function isn't supported",
         ),
     ] {
         let report = refused(format!(
@@ -4215,47 +4211,55 @@ fn engine_dependent_properties_and_unmodeled_flat_depths_are_located_refusals() 
 }
 
 #[test]
-fn optional_chains_refuse_unguarded_continuations_at_source() {
+fn optional_chains_refuse_unguarded_continuations_in_typed_code_and_match_node_in_javascript() {
     for expression in ["a?.b[n++]", "a?.b.c", "a?.b().c", "a?.b()()", "a?.b?.c[n++]"] {
-        for javascript in [false, true] {
-            let tmp = tempfile::tempdir().unwrap();
-            let body = format!("const a=null;let n=0;try{{{expression};}}catch{{}}return n;");
-            let handler = if javascript {
-                write_app(
-                    tmp.path().join("sp/helper.js"),
-                    format!("export function probe(){{{body}}}"),
-                )
-                .unwrap();
-                "probe".to_string()
-            } else {
-                format!("()=>{{{body}}}")
-            };
-            let import = if javascript {
-                "import {probe} from './sp/helper.js';"
-            } else {
-                ""
-            };
-            std::fs::write(tmp.path().join("spacepress.config.ts"),format!("import {{defineConfig, mutation}} from 'spacepress';{import}const __probe = mutation({{}}, {handler}); export {{ __probe as probe }}; export default defineConfig({{}});")).unwrap();
-            let (out, report) = checked(tmp.path());
-            assert_eq!(out.status.code(), Some(1), "{expression}: {report}");
-            let diagnostic = &report["diagnostics"][0];
-            assert!(
-                diagnostic["message"]
-                    .as_str()
-                    .unwrap()
-                    .contains("continuation of an optional chain"),
-                "{report}"
-            );
-            assert!(diagnostic["location"].is_object(), "{report}");
-            assert!(
-                diagnostic["help"]
-                    .as_str()
-                    .unwrap()
-                    .contains("guard each nullable step"),
-                "{report}"
-            );
-        }
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("spacepress.config.ts"),format!("import {{defineConfig, mutation}} from 'spacepress';const __probe = mutation({{}}, ()=>{{const a=null;let n=0;try{{{expression};}}catch{{}}return n;}}); export {{ __probe as probe }}; export default defineConfig({{}});")).unwrap();
+        let (out, report) = checked(tmp.path());
+        assert_eq!(out.status.code(), Some(1), "{expression}: {report}");
+        let diagnostic = &report["diagnostics"][0];
+        assert!(
+            diagnostic["message"]
+                .as_str()
+                .unwrap()
+                .contains("continuation of an optional chain"),
+            "{report}"
+        );
+        assert!(diagnostic["location"].is_object(), "{report}");
+        assert!(
+            diagnostic["help"]
+                .as_str()
+                .unwrap()
+                .contains("guard each nullable step"),
+            "{report}"
+        );
     }
+    // JavaScript skips the rest of the chain when its start is missing, and throws when only a later step is.
+    let tmp = tempfile::tempdir().unwrap();
+    let helper = "const starts = [null, undefined, {}, { b: null }, { b: { c: [7] } }, { b: () => null }, { b: () => ({ c: 1 }) }, { b: () => () => 4 }];
+const chains = [(a, n) => a?.b[n.i++], (a) => a?.b.c, (a) => a?.b().c, (a) => a?.b()(), (a, n) => a?.b?.c[n.i++]];
+const run = (chain, a) => { const n = { i: 0 }; try { const got = chain(a, n); return [n.i, typeof got, JSON.stringify(got) ?? null]; } catch (e) { return [n.i, e.name]; } };
+export const probe = () => chains.map((chain) => starts.map((a) => run(chain, a)));
+";
+    write_app(tmp.path().join("sp/helper.mjs"), helper).unwrap();
+    std::fs::write(
+        tmp.path().join("spacepress.config.ts"),
+        "import { defineConfig, mutation } from 'spacepress'; import { probe as read } from './sp/helper.mjs'; export const probe = mutation({}, () => read()); export default defineConfig({ name: 'chains' });",
+    )
+    .unwrap();
+    let node = Command::new("node")
+        .current_dir(tmp.path())
+        .args([
+            "--input-type=module",
+            "-e",
+            "import { probe } from './sp/helper.mjs'; process.stdout.write(JSON.stringify(probe()));",
+        ])
+        .output()
+        .unwrap();
+    assert!(node.status.success(), "{}", String::from_utf8_lossy(&node.stderr));
+    let expected: Value = serde_json::from_slice(&node.stdout).unwrap();
+    let content = build_wp(tmp.path());
+    assert_eq!(run_probe(&content, "chains", ANONYMOUS), expected);
 }
 
 #[test]
@@ -4289,16 +4293,17 @@ fn missing_reads_cannot_satisfy_nullable_required_arguments() {
 #[test]
 fn unsupported_native_properties_are_not_fabricated_as_undefined() {
     let tmp = tempfile::tempdir().unwrap();
-    write_app(tmp.path().join("sp/helper.js"), "function read(value,key){try{return ['accepted',typeof value[key]];}catch(e){return [e.name,e.message];}}function call(run){try{return run();}catch(e){return [e.name,e.message];}}function get(value,key){return value[key];}export function probe(){const a=[];a.custom=2;return [read(new Set(),'union'),read([],'copyWithin'),call(()=>get({s:new Set()},'s').union(new Set())),call(()=>get({t:'x'},'t').bold()),typeof get({},'missing'),get(a,'custom'),typeof get('ab','flags')];}").unwrap();
+    write_app(tmp.path().join("sp/helper.js"), "function read(value,key){try{return ['accepted',typeof value[key]];}catch(e){return [e.name,e.message];}}function call(run){try{return run();}catch(e){return [e.name,e.message];}}function get(value,key){return value[key];}export function probe(){const a=[];a.custom=2;return [read(new Map(),'getOrInsert'),read(/a/,'compile'),call(()=>get({s:new Map()},'s').getOrInsert(1,2)),call(()=>get({t:'x'},'t').bold()),typeof get({},'missing'),get(a,'custom'),typeof get('ab','flags')];}").unwrap();
     std::fs::write(tmp.path().join("spacepress.config.ts"), "import {defineConfig, mutation} from 'spacepress';import {probe} from './sp/helper.js';const __probe = mutation({}, ()=>probe()); export { __probe as probe }; export default defineConfig({ name:'nativeproperties' });").unwrap();
     let content = build_wp(tmp.path());
     let result = run_probe(&content, "nativeproperties", ANONYMOUS);
     assert_eq!(
         result,
         json!([
-            ["TypeError", "Unsupported built-in set.union"],
-            ["TypeError", "Unsupported built-in array.copyWithin"],
-            ["TypeError", "Unsupported built-in set.union"],
+            // Node 22 has no such method, so a page that asks first takes its other way. A call still throws.
+            ["accepted", "undefined"],
+            ["TypeError", "Unsupported built-in regex.compile"],
+            ["TypeError", "Unsupported built-in map.getOrInsert"],
             ["TypeError", "Unsupported built-in string.bold"],
             "undefined",
             2,
@@ -4946,6 +4951,338 @@ fn wordpress_own_abilities_match_the_registered_ones() {
     );
 }
 
+/// `"use javascript"` gives up the types of its own file only. What it hands to typed code is checked or refused,
+/// and what a type alone can't show stays refused in typed code.
+#[test]
+fn javascript_files_never_pass_unchecked_values_to_typed_code() {
+    let page = "import { name } from \"../lib/seeds\";\nconst show = (text: string): string => text.trim();\nexport default function Page() { return <p>{show(name({ name: 5 }))}</p>; }\n";
+    let card = "import type { Seed } from \"../lib/seeds\";\nexport default function Card({ seed, title }: { seed: Seed; title: string }) { return <b title={title}>{seed.name}</b>; }\n";
+    let seeds = "\"use javascript\";\nexport interface Seed { name: string }\nexport const name = (value: any): string => value.name;\n";
+    let shown = "\"use javascript\";\nimport Card from \"../components/card\";\nexport default function Page() { const seed = JSON.parse('{\\\"name\\\":1}'); return <Card seed={seed} title={seed.name} />; }\n";
+    for (files, message) in [
+        (
+            vec![("sp/lib/seeds.ts", seeds), ("sp/app/page.tsx", page)],
+            "this argument is a JavaScript value, but the function expects string",
+        ),
+        // Text is checked when it gets there. An object's fields can't be.
+        (
+            vec![
+                ("sp/lib/seeds.ts", seeds),
+                ("sp/components/card.tsx", card),
+                ("sp/app/page.tsx", shown),
+            ],
+            "but the component expects",
+        ),
+        (
+            vec![
+                (
+                    "sp/components/card.tsx",
+                    "\"use client\";\n\"use javascript\";\nexport default function Card() { return <b>a</b>; }\n",
+                ),
+                (
+                    "sp/app/page.tsx",
+                    "export default function Page() { return <p>a</p>; }\n",
+                ),
+            ],
+            "is for code that runs on the server",
+        ),
+        (
+            vec![(
+                "sp/app/page.tsx",
+                "function total(seeds: any[]): number { return seeds.length; }\nexport default function Page() { return <p>{total([])}</p>; }\n",
+            )],
+            "`any` isn't allowed",
+        ),
+        (
+            vec![(
+                "sp/app/page.tsx",
+                "// \"use javascript\";\nconst twice = (n) => n * 2;\nexport default function Page() { return <p>{twice(2)}</p>; }\n",
+            )],
+            "this parameter needs a type",
+        ),
+        (
+            vec![
+                (
+                    "sp/lib/list.mjs",
+                    "export const made = () => { const list = Array(3); return list; };\nexport const text = (value) => value;\n",
+                ),
+                (
+                    "sp/app/page.tsx",
+                    "\"use javascript\";\nimport { made } from \"../lib/list.mjs\";\nconst rows = <b>a</b>;\nexport default function Page() { return <p>{made()}{rows}</p>; }\n",
+                ),
+            ],
+            "JSX at the top level of a module",
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        write_app(
+            tmp.path().join("spacepress.config.ts"),
+            "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"loose\" });\n",
+        )
+        .unwrap();
+        for (path, source) in files {
+            write_app(tmp.path().join(path), source).unwrap();
+        }
+        let (out, report) = checked(tmp.path());
+        assert_eq!(out.status.code(), Some(1), "{message}: {report}");
+        assert!(
+            report["diagnostics"][0]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains(message),
+            "{message}: {report}"
+        );
+    }
+}
+
+/// The importer's stand-in for next/server gives in PHP what it gives in Node, where
+/// packages/create-spacepress/test/import-same.test.mjs compares it with Next.js's own.
+#[test]
+fn a_proxys_response_cookies_answer_in_php_as_in_node() {
+    let project = tempfile::tempdir().unwrap();
+    let import = root().join("packages/create-spacepress");
+    let lib = project.path().join("sp/lib");
+    copy_app(import.join("lib/import/files/next-proxy.js"), lib.join("next-proxy.js")).unwrap();
+    copy_app(import.join("test/import/cookie-orders.mjs"), lib.join("orders.mjs")).unwrap();
+    write_app(
+        lib.join("probe.mjs"),
+        "import { NextResponse } from \"./next-proxy.js\";\nimport { orders, run } from \"./orders.mjs\";\nexport const probe = () => orders(900).map((order) => run(NextResponse, order));\n",
+    )
+    .unwrap();
+    write_app(
+        project.path().join("spacepress.config.ts"),
+        "import { defineConfig, mutation } from \"spacepress\";\nimport { probe as run } from \"./sp/lib/probe.mjs\";\nexport const probe = mutation({}, () => run());\nexport default defineConfig({ name: \"jar\" });\n",
+    )
+    .unwrap();
+    let out = first().arg("build").arg(project.path()).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let node = Command::new("node")
+        .args(["--input-type=module", "-e"])
+        .arg(format!(
+            "import {{ probe }} from {:?}; process.stdout.write(JSON.stringify(probe()));",
+            lib.join("probe.mjs")
+        ))
+        .output()
+        .unwrap();
+    assert!(node.status.success(), "{}", String::from_utf8_lossy(&node.stderr));
+    let expected: Value = serde_json::from_slice(&node.stdout).unwrap();
+    let got = run_probe(&project.path().join("sp/dist/wp-content"), "jar", ANONYMOUS);
+    let (got, expected) = (got.as_array().unwrap(), expected.as_array().unwrap());
+    assert_eq!((got.len(), expected.len()), (900, 900));
+    for (i, (got, expected)) in got.iter().zip(expected).enumerate() {
+        assert_eq!(got, expected, "order {i}");
+    }
+}
+
+/// A built-in method SpacePress doesn't have throws when a visitor opens the page, so the build finds the call. In a
+/// `"use javascript"` file it refuses one that surely runs on a value of JavaScript's own, and warns about the rest.
+#[test]
+fn calls_of_missing_native_methods_are_found_by_the_build() {
+    let app = |helper: (&str, &str), read: &str, more: &[(&str, &str)]| {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = format!(
+            "import {{ defineConfig, mutation }} from \"spacepress\";\nimport {{ probe as run }} from \"./sp/{}\";\nexport const probe = mutation({{}}, () => run({read}));\nexport default defineConfig({{ name: \"missing\" }});\n",
+            helper.0.trim_end_matches(".ts")
+        );
+        write_app(tmp.path().join("spacepress.config.ts"), config).unwrap();
+        write_app(tmp.path().join("sp").join(helper.0), helper.1).unwrap();
+        for (path, source) in more {
+            write_app(tmp.path().join(path), source).unwrap();
+        }
+        tmp
+    };
+    let warnings = |project: &Path| -> Vec<String> {
+        let out = first().arg("build").arg(project).output().unwrap();
+        let said = String::from_utf8(out.stderr).unwrap();
+        assert!(out.status.success(), "{said}");
+        said.lines()
+            .filter(|line| {
+                line.starts_with("warning: ") && (line.contains("page runs") || line.contains("answers 500"))
+            })
+            .map(str::to_string)
+            .collect()
+    };
+    for (body, message, help) in [
+        (
+            "Reflect.construct(value, [])",
+            "`Reflect.construct` isn't supported",
+            "supported methods",
+        ),
+        (
+            "\"a\".bold()",
+            "`string.bold` isn't supported",
+            "render the text with JSX",
+        ),
+        (
+            "helper(`${value}`); function helper(text: any) { const all = [1, text.length]; return \"a\".bold() + all; }",
+            "`string.bold` isn't supported",
+            "render the text with JSX",
+        ),
+    ] {
+        let source = format!("\"use javascript\";\nexport const probe = (value: any) =>\n  {body};\n");
+        let project = app(("shout.ts", &source), "\"a\"", &[]);
+        let (out, report) = checked(project.path());
+        assert_eq!(out.status.code(), Some(1), "{body}: {report}");
+        let d = &report["diagnostics"][0];
+        assert!(d["message"].as_str().unwrap().contains(message), "{body}: {report}");
+        assert!(d["help"].as_str().unwrap_or("").contains(help), "{body}: {report}");
+        assert_eq!(d["location"]["file"], "sp/shout.ts", "{report}");
+        assert_eq!(d["location"]["line"], 3, "{report}");
+    }
+    // A check of any kind may stand before a call, and an unknown value may be the app's own object.
+    // Each case is an action of its own, so nothing before it makes its call less sure.
+    let guarded = [
+        (
+            "typeof value.bold === \"function\" ? value.bold() : \"no\"",
+            json!("<b>"),
+        ),
+        ("\"bold\" in Object(value) ? value.bold() : \"no\"", json!("<b>")),
+        ("value.bold?.() ?? \"no\"", json!("<b>")),
+        ("value.bold && value.bold()", json!("<b>")),
+        ("value.big?.() ?? \"no\"", json!("no")),
+        ("new Intl.DateTimeFormat(\"en\").formatRange(value, value)", json!(null)),
+        (
+            "(() => { try { return \"a\".big(); } catch { return \"caught\"; } })()",
+            json!("caught"),
+        ),
+        ("value ? \"kept\" : \"a\".big()", json!("kept")),
+        (
+            "(() => { if (value) return \"kept\"; return Reflect.construct(value, []); })()",
+            json!("kept"),
+        ),
+        ("[1].map((n: any) => n > 1 ? \"a\".big() : \"kept\")[0]", json!("kept")),
+        (
+            "(() => { for (const n of [] as any[]) \"a\".big(n); return \"kept\"; })()",
+            json!("kept"),
+        ),
+        ("value[[\"bo\", \"ld\"].join(\"\")]()", json!("<b>")),
+        (
+            "(() => { const ask = async () => \"a\".big(); return ask().then(() => \"no\", () => \"kept\"); })()",
+            json!("kept"),
+        ),
+        ("stop(value) + \"a\".big()", json!(null)),
+    ];
+    let mut lines = "\"use javascript\";\nconst stop = (value: any) => { if (value) throw new Error(\"stop\"); return \"\"; };\nconst own = (): any => ({ [[\"bo\", \"ld\"].join(\"\")]: () => \"<b>\" });\n".to_string();
+    let mut config = "import { defineConfig, mutation } from \"spacepress\";\nimport * as cases from \"./sp/guarded\";\nexport default defineConfig({ name: \"guarded\" });\n".to_string();
+    for (i, (body, _)) in guarded.iter().enumerate() {
+        lines += &format!("export const case{i} = () => {{ const value: any = own(); return ({body}); }};\n");
+        config += &format!("export const run{i} = mutation({{}}, () => cases.case{i}());\n");
+    }
+    let project = tempfile::tempdir().unwrap();
+    write_app(project.path().join("spacepress.config.ts"), config).unwrap();
+    write_app(project.path().join("sp/guarded.ts"), lines).unwrap();
+    let said = warnings(project.path());
+    let got = run_all_actions(&project.path().join("sp/dist/wp-content"), "guarded", ANONYMOUS);
+    for (i, (body, answer)) in guarded.iter().enumerate() {
+        let at = format!("warning: sp/guarded.ts:{}:", i + 4);
+        assert_eq!(
+            said.iter().any(|line| line.starts_with(&at)),
+            !body.starts_with("value[["),
+            "{body}: {said:?}"
+        );
+        if !answer.is_null() {
+            assert_eq!(&got[format!("run{i}")]["data"], answer, "{body}: {got}");
+        }
+    }
+    // The app's own methods run. One that shares its name with a missing method is worth a look; `search` isn't missing.
+    let own = "\"use javascript\";\nconst index = { search: (word: any) => `own ${word}`, link(word: any) { return `link ${word}`; } };\nconst find = (where: any, word: any) => where.search(word);\nconst open = (where: any, word: any) =>\n  where.link(word);\nexport const probe = (word: any) => [find(index, word), find(\"xab\", word), open(index, word)];\n";
+    let project = app(("own.ts", own), "\"a\"", &[]);
+    let said = warnings(project.path());
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].starts_with("warning: sp/own.ts:5:"), "{said:?}");
+    assert!(
+        said[0].contains("`link()` works here only on an object of your own"),
+        "{said:?}"
+    );
+    assert_eq!(
+        run_probe(&project.path().join("sp/dist/wp-content"), "missing", ANONYMOUS),
+        json!(["own a", 1, "link a"])
+    );
+    // Names of SpacePress's own builders are ordinary method names here.
+    let plain = "\"use javascript\";\nexport const probe = (value: any) => typeof value === \"string\" ? value.trim() : [value.text(), value.where(), value.json()];\n";
+    let project = app(("plain.ts", plain), "\" a\"", &[]);
+    assert_eq!(warnings(project.path()), Vec::<String>::new());
+    // One warning a package, whatever its number of calls, and none for a method of its own.
+    let package = |name: &str| format!("{{\"name\":\"{name}\",\"type\":\"module\",\"main\":\"i.js\"}}");
+    let project = app(
+        (
+            "loud.ts",
+            "\"use javascript\";\nimport { loud } from \"@fx/loud\";\nimport { sum } from \"sums\";\nexport const probe = (value: any) => [loud(value, false), sum(1)];\n",
+        ),
+        "\"a\"",
+        &[
+            ("node_modules/@fx/loud/package.json", &package("@fx/loud")),
+            (
+                "node_modules/@fx/loud/i.js",
+                "export const loud = (value, big) => big ? value.big() + \"a\".blink() + Reflect.construct(value, []) : value;\n",
+            ),
+            ("node_modules/sums/package.json", &package("sums")),
+            (
+                "node_modules/sums/i.js",
+                "const box = (n) => ({ n, sub: (m) => box(n - m) });\nexport const sum = (n) => box(5).sub(n).n;\n",
+            ),
+        ],
+    );
+    let said = warnings(project.path());
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].contains("node_modules/@fx/loud/i.js:1:") && said[0].contains("the package `@fx/loud` calls"),
+        "{said:?}"
+    );
+    assert_eq!(
+        run_probe(&project.path().join("sp/dist/wp-content"), "missing", ANONYMOUS),
+        json!(["a", 4])
+    );
+}
+
+/// A package that writes to its argument by computed keys can change any field it is given, and nothing more: text
+/// a function takes is text whatever happened to the object it came from.
+#[test]
+fn a_package_that_writes_by_computed_key_leaves_the_types_of_parameters_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = |read: &str| {
+        format!(
+            "import {{ show }} from \"tag\";\nimport {{ defineConfig, mutation }} from \"spacepress\";\nconst plain = (text: string): string => text.replace(/a/g, \"b\").trim();\nexport const probe = mutation({{}}, () => {{ const row: {{ title: string }} = {{ title: plain(\"a\") }}; show(row); {read} }});\nexport default defineConfig({{ name: \"tag\" }});\n"
+        )
+    };
+    let tag = |value: &str| {
+        let code = format!(
+            "export function show(data) {{ for (const key of Object.keys(data)) data[key] = {value}; return JSON.stringify(data); }}\n"
+        );
+        write_app(tmp.path().join("node_modules/tag/i.js"), code).unwrap();
+    };
+    write_app(
+        tmp.path().join("node_modules/tag/package.json"),
+        r#"{"name":"tag","type":"module","main":"i.js"}"#,
+    )
+    .unwrap();
+    // The function checks its argument on each call, so text goes in and anything else throws.
+    write_app(tmp.path().join("spacepress.config.ts"), app("return plain(row.title);")).unwrap();
+    tag("data[key] + \"a\"");
+    assert_eq!(run_probe(&build_wp(tmp.path()), "tag", ANONYMOUS), json!("bb"));
+    tag("[data[key]]");
+    let caught = format!(
+        "(function () use ($fn) {{ try {{ return {ANONYMOUS}; }} catch (\\TypeError $e) {{ return $e->getMessage(); }} }})()"
+    );
+    let said = run_probe(&build_wp(tmp.path()), "tag", &caught);
+    assert!(said.as_str().unwrap().contains("must be of type string"), "{said}");
+    // The object itself may hold anything now, so nothing reads it as text without a check.
+    write_app(
+        tmp.path().join("spacepress.config.ts"),
+        app("const title: string = row.title; return title;"),
+    )
+    .unwrap();
+    let (out, report) = checked(tmp.path());
+    assert_eq!(out.status.code(), Some(1), "{report}");
+    assert!(
+        report["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("a JavaScript value isn't assignable to string"),
+        "{report}"
+    );
+}
+
 /// Language constructs live Zero 0.8 apps use (first#138). Each `tests/differential/language/*.ts`
 /// is an app whose every action gives byte-identical JSON under Node and as compiled PHP. Files
 /// beside it (untyped `.mjs` helpers) are copied with it.
@@ -5140,31 +5477,44 @@ fn compiler_followups_preserve_spread_receivers_and_class_narrowing_in_php() {
 }
 
 #[test]
-fn commonjs_whole_receiver_refusal_uses_the_source_name() {
+fn a_commonjs_receiver_is_its_exports_and_a_write_to_it_names_the_source() {
     let project = tempfile::tempdir().unwrap();
+    let config = "import { defineConfig, mutation } from 'spacepress'; import { read } from './sp/read.mjs'; export const probe = mutation({}, () => read()); export default defineConfig({ name: 'receiver' });";
+    let read = "import api from './api.cjs'; export const read = () => { const own = api.get(); return [own === api, own.v, own.get() === own, Object.keys(own), JSON.stringify(own)]; };";
+    write_app(project.path().join("sp/read.mjs"), read).unwrap();
     write_app(
         project.path().join("sp/api.cjs"),
         "exports.v = 1; exports.get = () => this;",
     )
     .unwrap();
-    std::fs::write(
-        project.path().join("spacepress.config.ts"),
-        "import { defineConfig, mutation } from 'spacepress'; import api from './sp/api.cjs'; export const probe = mutation({}, () => api.get()); export default defineConfig({});",
+    std::fs::write(project.path().join("spacepress.config.ts"), config).unwrap();
+    let node = Command::new("node")
+        .current_dir(project.path())
+        .args([
+            "--input-type=module",
+            "-e",
+            "import { read } from './sp/read.mjs'; process.stdout.write(JSON.stringify(read()));",
+        ])
+        .output()
+        .unwrap();
+    assert!(node.status.success(), "{}", String::from_utf8_lossy(&node.stderr));
+    let expected: Value = serde_json::from_slice(&node.stdout).unwrap();
+    let content = build_wp(project.path());
+    assert_eq!(run_probe(&content, "receiver", ANONYMOUS), expected);
+    // Its members come from the build, so a request can't change them.
+    write_app(
+        project.path().join("sp/api.cjs"),
+        "exports.v = 1; exports.get = () => { this.v += 1; return this; };",
     )
     .unwrap();
     let (out, report) = checked(project.path());
     assert_eq!(out.status.code(), Some(1), "{report}");
-    let diagnostic = &report["diagnostics"][0];
     assert!(
-        diagnostic["message"]
+        report["diagnostics"][0]["message"]
             .as_str()
             .unwrap()
-            .starts_with("`this` holds functions"),
-        "{diagnostic}"
-    );
-    assert!(
-        diagnostic["help"].as_str().unwrap().contains("`this.get(...)`"),
-        "{diagnostic}"
+            .contains("writing to `this` inside a function"),
+        "{report}"
     );
     assert!(!report.to_string().contains("%commonjs-this"), "{report}");
 }
@@ -7948,6 +8298,66 @@ fn language_construct_type_rules() {
     }
 }
 
+/// `perRequest()`: made when first read, once per request, from what that request's process sees.
+#[test]
+fn per_request_values_are_made_once_in_each_request() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_app(
+        tmp.path().join("sp/values.ts"),
+        r#"
+import { perRequest } from 'spacepress/app';
+export const origin = perRequest(() => process.env.PROBE_ORIGIN || 'https://site.example');
+export const missing: string | null = perRequest(() => null);
+export const items = perRequest(() => ['b', 'a'].map((key) => ({ key, order: Math.random() })).sort((x, y) => x.key.localeCompare(y.key)));
+export const keys = perRequest(() => items.map((item) => item.key));
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.path().join("spacepress.config.ts"),
+        r#"
+import { defineConfig, mutation } from 'spacepress';
+import { items, keys, missing, origin } from './sp/values';
+export const read = mutation({}, () => ({ origin, missing, keys, orders: items.map((item) => item.order) }));
+export default defineConfig({ name: 'per-request' });
+"#,
+    )
+    .unwrap();
+    let content = build_wp(tmp.path());
+    let runtime = content.join("plugins/spacepress-runtime/sp/bootstrap.php");
+    let app = content.join("plugins/spacepress-app-per-request/sp/app");
+    let request = |origin: &str| {
+        let mut command = php_command(
+            r#"
+require $argv[1];
+$schema = require $argv[2] . '/schema.php';
+require $argv[2] . '/functions.php';
+$fn = '\\SpacePressApp\\' . $schema['actions']['read']['handler'];
+echo \SpacePress\Js::jsonStringify([$fn(new \SpacePress\JsObject()), $fn(new \SpacePress\JsObject())]);
+"#,
+            &[&runtime, &app],
+        );
+        command.env("PROBE_ORIGIN", origin);
+        php_json(&mut command)
+    };
+    let first = request("https://one.example");
+    let second = request("");
+    assert_eq!(first[0], first[1], "one request reads one value");
+    assert_ne!(first[0]["orders"], second[0]["orders"], "another request makes its own");
+    assert_eq!(first[0]["origin"], "https://one.example");
+    assert_eq!(second[0]["origin"], "https://site.example");
+    assert_eq!(first[0]["keys"], json!(["a", "b"]));
+    assert_eq!(first[0]["missing"], Value::Null);
+
+    let report = refused(
+        "import { defineConfig } from 'spacepress'; import { perRequest } from 'spacepress/app'; const later = perRequest(async () => 1); export default defineConfig({ name: String(later) });",
+    );
+    assert_eq!(
+        report["diagnostics"][0]["message"],
+        "perRequest() takes one function without parameters"
+    );
+}
+
 #[test]
 fn imported_javascript_module_bindings_are_request_local() {
     let tmp = tempfile::tempdir().unwrap();
@@ -8371,9 +8781,9 @@ echo \SpacePress\Js::jsonStringify($fn(new \SpacePress\JsObject(), new \SpacePre
         ),
         (
             "",
-            "'a'.normalize()",
-            "`string.normalize` isn't supported in compiled TypeScript",
-            "unimplemented native methods are refused",
+            "'a'.isWellFormed()",
+            "`string.isWellFormed` isn't supported in compiled TypeScript",
+            "it works in installed JavaScript at run time: no arguments",
         ),
         (
             "",

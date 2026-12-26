@@ -28,7 +28,72 @@ mb_internal_encoding( 'ISO-8859-1' );
 
 $re = Js::re( ... );
 
+// A server without a language: Node reads it as US English.
+Locale::setDefault( 'en_US_POSIX' );
+$by_name = static fn ( string $x, string $y ): int => \SpacePress\JsIntl::locale_compare( $x, $y );
+
 $cases = array(
+	array(
+		'["Zoom", "iMessage", "CSV", "Canva", "élan", "f", "Jira", "a b", "ab", "A"].sort((x, y) => x.localeCompare(y))',
+		static fn () => Js::toSorted( new JsArray( array( 'Zoom', 'iMessage', 'CSV', 'Canva', 'élan', 'f', 'Jira', 'a b', 'ab', 'A' ) ), $by_name ),
+	),
+	// Without the u flag, `.` and classes take one UTF-16 unit. Half an emoji reads as U+FFFD.
+	array(
+		'(() => { const w = (v) => v === undefined ? v : v.toWellFormed(); const all = (s, r) => (s.match(r) ?? []).map(w); return [
+			"bean🌱 é".replace(/[^a-z]/g, ""), "a🙂b".replace(/[^a-z]/g, "-"), "a🙂b".replace(/🙂/g, "x"), "🙂🙃".replace(/[🙂]/g, "").toWellFormed(),
+			all("a🙂b", /./g), all("a🙂b", /.?./g), all("a🙂b", /\S?\S/g), all("🙂", /(?=.)/g), all("a🙂a", /\B[^\uFDD0]?/g), all("a🙂a", /\B\uDE00?/g),
+			all("🙂🙂", /.🙂|/g), all("🙂🙂", /.\uD83D\uDE42|/g), all("a🙂b", /[\ud800-\udbff][\udc00-\udfff]/g), all("a🙂b", /[\u0080-\uffff]+/g),
+			"a🙂b,🙂".split(/,/), "a🙂🙂b".split(/🙂+/), "😀".split(/(?:)/).map(w), "a🙂b".split(/(b)/),
+			/^😀+$/.test("😀😀"), /^.$/.test("😀"), /^..$/.test("😀"), /\uD83D\uDE42?/.test("a"), /🙂?/.test("a"), /[a-\uD83D\uDE42]/.test("z"), /[\uD800]/.test("?"), /[^\uD800]/.test("🙂"),
+			"a🙂b".search === undefined, /b/.exec("a🙂b").index, "🙂".replace(/(?:)/g, "-").toWellFormed(), "🙂".replaceAll("", "-").toWellFormed(),
+			"a🙂b".replace(/🙂/, "[$`|$&|$\']"), "a🙂b".replace(/(.)(.)(b)/, "$2$1$3").toWellFormed(), "a🙂b".replace(/[^a-z]/g, (m) => m), "a🙂b".replace(/.?./g, (m, at) => at),
+		]; })()',
+		static function () use ( $re ) {
+			$all  = static fn ( $s, $r ) => Js::strMatch( $s, $r )?->a ?? array();
+			$list = static fn ( $s, $r ) => Js::split( $s, $r )->a;
+			$exec = Js::dynamicRegExpExec( $re( 'b', '' ), 'a🙂b' );
+			return array(
+				Js::replace( 'bean🌱 é', $re( '[^a-z]', 'g' ), '' ),
+				Js::replace( 'a🙂b', $re( '[^a-z]', 'g' ), '-' ),
+				Js::replace( 'a🙂b', $re( '🙂', 'g' ), 'x' ),
+				Js::replace( '🙂🙃', $re( '[🙂]', 'g' ), '' ),
+				$all( 'a🙂b', $re( '.', 'g' ) ),
+				$all( 'a🙂b', $re( '.?.', 'g' ) ),
+				$all( 'a🙂b', $re( '\S?\S', 'g' ) ),
+				$all( '🙂', $re( '(?=.)', 'g' ) ),
+				$all( 'a🙂a', $re( '\B[^\uFDD0]?', 'g' ) ),
+				$all( 'a🙂a', $re( '\B\uDE00?', 'g' ) ),
+				$all( '🙂🙂', $re( '.🙂|', 'g' ) ),
+				$all( '🙂🙂', $re( '.\uD83D\uDE42|', 'g' ) ),
+				$all( 'a🙂b', $re( '[\ud800-\udbff][\udc00-\udfff]', 'g' ) ),
+				$all( 'a🙂b', $re( '[\u0080-\uffff]+', 'g' ) ),
+				$list( 'a🙂b,🙂', $re( ',', '' ) ),
+				$list( 'a🙂🙂b', $re( '🙂+', '' ) ),
+				$list( '😀', $re( '(?:)', '' ) ),
+				$list( 'a🙂b', $re( '(b)', '' ) ),
+				$re( '^😀+$', '' )->test( '😀😀' ),
+				$re( '^.$', '' )->test( '😀' ),
+				$re( '^..$', '' )->test( '😀' ),
+				$re( '\uD83D\uDE42?', '' )->test( 'a' ),
+				$re( '🙂?', '' )->test( 'a' ),
+				$re( '[a-\uD83D\uDE42]', '' )->test( 'z' ),
+				$re( '[\uD800]', '' )->test( '?' ),
+				$re( '[^\uD800]', '' )->test( '🙂' ),
+				false,
+				$exec->p['index'],
+				Js::replace( '🙂', $re( '(?:)', 'g' ), '-' ),
+				Js::replaceAll( '🙂', '', '-' ),
+				Js::replace( 'a🙂b', $re( '🙂', '' ), "[$`|$&|$']" ),
+				Js::replace( 'a🙂b', $re( '(.)(.)(b)', '' ), '$2$1$3' ),
+				Js::replace( 'a🙂b', $re( '[^a-z]', 'g' ), static fn ( $m ) => $m ),
+				Js::replace( 'a🙂b', $re( '.?.', 'g' ), static fn ( $m, $at ) => (string) $at ),
+			);
+		},
+	),
+	array(
+		'["é", "ﬁ", "가", "🙂e\u0301"].map((v) => [v.normalize(), v.normalize("NFC"), v.normalize("NFD"), v.normalize("NFKC"), v.normalize("NFKD"), v.normalize(undefined)])',
+		static fn () => array_map( static fn ( $v ) => array( Js::normalize( $v ), Js::normalize( $v, 'NFC' ), Js::normalize( $v, 'NFD' ), Js::normalize( $v, 'NFKC' ), Js::normalize( $v, 'NFKD' ), Js::normalize( $v, Js::undefined() ) ), array( 'é', 'ﬁ', '가', "🙂e\u{301}" ) ),
+	),
 	array(
 		'["".repeat(1e19), "".repeat(1e100), "".repeat(1e300), "".repeat(-0.5), "x".repeat(NaN), "x".repeat(2.9)]',
 		fn () => array( Js::repeat( '', 1e19 ), Js::repeat( '', 1e100 ), Js::repeat( '', 1e300 ), Js::repeat( '', -0.5 ), Js::repeat( 'x', NAN ), Js::repeat( 'x', 2.9 ) ),
@@ -1534,6 +1599,18 @@ foreach ( array(
 	$cases[] = array( json_encode( $dates ) . '.map(Date.parse)', static fn () => array_map( Js::dateParse( ... ), $dates ) );
 }
 
+$cases[] = array(
+	'[[2.5, 16], [2 ** 60, 2], [-0.1, 3], [1e21, 7]].map(([n, radix]) => n.toString(radix))',
+	static fn () => array_map( static fn ( array $pair ) => Js::dynamicCallMethod( $pair[0], 'toString', new JsArray( array( $pair[1] ) ) ), array( array( 2.5, 16 ), array( 2 ** 60, 2 ), array( -0.1, 3 ), array( 1e21, 7 ) ) ),
+);
+$cases[] = array(
+	'[JSON.stringify({ a: 1, b: 2 }, ["a"]), JSON.parse("[1,2]", (k, v) => k === "0" ? 5 : v)]',
+	static fn () => array(
+		Js::dynamicStaticCall( 'JSON', 'stringify', new JsArray( array( new JsObject( array_combine( array( 'a', 'b' ), array( 1, 2 ) ) ), new JsArray( array( 'a' ) ) ) ) ),
+		Js::dynamicStaticCall( 'JSON', 'parse', new JsArray( array( '[1,2]', static fn ( $k, $v ) => '0' === $k ? 5 : $v ) ) )->a,
+	),
+);
+
 $deviations = array(
 	array(
 		'new Boolean through a stored reference throws the wrapper-object message',
@@ -1545,30 +1622,8 @@ $deviations = array(
 		},
 		array( 'TypeError', true ),
 	),
-	array(
-		'dynamic JSON replacer fails explicitly',
-		fn () => Js::dynamicStaticCall(
-			'JSON',
-			'stringify',
-			new JsArray(
-				array(
-					new JsObject(
-						array(
-							'public'  => 1,
-							'private' => 2,
-						)
-					),
-					new JsArray( array( 'public' ) ),
-				)
-			)
-		),
-		array( '$err' => 'TypeError' ),
-	),
-	array( 'dynamic JSON reviver fails explicitly', fn () => Js::dynamicStaticCall( 'JSON', 'parse', new JsArray( array( '{}', static fn ( $k, $v ) => $v ) ) ), array( '$err' => 'TypeError' ) ),
 	array( 'dynamic Date component overload constructs a Date', fn () => Js::dynamicConstruct( 'Date', new JsArray( array( 2020, 0 ) ) )->milliseconds, 1577836800000 ),
 	array( 'dynamic Date string coercion formats through array join', fn () => Js::dynamicCallMethod( new JsArray( array( new \SpacePress\JsDate( 0 ) ) ), 'join', new JsArray() ), 'Thu Jan 01 1970 00:00:00 GMT+0000 (Coordinated Universal Time)' ),
-	array( 'dynamic nondecimal fraction formatting fails explicitly', fn () => Js::dynamicCallMethod( 2.5, 'toString', new JsArray( array( 16 ) ) ), array( '$err' => 'TypeError' ) ),
-	array( 'dynamic nondecimal formatting of unsafe integers fails explicitly', fn () => Js::dynamicCallMethod( 2 ** 60, 'toString', new JsArray( array( 2 ) ) ), array( '$err' => 'TypeError' ) ),
 	array( 'dynamic Error cause fails explicitly', fn () => Js::dynamicConstruct( 'Error', new JsArray( array( 'message', new JsObject( array( 'cause' => Js::undefined() ) ) ) ) ), array( '$err' => 'TypeError' ) ),
 	array( 'an undefined operation result retains its success envelope', fn () => \SpacePress\Response::json( Js::undefined() )->http()[2], '{"data":null}' ),
 	array(
@@ -1908,7 +1963,16 @@ $cases[]      = array(
 		return Js::dynamicCall( $bound, new JsArray( array( 'second' ) ) );
 	}
 );
-$deviations[] = array( 'binding arbitrary functions is unsupported', fn () => Js::dynamicCallMethod( static fn () => 1, 'bind', new JsArray() ), array( '$err' => 'TypeError' ) );
+$cases[]      = array(
+	'(() => { const f = (a, b, c) => [a, b, c]; return [f.bind(null, 1)(2, 3), f.bind(null, 1, 2).bind(null, 3)(4), f.bind()(1)]; })()',
+	static function () {
+		$f     = static fn ( $a = \SpacePress\JsUndefined::Value, $b = \SpacePress\JsUndefined::Value, $c = \SpacePress\JsUndefined::Value ) => new JsArray( array( $a, $b, $c ) );
+		$bind  = static fn ( $callable, ...$args ) => Js::dynamicCallMethod( $callable, 'bind', new JsArray( $args ) );
+		$call  = static fn ( $callable, ...$args ) => Js::dynamicCall( $callable, new JsArray( $args ) );
+		$twice = $bind( $bind( $f, null, 1, 2 ), null, 3 );
+		return array( $call( $bind( $f, null, 1 ), 2, 3 ), $call( $twice, 4 ), $call( $bind( $f ), 1 ) );
+	},
+);
 $cases[]      = array( '[Array.from("a🙂b"), [1,2].with(-1, 9), [1,2].toReversed()]', fn () => array( Js::from( 'a🙂b' ), Js::with( new JsArray( array( 1, 2 ) ), -1, 9 ), Js::toReversed( new JsArray( array( 1, 2 ) ) ) ) );
 $cases[]      = array(
 	'(() => { const a = [1]; const n = a.push(2); const x = a.pop(); const m = a.unshift(0); const y = a.shift(); return [n,x,m,y,a]; })()',
@@ -2080,17 +2144,21 @@ $deviations = array_merge(
 	$deviations,
 	array(
 		// A lone surrogate can't live in a UTF-8 string; any stand-in would merge distinct JS values.
-		array( 'inserting inside a surrogate pair throws', fn () => array( Js::replaceAll( '🙂', '', '-' ), Js::replace( '🙂', Js::re( '(?:)', 'g' ), '-' ) ), array( '$err' => 'RangeError' ) ),
-		array( '$` inside a surrogate pair throws', fn () => Js::replaceAll( '🙂', '', '$`' ), array( '$err' => 'RangeError' ) ),
-		array( 'global dots cannot combine code-point matches with UTF-16 offsets', fn () => Js::replace( 'a🙂b', Js::re( '.?.', 'g' ), fn ( $m, $at ) => (string) $at ), array( '$err' => 'RangeError' ) ),
-		array( 'complemented shorthands need Unicode mode on astral text', fn () => Js::strMatch( 'a🙂b', Js::re( '\\S?\\S', 'g' ) ), array( '$err' => 'RangeError' ) ),
-		array( 'lookarounds on astral text need Unicode mode', fn () => Js::strMatch( '🙂', Js::re( '(?=.)', 'g' ) ), array( '$err' => 'RangeError' ) ),
-		array( 'classes cannot fabricate an in-pair empty match', fn () => Js::strMatch( 'a🙂a', Js::re( '\B[^\uFDD0]?', 'g' ) ), array( '$err' => 'RangeError' ) ),
-		array( 'surrogate escapes cannot fabricate an in-pair empty match', fn () => Js::strMatch( 'a🙂a', Js::re( '\B\uDE00?', 'g' ) ), array( '$err' => 'SyntaxError' ) ),
-		array( 'astral literals need Unicode mode for shared interior probes', fn () => Js::strMatch( '🙂🙂', Js::re( '.🙂|', 'g' ) ), array( '$err' => 'SyntaxError' ) ),
-		array( 'escaped astral literals need Unicode mode for shared interior probes', fn () => Js::strMatch( '🙂🙂', Js::re( '.\\uD83D\\uDE42|', 'g' ) ), array( '$err' => 'SyntaxError' ) ),
+		array(
+			'a logged error keeps its name and message',
+			static function () {
+				$file = tempnam( sys_get_temp_dir(), 'log' );
+				$old  = ini_set( 'error_log', $file );
+				Js::log( 'error', 'failed', new JsError( 'closed', 'TypeError' ) );
+				ini_set( 'error_log', (string) $old );
+				$line = (string) file_get_contents( $file );
+				unlink( $file );
+				return str_ends_with( trim( $line ), '[spacepress] error: failed TypeError: closed' );
+			},
+			true,
+		),
+		array( 'an unknown normalization form is refused', fn () => Js::normalize( 'a', 'NFX' ), array( '$err' => 'RangeError' ) ),
 		array( 'charAt splitting a pair throws', fn () => Js::charAt( 'a🙂', 1 ), array( '$err' => 'RangeError' ) ),
-		array( 'non-Unicode RegExp split on astral text is refused', fn () => Js::split( '😀', Js::re( '(?:)', '' ) ), array( '$err' => 'RangeError' ) ),
 		array( 'Unicode malformed regex braces are refused', fn () => Js::re( 'a{,2}', 'u' ), array( '$err' => 'SyntaxError' ) ),
 		array( 'Unicode unmatched regex braces are refused', fn () => Js::re( 'a}', 'u' ), array( '$err' => 'SyntaxError' ) ),
 		array( 'possessive RegExp quantifiers are refused', fn () => Js::re( 'a++a', 'g' ), array( '$err' => 'SyntaxError' ) ),
@@ -2101,7 +2169,8 @@ $deviations = array_merge(
 		array( 'nullable optional noncapturing groups are refused', fn () => Js::replace( 'b', Js::re( '(?:a*|b)?', '' ), 'X' ), array( '$err' => 'SyntaxError' ) ),
 		array( 'ownership of unsupported namespace constants is refused', fn () => Js::dynamicStaticCall( 'Object', 'hasOwn', new JsArray( array( Js::dynamicNamespace( 'Math' ), 'NO_SUCH_CONST' ) ) ), array( '$err' => 'TypeError' ) ),
 		array( 'unsupported namespace constants are refused', fn () => Js::dynamicGet( Js::dynamicNamespace( 'Math' ), 'NO_SUCH_CONST' ), array( '$err' => 'TypeError' ) ),
-		array( 'unsupported namespace method values are refused', fn () => Js::dynamicGet( Js::dynamicNamespace( 'Math' ), 'fround' ), array( '$err' => 'TypeError' ) ),
+		array( 'a method that Node 22 lacks too reads as undefined', fn () => array( \SpacePress\JsUndefined::Value === Js::dynamicGet( Js::dynamicNamespace( 'Math' ), 'f16round' ), \SpacePress\JsUndefined::Value === Js::dynamicGet( new \SpacePress\JsMap(), 'getOrInsert' ) ), array( true, true ) ),
+		array( 'calls of methods that Node 22 lacks are refused', fn () => Js::dynamicCallMethod( new \SpacePress\JsMap(), 'getOrInsert', new JsArray( array( 1, 2 ) ) ), array( '$err' => 'TypeError' ) ),
 		array(
 			'Error options are checked after message conversion',
 			function () {
@@ -2117,11 +2186,7 @@ $deviations = array_merge(
 				return Js::dynamicConstruct( 'Error', new JsArray( array( $message, $options ) ) ); },
 			array( '$err' => 'TypeError' ),
 		),
-		array( 'lone surrogate classes are refused', fn () => Js::re( '[\\uD800]', '' )->test( '?' ), array( '$err' => 'SyntaxError' ) ),
 		array( 'negated lone surrogate classes are refused', fn () => Js::re( '[^\\uD800]', 'u' )->test( '?' ), array( '$err' => 'SyntaxError' ) ),
-		array( 'non-Unicode escaped astral quantifiers are refused on ASCII input', fn () => Js::re( '\\uD83D\\uDE42?', '' )->test( 'a' ), array( '$err' => 'SyntaxError' ) ),
-		array( 'non-Unicode astral quantifiers are refused on ASCII input', fn () => Js::re( '🙂?', '' )->test( 'a' ), array( '$err' => 'SyntaxError' ) ),
-		array( 'non-Unicode surrogate class ranges are refused on BMP input', fn () => Js::re( '[a-\\uD83D\\uDE42]', '' )->test( '' ), array( '$err' => 'SyntaxError' ) ),
 		array( 'Unicode trailing escapes are refused', fn () => Js::re( '\\', 'u' ), array( '$err' => 'SyntaxError' ) ),
 		array( 'legacy trailing escapes are refused', fn () => Js::re( '\\', '' ), array( '$err' => 'SyntaxError' ) ),
 		array( 'invalid Unicode hex escapes are refused', fn () => Js::re( '\\x', 'u' ), array( '$err' => 'SyntaxError' ) ),
@@ -2331,10 +2396,10 @@ $deviations = array_merge(
 		array( 'a typed read of an inherited name is refused', fn () => Js::dataGet( new JsObject( array( 'a' => null ) ), 'toString' ), array( '$err' => 'TypeError' ) ),
 		array( 'a typed read of a missing __proto__ is refused', fn () => Js::dataGet( new JsObject( array( 'a' => null ) ), '__proto__' ), array( '$err' => 'TypeError' ) ),
 		array( 'function string conversion is refused', fn () => Js::str( static fn () => 1 ), array( '$err' => 'TypeError' ) ),
-		array( 'function metadata reads are refused', fn () => Js::dynamicGet( static fn () => 1, 'length' ), array( '$err' => 'TypeError' ) ),
+		array( 'function metadata reads are refused', fn () => Js::dynamicGet( static fn () => 1, 'name' ), array( '$err' => 'TypeError' ) ),
+		array( 'the length of a built-in function is refused', fn () => Js::dynamicGet( Js::booleanFunction(), 'length' ), array( '$err' => 'TypeError' ) ),
 		array( 'function own properties are refused', fn () => Js::dynamicStaticCall( 'Object', 'hasOwn', new JsArray( array( static fn () => 1, 'length' ) ) ), array( '$err' => 'TypeError' ) ),
 		array( 'repeated captures are refused', fn () => Js::re( '(a(b)?)+', '' ), array( '$err' => 'SyntaxError' ) ),
-		array( 'astral regex quantifiers need Unicode mode', fn () => Js::re( '^😀+$', '' )->test( '😀😀' ), array( '$err' => 'SyntaxError' ) ),
 		array( 'slice ending inside a pair throws', fn () => Js::slice( 'a🙂b', 0, 2 ), array( '$err' => 'RangeError' ) ),
 		array( 'slice starting inside a pair throws', fn () => Js::slice( 'a🙂b', 2 ), array( '$err' => 'RangeError' ) ),
 		array( 'split("") on a pair throws', fn () => Js::split( 'a🙂b', '' ), array( '$err' => 'RangeError' ) ),

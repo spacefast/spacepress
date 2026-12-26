@@ -3,16 +3,15 @@ import { isBuiltin } from 'node:module';
 import { posix } from 'node:path';
 import { effects, evaluate, isFunction, keyOf, line, property, unwrap, walk } from './ast.mjs';
 import { isScript, manifestAt } from './project.mjs';
-import { sameRobots } from './robots.mjs';
 import { isType, loads, uses } from './scope.mjs';
-import { atLoad, mayMatter } from './serverjs.mjs';
+import { HOSTS, atLoad, mayMatter } from './serverjs.mjs';
 import { importedNames, returned, simple, simpleStatements } from './simple.mjs';
 import { nextFolders, startScripts } from './starts.mjs';
 
 const VERCEL = new Set(['$schema', 'framework', 'buildCommand', 'devCommand', 'installCommand', 'ignoreCommand', 'outputDirectory', 'regions', 'functions', 'git', 'github', 'public', 'fluid', 'build', 'env']);
 
 /** Host config stays in the project, but its rules stop applying. */
-export function hostRules(plan) {
+export function hostRules(plan, handled = new Set()) {
   const { project } = plan;
   startScripts(plan);
   if (project.has('vercel.json')) {
@@ -23,14 +22,16 @@ export function hostRules(plan) {
   // An nginx file that only serves static files and compresses them sets no rule a visitor could notice.
   const PLAIN = new Set(['worker_processes', 'worker_connections', 'pid', 'events', 'http', 'server', 'include', 'default_type', 'access_log', 'error_log', 'sendfile', 'tcp_nopush', 'tcp_nodelay', 'keepalive_timeout', 'types', 'gzip', 'gzip_types', 'gzip_min_length', 'gzip_vary', 'gzip_proxied', 'gzip_comp_level', 'listen', 'server_name', 'root', 'index', 'location', 'try_files', 'error_page', 'internal', 'expires', 'client_body_temp_path', 'proxy_temp_path', 'fastcgi_temp_path', 'uwsgi_temp_path', 'scgi_temp_path']);
   const plainNginx = (file) => /(^|\/)nginx\.conf$/.test(file) && project.read(file).replace(/#[^\n]*/g, '').replace(/rewrite \^\/\(\.\+\)\/\$ \/\$1\.html break;|add_header Cache-Control [^;]*;/g, '').split(/[;{}]/).every((part) => !part.trim() || PLAIN.has(part.trim().split(/\s+/)[0]));
-  // public/ is served, except for addresses WordPress answers itself.
-  if (project.has('public/robots.txt')) sameRobots(plan, 'public/robots.txt');
-  for (const file of ['public/sitemap.xml', 'public/llms.txt']) if (project.has(file)) plan.note(file, `no longer served: WordPress answers /${file.slice('public/'.length)} itself. Check its version before you launch`);
   for (const file of project.files) {
     if (plainNginx(file)) { plan.note(file, 'this server config is no longer used. WordPress serves the site'); continue; }
     if (/^(functions|netlify|api|edge-functions)\/.+\.[cm]?[jt]sx?$|^(public\/)?(_worker\.js(\/.*)?|_routes\.json|\.htaccess|web\.config)$|^(staticwebapp\.config\.json|firebase\.json|nginx\.conf|Caddyfile|amplify\.yml|customHttp\.yml)$/.test(file)) plan.block(file, 'this runs or sets rules at your current host, and won\'t apply to a WordPress site. Move what it does into the app, then remove it');
-    if (/^wrangler\.(toml|jsonc?)$/.test(file)) { const main = /["']?main["']?\s*[=:]\s*["']([^"']+)["']/.exec(project.read(file))?.[1]; if (main && !main.startsWith('@tanstack/')) plan.block(file, `it starts ${main}, which handles every request. Move what that does into the app, then remove it`); }
-    if (/^vercel\.[cm]?[jt]s$/.test(file) || /^(public\/)?_(headers|redirects)$/.test(file) || (/^netlify\.toml$/.test(file) && /^\s*\[\[?(headers|redirects|edge_functions)/m.test(project.read(file)))) plan.block(file, 'these host rules won\'t apply to a WordPress site. Move them into pages, route.ts files or your new host\'s rules, then remove them');
+    if (/^wrangler\.(toml|jsonc?)$/.test(file)) {
+      const main = /["']?main["']?\s*[=:]\s*["']([^"']+)["']/.exec(project.read(file))?.[1];
+      // OpenNext's build writes this one: it only runs Next.js.
+      if (/^(\.\/)?\.open-next\/worker\.js$/.test(main ?? '') && project.dependency('@opennextjs/cloudflare')) { plan.note(file, 'no longer used: it starts the worker OpenNext makes to run Next.js on Cloudflare. WordPress serves the site'); continue; }
+      if (main && !main.startsWith('@tanstack/')) plan.block(file, `it starts ${main}, which handles every request. Move what that does into the app, then remove it`);
+    }
+    if (/^vercel\.[cm]?[jt]s$/.test(file) || (!handled.has(file) && /^(public\/)?_(headers|redirects)$/.test(file)) || (/^netlify\.toml$/.test(file) && /^\s*\[\[?(headers|redirects|edge_functions)/m.test(project.read(file)))) plan.block(file, 'these host rules won\'t apply to a WordPress site. Move them into pages, route.ts files or your new host\'s rules, then remove them');
   }
 }
 
@@ -207,9 +208,12 @@ const WRAPPERS = /^(next-rspack|@next\/bundle-analyzer|next-transpile-modules|@v
 /** Build steps for browser code. The first group changes nothing a visitor sees. */
 const COMPILERS = { styledComponents: '', emotion: '', relay: null, removeConsole: 'console calls stay in the site', reactRemoveProperties: 'test attributes such as data-test stay in the HTML', define: null };
 
-/** Reads next.config. Returns the fixed redirects and rewrites the routes should add. */
+/** Reads next.config. Returns the extensions of route files. */
 export function nextConfig(plan) {
-  const rules = { redirects: [], rewrites: [], extensions: ['tsx', 'ts', 'jsx', 'js'] };
+  const rules = { extensions: ['tsx', 'ts', 'jsx', 'js'] };
+  plan.project.defines = new Map();
+  // Next.js's own addresses have no slash at their end, unless the config asks for one.
+  plan.trailingSlash = false;
   babelConfig(plan);
   // `next build src/` runs in src/, and reads its settings there.
   const folders = nextFolders(plan.project);
@@ -263,10 +267,14 @@ export function nextConfig(plan) {
       }
       continue;
     }
-    if (key === 'redirects' || key === 'rewrites') {
-      const list = fixedRules(item, scope);
-      if (list) { rules[key] = list; continue; }
+    if (['headers', 'redirects', 'rewrites'].includes(key)) { requestRules(plan, file, key, item, scope); continue; }
+    if (key === 'env') { definedEnv(plan, file, item, scope); continue; }
+    if (key === 'sassOptions') { sassOptions(plan, file, item, scope); continue; }
+    if (key === 'trailingSlash') {
+      const on = evaluate(item.value, scope);
+      if (typeof on === 'boolean') plan.trailingSlash = on; else plan.block(file, 'write trailingSlash as true or false, so links keep their addresses');
     }
+    if (key === 'skipTrailingSlashRedirect') plan.note(file, 'each page now has one address, and its other spelling redirects there. Next.js showed the page at both');
     // A static export has no page for an address its list leaves out.
     if (key === 'output' && evaluate(item.value, scope) !== 'standalone') plan.exported = true;
     if (!HARMLESS.has(key)) plan.block(file, `next.config \`${key ?? 'spread'}\` changes how requests are answered and has no automatic equivalent. Move it into a page, a route.ts or your host's rules, then remove it`);
@@ -275,12 +283,62 @@ export function nextConfig(plan) {
   return rules;
 }
 
-/** `[{ source: "/a", destination: "/b" }]` between this site's own fixed paths, or undefined. */
-function fixedRules(item, scope) {
-  const fn = item.type === 'ObjectMethod' ? item : unwrap(item.value);
-  const body = fn?.body?.type === 'BlockStatement' ? fn.body.body.length === 1 && fn.body.body[0].type === 'ReturnStatement' ? fn.body.body[0].argument : undefined : fn?.body;
-  const list = body && evaluate(body, scope);
-  const fixed = (path) => typeof path === 'string' && /^\/[\w./-]*$/.test(path);
-  const known = new Set(['source', 'destination', 'permanent', 'statusCode']);
-  return Array.isArray(list) && list.every((rule) => rule && fixed(rule.source) && fixed(rule.destination) && Object.keys(rule).every((key) => known.has(key))) ? list : undefined;
+/** What `headers()`, `redirects()` or `rewrites()` returns, or undefined when that depends on more than this file. */
+function listed(item, scope) {
+  const value = item.type === 'ObjectMethod' ? item : unwrap(item.value);
+  const fn = isFunction(value) || value === item ? { ...value, type: 'ArrowFunctionExpression', async: false } : undefined;
+  const call = { type: 'CallExpression', callee: { type: 'Identifier', name: '$rules' }, arguments: [] };
+  // Next.js calls it. A list by itself does nothing there.
+  return fn && evaluate(call, (name) => name === '$rules' ? { node: fn, scope } : scope(name), undefined, 200_000);
+}
+
+/** One rule for the SpacePress config, or why it can't be one. The compiler checks its patterns. */
+function ruleFor(key, rule) {
+  if (!rule || typeof rule !== 'object') return { why: 'has a rule that isn\'t an object' };
+  // Only apps with languages in their addresses read `locale`, and those are refused.
+  const { locale, basePath, ...own } = rule;
+  if (basePath !== undefined) return { why: `has a rule for ${rule.source} outside basePath. A SpacePress site has no basePath: write the rule for the address it should have now` };
+  if (key === 'rewrites' && !String(own.destination).startsWith('/')) return { why: `shows another site at ${rule.source}. A rewrite can't leave a SpacePress site. Redirect there, or fetch it in a route.ts` };
+  if (own.statusCode !== undefined) delete own.permanent;
+  return { own: Object.fromEntries(Object.entries(own).filter(([, value]) => value !== undefined)) };
+}
+
+/** Reads `headers`, `redirects` and `rewrites` into the SpacePress config, which has the same ones. */
+function requestRules(plan, file, key, item, scope) {
+  const value = listed(item, scope);
+  const refuse = (why) => plan.block(file, `next.config \`${key}\` ${why}`);
+  const convert = (list) => (Array.isArray(list) ? list : [undefined]).flatMap((rule) => { const { own, why } = ruleFor(key, rule); if (why) refuse(why); return own ?? []; });
+  if (value === undefined) { refuse('can\'t be read, because it needs a value from outside this file, such as a variable or a request. Write its rules as fixed values'); return; }
+  const groups = key === 'rewrites' && value && !Array.isArray(value) ? Object.entries(value).filter(([, list]) => list !== undefined) : undefined;
+  if (groups?.some(([name]) => !['beforeFiles', 'afterFiles', 'fallback'].includes(name))) { refuse('has groups other than beforeFiles, afterFiles and fallback'); return; }
+  const made = groups ? Object.fromEntries(groups.map(([name, list]) => [name, convert(list)]).filter(([, list]) => list.length)) : convert(value);
+  if (Object.keys(made).length) (plan.requests ??= {})[key] = made;
+}
+
+/** Next.js writes the variables in `env` into the code. */
+function definedEnv(plan, file, item, scope) {
+  const object = unwrap(item.value);
+  const lost = [];
+  for (const part of object?.type === 'ObjectExpression' ? object.properties : [undefined]) {
+    const name = part && keyOf(part);
+    const value = part?.value && unwrap(part.value);
+    if (!name || !/^\w+$/.test(name)) { plan.block(file, 'next.config `env` can\'t be read. Write each variable by its own name'); continue; }
+    const fixed = evaluate(value, scope);
+    const from = /^process\.env\.(\w+)$/.exec(plan.project.module(file).text.slice(value?.start ?? 0, value?.end ?? 0))?.[1];
+    if (typeof fixed === 'string') plan.project.defines.set(name, JSON.stringify(fixed));
+    // Away from that host it is empty. Server code that asks for it is refused by the variable's own name: it may be a check.
+    else if (from && HOSTS.test(from)) { plan.project.defines.set(name, `process.env.${from}`); lost.push(`${name} (${from})`); }
+    else if (from && name.startsWith('NEXT_PUBLIC_')) { if (from !== name) plan.note(file, `Next.js gave ${name} the value of ${from}. Set ${name.replace('NEXT_PUBLIC_', 'PUBLIC_')} to that value where you build and run the site`); }
+    else plan.block(file, `next.config \`env\` gives ${name} a value the importer can't follow, and Next.js writes it into the code browsers get. Write it as text, or read a NEXT_PUBLIC_ variable where it is used`);
+  }
+  if (lost.length) plan.note(file, `only your current host sets what \`env\` reads for ${lost.join(', ')}, so browser code now finds it empty, as it does anywhere else`);
+}
+
+/** Options for Sass that only quiet its warnings, and folders it looks in. */
+function sassOptions(plan, file, item, scope) {
+  const value = evaluate(item.value, scope);
+  const paths = [value?.includePaths ?? [], value?.loadPaths ?? []].flat();
+  const other = value && typeof value === 'object' ? Object.keys(value).filter((name) => !['silenceDeprecations', 'quietDeps', 'verbose', 'fatalDeprecations', 'futureDeprecations', 'charset', 'includePaths', 'loadPaths'].includes(name)) : ['settings'];
+  if (other.length || !paths.every((path) => typeof path === 'string')) plan.block(file, `next.config sassOptions.${other[0] ?? 'includePaths'} changes what stylesheets compile to. Write it into the stylesheets that need it, then remove it`);
+  else plan.sass = { paths: paths.map((path) => posix.resolve(plan.project.root, path)), quiet: Object.fromEntries(Object.entries(value).filter(([name]) => /Deprecations$|^quietDeps$/.test(name))) };
 }

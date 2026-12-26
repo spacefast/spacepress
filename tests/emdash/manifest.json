@@ -140,6 +140,14 @@
           "official-portfolio"
         ]
       },
+      "visual-editing": {
+        "command": "node --test tests/emdash/official-sites/visual-editing.mjs",
+        "testPath": "tests/emdash/official-sites/visual-editing.mjs",
+        "availability": "present",
+        "status": "proven",
+        "evidence": ["visual-editing"],
+        "scope": "Build both debug binaries, the admin and the differential client browser dependencies first. The CLI converts the pinned Blog seed and theme for a disposable WordPress and Astro run."
+      },
       "native-blog": {
         "command": "node tests/emdash/test.mjs native-blog",
         "testPath": "tests/emdash/blog/native-blog.test.mjs",
@@ -200,6 +208,19 @@
       "optionalNativeBlog": "node tests/emdash/test.mjs native-blog"
     },
     "executedRuns": {
+      "visual-editing": {
+        "status": "proven",
+        "date": "2026-12-26",
+        "runtime": "WordPress on SQLite, Astro Node server, Chromium with separate authenticated and visitor contexts",
+        "command": "node --test tests/emdash/official-sites/visual-editing.mjs",
+        "revision": "3a842632904b8ee685daac398e69a837f16153ee plus the EmDash conversion and Space Canvas changes in this revision",
+        "result": "1 browser test passed, 0 failed",
+        "scope": [
+          "Official Blog headline inline editing, undo, private draft, explicit preview after reload, before and after review, publish and visitor readback",
+          "Gutenberg paragraph edit with title, sibling text and heading retained"
+        ],
+        "cleanup": "The harness closes its browser, Astro and WordPress servers and removes the isolated temporary project."
+      },
       "publishing": {
         "status": "proven",
         "date": "2026-11-03",
@@ -1314,11 +1335,12 @@
       "owner": "starter",
       "contract": "Official public templates carry edit metadata and support inline/visual editing.",
       "requiredProof": "Use an authenticated editor on the live public page, edit a marked field and inspect its saved native/admin/public value.",
-      "firstCounterpart": "tests/emdash/starter",
-      "acceptanceCommand": "starter",
-      "status": "gap",
-      "evidence": [],
-      "limitation": "The native publication uses WordPress editor/SCF; EmDash visual inline editing is not implemented."
+      "firstCounterpart": "tests/emdash/official-sites/visual-editing.mjs",
+      "acceptanceCommand": "visual-editing",
+      "status": "partial",
+      "evidence": ["visual-editing"],
+      "qualifiedScope": "Authenticated Space Canvas uses the marked Astro page for inline text and opens the WordPress block editor and field inspector for structured data. The Blog browser test saves, reopens and publishes both title and content while a separate anonymous visitor sees only published changes.",
+      "remainingProof": "Custom templates need the field annotations and footer hook. Browser coverage does not qualify every third-party Portable Text extension or externally hosted installation."
     },
     "widget-composition": {
       "owner": "blog",
@@ -7757,7 +7779,7 @@
     },
     {
       "upstream": "Opaque cursors, FTS search, multiple/guest bylines, inline editing and widget/section composition",
-      "first": "The native PHP blog has keyset pagination and shared sidebar widgets. The Astro adapter renders ordered, localized guest and linked credits and uses offset-based WordPress cursors. SpacePress indexes readable fields. Upstream search ranking, browser-based inline writes and independent section copies remain unverified.",
+      "first": "The native PHP blog has keyset pagination and shared sidebar widgets. The Astro adapter renders ordered, localized guest and linked credits and uses offset-based WordPress cursors. SpacePress indexes readable fields. Space Canvas edits marked fields through WordPress staging. Upstream search ranking and independent section copies still need acceptance.",
       "status": "partial",
       "evidence": [
         "native-blog",

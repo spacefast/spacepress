@@ -35,6 +35,13 @@ final class Hardening {
 	private const RESET_CODES = array( 'invalid_email', 'invalidcombo', 'no_password_reset', 'retrieve_password_email_failure' );
 
 	private static bool $applied = false;
+	/** Whether addresses end in a slash (`trailingSlash`). */
+	private static bool $slash = true;
+
+	/** The permalink structure of the app that is active: PERMALINKS, without its last slash under `trailingSlash: false`. */
+	public static function structure(): string {
+		return self::$slash ? self::PERMALINKS : rtrim( self::PERMALINKS, '/' );
+	}
 
 	public static function apply( \SpacePress\Schema $schema ): void {
 		if ( self::$applied ) {
@@ -372,8 +379,9 @@ final class Hardening {
 	 * rules (built without the app, or for the owner's structure) as stale. Core and plugins that clear
 	 * `rewrite_rules` keep working, and deactivating the app clears SpacePress's rules (deactivate()).
 	 */
-	private static function permalinks(): void {
-		add_filter( 'pre_option_permalink_structure', static fn (): string => self::PERMALINKS );
+	private static function permalinks( \SpacePress\Schema $schema ): void {
+		self::$slash = $schema->trailing_slash();
+		add_filter( 'pre_option_permalink_structure', static fn (): string => self::structure() );
 		add_filter( 'option_rewrite_rules', static fn ( mixed $rules ): mixed => is_array( $rules ) && get_option( self::RULES ) === self::fingerprint( $rules ) ? $rules : '' );
 		// Before the write: MySQL reports no affected row for unchanged bytes, and update_option then fires nothing after it.
 		add_filter(
@@ -428,7 +436,7 @@ final class Hardening {
 			return self::$last_fingerprint;
 		}
 		self::$last_rules       = $rules;
-		self::$last_fingerprint = self::PERMALINKS . ':' . md5( serialize( $rules ) );
+		self::$last_fingerprint = self::structure() . ':' . md5( serialize( $rules ) );
 		return self::$last_fingerprint;
 	}
 

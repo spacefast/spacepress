@@ -62,3 +62,5 @@ export {
 	default as useSaveStatus,
 	saveButtonLabel,
 } from './hooks/use-save-status';
+export { ReviewItems, useReview } from './components/review';
+export type { Review, ReviewItem } from './components/review';

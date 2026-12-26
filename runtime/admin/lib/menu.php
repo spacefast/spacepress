@@ -313,6 +313,11 @@ add_filter(
 			}
 		}
 		$slugs[] = 'spacepress-' . $plugin->schema->name();
+		// Native screens already have a permission-filtered destination. Do not copy
+		// their classic wp-admin entry into Extensions or revive a hidden screen.
+		foreach ( array_keys( sp_admin_screens() ) as $id ) {
+			$slugs[] = sp_admin_screen_page( $id );
+		}
 		if ( sp_admin_spacefast_hosted() ) {
 			// Gutenberg can register a second, experimental WordPress dashboard.
 			$slugs[] = 'dashboard-wp-admin';

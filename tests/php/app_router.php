@@ -378,7 +378,7 @@ $out       = array(
 		'downloads' => substr_count( explode( '</head>', $downloads['body'] )[0], '.sp-file-list > ul {' ),
 		'home'      => substr_count( explode( '</head>', $home['body'] )[0], '.sp-file-list > ul {' ),
 	),
-	'home description'    => str_contains( $home['body'], '<meta name="description" content="Notes.">' ),
+	'home description'    => str_contains( $home['body'], '<meta data-sp-description name="description" content="Notes.">' ),
 	'home cache'          => $home['headers']['cache-control'] ?? null,
 	'router module'       => str_contains( $home['body'], 'sp/Render/client/router.js' ),
 	'note'                => page( fetch( "$url/notes/hello/" ) ),
@@ -551,5 +551,7 @@ $out       = array(
 		);
 	} )( explode( '</head>', fetch( "$url/notes/hello/" )['body'] )[0] ),
 );
+// A route without a handler, an error page or an image has none to look up.
+$out['null offsets'] = array_values( preg_grep( '/array offset/', explode( "\n", $site->debugLog() ) ) );
 echo json_encode( $out, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT ), "\n";
 $site->destroy();

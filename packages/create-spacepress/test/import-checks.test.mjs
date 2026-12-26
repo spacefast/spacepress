@@ -104,7 +104,13 @@ test('a check in a place the importer can\'t carry over is refused, and no other
     const dir = join(root, name);
     const files = { 'package.json': '{"dependencies":{"next":"16.0.0","react":"19.0.0","ui":"1.0.0","sess":"1.0.0","guard":"1.0.0"}}', ...own };
     for (const [file, text] of Object.entries(files)) { await mkdir(dirname(join(dir, file)), { recursive: true }); await writeFile(join(dir, file), text); }
-    const state = plan(dir);
+    // A server component beside a browser one is drawn in PHP: visitors never get what it was given. As an island they would.
+    if (name.startsWith('sibling')) {
+      const drawn = plan(dir);
+      assert.deepEqual(drawn.blocks, []);
+      assert.ok(![...drawn.islands.values()].some((item) => item.name === 'UserCard'));
+    }
+    const state = name.startsWith('sibling') ? plan(dir, { react: new Set(['ui']) }) : plan(dir);
     const reasons = state.blocks.map(({ reason }) => reason);
     if (refused) assert.ok(reasons.some((reason) => refusal(name).test(reason)), reasons.join('\n') || 'nothing was refused');
     else assert.deepEqual(reasons, []);

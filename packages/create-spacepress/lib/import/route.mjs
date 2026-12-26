@@ -3,12 +3,29 @@ import { posix } from 'node:path';
 import { Code, evaluate, isFunction, source, tagName, attribute, unwrap, walk } from './ast.mjs';
 import { isStyle, relativeImport } from './project.mjs';
 import { styleFile } from './server.mjs';
+import { uses } from './scope.mjs';
 
+const partsOf = (dir) => [...dir.matchAll(/(\[?)\[(\.\.\.)?([^\]]+)\]/g)].map(([, optional, rest, name]) => ({ optional: Boolean(optional), rest: Boolean(rest), name }));
+const typed = (parts, type) => parts.length ? `{ ${parts.map((part) => `${part.name}: ${type(part)}`).join('; ')} }` : '{}';
 /** `{ slug: string; rest: string[] }` for the `[slug]` and `[...rest]` folders of a route. */
-export const paramsType = (dir) => {
-  const found = [...dir.matchAll(/\[+(\.\.\.)?([^\]]+)\]+/g)].map(([, rest, name]) => `${name}: string${rest ? '[]' : ''}`);
-  return found.length ? `{ ${found.join('; ')} }` : '{}';
-};
+export const paramsType = (dir) => typed(partsOf(dir), ({ rest }) => rest ? 'string[]' : 'string');
+/** The same as Next.js has it: an optional part that isn't in the address is undefined. */
+export const nextParamsType = (dir) => typed(partsOf(dir), ({ rest, optional }) => rest ? `string[]${optional ? ' | undefined' : ''}` : 'string');
+/**
+ * The `params` Next.js gives a page or layout, from SpacePress's. It leaves each part encoded, as `x%3Ay` for `x:y`.
+ * Functions for the <head> get the text itself (`encoded` false).
+ */
+export const nextParams = (dir, encoded = true) => !dir.includes(encoded ? '[' : '[[') ? 'params' : `{ ${partsOf(dir).map(({ optional, rest, name }) => {
+  const list = `params.${name}${encoded ? '.map((part) => encodeURIComponent(part))' : ''}`;
+  return `${name}: ${!rest ? encoded ? `encodeURIComponent(params.${name})` : `params.${name}` : optional ? `params.${name}.length ? ${list} : undefined` : list}`;
+}).join(', ')} }`;
+
+/** The attributes of a tag for the <head>, or undefined when one isn't fixed. */
+export function headTag(plan, file, element) {
+  const values = Object.fromEntries(element.openingElement.attributes.map((item) => [item.name?.name ?? '...', !item.value ? true : item.value.type === 'StringLiteral' ? item.value.value : evaluate(item.value.expression, plan.project.scopeAt(file, item))]));
+  delete values.key;
+  return Object.values(values).includes(undefined) || Object.hasOwn(values, '...') ? undefined : values;
+}
 
 /** The SpacePress document has no `<html>` or `<body>` of its own: their classes go on WordPress's body. */
 export function stripDocument(plan, api, file) {
@@ -35,8 +52,8 @@ export function stripDocument(plan, api, file) {
         }
         // A component here draws no visible tag. It works the same at the start of the page.
         if (/^[A-Z]/.test(tagName(child)) && !child.children.length) { (api.fromHead ??= []).push(child); continue; }
-        const values = Object.fromEntries(child.openingElement.attributes.map((item) => [item.name?.name ?? '...', !item.value ? true : item.value.type === 'StringLiteral' ? item.value.value : evaluate(item.value.expression, plan.project.scopeAt(file, item))]));
-        if (Object.values(values).includes(undefined) || values['...']) { api.block(child, 'move this <head> tag into the layout\'s metadata'); continue; }
+        const values = headTag(plan, file, child);
+        if (!values) { api.block(child, 'move this <head> tag into the layout\'s metadata'); continue; }
         // Next.js prints this beside the tags from its metadata, and SpacePress prints one.
         if (tagName(child) === 'meta' && /robots|bot\b/i.test(values.name)) { api.block(child, 'move these robots rules into the metadata of the layout and its pages, so each page has one set'); continue; }
         if (tagName(child) === 'link') (api.headValues ??= { meta: [], links: [] }).links.push({ ...values, crossOrigin: values.crossOrigin });
@@ -54,6 +71,9 @@ export function stripDocument(plan, api, file) {
       const name = item.name?.name;
       if (['suppressHydrationWarning', 'key'].includes(name)) continue;
       const value = item.value?.type === 'StringLiteral' ? item.value.value : evaluate(item.value?.expression, plan.project.scopeAt(file, item)) ?? joinedClasses(item.value?.expression, plan.project.scopeAt(file, item));
+      // Next.js's root layout keeps them where they are, worked out for each request if they have to be.
+      const place = api.document && { className: `${tag}Class`, ...(tag === 'html' ? { lang: 'lang' } : {}) }[name];
+      if (place && item.value) { api.document[place] = typeof value === 'string' ? { value } : { node: item.value.expression }; continue; }
       if (name === 'className' && typeof value === 'string') plan.bodyClasses.push(...value.split(/\s+/).filter(Boolean));
       else if (name === 'lang' && typeof value === 'string') { if (!/^en\b/i.test(value)) plan.note(api.where(item), `set the site language to "${value}" in WordPress (Settings → General). WordPress prints <html lang>`); }
       else api.block(item, `<${tag}> can only keep a fixed className and lang. WordPress prints this element`);
@@ -75,35 +95,17 @@ export function rootLayout(plan, api) {
   plan.files.set('sp/app/document.css', '');
 }
 
-/**
- * Undoes WordPress's own `:where(body) { margin: 0 }`: a margin from the project's styles or their layers still wins.
- * `* { margin: 0 }` is as weak as that rule, and the stylesheets browser code imports come before it, so it stays off.
- */
-function bodyMargin({ project, browserStyles }) {
-  const left = new Set(['block', 'inline']);
-  for (const file of browserStyles ?? []) {
-    const css = project.read(file).replace(/\/\*[\s\S]*?\*\//g, '');
-    let depth = 0;
-    let from = 0;
-    let selector = '';
-    // Only whole rules at the top: one inside @media or another rule doesn't always apply to the body.
-    for (const { 0: mark, index } of css.matchAll(/[{};]/g)) {
-      if (mark === '{' && depth++ === 0) { selector = css.slice(from, index); from = index + 1; } else if (mark === '}' && --depth === 0) {
-        if (selector.split(',').some((one) => /^(\*|:where\((\*|body)\))$/.test(one.trim()))) for (const [, axis] of css.slice(from, index).matchAll(/(?<![\w-])margin(?:-(block|inline))?\s*:/g)) { if (axis) left.delete(axis); else left.clear(); }
-        from = index + 1;
-      } else if (mark === ';' && !depth) from = index + 1;
-    }
-  }
-  const names = left.size === 2 ? ['margin'] : [...left].map((axis) => `margin-${axis}`);
-  return names.length ? `/* WordPress removes the margin browsers give a page. This puts it back where your styles set none. */\n:where(body) { ${names.map((name) => `${name}: revert-layer;`).join(' ')} }\n` : '';
-}
+/** Undoes WordPress's own `:where(body) { margin: 0 }`. It is as weak, and first, so any margin the project sets wins. */
+const BODY_MARGIN = '/* WordPress removes the margin browsers give a page. This puts it back where your styles set none. */\n:where(body) { margin: revert-layer; }\n';
 
+/** Browser code the import writes itself. */
+export const ACTIVE_LINKS = 'sp/app/active-links.client.ts';
 export function finishDocument(plan) {
   if (!plan.files.has('sp/app/document.css')) return;
-  plan.files.set('sp/app/document.css', `/* WordPress wraps the page in one element. Let the body's own layout reach your markup. */\n.wp-site-blocks { display: contents; }\n${bodyMargin(plan)}/* A browser component sits in one more element. Your layout reaches what is in it. */\n[data-sp-react-island]:not([data-sp-loading]) { display: contents; }\n${[...plan.fontCss].map((rule) => `${rule}\n`).join('')}`);
+  plan.files.set('sp/app/document.css', `/* WordPress wraps the page in one element. Let the body's own layout reach your markup. */\n.wp-site-blocks { display: contents; }\n${BODY_MARGIN}/* A browser component sits in one more element. Your layout reaches what is in it. */\n[data-sp-react-island]:not([data-sp-loading]) { display: contents; }\n${[...plan.fontCss].map((rule) => `${rule}\n`).join('')}`);
   if (plan.bodyClasses.length) plan.files.set('sp/document.ts', `import { wp } from "spacepress/server/wp";\n\nexport const bodyClass = wp.filter("body_class", (_ctx, classes: string[]) => [...classes, ${[...new Set(plan.bodyClasses)].map((name) => JSON.stringify(name)).join(', ')}]);\n`);
   if (plan.activeLinks) {
-    plan.files.set('sp/app/active-links.client.ts', `// Marks links to the current page, as the router's activeProps did.
+    plan.files.set(ACTIVE_LINKS, `// Marks links to the current page, as the router's activeProps did.
 /** The classes each link has whether or not it is active. */
 const always = new WeakMap<Element, string[]>();
 function update() {
@@ -151,44 +153,6 @@ function robots(plan, item, where) {
     plan.note(where, 'robots.googleBot preview limits were left out');
   }
   return { index, follow };
-}
-
-const text = (value) => value instanceof Code || typeof value === 'string';
-/** Next.js's `metadata` object as SpacePress's. */
-export function nextMetadata(plan, value, where) {
-  const out = {};
-  const image = (from, to) => {
-    const first = [from.images ?? []].flat()[0];
-    if (!first) return;
-    if (text(first)) to.image = first;
-    else { to.image = first.url; if (first.width && to !== out.twitter) to.imageWidth = first.width; if (first.height && to !== out.twitter) to.imageHeight = first.height; if (first.alt) to.imageAlt = first.alt; }
-  };
-  const lost = [];
-  for (const [key, item] of Object.entries(value)) {
-    if (item === undefined || item === null) continue;
-    if (key === 'title') out.title = text(item) ? item : item.absolute ?? { default: item.default, ...(item.template ? { template: item.template } : {}) };
-    else if (key === 'description' && text(item)) out.description = item;
-    else if (key === 'openGraph' && !(item instanceof Code)) {
-      out.openGraph = {};
-      for (const [from, to] of Object.entries({ title: 'title', description: 'description', type: 'type', siteName: 'siteName', locale: 'locale' })) if (text(item[from])) out.openGraph[to] = item[from];
-      image(item, out.openGraph);
-    } else if (key === 'twitter' && !(item instanceof Code)) {
-      out.twitter = {};
-      for (const name of ['card', 'site', 'title', 'description']) if (text(item[name])) out.twitter[name] = item[name];
-      image(item, out.twitter);
-    } else if (key === 'robots') {
-      out.robots = robots(plan, item, where);
-    } else if (key === 'alternates' && item.canonical && Object.keys(item).length === 1 && !/^\.\/?$/.test(item.canonical)) out.canonical = item.canonical;
-    else if (key === 'icons' && !(item instanceof Code)) {
-      const icons = text(item) || Array.isArray(item) ? { icon: item } : item;
-      out.links = Object.entries({ icon: 'icon', shortcut: 'icon', apple: 'apple-touch-icon' }).flatMap(([name, rel]) => [icons[name] ?? []].flat().map((icon) => text(icon) ? { rel, href: icon } : { rel, href: icon.url, type: icon.type, sizes: icon.sizes }));
-    } else if (key === 'manifest' && text(item)) (out.links ??= []).push({ rel: 'manifest', href: item });
-    else if (key === 'metadataBase' || (key === 'alternates' && /^\.\/?$/.test(item.canonical ?? ''))) continue;
-    else if (key === 'other' && (item instanceof Code || Object.keys(item).some((name) => /robots|bot/i.test(name)))) plan.block(where, 'put robots rules in metadata.robots');
-    else lost.push(key);
-  }
-  if (lost.length) plan.note(where, `metadata ${lost.join(', ')} has no SpacePress field and was left out`);
-  return out;
 }
 
 /** TanStack's `head()` result as SpacePress metadata. `style(name)` takes imported stylesheets. */
@@ -239,16 +203,19 @@ export function returned(fn) {
 
 /**
  * Turns Web `Request` handlers into SpacePress ones: the body arrives as text, headers as an object.
- * `request` is the parameter's name.
+ * Pass the parameter node for a direct request, or its name for a framework's generated binding.
+ * `readMember` can translate a framework-specific field before the Web Request checks.
  */
-export function requestBody(api, fn, request) {
+export function requestBody(api, fn, parameter, readMember) {
   const { edits } = api;
-  walk(fn.body, (node, [parent]) => {
-    if (node.type === 'Identifier' && node.name === request && parent?.type !== 'MemberExpression') {
+  const request = typeof parameter === 'string' ? parameter : parameter.name;
+  const refers = (node) => node?.name === request && (typeof parameter === 'string' || uses(api.module.program).parameters.get(node) === parameter);
+  walk(fn.body, (node, [parent, outer]) => {
+    if (node.type === 'Identifier' && refers(node) && parent?.type !== 'MemberExpression') {
       if (parent?.type === 'ObjectProperty' && parent.key === node && !parent.shorthand) return;
       api.block(node, 'this handler passes the whole Request on. Pass the values it needs instead');
     }
-    if (node.type === 'AwaitExpression' && node.argument.type === 'CallExpression' && node.argument.callee.object?.name === request) {
+    if (node.type === 'AwaitExpression' && node.argument.type === 'CallExpression' && refers(node.argument.callee.object)) {
       const method = node.argument.callee.property.name;
       if (method === 'json') { const type = parent?.type === 'VariableDeclarator' && parent.id.typeAnnotation?.typeAnnotation; edits.replace(node.start, node.end, `JSON.parse(${request}.body)${type ? ` as ${api.module.text.slice(type.start, type.end)}` : ''}`); }
       else if (method === 'text') edits.replace(node.start, node.end, `${request}.body`);
@@ -256,23 +223,25 @@ export function requestBody(api, fn, request) {
       return false;
     }
     if (node.type !== 'MemberExpression') return;
+    if (refers(node.object) && readMember?.(node, parent, outer)) return false;
     const code = api.module.text.slice(node.start, node.end);
-    if (code === `${request}.nextUrl.searchParams`) { edits.replace(node.start, node.end, `${request}.query`); return false; }
-    if (code === `new URL(${request}.url).searchParams`) { edits.replace(node.start, node.end, `${request}.query`); return false; }
-    if (code === `${request}.headers.get` && parent?.type === 'CallExpression') {
+    if (refers(node.object.object) && code === `${request}.nextUrl.searchParams`) { edits.replace(node.start, node.end, `${request}.query`); return false; }
+    if (refers(node.object.arguments?.[0]?.object) && code === `new URL(${request}.url).searchParams`) { edits.replace(node.start, node.end, `${request}.query`); return false; }
+    if (refers(node.object.object) && code === `${request}.headers.get` && parent?.type === 'CallExpression' && parent.callee === node) {
       const name = parent.arguments[0];
       if (name?.type === 'StringLiteral') edits.replace(parent.start, parent.end, `(${request}.headers[${JSON.stringify(name.value.toLowerCase())}] ?? null)`); else api.block(node, 'read a fixed header name');
       return false;
     }
-    if (node.object.name === request && !['url', 'method', 'headers', 'nextUrl', 'json', 'text'].includes(node.property.name)) api.block(node, `request.${node.property.name} has no equivalent in a SpacePress route`);
+    if (!refers(node.object)) return;
+    if (!['url', 'method', 'headers', 'nextUrl', 'json', 'text'].includes(node.property.name)) api.block(node, `request.${node.property.name} has no equivalent in a SpacePress route`);
     if (code === `${request}.nextUrl` || (code === `${request}.headers` && parent?.type !== 'MemberExpression')) api.block(node, `${code} can't be used as a whole. Read one value from it`);
   });
   // `const { searchParams } = new URL(request.url)` and `const url = new URL(request.url)`.
   walk(fn.body, (node) => {
-    if (node.type !== 'VariableDeclarator') return;
+    if (node.type !== 'VariableDeclarator' || !refers(node.init?.object ?? node.init?.arguments?.[0]?.object)) return;
     const init = api.module.text.slice(node.init?.start ?? 0, node.init?.end ?? 0);
     if (init !== `new URL(${request}.url)` && init !== `${request}.nextUrl`) return;
-    if (node.id.type === 'ObjectPattern' && node.id.properties.length === 1 && node.id.properties[0].key?.name === 'searchParams') edits.replace(node.start, node.end, `${node.id.properties[0].value.name} = ${request}.query`);
+    if (node.id.type === 'ObjectPattern' && node.id.properties.length === 1 && node.id.properties[0].key?.name === 'searchParams' && node.id.properties[0].value.type === 'Identifier') edits.replace(node.start, node.end, `${node.id.properties[0].value.name} = ${request}.query`);
     else api.block(node, 'read query values with request.query.get("name") and the path from request.path');
   });
 }

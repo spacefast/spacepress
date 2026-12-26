@@ -1,6 +1,7 @@
 use crate::config::{Failure, fail, io};
 use spacepress::{diag, loader, pipeline, wasm};
 use std::collections::BTreeMap;
+use std::fs;
 use std::io::{self, Write};
 
 /// The `spacepress.config.ts` of a candidate whose app lives under `sp/` alone.
@@ -54,4 +55,32 @@ pub fn write(out: &Path, files: &BTreeMap<String, impl AsRef<[u8]>>) -> Result<(
         let _ = std::fs::remove_dir_all(out);
     }
     result
+}
+
+pub(crate) fn files_under(root: &Path, relative: &Path) -> Result<Vec<PathBuf>, Failure> {
+    crate::zero::unlinked(&loader::Disk, root, relative)?;
+    let path = root.join(relative);
+    let at = relative.to_string_lossy();
+    let report = |e: std::io::Error| fail(&format!("/{at}"), e.to_string());
+    let kind = match path.symlink_metadata() {
+        Ok(meta) => meta.file_type(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(report(e)),
+    };
+    if kind.is_file() {
+        return Ok(vec![relative.to_owned()]);
+    }
+    if !kind.is_dir() {
+        return Err(fail(&format!("/{at}"), "copy requires a regular file or directory"));
+    }
+    let children = fs::read_dir(&path)
+        .map_err(report)?
+        .map(|entry| entry.map(|entry| relative.join(entry.file_name())).map_err(report))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut files = Vec::new();
+    for child in children {
+        files.extend(files_under(root, &child)?);
+    }
+    files.sort();
+    Ok(files)
 }

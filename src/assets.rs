@@ -261,9 +261,50 @@ pub(crate) fn shippable_public_path(rel: &str) -> bool {
     !name.split('.').any(|part| REFUSED_PUBLIC.contains(&part)) && !REFUSED_PUBLIC.contains(&name.as_str())
 }
 
+/// Files browsers fetch for a page, by extension. An app whose rules can keep a visitor from an address
+/// (`crate::request_rules::guards`) still has these on the web server, and every other file is sent by PHP.
+pub(crate) const FOR_PAGES: &[&str] = &[
+    "css",
+    "js",
+    "mjs",
+    "map",
+    "png",
+    "jpg",
+    "jpeg",
+    "gif",
+    "webp",
+    "avif",
+    "svg",
+    "ico",
+    "woff",
+    "woff2",
+    "ttf",
+    "otf",
+    "eot",
+    "webmanifest",
+];
+
+/// Added to [`PUBLIC_HTACCESS`] in a guarded app. Its `public/` has no other files, but one from an earlier build stays
+/// there when the plugin's folder is copied over the old one.
+pub(crate) fn guarded_htaccess() -> String {
+    format!(
+        "# app/proxy.ts and the config's rules run before any other file.\n<FilesMatch \"^(?!.*\\.(?i:{}|wasm)$)\">\n  Require all denied\n</FilesMatch>\n",
+        FOR_PAGES.join("|")
+    )
+}
+
+/// Whether a file by this name is one that pages load. `built` files came from the browser build, where WebAssembly
+/// is code like any script.
+pub(crate) fn for_pages(name: &str, built: bool) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, ext)| {
+        let ext = ext.to_ascii_lowercase();
+        FOR_PAGES.contains(&ext.as_str()) || (built && ext == "wasm")
+    })
+}
+
 /// Whether a path below `public/` belongs in `public-files.json` (symlinked into the document root
 /// from `wp-content/`): safe, not under `.well-known/`, and not under a reserved WordPress/SpacePress segment.
-pub(crate) fn root_public_path(rel: &str) -> bool {
+pub(crate) fn root_public_path(rel: &str, wordpress_urls: bool) -> bool {
     if !shippable_public_path(rel) {
         return false;
     }
@@ -271,7 +312,7 @@ pub(crate) fn root_public_path(rel: &str) -> bool {
     if first == ".well-known" || first.starts_with("wp-") {
         return false;
     }
-    !crate::kind_url::RESERVED_SP_SEGMENTS.contains(&first.as_str())
+    !crate::kind_url::reserved_segments(wordpress_urls).contains(&first.as_str())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1023,7 +1064,7 @@ pub(crate) fn require_react_islands(schema: &crate::schema::Schema, present: imp
         }
         let scripts = island.scripts.iter().chain(&island.block_scripts);
         let links = island.links.iter().chain(&island.block_links).map(|link| &link.href);
-        for url in scripts.chain(links) {
+        for url in scripts.chain(links).chain(&island.styles) {
             if !url.starts_with("/spacepress-islands/") {
                 continue;
             }
@@ -1046,7 +1087,14 @@ pub fn styles_and_preloads(program: &crate::loader::Program, roots: &[usize]) ->
     let mut preloads = Vec::new();
     let mut seen = HashSet::new();
     let mut seen_files = HashSet::new();
-    visit_stylesheets(program, roots, &mut seen, &mut |asset| {
+    visit_stylesheets(program, roots, &mut seen, &mut |sheet| {
+        let asset = match sheet {
+            Sheet::Asset(asset) => asset,
+            Sheet::Island(source) => {
+                styles.push(format!("{}{source}", crate::schema::ISLAND_STYLES));
+                return;
+            }
+        };
         styles.push(asset.file.clone());
         for preload in &asset.preloads {
             if seen_files.insert(preload.file.clone()) {
@@ -1065,17 +1113,54 @@ pub fn preloads(program: &crate::loader::Program, roots: &[usize]) -> Vec<FontPr
     styles_and_preloads(program, roots).1
 }
 
+enum Sheet<'a> {
+    Asset(&'a Asset),
+    /// A React island's file: the browser build knows its stylesheets.
+    Island(String),
+}
+
+/// What the browser build needs to know of the stylesheets server code imports, by source path: the file a page
+/// links, and the name of each class. One Tailwind builds has no file yet, and isn't here.
+pub(crate) fn shared_styles(program: &crate::loader::Program) -> serde_json::Value {
+    // The files of the modules it composes classes from, which a page links before it.
+    fn composed(program: &crate::loader::Program, asset: &Asset, seen: &mut HashSet<usize>, files: &mut Vec<String>) {
+        for from in asset.composes_from.values() {
+            if let Some(other) = program.assets.get(&from.module)
+                && seen.insert(from.module)
+            {
+                composed(program, other, seen, files);
+                files.push(other.file.clone());
+            }
+        }
+    }
+    program
+        .assets
+        .values()
+        .filter(|asset| matches!(asset.kind, Kind::Css | Kind::CssModule) && !asset.file.starts_with('/'))
+        .map(|asset| {
+            let classes: std::collections::BTreeMap<_, _> = asset.classes.iter().collect();
+            let mut files = Vec::new();
+            composed(program, asset, &mut HashSet::new(), &mut files);
+            (
+                asset.source.clone(),
+                serde_json::json!({ "file": asset.file, "classes": classes, "composed": files }),
+            )
+        })
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
 fn visit_stylesheets(
     program: &crate::loader::Program,
     roots: &[usize],
     seen: &mut HashSet<usize>,
-    on_sheet: &mut impl FnMut(&Asset),
+    on_sheet: &mut impl FnMut(Sheet<'_>),
 ) {
     fn visit(
         program: &crate::loader::Program,
         id: usize,
         seen: &mut HashSet<usize>,
-        on_sheet: &mut impl FnMut(&Asset),
+        on_sheet: &mut impl FnMut(Sheet<'_>),
     ) {
         if !seen.insert(id) {
             return;
@@ -1086,8 +1171,16 @@ fn visit_stylesheets(
                 for composed in asset.composes_from.values() {
                     visit(program, composed.module, seen, on_sheet);
                 }
-                on_sheet(asset);
+                on_sheet(Sheet::Asset(asset));
             }
+            return;
+        }
+        // Only an imported app has them in its own order (`styleOrder` in packages/frontend).
+        if program.modules[id].react_island && program.react_app.is_some() {
+            on_sheet(Sheet::Island(crate::loader::slash_relative(
+                &program.root,
+                &program.modules[id].path,
+            )));
             return;
         }
         for stmt in &program.modules[id].body {

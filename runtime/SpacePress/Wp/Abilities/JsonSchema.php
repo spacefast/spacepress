@@ -51,7 +51,9 @@ final class JsonSchema {
 			// hostname, ipv4, ipv6, uri and uuid only, and refuses a schema naming any other format.
 			'date' => array( 'type' => 'string' ),
 			'json' => $col['shape'] ?? array( 'type' => self::ANY ),
-			'media', 'file' => $output ? array( 'type' => array( 'integer', 'object' ) ) : array( 'type' => 'integer' ),
+			// `f.upload()` takes the reference an upload answered ({@see \SpacePress\Media\FileInput}).
+			'file' => isset( $col['for'] ) ? array( 'type' => 'string' ) : ( $output ? array( 'type' => array( 'integer', 'object' ) ) : array( 'type' => 'integer' ) ),
+			'media' => $output ? array( 'type' => array( 'integer', 'object' ) ) : array( 'type' => 'integer' ),
 			'mediaList' => array(
 				'type'  => 'array',
 				'items' => $output ? array( 'type' => array( 'integer', 'object' ) ) : array( 'type' => 'integer' ),

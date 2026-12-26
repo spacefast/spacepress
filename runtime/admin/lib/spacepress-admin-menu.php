@@ -22,7 +22,7 @@ function sp_admin_home_route(): ?array {
 	if ( null === $app ) {
 		return null;
 	}
-	return \SpacePress\Wp\AppRouter::match( $app['routes'], '/', $app['routeIndex'] )['route'] ?? null;
+	return \SpacePress\Wp\AppRouter::match( $app['routes'], \SpacePress\Wp\Address::of( '/' ), $app['routeIndex'] )['route'] ?? null;
 }
 
 /** Reading chooses which WordPress page or posts list appears at /. */

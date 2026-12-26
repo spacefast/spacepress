@@ -81,6 +81,37 @@ export const probes = [
     body: `return { number: isNumber(3), numericString: isNumber("3.5"), whitespace: isNumber("  "), hex: isNumber("0xff"), nan: isNumber(NaN), infinite: isNumber(Infinity), nil: isNumber(null), object: isNumber({}) };`,
   },
   {
+    // Changes module variables while it writes, so it isn't a query.
+    name: "feed",
+    javascript: ["bare"],
+    version: "4.2.2",
+    entry: "lib/feed.js",
+    binding: "Feed",
+    named: true,
+    bareOnly: true,
+    action: "mutation",
+    format: "cjs-package",
+    body: `const at = () => new Date(Date.UTC(2026, 0, 2, 3, 4, 5));
+      const make = (extra, item) => { const feed = new Feed({ id: "https://a.example/", link: "https://a.example/?a=1&b=2", title: "Beans & <peas>", description: "All ]]> of it", copyright: "© Ada", updated: at(), ...extra }); feed.addItem({ title: "One <b>&amp;</b>", link: "https://a.example/one?a=1&b=2", date: at(), description: "Text & such", ...item }); return feed; };
+      const full = make({ language: "en", ttl: 60, image: "https://a.example/i.png", feed: "https://a.example/rss?x=1&y", hub: "https://hub.example/", author: { name: "Ada" } }, { id: "one", guid: "g", content: "<p>Hi</p>", author: [{ name: "Ada", email: "ada@a.example", link: "https://ada.example" }], category: [{ name: "Green", domain: "https://c.example" }], published: at(), image: "https://a.example/one.jpg" });
+      full.addCategory("Food"); full.addContributor({ name: "Bo", email: "bo@a.example", link: "https://bo.example" });
+      return [make({}, {}).rss2(), full.rss2(), full.atom1(), full.json1()];`,
+  },
+  {
+    name: "yaml",
+    javascript: ["bare"],
+    version: "2.8.3",
+    entry: "browser/index.js",
+    binding: "parse",
+    named: true,
+    bareOnly: true,
+    action: "mutation",
+    format: "esm",
+    body: `const texts = ["version: 1.2.3\\nfiles:\\n  - url: Beans-1.2.3.zip\\n    sha512: abc/+==\\n    size: 123456\\nreleaseDate: '2026-01-02T03:04:05.678Z'\\n", "", "hello", "a: ~\\nb: Null\\nc:\\nd: False\\ne: yes\\n", "a: 12\\nb: -3.5\\nc: 1e3\\nd: 0x1F\\ne: 0o17\\nf: 1_000\\ng: 012\\nh: 1.10\\n", "a: \\"line\\\\nnext \\\\u00e9 \\\\x41\\"\\nb: 'it''s'\\nc: \\"multi\\n  line\\n\\n  text\\"\\n", "a: |\\n  one\\n   two\\n\\n  three\\nb: >\\n  one\\n  two\\n\\n  three\\nc: |-\\n  end\\nd: |+\\n  keep\\n\\n", "a: {x: 1, y: [1, {z: 3}], \\"q r\\": 's'}\\nb: [a, b]\\n", "base: &b {x: 1}\\nuse: *b\\nlist: [&s one, *s]\\n", "a:\\n  b:\\n    - c: 1\\n      d: 2\\n    - e\\n", "a: !!str 12\\nb: !!int '3'\\n", "url: https://a.example:80/x?y=1#z\\ntime: 12:30:45\\n", "%YAML 1.2\\n---\\na: 1\\n...\\n", "a: 1\\r\\nb:\\r\\n  - x\\r\\n", "a: 1\\na: 2\\n", "a:\\n  - b\\n c: d\\n", "a: [1, 2\\n", "a: *none\\n", "a:\\n\\tb: 1\\n", "a: 1\\n---\\nb: 2\\n"];
+      const read = (text, ...rest) => { try { return parse(text, ...rest); } catch (error) { return error.name + ": " + error.message; } };
+      return [...texts.map((text) => read(text)), read("a: yes\\nb: 012\\n<<: {c: 1}\\n", { version: "1.1" }), read("a: 1\\nb: [2]\\n", (key, value) => typeof value === "number" ? value * 2 : value), read("a: 1\\n", { schema: "failsafe" })];`,
+  },
+  {
     name: "ts-dedent",
     version: "2.3.0",
     entry: "src/index.ts",

@@ -57,6 +57,11 @@ it( 'keeps unstyled chrome out of the autofocus path and cancels pending layouts
 	expect( body.querySelector( 'nav' ) ).toBeNull();
 	missing.dispatchEvent( new Event( 'error' ) );
 	expect( body.querySelector( 'nav' ) ).toHaveTextContent( 'Navigation' );
+	// The page can turn dark after its style sheet loads.
+	const colors = frame.contentDocument.createElement( 'style' );
+	colors.textContent = 'html { background-color: rgb(20, 24, 28); }';
+	head.append( colors );
+	expect( frame.contentWindow.getComputedStyle( frame.contentDocument.documentElement ).backgroundColor ).toBe( 'rgb(20, 24, 28)' );
 	dispose();
 	const cancel = mountCanvasStyles( body, layout, [ '/late.css' ] );
 	const late = head.querySelector( 'link' );

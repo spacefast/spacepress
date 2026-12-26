@@ -1,4 +1,4 @@
-import { collection, f, global } from "spacepress";
+import { collection, f, global, taxonomy } from "spacepress";
 
 // Public author profiles can link to a private WordPress account.
 export const authors = collection({
@@ -28,3 +28,7 @@ export const promotions = collection({
   content: f.blocks({ hero: { image: f.media(), label: f.text() } }),
   gallery: f.repeater({ image: f.media(), caption: f.text() }),
 }, { title: "title", access: { read: "anyone", create: "editor", update: "editor", delete: "editor" } });
+
+export const topics = taxonomy({
+  memo: f.text().access({ read: "editor" }).optional(),
+}, { label: "Topics", on: [promotions] });

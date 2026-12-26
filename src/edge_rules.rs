@@ -55,9 +55,12 @@ const BYPASS_HEADERS: &[&str] = &["authorization", "x-spacepress-prerender"];
 
 /// Emit `sp/app/edge-rules.json`: validator-compliant WP Cloud `managed.*` edge rule set
 /// and Atomic Nginx static-serving inventory derived statically from the compiled `Schema`.
-pub(crate) fn render_edge_rules_json(schema: &Schema) -> String {
+/// `private` are the public files that PHP sends after the app's rules ran, by path below `public/`.
+pub(crate) fn render_edge_rules_json(schema: &Schema, private: &[(String, Vec<u8>)]) -> String {
     let mut rules: Vec<Value> = Vec::new();
     let mut static_literal_routes: Vec<String> = Vec::new();
+    // Pages the compiler chose take the rules that pages asking for it leave.
+    let mut chosen_routes: BTreeSet<String> = BTreeSet::new();
     let mut private_prefixes: BTreeSet<String> = BTreeSet::new();
     let mut parameter_first_private_routes: Vec<String> = Vec::new();
     let mut bare_dir_redirects: BTreeSet<String> = BTreeSet::new();
@@ -66,12 +69,17 @@ pub(crate) fn render_edge_rules_json(schema: &Schema) -> String {
         for route in &app.routes {
             let is_literal = route.is_literal();
             let class = route.plan.as_ref().map(|p| p.class);
+            // The web server would answer these pages without the rules in the config.
             if route.page.is_some()
+                && schema.requests.is_none()
                 && is_literal
                 && route.prerender
                 && !matches!(class, Some(CacheClass::RequestPrivate))
             {
                 static_literal_routes.push(route.pattern.clone());
+                if route.chosen {
+                    chosen_routes.insert(route.pattern.clone());
+                }
                 if route.pattern != "/" {
                     let trimmed = route.pattern.trim_end_matches('/');
                     if !trimmed.is_empty() {
@@ -109,6 +117,20 @@ pub(crate) fn render_edge_rules_json(schema: &Schema) -> String {
             json!({ "field": "http.path", "op": "starts_with", "value": "/identity/" }),
         ])
         .collect();
+    // The edge goes by the extension in the address, and would keep one visitor's answer for the next.
+    let extensions: BTreeSet<&str> = private
+        .iter()
+        .filter_map(|(path, _)| path.rsplit_once('.').map(|(_, ext)| ext))
+        .filter_map(|ext| {
+            PROVIDER_ASSET_EXTENSIONS
+                .iter()
+                .copied()
+                .find(|one| one.eq_ignore_ascii_case(ext))
+        })
+        .collect();
+    if !extensions.is_empty() {
+        bypass_conditions.push(json!({ "field": "http.path.extension", "op": "in", "values": extensions }));
+    }
     // Deduplicate redundant child prefixes (e.g. `/portal/` already covers `/portal/tickets/`)
     // to conserve WP Cloud's 50-condition rule budget.
     let mut minimal_private_prefixes: Vec<String> = Vec::new();
@@ -162,7 +184,8 @@ pub(crate) fn render_edge_rules_json(schema: &Schema) -> String {
     //    Reserve 2 slots for host/platform rules.
     let reserved_platform_slots = 2usize;
     let max_rewrite_budget = WP_CLOUD_MAX_RULES_PER_SITE.saturating_sub(reserved_platform_slots);
-    static_literal_routes.sort_by_cached_key(|p| (p != "/", p.matches('/').count(), p.clone()));
+    static_literal_routes
+        .sort_by_cached_key(|p| (chosen_routes.contains(p), p != "/", p.matches('/').count(), p.clone()));
     static_literal_routes.dedup();
     let mut covered_static_routes: Vec<String> = Vec::new();
     let mut omitted_static_routes: Vec<String> = Vec::new();
@@ -304,6 +327,9 @@ if ($query_string != "") { set $sp_bypass 1; }
         );
     }
     out.push_str("if ($http_accept ~* \"text/markdown\") { set $sp_bypass 1; }\n");
+    if schema.requests.is_some() {
+        out.push_str("# The app's own request rules run in PHP, so every page goes there.\nset $sp_bypass 1;\n");
+    }
     let _ = writeln!(
         out,
         r#"location / {{
@@ -354,10 +380,30 @@ mod tests {
             }),
             ..Default::default()
         };
-        let doc: Value = serde_json::from_str(&render_edge_rules_json(&schema)).unwrap();
+        let doc: Value = serde_json::from_str(&render_edge_rules_json(&schema, &[])).unwrap();
         let conditions = doc["rules"][0]["definition"]["input"]["conditions"].as_array().unwrap();
         assert_eq!(doc["coverage"]["coveredPrivatePrefixes"], json!(["/__sp/og/"]));
         assert!(conditions.contains(&json!({"field": "http.path", "op": "starts_with", "value": "/__sp/og/"})));
+    }
+
+    #[test]
+    fn the_edge_keeps_no_copy_of_a_file_that_php_sends() {
+        let private = ["a/plan.PDF", "film.mp4", "notes.txt", "LICENSE"].map(|path| (path.to_string(), Vec::new()));
+        let rules = |files: &[(String, Vec<u8>)]| -> Value {
+            serde_json::from_str(&render_edge_rules_json(&Schema::default(), files)).unwrap()
+        };
+        let asks = |doc: &Value| -> Vec<Value> {
+            let all = doc["rules"][0]["definition"]["input"]["conditions"].as_array().unwrap();
+            all.iter()
+                .filter(|one| one["field"] == "http.path.extension")
+                .cloned()
+                .collect()
+        };
+        assert_eq!(
+            asks(&rules(&private)),
+            [json!({ "field": "http.path.extension", "op": "in", "values": ["mp4", "pdf"] })]
+        );
+        assert!(asks(&rules(&[])).is_empty());
     }
 
     #[test]
@@ -378,6 +424,7 @@ mod tests {
             styles: vec![],
             preloads: vec![],
             prerender: true,
+            chosen: false,
             plan: Some(RoutePlan {
                 class: CacheClass::Immutable,
                 window: 300,
@@ -399,6 +446,7 @@ mod tests {
             styles: vec![],
             preloads: vec![],
             prerender: false,
+            chosen: false,
             plan: Some(RoutePlan {
                 class: CacheClass::RequestPrivate,
                 window: 0,
@@ -411,7 +459,7 @@ mod tests {
         });
         schema.app = Some(app);
 
-        let raw = render_edge_rules_json(&schema);
+        let raw = render_edge_rules_json(&schema, &[]);
         let doc: Value = serde_json::from_str(&raw).expect("valid json");
         let rules = doc["rules"].as_array().unwrap();
         assert!(rules.len() <= WP_CLOUD_MAX_RULES_PER_SITE);
@@ -436,5 +484,37 @@ mod tests {
         assert!(nginx.contains("gzip_static on;"));
         assert!(nginx.contains("zi_session"));
         assert!(nginx.contains("sp-priv|spacepress-private"));
+    }
+
+    #[test]
+    fn pages_that_ask_for_it_get_the_rules_first() {
+        let page = |pattern: String, chosen: bool| AppRoute {
+            id: pattern.clone(),
+            explicit_id: None,
+            page: Some(format!("app{pattern}/page.tsx")),
+            pattern,
+            handler: None,
+            layouts: vec![],
+            error: None,
+            styles: vec![],
+            preloads: vec![],
+            prerender: true,
+            chosen,
+            plan: None,
+            kind: None,
+            editable_tsx: false,
+        };
+        let mut app = App::default();
+        app.routes.extend((0..30).map(|n| page(format!("/a{n:02}"), true)));
+        app.routes.push(page("/zzz".into(), false));
+        let schema = Schema {
+            name: "many".into(),
+            app: Some(app),
+            ..Default::default()
+        };
+        let doc: Value = serde_json::from_str(&render_edge_rules_json(&schema, &[])).unwrap();
+        let covered = doc["coverage"]["coveredStaticRoutes"].as_array().unwrap();
+        assert_eq!(covered[0], "/zzz");
+        assert_eq!(covered[1], "/a00");
     }
 }

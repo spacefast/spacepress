@@ -1,6 +1,62 @@
 .spacepress-admin-screen {
 	display: grid;
-	gap: var(--wpds-dimension-gap-lg, 16px);
+	grid-template-columns: minmax(0, 1fr);
+	container-type: inline-size;
+	min-width: 0;
+	gap: 16px;
+	font: 400 14px/1.45 var(--sp-font-sans, system-ui);
+	color: var(--sp-fg, #141414);
+
+	// Keep the core layout, sorting, filters and sticky actions in both hosts.
+	.dataviews-wrapper {
+		--wp-dataviews-color-background: var(--sp-bg, #fff);
+		height: auto;
+		font: inherit;
+	}
+	.spacepress-admin-dataviews__view-actions {
+		padding: 0 0 8px;
+		border: 0;
+
+		> :last-child { width: 100%; }
+	}
+	.dataviews-search {
+		flex: 1;
+		min-width: 0;
+
+		.components-input-control__container {
+			background: var(--sp-field, #14141414);
+			border-radius: var(--sp-radius-lg, 10px);
+			min-height: var(--sp-control-height, 40px);
+		}
+		.components-input-control__backdrop {
+			border-radius: inherit;
+		}
+		&:not(:focus-within) .components-input-control__backdrop { border-color: transparent; }
+	}
+	.dataviews-view-table {
+		color: var(--sp-muted-fg, #606060);
+
+		thead {
+			background: var(--sp-card, #f6f6f6);
+			tr { --dataviews-view-table-row-background: var(--sp-card, #f6f6f6); }
+			th, .dataviews-view-table-header-button {
+				text-transform: none;
+				font-size: 13px;
+				font-weight: 500;
+				color: var(--sp-muted-fg, #606060);
+			}
+		}
+		tbody td { vertical-align: middle; }
+		tbody tr:not(.is-selected) { --dataviews-view-table-row-stroke: var(--sp-border, #14141414); }
+	}
+	@media (pointer: coarse) {
+		.dataviews-search input { font-size: 16px; }
+		.dataviews-item-actions button.dataviews-all-actions-button,
+		.spacepress-admin-dataviews__view-actions > div > button {
+			min-width: 44px;
+			min-height: 44px;
+		}
+	}
 }
 .spacepress-admin-screen__value {
 	white-space: pre-line;
@@ -12,20 +68,40 @@
 	display: grid;
 	gap: 16px;
 	max-width: 760px;
+
+	> button { justify-self: start; }
 }
-.spacepress-admin-screen__confirm {
-	display: flex;
-	gap: 8px;
-	justify-content: flex-end;
-}
-// Classic wp-admin: the component sits in wp-admin's `.wrap`, below its own title.
+
+// Classic wp-admin provides its own page background and title.
 .spacepress-admin-screen--classic {
 	margin-top: 16px;
-	background: var(--wpds-color-background-surface-neutral-strong, #fff);
-	border: 1px solid var(--wpds-color-stroke-surface-neutral, #c3c4c7);
-	border-radius: var(--wpds-border-radius-sm, 2px);
-	padding: 0 0 8px;
-	.dataviews-wrapper {
-		background: transparent;
+	background: var(--sp-bg, #fff);
+	border: 1px solid var(--sp-border, #14141414);
+	border-radius: var(--sp-radius-lg, 10px);
+	padding: 16px;
+}
+
+// Keep short values beside their row actions in narrow screens and Canvas dialogs.
+@container (max-width: 480px) {
+	.spacepress-admin-screen .dataviews-view-table {
+		.dataviews-view-table__primary-column-content,
+		.dataviews-view-table__cell-content-wrapper { min-width: 6ch; }
+		.dataviews-view-table__actions-column { padding-inline: 8px; }
+		.spacepress-admin-screen__value { overflow-wrap: anywhere; }
+	}
+}
+
+.spacepress-admin-view-header {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-block-end: 12px;
+	overflow-wrap: anywhere;
+
+	> strong {
+		margin-inline-end: auto;
+		color: var(--sp-fg, #141414);
+		font-weight: 600;
 	}
 }

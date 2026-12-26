@@ -267,6 +267,36 @@ or file contents, verify the caller can read that file. Anyone holding
 the download URL can use it until it expires or the file is retired.
 </Warning>
 
+### Take a file in a mutation
+
+Declare `f.upload(bucket)` in a mutation's `input`. The caller passes the `File`. The client uploads it to the bucket first, in parts that continue after a dropped connection, and the handler gets the stored file's ID.
+
+```ts
+import { f, files, mutation, table } from "spacepress";
+
+export const scans = files({ accept: ["image/*", "application/pdf"], maxBytes: 50_000_000, access: { create: "authenticated", read: "owner" } });
+
+export const reports = table({ title: f.text(), scan: f.file(scans).optional() }, { access: { create: "authenticated" } });
+
+export const submitReport = mutation(
+  { access: "authenticated", input: { title: f.text().min(3), scan: f.upload(scans).optional() } },
+  async ({ db }, input) => await db.reports.create(input),
+);
+```
+
+```ts
+await client.actions.submitReport({ title: "Leak", scan: file });
+```
+
+- If the mutation fails after the upload, the file stays stored. Call it again with the same `File` object and nothing is uploaded twice. After a success the same `File` counts as a new one.
+- The upload checks the bucket's rules and the mutation's `access` rule before it takes any bytes.
+- The mutation receives a signed reference, never a bare file ID. Only the visitor who uploaded the file can use it, for that input of that mutation, for seven days. Anything else fails with `422` and the code `invalid_file_ref`.
+- It works in groups and repeaters: `f.repeater({ photo: f.upload(photos) })`. A `query()`, a table and a signed mutation can't use it.
+- To upload before the visitor sends the rest, name the input: `await client.files.scans.upload(file, { for: "submitReport.scan" })`. Pass the result, or its `ref`, as the input. For a custom client, send `file` and `for=submitReport.scan` to `POST /files/scans/attachment` with an `Idempotency-Key`. For [resumable uploads](#continue-an-interrupted-upload), start at `/files/scans/attachment/tus` with `for` in `Upload-Metadata`. Keep the attachment path for every part and retry. If an older site refuses it, wait for the update. An ordinary upload cannot guarantee an action reference.
+- `f.file(bucket)` in an input still takes the ID of any file in the bucket. Check in the handler whose file it is.
+
+A [form](/docs/core/pages-and-islands#send-a-file-with-a-form) and [`useMutation`](/docs/core/pages-and-islands#upload-a-file-from-an-island) use the same input and show the progress.
+
 ### Continue an interrupted upload
 
 `client.files.attachments.upload(file)` and `client.media.upload(file)` continue after a dropped connection from the bytes the site already has, and store the file once. Options report progress, stop the upload, and name it so that it can continue later:
@@ -284,9 +314,26 @@ const saved = await client.files.attachments.upload(file, {
 
 Call it again with the same `uploadId` and file to continue, also after a page reload. Over plain HTTP a new call sends the file from the start, because the browser can check that it is the same file only over HTTPS. If the file was already stored, you get that file back. Unfinished parts are kept for 24 hours after the last one arrived. Progress moves once per part.
 
+To show and steer an upload, start it as a task:
+
+```ts
+const task = client.files.attachments.uploadTask(file);
+const stop = task.subscribe(() => {
+  const { phase, loaded, total, error } = task.getSnapshot();
+  showProgress(phase, loaded / total, error?.message);
+});
+task.pause();
+task.resume(); // from the bytes the site has
+const saved = await task.result;
+```
+
+`phase` is `uploading`, `paused`, `failed`, `cancelling`, `cancelled` or `stored`. Only `stored` says that the site has the file. `retry()` continues a failed upload; read `result` again after it. `cancel()` removes the parts and never deletes a stored file: if the last bytes had already arrived, the task ends as `stored`. When the site can't be asked, it ends as `cancelled` with the error code `outcome_unknown`. A client sends three tasks at a time.
+
+`client.files.attachments.uploads()` returns a list with the same methods for several files. Neither needs a framework.
+
 The bucket's `create` rule, `maxBytes` and quota apply when the upload starts, to every part, and when the file is stored. `maxBytes` is the real limit: it also applies where PHP's `upload_max_filesize` is lower. Set it with that in mind for a bucket that anyone may upload to. Media files keep the limit WordPress shows on its upload screen.
 
-An upload belongs to the account that began it: after another sign-in it fails with `409` and the code `session_changed`. A signed-out visitor is known only by the `uploadId`, so keep it secret and use a new one for each file.
+An upload belongs to the account that began it: after another sign-in it fails with `409` and the code `session_changed`. A signed-out visitor is known only by the `uploadId`, so keep it secret. Use a new one for each file and after a cancel.
 
 Unfinished uploads may take 10 GB of a site's disk together, and a quarter of that for one visitor. Visitors without an account of their own share half of it. A site plugin can change the total with the `sp_uploads_partial_bytes` filter.
 

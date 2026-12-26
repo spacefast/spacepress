@@ -1,7 +1,14 @@
 import { Meta } from '@storybook/addon-docs/blocks';
+import { close, Icon } from '@wordpress/icons';
+import { Button } from './button';
 
 <Meta title="Design System/IconButton" />
 
-# IconButton
+# Icon button
 
-This component has [moved](https://wordpress.github.io/gutenberg/?path=/docs/design-system-components-iconbutton--docs) to the `@wordpress/ui` package.
+Use the icon size of the shared button. Name the action for screen readers
+and add a tooltip in toolbars.
+
+<Button variant="ghost" size="icon" aria-label="Close">
+	<Icon icon={close} size={20} />
+</Button>

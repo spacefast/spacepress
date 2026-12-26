@@ -2,9 +2,12 @@
 import { PortableText, mergeComponents } from 'astro-portabletext';
 import type { PortableTextProps } from 'astro-portabletext/types';
 import { emdashComponents } from './portable/components.js';
+import { getEditMeta } from './edit.js';
+import { requestContext } from './context.js';
 import { wordpressBlockHtml } from './client.js';
 interface Props { value?: any; components?: PortableTextProps['components'] }
 const { value, components } = Astro.props;
+const ref = requestContext.getStore()?.edit && getEditMeta(value);
 const renderers = components ? mergeComponents(emdashComponents, components) : emdashComponents;
 // WordPress has already rendered its blocks, including its plugin blocks and shortcodes.
 // Keep adjacent Portable Text nodes together so their list nesting and inline marks survive.
@@ -19,4 +22,8 @@ for (const block of Array.isArray(value) ? value : value ? [value] : []) {
   }
 }
 ---
-{runs.map(run => 'html' in run ? <Fragment set:html={run.html} /> : <PortableText value={run.blocks} components={renderers} />)}
+{ref ? (
+  <div data-emdash-ref={JSON.stringify(ref)}>
+    {runs.map(run => 'html' in run ? <Fragment set:html={run.html} /> : <PortableText value={run.blocks} components={renderers} />)}
+  </div>
+) : runs.map(run => 'html' in run ? <Fragment set:html={run.html} /> : <PortableText value={run.blocks} components={renderers} />)}

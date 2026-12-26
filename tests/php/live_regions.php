@@ -506,11 +506,11 @@ $out['layout edits']['guarded']              = $status( 'Turn doc' );
 
 // Two addresses below one layout, which hides one of them by its param, asked for in one request.
 $router                  = \SpacePress\Wp\AppRouter::instance();
-$out['layout by params'] = array( $router->withheld( '/notes/one', null ), $router->withheld( '/notes/hidden', null ) );
+$out['layout by params'] = array( $router->withheld( \SpacePress\Wp\Address::of( '/notes/one' ), null ), $router->withheld( \SpacePress\Wp\Address::of( '/notes/hidden' ), null ) );
 
 // A Markdown copy rendered while a page is printed leaves the page's own scripts alone.
 \SpacePress\Islands::reset();
-$twin                      = $router->twin( home_url( '/gate/notice/doc/' ) );
+$twin                      = $router->twin( \SpacePress\Wp\Address::of( '/gate/notice/doc/' ) );
 $out['layout in a copy'] = array( $twin[0] ?? null, \SpacePress\Islands::used() );
 
 // The layouts hide the pages after a seed, and WordPress refuses the write: the seed is not done.

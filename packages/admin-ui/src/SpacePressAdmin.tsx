@@ -1,10 +1,12 @@
 import { buttonProps } from "./components/buttonProps.js";
 import { isPlainClick } from "./components/ui.js";
-import { brush, chevronRight, grid, pencil, plus, postList, settings } from "@wordpress/icons";
+import { brush, chevronRight, grid, pages, pencil, plus, postList, settings } from "@wordpress/icons";
 import { Button, Icon, Link, ButtonLink, Popover, Stack } from "@wordpress/ui";
 import type { MouseEvent, ReactNode } from "react";
 
 export const adminSections = {
+  pages: "Space Pages",
+  data: "Data",
   content: "Content",
   recent: "Recently Edited",
   design: "Design",
@@ -12,10 +14,10 @@ export const adminSections = {
   collections: "Collections",
 };
 
-const sectionIcons: Record<string, typeof postList> = { content: postList, recent: pencil, design: brush, manage: settings, collections: grid };
+const sectionIcons: Record<string, typeof postList> = { pages, data: grid, content: postList, recent: pencil, design: brush, manage: settings, collections: grid };
 
 export type AdminAction = { label: string; path: string };
-export type AdminHomeLabels = typeof adminSections & { create: string; empty: string };
+export type AdminHomeLabels = Partial<typeof adminSections> & { create: string; empty: string };
 export type AdminDestination = {
   section: keyof typeof adminSections;
   icon?: string;

@@ -16,6 +16,7 @@
 		"@wordpress/theme": "catalog:",
 		"@spacepress-admin/dataviews": "workspace:*",
 		"@wordpress/a11y": "catalog:",
+		"@wordpress/api-fetch": "catalog:",
 		"@wordpress/base-styles": "catalog:",
 		"@wordpress/components": "catalog:",
 		"@wordpress/compose": "catalog:",

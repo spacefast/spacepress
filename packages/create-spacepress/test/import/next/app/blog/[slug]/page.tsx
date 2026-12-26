@@ -11,9 +11,10 @@ export async function generateStaticParams() {
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { slug } = await params;
   const post = await getPost(slug);
-  if (!post) return {};
+  if (slug === "early") notFound();
+  if (!post) return { title: "Unknown post", description: "No post at this address" };
   const title = post.title;
-  return { title, openGraph: { title } };
+  return { title, alternates: { canonical: `/blog/${slug}` }, openGraph: { title, images: ["/cover.png", "/detail.png"] } };
 }
 
 export default async function PostPage({ params }: Props) {

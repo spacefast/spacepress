@@ -335,7 +335,7 @@ pub const SP_EXPORTS: &[&str] = &[
 /// Commerce schema builders exported by `"spacepress/commerce"`.
 pub const COMMERCE_EXPORTS: &[&str] = &["store", "product", "productCategory", "productTag", "order"];
 /// Admin UI builders exported by `"spacepress/admin"`.
-pub const ADMIN_EXPORTS: &[&str] = &["adminScreen", "adminWidget", "adminDashboard", "item"];
+pub const ADMIN_EXPORTS: &[&str] = &["adminScreen", "defineView", "adminWidget", "adminDashboard", "item"];
 /// Field builders available on `f` (`f.text()`, `f.integer()`, ...).
 pub const FIELD_EXPORTS: &[&str] = &[
     "integer",
@@ -351,6 +351,7 @@ pub const FIELD_EXPORTS: &[&str] = &[
     "richText",
     "media",
     "file",
+    "upload",
     "select",
     "group",
     "repeater",
@@ -367,6 +368,8 @@ pub const SERVER_EXPORTS: &[&str] = &[
     "parseCsv",
     "parseMinorUnits",
     "formatMinorUnits",
+    "headers",
+    "cookies",
 ];
 /// Type-only exports of `"spacepress/server"`: importable, erased.
 const SERVER_TYPES: &[&str] = &[
@@ -440,6 +443,8 @@ const SP_TYPES: &[&str] = &[
     "AnyJob",
     "AdminScreen",
     "AdminScreenDefinition",
+    "View",
+    "ViewDefinition",
     "AdminWidget",
     "AdminWidgetDefinition",
     "AdminDashboard",
@@ -909,6 +914,20 @@ impl<'p> Evaluator<'p> {
                 c.props.borrow_mut().insert(key.to_string(), value);
                 Ok(())
             }
+            Value::Class(c)
+                if self.program.modules[c.env.module].dynamic
+                    && !matches!(key, "prototype" | "name" | "length" | "__proto__")
+                    && !c
+                        .class
+                        .methods
+                        .iter()
+                        .any(|(name, is_static, _)| *is_static && name == key)
+                    && !c.class.accessors.iter().any(|a| a.is_static && a.name == key) =>
+            {
+                c.statics.borrow_mut().insert(key.to_string(), value);
+                Ok(())
+            }
+            Value::Refused(refused) => Err(Ctl::Err((**refused).clone())),
             other => err(span, format!("can't set `{key}` on {}", other.describe())),
         }
     }
@@ -1155,6 +1174,9 @@ impl<'p> Evaluator<'p> {
         if let Some(module) = crate::builtins::module(spec) {
             return Ok(node_default(module));
         }
+        if let Some(refused) = self.program.refused.get(&(from, spec.to_string())) {
+            return Ok(Value::Refused(refused.clone()));
+        }
         let Some(&target) = self.program.resolved.get(&(from, spec.to_string())) else {
             return err(
                 span,
@@ -1308,6 +1330,17 @@ impl<'p> Evaluator<'p> {
         }
         if source == crate::loader::COMMERCE_MODULE {
             return commerce_export(name, span);
+        }
+        if source == crate::loader::AGENTS_MODULE {
+            return match name {
+                "agent" => Ok(Value::Builtin(Builtin::Agent)),
+                "Agent" | "AgentOptions" => Ok(Value::Undef),
+                _ => err_help(
+                    span,
+                    format!("\"spacepress/agents\" has no export named `{name}`"),
+                    "import `{ agent }` from \"spacepress/agents\"",
+                ),
+            };
         }
         if source == crate::loader::ADMIN_MODULE {
             return admin_export(name, span);
@@ -1566,6 +1599,7 @@ impl<'p> Evaluator<'p> {
                     Value::Object(obj) => obj,
                     // A function's own properties (`const { types } = require("ret")`).
                     Value::Closure(c) => &c.props,
+                    Value::Refused(refused) => return Err(Ctl::Err((**refused).clone())),
                     _ => return err(*span, format!("can't destructure {} as an object", value.describe())),
                 };
                 for (key, p) in props {
@@ -1673,6 +1707,7 @@ impl<'p> Evaluator<'p> {
                 let obj: &ObjCell = match &value {
                     Value::Object(obj) => obj,
                     Value::Closure(c) => &c.props,
+                    Value::Refused(refused) => return Err(Ctl::Err((**refused).clone())),
                     _ => return err(*span, format!("can't destructure {} as an object", value.describe())),
                 };
                 let mut taken = Vec::new();
@@ -2149,7 +2184,7 @@ impl<'p> Evaluator<'p> {
                     base,
                     builtin_base,
                     env: scope.clone(),
-                    statics,
+                    statics: std::cell::RefCell::new(statics),
                     symbol_keys,
                     symbol_field_keys,
                     prototype_symbols: Default::default(),
@@ -2675,6 +2710,9 @@ impl<'p> Evaluator<'p> {
                         }
                         return Ok(Value::Coll(Rc::new(crate::value::CollVal { set, entries })));
                     }
+                    Value::Builtin(Builtin::Global("RegExp")) => {
+                        return static_regexp(&argv, e.span);
+                    }
                     Value::Builtin(Builtin::Global(kind @ ("WeakMap" | "WeakSet"))) => {
                         Value::Weak(Rc::new(WeakVal { set: kind == "WeakSet" }))
                     }
@@ -3062,6 +3100,7 @@ impl<'p> Evaluator<'p> {
                 None => Ok(Value::Undef),
             },
             Value::Class(c) if prop == "prototype" => Ok(Value::Prototype(c.clone())),
+            Value::Refused(refused) => Err(Ctl::Err((**refused).clone())),
             other => err(span, format!("can't read `{prop}` of {}", other.describe())),
         }
     }
@@ -3175,6 +3214,7 @@ impl<'p> Evaluator<'p> {
     fn call(&mut self, f: &Value, args: Vec<Value>, span: Span) -> R<Value> {
         match f {
             Value::Closure(c) => self.call_closure(c, args, span),
+            Value::Refused(refused) => Err(Ctl::Err((**refused).clone())),
             Value::Builtin(b) => self.call_builtin(b, args, span),
             Value::Bound(..) => err_help(
                 span,
@@ -3451,7 +3491,9 @@ impl<'p> Evaluator<'p> {
             Builtin::Query => Some("query"),
             Builtin::Mutation => Some("mutation"),
             Builtin::Cron => Some("cron"),
+            Builtin::Agent => Some("agent"),
             Builtin::AdminScreen => Some("adminScreen"),
+            Builtin::DefineView => Some("defineView"),
             Builtin::AdminWidget => Some("adminWidget"),
             Builtin::AdminDashboard => Some("adminDashboard"),
             Builtin::Item => Some("item"),
@@ -3619,12 +3661,34 @@ impl<'p> Evaluator<'p> {
                 "declare `location: ref(locations)` on the referencing kind; `with: { location: true }` loads the row, and the target gets the reverse list named after the referencing kind",
             ),
             Builtin::DefineConfig | Builtin::DefineStyle => Ok(arg(0)),
-            Builtin::AdminScreen => match arg(0) {
+            Builtin::Agent => {
+                let config = arg(0);
+                if !matches!(config, Value::Object(_)) {
+                    return err_help(
+                        span,
+                        "agent() needs an options object",
+                        "write `agent({ instructions, tools: [findOrder], access: \"authenticated\" })`",
+                    );
+                }
+                let value = Value::Agent(Rc::new(ActionVal::object(config, span)));
+                self.built.push(value.clone());
+                Ok(value)
+            }
+            Builtin::AdminScreen | Builtin::DefineView => match arg(0) {
                 config @ Value::Object(_) => {
-                    let value = Value::Screen(Rc::new(ActionVal::object(config, span)));
+                    let mut screen = ActionVal::object(config, span);
+                    if *b == Builtin::DefineView {
+                        screen.form = FnForm::DefineView;
+                    }
+                    let value = Value::Screen(Rc::new(screen));
                     self.built.push(value.clone());
                     Ok(value)
                 }
+                _ if *b == Builtin::DefineView => err_help(
+                    span,
+                    "defineView() needs `{ title, view, ... }`",
+                    "pass a list with a query and fields: `view: { action: listOrders, fields: { title: {} } }`",
+                ),
                 _ => err_help(
                     span,
                     "adminScreen() needs `{ title, view | form, ... }`",
@@ -3775,6 +3839,11 @@ impl<'p> Evaluator<'p> {
                 self.built.push(value.clone());
                 Ok(value)
             }
+            Builtin::RequestHeaders | Builtin::RequestCookies => err_help(
+                span,
+                "headers() and cookies() read the request, and there is none while a file loads",
+                "call them in a page, a layout, `metadata` or a route",
+            ),
             Builtin::ParseCsv | Builtin::ParseMinorUnits | Builtin::FormatMinorUnits => err_help(
                 span,
                 "CSV and money helpers run in PHP at request time",
@@ -3893,6 +3962,18 @@ impl<'p> Evaluator<'p> {
                 format!("`{name}` from \"spacepress/content\" can't run while the config is built"),
                 "call it in a page, layout or component",
             ),
+            Builtin::App("perRequest") => match args.as_slice() {
+                [Value::Closure(make)]
+                    if make.func.params.is_empty() && !make.func.is_async && !make.func.is_generator =>
+                {
+                    Ok(Value::PerRequest(make.clone()))
+                }
+                _ => err_help(
+                    span,
+                    "perRequest() takes one function without parameters",
+                    "write `const origin = perRequest(() => process.env.ORIGIN || \"https://example.com\")`",
+                ),
+            },
             Builtin::App(name) => err_help(
                 span,
                 format!("`{name}` from \"spacepress/app\" can't run while the config is built"),
@@ -3976,7 +4057,7 @@ impl<'p> Evaluator<'p> {
             "slug" => ColType::Slug,
             "richText" => ColType::RichText,
             "media" => ColType::Media,
-            "file" => ColType::File,
+            "file" | "upload" => ColType::File,
             "select" => ColType::Text,
             "group" => ColType::Group,
             "repeater" => ColType::Repeater,
@@ -3988,12 +4069,13 @@ impl<'p> Evaluator<'p> {
         let opts_val = args.first().cloned().unwrap_or(Value::Undef);
         match builder {
             // `file(decks)`: the exported `files()` value (ruling 12).
-            "file" => match &opts_val {
+            "file" | "upload" => match &opts_val {
                 Value::FileBucket(b) => {
                     c.bucket = Some(b.clone());
+                    c.upload = builder == "upload";
                     return Ok(Value::Column(Rc::new(c)));
                 }
-                Value::Object(o) if matches!(o.borrow().get("bucket"), Some(Value::Str(_))) => {
+                Value::Object(o) if builder == "file" && matches!(o.borrow().get("bucket"), Some(Value::Str(_))) => {
                     let Some(Value::Str(name)) = o.borrow().get("bucket").cloned() else {
                         unreachable!()
                     };
@@ -4008,8 +4090,10 @@ impl<'p> Evaluator<'p> {
                 other => {
                     return err_help(
                         span,
-                        format!("file() takes an exported files() bucket, not {}", other.describe()),
-                        "write `export const decks = files({ accept: [\"application/pdf\"], maxBytes: 20_000_000 })`, then `file(decks)`",
+                        format!("{builder}() takes an exported files() bucket, not {}", other.describe()),
+                        format!(
+                            "write `export const decks = files({{ accept: [\"application/pdf\"], maxBytes: 20_000_000 }})`, then `{builder}(decks)`"
+                        ),
                     );
                 }
             },
@@ -5286,6 +5370,7 @@ fn field_export(name: &str, span: Span) -> R<Value> {
         "richText" => Builtin::Field("richText"),
         "media" => Builtin::Field("media"),
         "file" => Builtin::Field("file"),
+        "upload" => Builtin::Field("upload"),
         "select" => Builtin::Field("select"),
         "group" => Builtin::Field("group"),
         "repeater" => Builtin::Field("repeater"),
@@ -5321,14 +5406,29 @@ fn commerce_export(name: &str, span: Span) -> R<Value> {
     }))
 }
 
+pub(crate) fn admin_rename_help(name: &str) -> Option<String> {
+    let replacement = match name {
+        "adminView" => "defineView",
+        "AdminView" => "View",
+        "AdminViewDefinition" => "ViewDefinition",
+        _ => return None,
+    };
+    Some(format!(
+        "Replace `{name}` with `{replacement}` in the import and any references."
+    ))
+}
+
 fn admin_export(name: &str, span: Span) -> R<Value> {
     Ok(Value::Builtin(match name {
         "adminScreen" => Builtin::AdminScreen,
+        "defineView" => Builtin::DefineView,
         "adminWidget" => Builtin::AdminWidget,
         "adminDashboard" => Builtin::AdminDashboard,
         "item" => Builtin::Item,
         "AdminScreen"
         | "AdminScreenDefinition"
+        | "View"
+        | "ViewDefinition"
         | "AdminWidget"
         | "AdminWidgetDefinition"
         | "AdminDashboard"
@@ -5342,7 +5442,9 @@ fn admin_export(name: &str, span: Span) -> R<Value> {
         | "ItemRef" => return Ok(Value::Undef),
         _ => {
             let mut d = Diag::new(span, format!("\"spacepress/admin\" has no export named `{name}`"));
-            if let Some(s) = suggest(name, ADMIN_EXPORTS.iter().copied()) {
+            if let Some(help) = admin_rename_help(name) {
+                d = d.help(help);
+            } else if let Some(s) = suggest(name, ADMIN_EXPORTS.iter().copied()) {
                 d = d.help(format!("did you mean `{s}`?"));
             }
             return Err(Ctl::Err(d));
@@ -5524,6 +5626,8 @@ fn server_export(name: &str, span: Span) -> R<Value> {
         "parseCsv" => Builtin::ParseCsv,
         "parseMinorUnits" => Builtin::ParseMinorUnits,
         "formatMinorUnits" => Builtin::FormatMinorUnits,
+        "headers" => Builtin::RequestHeaders,
+        "cookies" => Builtin::RequestCookies,
         "bytes" => Builtin::NodeModule(crate::builtins::BuiltinModule::ServerBytes, None),
         n if SERVER_TYPES.contains(&n) => return Ok(Value::Undef),
         n if SP_EXPORTS.contains(&n) => {
@@ -5593,6 +5697,11 @@ const CLIENT_REACT_TYPES: &[&str] = &[
     "ActionRef",
     "MutationArgs",
     "UploadedFile",
+    "UploadOptions",
+    "UploadState",
+    "Uploads",
+    "UseUploadOptions",
+    "FileMutation",
     "QueryState",
     "UseQueryOptions",
     "UseMutationOptions",
@@ -5803,6 +5912,24 @@ fn hoist(body: &[Stmt], scope: &Rc<Scope>) {
 
 /// `var` belongs to the nearest function or module, even when its declaration
 /// sits in a branch that never executes. Do not traverse nested functions.
+/// `RegExp(pattern, flags?)`, with or without `new`, for strings.
+fn static_regexp(args: &[Value], span: Span) -> R<Value> {
+    let flags = match args.get(1) {
+        None | Some(Value::Undef) => Some(Rc::from("")),
+        Some(Value::Str(flags)) => Some(flags.clone()),
+        Some(_) => None,
+    };
+    let (Some(Value::Str(pattern)), Some(flags)) = (args.first(), flags) else {
+        return err_help(
+            span,
+            "RegExp needs its pattern and flags as strings while the config is evaluated",
+            "pass strings, or make the expression inside the function that uses it",
+        );
+    };
+    crate::builtins::check_regex(pattern, &flags, span).map_err(Ctl::Err)?;
+    Ok(Value::Regex(pattern.clone(), flags))
+}
+
 fn hoist_vars(body: &[Stmt], scope: &Rc<Scope>) {
     // Only `var x: T` types its binding: in `var { a }: { a: T }` the type is the whole pattern's.
     fn binding(pat: &Pat, ann: &Option<TyAnn>, scope: &Rc<Scope>) {
@@ -5984,6 +6111,9 @@ fn call_global(g: &str, args: &[Value], span: Span) -> R<Value> {
             }
         };
         return Ok(Value::Symbol(Rc::new(SymbolVal::Unique(description))));
+    }
+    if g == "RegExp" {
+        return static_regexp(args, span);
     }
     if let ("String", Some(Value::Symbol(symbol))) = (g, args.first()) {
         return Ok(Value::str(&format!(
@@ -6767,6 +6897,7 @@ impl ColBuilder {
             ui: None,
             localized: false,
             bucket: None,
+            upload: false,
             was: None,
             storage_name: None,
             aliases: Vec::new(),

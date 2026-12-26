@@ -1,10 +1,12 @@
-@use "@wordpress/base-styles/colors";
 @use "@wordpress/base-styles/variables";
 
-.spacepress-admin-dashboard-widget {
+body.spacepress-admin .spacepress-admin-dashboard-widget {
+	border: 0;
+	border-radius: calc( var( --sp-radius ) + 6px );
+	box-shadow: none;
 	display: flex;
 	flex-direction: column;
-	background: var( --wpds-color-background-surface-neutral-strong );
+	background: var( --sp-card );
 	box-sizing: border-box;
 	overflow: hidden;
 
@@ -31,7 +33,7 @@
 	top: variables.$grid-unit-20;
 	right: variables.$grid-unit-20;
 	z-index: 1;
-	background-color: var( --wpds-color-background-surface-neutral-strong );
+	background-color: var( --sp-card );
 }
 
 .spacepress-admin-dashboard-widget__content {
@@ -56,7 +58,7 @@
 		height: 48px;
 		background: linear-gradient(
 			to top,
-			var( --wpds-color-background-surface-neutral-strong ) 0%,
+			var( --sp-card ) 0%,
 			transparent 100%
 		);
 		pointer-events: none;
@@ -67,19 +69,19 @@
 .spacepress-admin-dashboard-widget__title {
 	margin: 0;
 	padding: 0;
-	color: var( --wpds-color-foreground-content-neutral );
-	font-family: var( --wpds-typography-font-family-heading );
+	color: var( --sp-fg );
+	font-family: var( --sp-font-sans );
 	font-size: var( --wpds-typography-font-size-lg );
 	font-weight: 590;
 	line-height: var( --wpds-typography-line-height-md );
 }
 
 .spacepress-admin-dashboard-widget__description {
-	color: var( --wpds-color-foreground-content-neutral-weak );
+	color: var( --sp-muted-fg );
 }
 
 .spacepress-admin-dashboard-widget__info-icon {
-	color: var( --wpds-color-foreground-content-neutral-weak );
+	color: var( --sp-muted-fg );
 	display: flex;
 }
 

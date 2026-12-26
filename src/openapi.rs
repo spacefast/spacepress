@@ -1181,8 +1181,84 @@ impl Builder<'_> {
         }
     }
 
+    /// Only application agents get a conversation endpoint. A caller never supplies
+    /// history, a user id or a tool input when approving a write.
+    fn agents(&mut self) {
+        if self.schema.agents.is_empty() {
+            return;
+        }
+        self.tag("Agents", "The signed-in user's conversations with the app's agents.");
+        self.define("AgentConversation", json!({
+            "type": "object", "required": ["messages", "pending", "running"],
+            "properties": {
+                "messages": { "type": "array", "items": {
+                    "type": "object", "required": ["role", "content"],
+                    "properties": {
+                        "role": { "type": "string", "enum": ["user", "assistant"] },
+                        "content": { "type": "string" }
+                    }
+                } },
+                "pending": {
+                    "type": ["object", "null"], "required": ["id", "tool", "input"],
+                    "description": "Review this action and its input before approving it.",
+                    "properties": {
+                        "id": { "type": "string" }, "tool": { "type": "string" }, "input": { "type": "object" }
+                    }
+                },
+                "running": { "type": "boolean", "description": "A turn is in progress. Read the conversation again before sending another turn." }
+            }
+        }));
+        self.define("AgentTurn", json!({
+            "oneOf": [
+                {
+                    "type": "object", "required": ["message"], "additionalProperties": false,
+                    "properties": { "message": { "type": "string", "minLength": 1, "maxLength": 4000, "pattern": r"\S" } }
+                },
+                {
+                    "type": "object", "required": ["approvalId", "decision"], "additionalProperties": false,
+                    "properties": {
+                        "approvalId": { "type": "string", "description": "The current `pending.id`." },
+                        "decision": { "type": "string", "enum": ["approve", "deny"] }
+                    }
+                }
+            ]
+        }));
+        let result = envelope("The current conversation.", self.own_ref("AgentConversation"));
+        for name in self.schema.agents.keys() {
+            let path = format!("/agents/{}", crate::uri::encode_path_segment(name));
+            self.paths.add(
+                &path,
+                "get",
+                Op::new(
+                    "Agents",
+                    format!("agents.{name}.read"),
+                    format!("Read the conversation with {name}"),
+                    "Returns your messages, the agent's replies and any pending approval.",
+                )
+                .rule(&Access::authenticated())
+                .ok(200, result.clone())
+                .errors(&[503]),
+            );
+            self.paths.add(
+                &path,
+                "post",
+                Op::new(
+                    "Agents",
+                    format!("agents.{name}.turn"),
+                    format!("Continue the conversation with {name}"),
+                    "Send a message or decide whether to run the pending action.",
+                )
+                .note("If the conversation is busy or the approval has expired, read it again before continuing.")
+                .rule(&Access::authenticated())
+                .body(body("A message or an approval decision.", self.own_ref("AgentTurn")))
+                .ok(200, result.clone())
+                .errors(&[409, 502, 503]),
+            );
+        }
+    }
+
     /// Uploads that continue after a dropped connection (`runtime/SpacePress/Media/ResumableUpload.php`).
-    fn resumable(&mut self, tag: &str, base: &str, id: &str, rule: &Access, file: &Value) {
+    fn resumable(&mut self, tag: &str, base: &str, id: &str, rule: &Access, file: &Value, purposes: &[String]) {
         let header = |name: &str, required: bool, description: &str| json!({ "name": name, "in": "header", "required": required, "description": description, "schema": { "type": "string" } });
         let integer = || json!({ "type": "integer", "minimum": 0 });
         let version = header("Tus-Resumable", true, "`1.0.0`.");
@@ -1201,10 +1277,23 @@ impl Builder<'_> {
                 "Where the upload stands.",
                 json!({
                     "type": "object", "required": ["id", "offset", "size"],
-                    "properties": { "id": { "type": "string" }, "offset": integer(), "size": integer(), "file": { "description": "The stored file, for a request that carries the upload's secret; null while it is unfinished.", "anyOf": [file, { "type": "null" }] } }
+                    "properties": { "id": { "type": "string" }, "offset": integer(), "size": integer(), "cancelled": { "type": "boolean" }, "file": { "description": "The stored file, for a request that carries the upload's secret; null while it is unfinished.", "anyOf": [file, { "type": "null" }] } }
                 }),
             )
         };
+        let mut metadata = String::from(
+            "Comma-separated `name base64(value)` pairs. Use `filename`, `uploadId` (a secret of 22 to 64 random characters, required when signed out) and `digest` (the lowercase SHA-256 of the file’s 1 MiB blocks’ SHA-256 digests, needed to continue an upload).",
+        );
+        if !purposes.is_empty() {
+            metadata.push_str(&format!(
+                " Include `for` with the action input. Choose one of {}.",
+                ticked(purposes)
+            ));
+        } else if tag == "Media" {
+            metadata.push_str(" Media also accepts `alt` and `title`.");
+        } else {
+            metadata.push_str(" Bucket uploads also accept `key`.");
+        }
         let path = format!("{base}/tus");
         let one = format!("{path}/{{uploadId}}");
         self.paths.add(
@@ -1214,7 +1303,7 @@ impl Builder<'_> {
                 tag,
                 format!("{id}.uploadLimits"),
                 "Read the part size",
-                "The largest part this site takes. 404 means it takes only whole files.",
+                "The largest part this site takes. 0 means it takes only whole files, each stored once for its `Idempotency-Key`. 404 is an older site that takes whole files.",
             )
             .unauthenticated()
             .ok(
@@ -1231,7 +1320,7 @@ impl Builder<'_> {
             .params([
                 version.clone(),
                 header("Upload-Length", true, "The file's size in bytes."),
-                header("Upload-Metadata", false, "Comma-separated `name base64(value)` pairs: `filename`; `uploadId`, a secret of 22 to 64 random characters, required for someone signed out; `digest`, the lowercase SHA-256 of the file's 1 MiB blocks' SHA-256 digests, without which an upload cannot continue; `key` for a bucket; `alt` and `title` for media."),
+                header("Upload-Metadata", !purposes.is_empty(), &metadata),
             ])
             .ok(201, state())
             .errors(&[400, 404, 409, 410, 412, 413, 422, 429, 503]));
@@ -1268,12 +1357,13 @@ impl Builder<'_> {
             Op::new(
                 tag,
                 format!("{id}.cancelUpload"),
-                "Forget an unfinished upload",
-                "Removes the parts of an unfinished upload. A stored file stays. An upload begun with an account needs that account; one begun signed out needs its `uploadId`.",
+                "End an unfinished upload",
+                "Removes the parts of an unfinished upload. A stored file stays, and is answered to a request with its `uploadId`. An upload begun with an account needs that account; one begun signed out needs its `uploadId`.",
             )
             .rule(&Access::anyone())
-            .params([version, upload, secret])
-            .ok(204, json!({ "description": "Forgotten." }))
+            .params([version, upload, secret, header("Prefer", false, "Send `return=representation` for `cancelled: true` when the upload was stopped. An older site may answer 204 even for a stored file.")])
+            .ok(200, state())
+            .no_content("Ended.")
             .errors(&[403, 404, 409, 412]),
         );
     }
@@ -1356,7 +1446,51 @@ impl Builder<'_> {
             })))
             .errors(&[403, 409, 413, 503]),
         );
-        self.resumable("Files", &base, &format!("files.{name}"), create, &file);
+        self.resumable("Files", &base, &format!("files.{name}"), create, &file, &[]);
+        let purposes: Vec<_> = self
+            .schema
+            .actions
+            .values()
+            .flat_map(|action| {
+                crate::schema::upload_inputs(&action.input)
+                    .into_iter()
+                    .filter(move |(_, bucket)| *bucket == name)
+                    .map(move |(path, _)| format!("{}.{path}", action.name))
+            })
+            .collect();
+        if !purposes.is_empty() {
+            let attachment = format!("{base}/attachment");
+            let mut key = upload_key();
+            key["required"] = json!(true);
+            let mut form = upload(
+                "The file and the action input it is for.",
+                json!({ "for": { "type": "string", "enum": purposes } }),
+            );
+            form["content"]["multipart/form-data"]["schema"]["required"] = json!(["file", "for"]);
+            self.paths.add(
+                &attachment,
+                "post",
+                Op::new(
+                    "Files",
+                    format!("files.{name}.attachment.upload"),
+                    format!("Upload a file for an action to {name}"),
+                    "Requires permission to upload and to run the action. Keep the same path for each part and retry so older sites cannot store a file without its action reference.",
+                )
+                .rule(create)
+                .params([key])
+                .body(form)
+                .ok(201, envelope("The stored file and its action reference.", file.clone()))
+                .errors(&[400, 403, 409, 413, 422, 503]),
+            );
+            self.resumable(
+                "Files",
+                &attachment,
+                &format!("files.{name}.attachment"),
+                create,
+                &file,
+                &purposes,
+            );
+        }
         self.paths.add(
             &format!("{base}/{{id}}"),
             "get",
@@ -1627,7 +1761,7 @@ impl Builder<'_> {
                 .ok(201, envelope("The new media item.", media.clone()))
                 .errors(&[413]),
             );
-            self.resumable("Media", "/media", "media", &author, &media);
+            self.resumable("Media", "/media", "media", &author, &media, &[]);
             self.paths.add(
                 "/media/{id}",
                 "get",
@@ -2018,6 +2152,7 @@ pub fn document(schema: &Schema) -> Value {
             "id": { "type": "integer" }, "bucket": { "type": "string" }, "filename": { "type": "string" }, "mime": { "type": "string" },
             "size": { "type": "integer" }, "sha256": { "type": ["string", "null"] }, "ownerId": { "type": ["integer", "null"] }, "createdAt": { "type": "string", "format": "date-time" },
             "url": { "type": "string", "description": "A signed link to the file's bytes, valid for a short time." },
+            "ref": { "type": "string", "description": "Of a file uploaded with `for`: what that action input takes, from the same visitor, for seven days." },
         }, "required": ["id", "bucket", "filename", "mime", "size", "ownerId", "createdAt", "url"] }));
     }
 
@@ -2030,6 +2165,7 @@ pub fn document(schema: &Schema) -> Value {
     for a in schema.actions.values() {
         b.action(a);
     }
+    b.agents();
     for (name, bucket) in &schema.files {
         b.bucket(name, bucket);
     }

@@ -10,17 +10,18 @@
 //!   (`<dir>/_generated/`) from the build that just ran, so a stale or missing `_generated/` on disk
 //!   does not change the result.
 //!
-//! A tsconfig.json the author keeps is not read.
+//! With `reactApp` in the config, React code outside the app folder, which islands import, came with settings
+//! of its own: its files are checked as strictly as the project's `tsconfig.json` asks, with its `paths` and `baseUrl`
+//! ([`own_options`]). The app folder never reads that file.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use serde_json::json;
 use tsrs_compiler::diagnosticwriter::{diagnostic_file, diagnostic_loc, write_flattened_diagnostic_message};
-use tsrs_core::P;
-use tsrs_core::tspath;
+use tsrs_core::{P, RESOLUTION_MODE_ESM, RESOLUTION_MODE_NONE, tspath};
 use tsrs_scanner::get_ecma_line_and_utf16_character_of_position;
 use tsrs_tsoptions::ParseConfigHost;
 use tsrs_vfs::{Entries, FS, FileInfo, FileMode};
@@ -28,6 +29,7 @@ use tsrs_vfs::{Entries, FS, FileInfo, FileMode};
 use crate::pipeline::Built;
 
 mod jsx;
+mod react_tree;
 pub use jsx::BrowserRuntime;
 
 include!(concat!(env!("OUT_DIR"), "/editor_types.rs"));
@@ -83,12 +85,15 @@ pub fn check_with(
         overlay.files.insert(key, (*text).to_owned().into());
     }
     let roots = root_files(&project, &built.layout, &overlay);
+    let mut names = BTreeMap::new();
     let browser_files: BTreeMap<_, _> = built
         .browser_files
         .iter()
         .map(|(file, runtime)| {
             let path = tspath::combine_paths(&project, &[&normalize_fs_path(file)]);
-            (overlay.key(&path), *runtime)
+            let key = overlay.key(&path);
+            names.insert(key.clone(), path);
+            (key, *runtime)
         })
         .collect();
     let has_react = browser_files
@@ -96,6 +101,13 @@ pub fn check_with(
         .any(|runtime| matches!(runtime, BrowserRuntime::React | BrowserRuntime::PageEntry));
     let config = config(&built.layout, &roots, has_react);
     let browser_files = has_react.then_some(browser_files);
+    // Compiling the project already refused a value that isn't one of the two.
+    let react_app =
+        crate::layout::ReactApp::from_fs(&crate::loader::Disk, &Path::new(&project).join(crate::layout::CONFIG))
+            .unwrap_or_default();
+    let images = react_app == Some(crate::layout::ReactApp::Next);
+    let app = (react_app.is_some() && !built.layout.is_root())
+        .then(|| overlay.key(&tspath::combine_paths(&project, &[built.layout.root()])) + "/");
     // Type checking recurses deeply (tsrs's own command line runs on a 512 MB stack).
     let (done, report) = std::sync::mpsc::channel();
     std::thread::Builder::new()
@@ -103,7 +115,21 @@ pub fn check_with(
         .stack_size(512 << 20)
         .spawn(move || {
             // Nobody waits any more once the time is up.
-            let _ = done.send(run(project, overlay, &config, browser_files));
+            let earlier = overlay.with_earlier_types();
+            let mut report = run(project.clone(), overlay, &config, browser_files.clone(), names.clone(), app.clone(), images);
+            let unused = |d: &TypeDiagnostic| d.code == "TS2578";
+            if browser_files.is_some() && report.diagnostics.iter().any(unused) {
+                let before = run(project, earlier, &config, browser_files, names, app, images).diagnostics;
+                let place = |d: &TypeDiagnostic| (d.file.clone(), d.line, d.column);
+                let before: BTreeSet<_> = before.iter().filter(|d| unused(d)).map(place).collect();
+                let new = |d: &&mut TypeDiagnostic| unused(d) && !before.contains(&place(d));
+                for d in report.diagnostics.iter_mut().filter(new) {
+                    d.severity = "warning";
+                    d.message += " Delete this comment: `check` accepts the code below it now. A later release reports this as an error.";
+                    report.errors -= 1;
+                }
+            }
+            let _ = done.send(report);
         })
         .expect("spawn the type checker");
     let late = std::sync::mpsc::RecvTimeoutError::Timeout;
@@ -167,6 +193,7 @@ fn config(layout: &crate::layout::Layout, files: &[String], has_react: bool) -> 
     if !has_react {
         paths.insert("react".into(), json!(["./types/spacepress/react-shim.d.ts"]));
     }
+    paths.insert("#sp/check/island-child".into(), json!(["./types/island-child.d.ts"]));
     paths.insert("react-email".into(), json!(["./types/spacepress/react-email.d.ts"]));
     let api_types = layout.api_types();
     let client_types = format!("{}/client.d.ts", layout.client());
@@ -291,6 +318,9 @@ fn run(
     overlay: Overlay,
     config: &serde_json::Value,
     browser_files: Option<BTreeMap<String, BrowserRuntime>>,
+    names: BTreeMap<String, String>,
+    app: Option<String>,
+    images: bool,
 ) -> Report {
     tsrs_compiler::worker_pool();
     let fs: Arc<dyn FS> = Arc::new(tsrs_vfs::bundled::wrap_fs(overlay));
@@ -304,30 +334,107 @@ fn run(
     let (json, mut errors) = tsrs_tsoptions::parse_config_file_text_to_json(&config_file, path, &config.to_string());
     let parsed =
         tsrs_tsoptions::parse_json_config_file_content(json, &host, &config_dir, None, &config_file, &[], None);
-    let compiler_host = tsrs_compiler::new_cached_fs_compiler_host(
-        &project,
-        Arc::clone(&fs),
-        &tsrs_vfs::bundled::lib_path(),
-        None,
-        None,
-        None,
-    );
-    let mut options = tsrs_compiler::ProgramOptions::new(P::new(parsed), compiler_host);
-    if let Some(files) = browser_files {
-        jsx::configure(&mut options, files, fs.use_case_sensitive_file_names());
-    }
-    let ctx = tsrs_compiler::Context::default();
-    let program = tsrs_compiler::new_program(&ctx, options).expect("the default context cannot be cancelled");
-    errors.extend(tsrs_compiler::get_diagnostics_of_any_program(
-        &ctx,
-        program,
-        None,
-        false,
-        &mut |ctx, file| program.get_bind_diagnostics(ctx, file),
-        &mut |ctx, file| program.get_semantic_diagnostics(ctx, file),
-    ));
-    let diagnostics = tsrs_compiler::sort_and_deduplicate_diagnostics(&errors);
     let case_sensitive = fs.use_case_sensitive_file_names();
+    let outside = browser_files.is_some().then_some(app).flatten().and_then(|app| {
+        let (options, ambient) = own_options(&project, &host, &parsed)?;
+        let jsx = if options.jsx_import_source.is_empty() {
+            "react".to_string()
+        } else {
+            options.jsx_import_source.clone()
+        };
+        let options = P::new(tsrs_core::CompilerOptions {
+            jsx_import_source: parsed.compiler_options()?.jsx_import_source.clone(),
+            ..options
+        });
+        Some((
+            jsx::Outside {
+                app,
+                options,
+                jsx,
+                images,
+            },
+            ambient,
+        ))
+    });
+    let own = Arc::new(Mutex::new(BTreeMap::new()));
+    let mut programs = Vec::new();
+    let mut pass = |config, outside: Option<jsx::Outside>, found: &Arc<Mutex<BTreeMap<String, String>>>| {
+        let compiler_host = tsrs_compiler::new_cached_fs_compiler_host(
+            &project,
+            Arc::clone(&fs),
+            &tsrs_vfs::bundled::lib_path(),
+            None,
+            None,
+            None,
+        );
+        let mut options = tsrs_compiler::ProgramOptions::new(P::new(config), compiler_host);
+        if let Some(files) = &browser_files {
+            jsx::configure(
+                &mut options,
+                files.clone(),
+                names.clone(),
+                outside,
+                Arc::clone(found),
+                case_sensitive,
+            );
+        }
+        let ctx = tsrs_compiler::Context::default();
+        let program = tsrs_compiler::new_program(&ctx, options).expect("the default context cannot be cancelled");
+        programs.push(program);
+        tsrs_compiler::get_diagnostics_of_any_program(
+            &ctx,
+            program,
+            None,
+            false,
+            &mut |ctx, file| program.get_bind_diagnostics(ctx, file),
+            &mut |ctx, file| program.get_semantic_diagnostics(ctx, file),
+        )
+    };
+    // The first pass names what the islands import from outside; the second checks those files.
+    let (own_options, ambient) = outside.unzip();
+    let skip_declarations = own_options
+        .as_ref()
+        .is_some_and(|own| own.options.skip_lib_check.is_true());
+    let app_files = parsed.file_names().to_vec();
+    errors.extend(pass(parsed, own_options.clone(), &own));
+    let own = std::mem::take(&mut *own.lock().expect("the resolver never panics"));
+    if let (Some(outside), Some(ambient)) = (own_options, ambient)
+        && !own.is_empty()
+    {
+        let of_own = |d: &P<tsrs_ast::Diagnostic>| {
+            diagnostic_file(*d).is_some_and(|source| own.contains_key(&overlay_key(source.file_name(), case_sensitive)))
+        };
+        errors.retain(|d| !of_own(d));
+        // Sass is for this code only: SpacePress compiles none, and an app's own declaration would clash with it.
+        let sass = tspath::combine_paths(&config_dir, &["types/spacepress/sass.d.ts"]);
+        let declared = app_files
+            .into_iter()
+            .filter(|file| file.ends_with(".d.ts"))
+            .chain([sass]);
+        let config = tsrs_tsoptions::new_parsed_command_line(
+            outside.options,
+            own.values().cloned().chain(ambient).chain(declared).collect(),
+            Vec::new(),
+            tspath::ComparePathsOptions {
+                use_case_sensitive_file_names: case_sensitive,
+                current_directory: project.clone(),
+            },
+        );
+        errors.extend(pass(config, Some(outside), &Arc::default()).into_iter().filter(of_own));
+    }
+    // An imported app that doesn't check its packages' declarations didn't start to by moving here.
+    if skip_declarations {
+        errors.retain(|d| !diagnostic_file(*d).is_some_and(|source| source.file_name().ends_with(".d.ts")));
+    }
+    // Values without a type are what `"use javascript"` is for.
+    let implicit = |d: &P<tsrs_ast::Diagnostic>| {
+        matches!(
+            d.code(),
+            7005 | 7006 | 7016 | 7018 | 7019 | 7022 | 7023 | 7024 | 7031 | 7034 | 7053
+        ) && diagnostic_file(*d).is_some_and(|source| uses_javascript(tsrs_ast::SourceFileLike::text(&source)))
+    };
+    errors.retain(|d| !implicit(d));
+    let diagnostics = tsrs_compiler::sort_and_deduplicate_diagnostics(&errors);
     let mut report = Report {
         diagnostics: Vec::new(),
         errors: 0,
@@ -347,8 +454,18 @@ fn run(
             );
             (line, column) = (Some(l + 1), Some(c as usize + 1));
         }
-        let mut message = Vec::new();
-        write_flattened_diagnostic_message(&mut message, d, "\n");
+        // Type-only imports bypass evaluation. Give them the same migration advice.
+        let message = if matches!(d.code(), 2305 | 2724)
+            && let [module, name, ..] = d.message_args()
+            && module == "\"spacepress/admin\""
+            && let Some(help) = crate::eval::admin_rename_help(name)
+        {
+            format!("{module} has no export named `{name}`. {help}")
+        } else {
+            let mut message = Vec::new();
+            write_flattened_diagnostic_message(&mut message, d, "\n");
+            String::from_utf8_lossy(&message).trim_end().to_string()
+        };
         let severity = if d.category().name() == "error" {
             "error"
         } else {
@@ -363,14 +480,211 @@ fn run(
             column,
             code: format!("{}{}", if d.source().is_empty() { "TS" } else { d.source() }, d.code()),
             severity,
-            message: String::from_utf8_lossy(&message).trim_end().to_string(),
+            message,
+        });
+    }
+    let program = programs[0];
+    let mut react = BTreeSet::new();
+    let mut islands = Vec::new();
+    if let Some(files) = &browser_files {
+        for (key, runtime) in files {
+            if *runtime == BrowserRuntime::React {
+                react.insert(key.clone());
+                islands.push(names[key].clone());
+            }
+        }
+    }
+    let refusals = react_tree::refusals(
+        islands,
+        |name, file| {
+            let file = program.get_source_file(file)?;
+            let modes = [RESOLUTION_MODE_ESM, RESOLUTION_MODE_NONE];
+            let target = modes
+                .iter()
+                .find_map(|mode| program.get_resolved_module(file, name, *mode))?;
+            // A linked workspace package resolves to its own folder, and is the project's code.
+            let path = target.resolved_file_name;
+            let own =
+                target.is_resolved() && !path.contains("/node_modules/") && !tspath::is_declaration_file_name(path);
+            own.then(|| path.to_string())
+        },
+        |path| {
+            let file = program.get_source_file(path)?;
+            let unchecked = file.check_js_directive().is_some_and(|directive| !directive.enabled);
+            Some((file.text().to_string(), unchecked))
+        },
+        |path| !react.contains(&overlay_key(path, case_sensitive)),
+    );
+    for refusal in refusals {
+        let Some(source) = program.get_source_file(&refusal.file) else {
+            continue;
+        };
+        if ignored(&source, refusal.at) {
+            continue;
+        }
+        let (line, column) = get_ecma_line_and_utf16_character_of_position(&*source, refusal.at);
+        report.diagnostics.push(TypeDiagnostic {
+            file: Some(
+                tspath::relative_path_from_path(&project, source.file_name(), case_sensitive)
+                    .unwrap_or_else(|| refusal.file.clone()),
+            ),
+            line: Some(line + 1),
+            column: Some(column as usize + 1),
+            code: "SP1001".into(),
+            // It can be right code, and an app that worked before must still pass.
+            severity: "warning",
+            message: refusal.message,
         });
     }
     // One command can check the project many times, and a program stays in memory until it is freed.
     drop(errors);
-    // SAFETY: `new_program` made this program, it shared nothing with another one, and the report holds copies.
-    unsafe { tsrs_compiler::free_unshared_program(program) };
+    for program in programs {
+        // SAFETY: `new_program` made each program with a host of its own, so they share nothing, and the report
+        // holds copies.
+        unsafe { tsrs_compiler::free_unshared_program(program) };
+    }
     report
+}
+
+/// Whether a file starts with `"use javascript"`, after comments and other directives.
+fn uses_javascript(source: &str) -> bool {
+    let mut rest = source.trim_start();
+    loop {
+        if let Some(line) = rest.strip_prefix("//") {
+            rest = line.split_once('\n').map_or("", |(_, rest)| rest).trim_start();
+        } else if let Some(block) = rest.strip_prefix("/*") {
+            rest = block.split_once("*/").map_or("", |(_, rest)| rest).trim_start();
+        } else if let Some(quote) = rest.chars().next().filter(|c| matches!(c, '"' | '\'')) {
+            let Some((directive, after)) = rest[1..].split_once(quote) else {
+                return false;
+            };
+            if directive == "use javascript" {
+                return true;
+            }
+            rest = after.trim_start().trim_start_matches(';').trim_start();
+        } else {
+            return false;
+        }
+    }
+}
+
+/// How the project's own `tsconfig.json` checks its code, over the options every SpacePress file needs,
+/// and the declaration files it names. `None` without one.
+fn own_options(
+    project: &str,
+    host: &Host,
+    app: &tsrs_tsoptions::ParsedCommandLine,
+) -> Option<(tsrs_core::CompilerOptions, Vec<String>)> {
+    let file = ["tsconfig.json", "jsconfig.json"]
+        .map(|name| tspath::combine_paths(project, &[name]))
+        .into_iter()
+        .find(|file| host.fs.file_exists(file))?;
+    let (parsed, _) = tsrs_tsoptions::get_parsed_command_line_of_config_file(&file, None, None, host, None);
+    let parsed = parsed?;
+    let own = parsed.compiler_options()?;
+    let base = app.compiler_options()?;
+    let absolute = |options: &tsrs_core::CompilerOptions| {
+        let from = if options.base_url.is_empty() {
+            options.get_paths_base_path(project)
+        } else {
+            tspath::get_normalized_absolute_path(&options.base_url, project)
+        };
+        options
+            .paths
+            .iter()
+            .flat_map(|paths| paths.iter())
+            .map(|(name, targets)| {
+                let targets = targets.as_ref().map(|targets| {
+                    targets
+                        .iter()
+                        .map(|target| tspath::get_normalized_absolute_path(target, &from))
+                        .collect::<Vec<_>>()
+                });
+                (name.clone(), targets)
+            })
+            .collect::<Vec<_>>()
+    };
+    // Its own names come first: it can map `spacepress/react` too.
+    let mut paths = tsrs_core::collections::OrderedMap::default();
+    for (name, targets) in absolute(&own).into_iter().chain(absolute(&base)) {
+        paths.entry(name).or_insert(targets);
+    }
+    // TypeScript 7 has no `baseUrl`. This is what it was short for.
+    if !own.base_url.is_empty() {
+        let from = tspath::get_normalized_absolute_path(&own.base_url, project);
+        paths.entry("*".to_string()).or_insert(Some(vec![format!("{from}/*")]));
+    }
+    // What changes the meaning of its types. Rules such as `noUnusedLocals` never decided whether it ran.
+    let options = tsrs_core::CompilerOptions {
+        paths: Some(Arc::new(paths)),
+        // Newer language features they name, beside the ones and the DOM every file here has.
+        lib: own.lib.as_ref().map(|lib| {
+            let newer = lib.iter().filter(|name| name.starts_with("lib.es")).cloned();
+            // The parts of the default library. The checker skips the name of the whole, without an error.
+            [
+                "es2022",
+                "dom",
+                "dom.iterable",
+                "dom.asynciterable",
+                "webworker.importscripts",
+                "scripthost",
+            ]
+            .map(|part| format!("lib.{part}.d.ts"))
+            .into_iter()
+            .chain(newer)
+            .collect()
+        }),
+        jsx_import_source: own.jsx_import_source.clone(),
+        experimental_decorators: own.experimental_decorators,
+        // What TypeScript before 7 did without the setting, which is what the code was written against.
+        strict: own.strict.default_if_unknown(tsrs_core::Tristate::False),
+        no_implicit_any: own.no_implicit_any,
+        no_implicit_this: own.no_implicit_this,
+        strict_bind_call_apply: own.strict_bind_call_apply,
+        strict_builtin_iterator_return: own.strict_builtin_iterator_return,
+        strict_function_types: own.strict_function_types,
+        strict_null_checks: own.strict_null_checks,
+        strict_property_initialization: own.strict_property_initialization,
+        use_unknown_in_catch_variables: own.use_unknown_in_catch_variables,
+        skip_lib_check: own.skip_lib_check,
+        ..(*base).clone()
+    };
+    let ambient = parsed
+        .file_names()
+        .iter()
+        .filter(|file| file.ends_with(".d.ts") && !file.contains("/node_modules/"))
+        .cloned()
+        .collect();
+    Some((options, ambient))
+}
+
+/// Whether a `// @ts-ignore` that the checker found covers this position. As in TypeScript, only blank lines and
+/// line comments can stand between the two.
+fn ignored(source: &tsrs_ast::SourceFile, at: u32) -> bool {
+    let starts = tsrs_scanner::get_ecma_line_starts(source);
+    let line_of = |at| tsrs_scanner::compute_line_of_position(starts, at) as usize;
+    let directives: BTreeMap<_, _> = source
+        .comment_directives
+        .get()
+        .iter()
+        .map(|directive| {
+            let at = directive
+                .loc
+                .pos()
+                .expect_source("comment directives have source positions");
+            (line_of(at), directive.kind)
+        })
+        .collect();
+    for line in (0..line_of(at)).rev() {
+        if let Some(kind) = directives.get(&line) {
+            return *kind == tsrs_ast::CommentDirectiveKind::Ignore;
+        }
+        let text = source.text()[starts[line] as usize..starts[line + 1] as usize].trim();
+        if !text.is_empty() && !text.starts_with("//") {
+            return false;
+        }
+    }
+    false
 }
 
 struct Host {
@@ -391,6 +705,7 @@ impl ParseConfigHost for Host {
 /// The OS file system with files laid over it from memory: the embedded declarations under
 /// `<project>/.sp/` and the build's generated declarations under `<dir>/_generated/`. An
 /// overlaid file wins over one on disk at the same path. Writes are refused: the check emits nothing.
+#[derive(Clone)]
 struct Overlay {
     os: &'static dyn FS,
     case_sensitive: bool,
@@ -405,6 +720,30 @@ struct Overlay {
 }
 
 impl Overlay {
+    /// Replay the former native JSX types, including untyped handlers, to identify
+    /// `@ts-expect-error` directives made redundant by React support.
+    fn with_earlier_types(&self) -> Self {
+        let mut earlier = self.clone();
+        for (path, text) in &mut earlier.files {
+            if path.ends_with("/.sp/types/island-child.d.ts") {
+                *text = "export { JSX } from 'spacepress/jsx-runtime';".into();
+            }
+            if !path.ends_with("/.sp/types/spacepress/jsx-runtime.d.ts") {
+                continue;
+            }
+            for part in [
+                " extends ElementInReact",
+                " | ReactChild /* children */",
+                " | ReactStyle",
+            ] {
+                // Without it, the directives would be errors again.
+                debug_assert!(text.contains(part), "jsx-runtime.d.ts has no `{part}`");
+                *text = text.replace(part, "").into();
+            }
+        }
+        earlier
+    }
+
     fn new(project: &str, built: &Built) -> Self {
         let os = tsrs_vfs::osvfs::fs();
         let layout = &built.layout;
@@ -439,9 +778,26 @@ impl Overlay {
         let mut generated_files = Vec::with_capacity(generated.len());
         for (name, text) in editor_types {
             let full = normalize_path_no_trailing(&tspath::combine_paths(project, &[".sp", name]));
-            files.insert(overlay_key(&full, case_sensitive), std::borrow::Cow::Borrowed(*text));
+            // Keep native and Interactivity diagnostics intact. The editor's fallback
+            // `any` would hide untyped callbacks from the checker.
+            let text = if name.ends_with("spacepress/jsx-runtime.d.ts") {
+                text.split_inclusive('\n')
+                    .filter(|line| !line.trim_end().ends_with("// editor only"))
+                    .collect::<String>()
+                    .into()
+            } else {
+                std::borrow::Cow::Borrowed(*text)
+            };
+            files.insert(overlay_key(&full, case_sensitive), text);
             original_paths.push(full);
         }
+        // This declaration is only reachable through the checker's implicit JSX import.
+        let child = tspath::combine_paths(project, &[".sp/types/island-child.d.ts"]);
+        files.insert(
+            overlay_key(&child, case_sensitive),
+            include_str!("typecheck/island-child.d.ts").into(),
+        );
+        original_paths.push(child);
         for (rel, text) in generated {
             let rel_norm = tspath::normalize_slashes(&rel);
             let full = normalize_path_no_trailing(&tspath::combine_paths(project, &[&rel_norm]));

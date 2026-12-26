@@ -1,6 +1,6 @@
 // adminScreen(): a SpacePress Admin screen declared in TypeScript (docs/admin-screens.md).
 import { query, mutation } from "spacepress";
-import { adminScreen, item } from "spacepress/admin";
+import { adminDashboard, adminScreen, defineView, item } from "spacepress/admin";
 
 const listPending = query({}, (_ctx, _input: { limit?: number }) => ({ rows: [{ id: 1, total: 3, shipped: false }] }));
 const markShipped = mutation({}, (_ctx, { id }: { id: number; note?: string }) => ({ id }));
@@ -63,3 +63,17 @@ adminScreen({ title: "Both", view: { action: listPending, fields: { id: {} } }, 
 
 // @ts-expect-error access and capability are exclusive
 adminScreen({ title: "Both access", access: "editor", capability: "read", view: { action: listPending, fields: { id: {} } } });
+
+const pending = defineView({
+  title: "Pending orders",
+  view: { action: listPending, items: "rows", fields: { total: {}, shipped: {} } },
+  widget: { fields: ["total"] },
+});
+adminDashboard({ title: "Orders", widgets: [pending] });
+
+defineView({
+  title: "Pending orders",
+  view: { action: listPending, items: "rows", fields: { total: {} } },
+  // @ts-expect-error a widget can only select fields from the page
+  widget: { fields: ["unknown"] },
+});

@@ -98,7 +98,7 @@ fn candidate(
         integration_review |= !middleware_free_config(&config);
     }
     for dirname in ["src/pages", "src/layouts", "src/components", "src/content", "public"] {
-        for relative in files_under(&root, Path::new(dirname))? {
+        for relative in project::files_under(&root, Path::new(dirname))? {
             let file = relative.to_str().ok_or_else(|| fail("", "file paths must be UTF-8"))?;
             let at = format!("/{file}");
             let read = |error: std::io::Error| fail(&at, error.to_string());
@@ -421,34 +421,6 @@ fn static_element(el: &JSXElement<'_>) -> bool {
                     | "scope"
             )
     }) && el.children.iter().all(static_child)
-}
-
-fn files_under(root: &Path, relative: &Path) -> Result<Vec<PathBuf>, Failure> {
-    unlinked(&Disk, root, relative)?;
-    let path = root.join(relative);
-    let at = relative.to_string_lossy();
-    let report = |e: std::io::Error| fail(&format!("/{at}"), e.to_string());
-    let kind = match path.symlink_metadata() {
-        Ok(meta) => meta.file_type(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(report(e)),
-    };
-    if kind.is_file() {
-        return Ok(vec![relative.to_owned()]);
-    }
-    if !kind.is_dir() {
-        return Err(fail(&format!("/{at}"), "copy requires a regular file or directory"));
-    }
-    let children = fs::read_dir(&path)
-        .map_err(report)?
-        .map(|entry| entry.map(|entry| relative.join(entry.file_name())).map_err(report))
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut files = Vec::new();
-    for child in children {
-        files.extend(files_under(root, &child)?);
-    }
-    files.sort();
-    Ok(files)
 }
 
 fn markdown_page(text: &str, at: &str) -> Result<String, Failure> {

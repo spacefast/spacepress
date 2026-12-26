@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import apiFetch from '@wordpress/api-fetch';
+import { useRegistry } from '@wordpress/data';
 import { decodeEntities } from '@wordpress/html-entities';
 import { image as imageIcon, pencil, trash } from '@wordpress/icons';
 import { useParams, useNavigate, useSearch } from '@wordpress/route';
@@ -64,6 +65,7 @@ function formatMediaDate(value: unknown): string {
 }
 
 export function MediaLibrary() {
+	const registry = useRegistry();
 	const search = object(useSearch({ from: '/media' })),
 		navigate = useNavigate();
 	const page = Math.max(1, Number(search.page) || 1),
@@ -103,7 +105,7 @@ export function MediaLibrary() {
 		if (!files.length) return;
 		setBusy(true);
 		setError('');
-		void Promise.allSettled(files.map(uploadAttachment))
+		void Promise.allSettled(files.map(file => uploadAttachment(registry, file)))
 			.then((results) => {
 				setError(
 					results
@@ -115,7 +117,7 @@ export function MediaLibrary() {
 				setRevision((v) => v + 1);
 			})
 			.finally(() => setBusy(false));
-	}, []);
+	}, [registry]);
 
 	const state = useLoad(async () => {
 		const response: Response = await apiFetch({

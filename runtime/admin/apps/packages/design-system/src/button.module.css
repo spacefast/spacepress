@@ -1,0 +1,40 @@
+/* Links keep native navigation. Classic wp-admin loads screens without the Space theme. */
+@layer wp-ui-components {
+	.action {
+		box-sizing: border-box;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		gap: 8px;
+		height: var( --sp-button-height, 36px );
+		padding: 0 12px;
+		margin: 0;
+		border: 0;
+		border-radius: var( --sp-button-radius, 999px );
+		background: var( --sp-primary, #1efe57 );
+		color: var( --sp-primary-fg, #141414 );
+		font: 500 14px/1.35 var( --sp-font-sans, system-ui );
+		text-decoration: none;
+		white-space: nowrap;
+		cursor: pointer;
+
+		&[data-size="sm"] { height: var( --sp-button-compact-height, 32px ); }
+		&[data-size="icon"] { width: var( --sp-button-height, 36px ); padding: 0; }
+		&[data-variant="ghost"], &[data-variant="tint"] { color: var( --sp-fg, #141414 ); background: transparent; }
+		&[data-variant="tint"], &[data-variant="ghost"]:is( :hover, [aria-expanded="true"], [aria-pressed="true"] ) { background: var( --sp-muted, #1414140f ); }
+		&[data-variant="destructive"] { color: var( --sp-destructive-text, #c21712 ); background: var( --sp-destructive-soft, #ffe7e5 ); }
+		&[data-variant="tint"]:hover { background: var( --sp-muted-hover, #1414141a ); }
+		&[data-variant="default"]:hover { background: var( --sp-primary-hover, #1dea50 ); }
+		&:focus-visible { outline: 2px solid var( --sp-ring, #14141480 ); outline-offset: 2px; }
+		&:disabled { opacity: 0.5; cursor: default; }
+		@media ( pointer: coarse ) { min-height: 44px; min-width: 44px; }
+	}
+}
+
+/* RouterLink supplies its own link shape in the host utility layer. */
+a.action[data-variant] {
+	border-radius: var( --sp-button-radius, 999px );
+	color: var( --sp-fg, #141414 );
+	text-decoration: none;
+}

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { createServer as createHttpServer } from 'node:http';
@@ -6,8 +6,30 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import tailwind from '@tailwindcss/vite';
+import { drawPages, pageModules, published, startChild } from './draw.mjs';
+import { commonjsPackages, loadedFiles, projectAlias, projectNames, reactApp, reactTypes, sassFolders } from './project-names.mjs';
 import { reactFields } from './react-fields.mjs';
 import { build, createFilter, createServer, normalizePath, transformWithOxc } from 'vite';
+
+// A Start SPA can keep client-only plugins and aliases separate from its former
+// server config. Never load vite.config itself, which could start a second server.
+function browserConfig(root) {
+  const file = path.join(root, 'spacepress.vite.ts');
+  if (reactApp() === 'vite' && existsSync(file)) return { configFile: file, envPrefix: 'VITE_' };
+  return { configFile: false, envPrefix: 'PUBLIC_' };
+}
+
+function browserEnv(root) {
+  if (!browserConfig(root).configFile) return;
+  return {
+    name: 'spacepress:browser-env',
+    configResolved(config) {
+      if ([config.envPrefix].flat().some((prefix) => prefix !== 'VITE_')) {
+        throw new Error('spacepress.vite.ts must use only the VITE_ environment prefix');
+      }
+    },
+  };
+}
 
 const assetDirectory = 'spacepress-assets';
 const styleDirectory = 'spacepress-styles';
@@ -82,7 +104,7 @@ function frontendResolve(root, { react = true } = {}) {
   const req = projectRequire(root);
   return {
     alias: [
-      { find: /^@\//, replacement: `${path.join(root, 'src')}/` },
+      { find: /^@\//, replacement: projectAlias(root) },
       ...tailwindFallback(req),
       ...uiFallback(req),
       ...appFallback(req),
@@ -96,29 +118,37 @@ function frontendResolve(root, { react = true } = {}) {
 // HTML drawn ahead of it. The class names come from what is written instead: the module and the files it
 // names, its place, and the app's config. They are the same on every machine, and two apps on one site
 // share a name only when they share the styles too.
-function cssModules(root) {
+// `shared` has the stylesheets PHP pages use too, with the names and the file the compiler gave them.
+function cssModules(root, shared = {}) {
+  const folders = sassFolders(root);
   const read = (file) => { try { return readFileSync(file, 'utf8').replace(/\r\n/g, '\n'); } catch { return ''; } };
   // `@reference "../theme.css"` changes what `@apply` means, as an import or a Tailwind config does.
   const written = (file, seen = new Set()) => {
     if (seen.has(file)) return '';
     seen.add(file);
     const text = read(file);
-    const near = [...text.matchAll(/(?:(?:@(?:reference|import|config|plugin|use|forward)|\bfrom|\bimport)\s*(?:url\(\s*)?|\brequire\(\s*)["']?(\.[^"')\s]+)/g)].map(([, name]) => path.resolve(path.dirname(file), name));
+    const near = [...text.matchAll(/(?:(?:@(?:reference|import|config|plugin|use|forward)|\bfrom|\bimport)\s*(?:url\(\s*)?|\brequire\(\s*)["']?([^"')\s]+)/g)].flatMap(([, name]) => name.startsWith('.') ? path.resolve(path.dirname(file), name) : /\.s[ac]ss$/.test(file) ? [path.dirname(file), ...folders].map((folder) => path.resolve(folder, name)) : []);
     return [text, ...near.flatMap((name) => [...['', '.css', '.scss', '.js', '.cjs', '.mjs', '.ts', '/index.js', '/index.ts'].map((end) => name + end), path.join(path.dirname(name), `_${path.basename(name)}.scss`)]).filter((name) => existsSync(name)).map((name) => written(name, seen))].join('\n');
   };
+  // Asked for each class name of a stylesheet. A server that stays open asks again once the file has changed.
+  const texts = new Map();
+  const text = (file) => { const changed = statSync(file, { throwIfNoEntry: false })?.mtimeMs; const at = texts.get(file); if (at && at.changed === changed && Date.now() - at.made < 1000) { at.made = Date.now(); return at.text; } const now = { changed, made: Date.now(), text: written(file) }; texts.set(file, now); return now.text; };
   let project;
   try { project = JSON.parse(read(path.join(root, 'package.json'))).name; } catch { /* it has none */ }
   // It names the app, and WordPress keeps each one in a folder of that name, so two on a site differ here.
   const config = read(path.join(root, 'spacepress.config.ts'));
   return {
+    ...(folders.length ? { preprocessorOptions: { scss: { loadPaths: folders }, sass: { loadPaths: folders } } } : {}),
     modules: {
       generateScopedName(name, id) {
         const [file, query = ''] = id.split('?');
         const own = normalizePath(path.relative(root, file));
+        // The compiler renames classes only.
+        if (shared[own]) return shared[own].classes[name] ?? name;
         // A package can be installed anywhere, and the build's own files sit in a cache folder.
         const place = /.*(?:^|\/)node_modules\/(.*)/.exec(normalizePath(file))?.[1] ?? (own.startsWith('../') || path.isAbsolute(own) ? path.basename(file) : own);
         // A .vue file can hold several modules.
-        const parts = [config, project, place, /(?:^|&)index=(\d+)/.exec(query)?.[1], written(file)];
+        const parts = [config, project, place, /(?:^|&)index=(\d+)/.exec(query)?.[1], text(file)];
         return `_${name}_${createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 8)}`;
       },
     },
@@ -380,7 +410,7 @@ export async function buildFrontend({
   }
   return publishFrontend({
     root, appDir, inputs: [...inputs], frameworks, compilerEntries,
-    pageImports: pageImports && requested.length > 0, logLevel, plugins: await frameworkPlugins(root, frameworks),
+    pageImports: pageImports && requested.length > 0, logLevel, plugins: [projectNames(root, appDir), ...await frameworkPlugins(root, frameworks)],
   });
 }
 
@@ -484,11 +514,11 @@ export async function serveFrontend({ root, dir, host, port = 0, site, reach, en
     vite = await createServer({
       root,
       base: `${devBase}/`,
-      configFile: false,
+      ...browserConfig(root),
       publicDir: false,
       appType: 'custom',
-      envPrefix: 'PUBLIC_',
       css: cssModules(root),
+      oxc: reactTypes(),
       resolve: frontendResolve(root),
       optimizeDeps: {
         entries: [...modules.values()].map((entry) => entry.source),
@@ -496,7 +526,7 @@ export async function serveFrontend({ root, dir, host, port = 0, site, reach, en
         // build still refuses a page that uses one.
         rolldownOptions: { shimMissingExports: true },
       },
-      plugins: [tailwind(), react({ exclude: [resourceQuery, /\/node_modules\//, ...patterns(root, frameworks.preact)] }), reactJsx(),
+      plugins: [browserEnv(root), tailwind(), projectNames(root, await resolveAppDir(root, dir)), react({ exclude: [resourceQuery, /\/node_modules\//, ...patterns(root, frameworks.preact)] }), reactJsx(),
         ...await frameworkPlugins(root, frameworks), {
           name: 'spacepress:dev-launchers',
           resolveId(id) { if (modules.has(id)) return `\0${id}`; },
@@ -563,7 +593,7 @@ export async function buildStyles({ root, styles, dir }) {
     async produce(output) {
       const result = {};
       if (!styles.length) return { result, immutableFiles: [] };
-      const manifest = await viteBuild({ root, output, inputs: [...sources].map(([file, name]) => [name, file]), plugins: [], logLevel: 'warn' });
+      const manifest = await viteBuild({ root, output, inputs: [...sources].map(([file, name]) => [name, file]), plugins: [], appDir, logLevel: 'warn' });
       for (const file of styles) {
         const source = manifestKey(file);
         const entry = manifest[source];
@@ -593,7 +623,7 @@ register(${JSON.stringify(island.namespace)}, Component, ${JSON.stringify(island
 
 // Every entry in a build shares one observer, including when a router region reuses
 // the same element for a different island.
-const reactRootsSource = `import { Component, createElement, Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+const reactRootsSource = `import { Component, createContext, createElement, Fragment, startTransition, useEffect, useInsertionEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { createRoot, hydrateRoot } from "react-dom/client";
 
@@ -602,6 +632,8 @@ const roots = new WeakMap();
 const waiting = new Set();
 // Islands that came with a navigation rather than with the document.
 const arrived = new WeakSet();
+// Islands that came with the document. React can move them, and then they arrive a second time.
+const original = new WeakSet();
 // Elements React has drawn in before.
 const drawn = new WeakSet();
 // Slots React made for server children it showed once more. The router doesn't know them.
@@ -617,10 +649,42 @@ let guestCount = 0;
 // A page from a runtime that doesn't announce it has no such element, and nothing waits.
 let read = typeof document === "undefined" || !document.querySelector('[data-wp-init="callbacks.ready"]');
 const readable = (el) => read || !el.closest("[data-wp-router-region]");
+// WordPress can finish reading after load. On an imported page drawn entirely in the browser,
+// a visitor's first Tab would leave the document before it had a single stop. Give that focus
+// to the first control we draw, unless the visitor has moved on in the meantime.
+function firstTab() {
+  const stops = "a[href],area[href],button,input,select,textarea,summary,iframe,audio[controls],video[controls],[contenteditable],[tabindex]";
+  const pending = new AbortController();
+  const { signal } = pending;
+  let tab = false;
+  const cancel = () => pending.abort();
+  window.addEventListener("keydown", (event) => {
+    if (event.key !== "Tab" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey ||
+        !event.isTrusted || event.defaultPrevented || event.target !== document.body ||
+        !waiting.size || document.querySelector(stops + ",[data-sp-ssr]")) return;
+    event.preventDefault();
+    tab = true;
+    for (const name of ["pointerdown", "keydown", "focusin", "blur"]) window.addEventListener(name, cancel, { signal });
+  }, { once: true, signal });
+  return () => {
+    const focus = tab && !signal.aborted && document.activeElement === document.body;
+    cancel();
+    if (!focus) return;
+    const candidates = [...document.querySelectorAll(stops)].filter((el) => el.tabIndex >= 0);
+    candidates.sort((a, b) => (a.tabIndex || Infinity) - (b.tabIndex || Infinity));
+    for (const el of candidates) {
+      el.focus();
+      if (document.activeElement !== document.body) break;
+    }
+  };
+}
 function whenRead() {
   if (read) return;
   if (document.documentElement.dataset.spRouter === "ready") { read = true; return; }
-  const go = () => { if (!read) { read = true; retry(); } };
+  // Register every nested island before committing the outer one. A visitor can
+  // already be clicking a control whose server element the redraw will replace.
+  const focus = imported && firstTab();
+  const go = () => { if (!read) { read = true; flushSync(retry); if (focus) focus(); } };
   document.addEventListener("sp:router-ready", go, { once: true });
   // The router's script can fail to load. Importing it again gives the same module, or the same error.
   const { src } = document.getElementById("spacepress-router-js-module") ?? {};
@@ -629,48 +693,105 @@ function whenRead() {
 }
 const hasComment = (el) => document.createTreeWalker(el, NodeFilter.SHOW_COMMENT).nextNode() !== null;
 
+// Tells a stand-in for \`next/dynamic\` that the server's HTML is still on the page.
+const Replacing = (globalThis[Symbol.for("spacepress.replacing")] ??= createContext(false));
+
 // An island among another island's server children renders through that island's slot. It is then
-// inside whatever the outer component puts around its children, so React contexts reach it.
-function Guest({ guest, tree }) {
-  const { el } = guest;
-  const [ready, setReady] = useState(guest.taken);
-  // React runs these again when a Suspense boundary shows its children once more. The server's HTML
-  // is only there the first time.
+// inside whatever the outer component puts around its children, so React contexts reach it. React can't
+// adopt HTML there, so it draws the island anew. HTML the build drew stays until all of that is ready.
+function Guest({ guest, tree, now = false }) {
+  const { el, drawn } = guest;
+  const [ready, setReady] = useState(guest.taken || now);
+  // An outer island drawn in the same step takes its elements out of the page first, and the focus with them.
+  useState(() => { guest.active ??= el.contains(document.activeElement) ? document.activeElement : null; });
+  useLayoutEffect(() => { if (!ready) { if (drawn) startTransition(() => setReady(true)); else setReady(true); } }, [ready, drawn]);
+  // A Suspense boundary can show its children once more. The server's HTML is only there the first time.
+  const [first, setFirst] = useState(!guest.taken);
   useLayoutEffect(() => {
+    if (!ready || !guest.focus) return;
+    if (guest.typed) writeFields(el, guest.typed);
+    guest.focus();
+    guest.typed = guest.focus = null;
+    setFirst(false);
+  }, [ready, guest, el]);
+  return ready ? createElement(Fragment, null, createElement(Emptied, { guest }),
+    createPortal(createElement(Replacing.Provider, { value: first && drawn && el }, createElement(GuestBoundary, { tree })), el)) : null;
+}
+
+// Stands before the island, so React runs this right before it puts the island's elements in.
+function Emptied({ guest }) {
+  useInsertionEffect(() => {
     if (guest.taken) return;
     guest.taken = true;
-    guest.typed = readFields(el);
-    el.replaceChildren();
-    setReady(true);
-  }, [guest, el]);
-  useLayoutEffect(() => { if (ready && guest.typed) { writeFields(el, guest.typed); guest.typed = null; } }, [ready, guest, el]);
-  return ready ? createPortal(createElement(GuestBoundary, { tree }), el) : null;
+    guest.typed = readFields(guest.el, document.activeElement === document.body ? guest.active : document.activeElement);
+    guest.active = null;
+    // One that came with a navigation takes the focus, as if there had been no HTML.
+    guest.focus = original.has(guest.el) ? quietFocus(guest.el) : () => {};
+    guest.el.replaceChildren();
+  }, [guest]);
+  return null;
 }
+
+// React gives an element with \`autoFocus\` the focus when it makes it. The server's HTML had already done that, and
+// adopting HTML tells the component nothing. So the first focus of the same element isn't told either.
+function quietFocus(el) {
+  const own = (name) => [...el.querySelectorAll(name)].filter((item) => item.parentElement.closest("sp-slot, sp-slot-host, " + selector) === el);
+  const sent = [...el.querySelectorAll("[autofocus]")].map((item) => item.localName + own(item.localName).indexOf(item));
+  const quiet = (event) => { const { target } = event; if (el.contains(target) && sent.includes(target.localName + own(target.localName).indexOf(target))) event.stopImmediatePropagation(); };
+  for (const name of ["focusin", "focusout"]) window.addEventListener(name, quiet, true);
+  // A visitor who is already somewhere else on the page stays there.
+  const elsewhere = document.activeElement !== document.body && !el.contains(document.activeElement) ? document.activeElement : null;
+  return () => {
+    if (elsewhere?.isConnected && el.contains(document.activeElement)) elsewhere.focus({ preventScroll: true });
+    for (const name of ["focusin", "focusout"]) window.removeEventListener(name, quiet, true);
+  };
+}
+
+// React draws a second time when a drawing fails, and also reports the first error. The boundary below has told that one.
+// It reports a part that the build left to the browser too, which is no error.
+const caught = new WeakSet();
+const options = { onRecoverableError(error) { if (!caught.has(error?.cause) && error?.digest !== "spacepress") report(error); } };
+function report(error) { if (typeof reportError === "function") reportError(error); else setTimeout(() => { throw error; }); }
 
 // Each island used to be its own root. One that throws must still leave the others on the page, and
 // gets another try when its props change.
 class GuestBoundary extends Component {
   constructor(props) { super(props); this.state = { failed: false, tree: props.tree }; }
   static getDerivedStateFromProps({ tree }, state) { return tree === state.tree ? null : { failed: false, tree }; }
-  static getDerivedStateFromError() { return { failed: true }; }
-  componentDidCatch(error) { if (typeof reportError === "function") reportError(error); else setTimeout(() => { throw error; }); }
+  static getDerivedStateFromError(error) { if (error instanceof Object) caught.add(error); return { failed: true }; }
+  componentDidCatch(error) { report(error); }
   render() { return this.state.failed ? null : this.props.tree; }
 }
 
 // What a visitor typed into the server's HTML before the script ran.
 const fieldsOf = (el) => [...el.querySelectorAll("input, textarea, select")];
-function readFields(el) {
+function readFields(el, focused) {
   const fields = fieldsOf(el);
-  const active = fields.indexOf(document.activeElement);
+  const active = fields.indexOf(focused);
   const changed = fields.map((field) => field.type === "checkbox" || field.type === "radio" ? field.checked !== field.defaultChecked && { checked: field.checked }
     : field.localName === "select" ? [...field.options].some((option) => option.selected !== option.defaultSelected) && { options: [...field.options].map((option) => [option.value, option.selected]) }
     : field.type !== "file" && field.value !== field.defaultValue && { value: field.value });
-  if (active < 0 && !changed.some(Boolean)) return null;
+  // A link or a button can have the focus too.
+  const other = active < 0 && focused && el.contains(focused) ? sameAs(el, focused) : null;
+  if (active < 0 && !other && !changed.some(Boolean)) return null;
   let range;
   try { range = active < 0 ? undefined : [fields[active].selectionStart, fields[active].selectionEnd]; } catch { /* not a text field */ }
-  return { shape: fields.map((field) => field.localName + field.type).join(), changed, active, range };
+  return { shape: fields.map((field) => field.localName + field.type).join(), changed, active, range, other };
 }
-function writeFields(el, { shape, changed, active, range }) {
+// Finds the element drawn anew in the place of this one. Nothing gets the focus when the two aren't alike.
+function sameAs(el, was) {
+  const all = (name) => [...el.getElementsByTagName(name)];
+  const { localName, textContent } = was;
+  const at = all(localName).indexOf(was);
+  const href = was.getAttribute("href");
+  const label = was.getAttribute("aria-label");
+  return () => {
+    const made = all(localName)[at];
+    if (made && made.textContent === textContent && made.getAttribute("href") === href && made.getAttribute("aria-label") === label) return made;
+  };
+}
+function writeFields(el, { shape, changed, active, range, other }) {
+  if (other && (document.activeElement === document.body || el.contains(document.activeElement))) other()?.focus({ preventScroll: true });
   const fields = fieldsOf(el);
   if (fields.map((field) => field.localName + field.type).join() !== shape) return;
   changed.forEach((was, i) => {
@@ -694,8 +815,10 @@ function writeFields(el, { shape, changed, active, range }) {
   }
 }
 
+const newGuest = (el) => ({ el, key: "sp-" + ++guestCount, drawn: el.dataset.spSsr === "1" && !drawn.has(el), taken: false, active: null, typed: null, focus: null });
+
 function guestRoot(host, el) {
-  const guest = { el, key: "sp-" + ++guestCount, taken: false, typed: null };
+  const guest = newGuest(el);
   const set = (guests) => { host.guests = guests; for (const run of host.listeners) run(); };
   return {
     render(tree) {
@@ -706,18 +829,33 @@ function guestRoot(host, el) {
   };
 }
 
+// Draws an island anew in place of HTML it can't adopt, by the same steps as one inside another.
+function replacingRoot(el) {
+  const root = createRoot(document.createElement("div"), options);
+  const guest = newGuest(el);
+  // There is no mounted parent here. Until this tree can commit, including
+  // any lazy parts, the server's HTML stays in the separate portal target.
+  return { render: (tree) => root.render(createElement(Guest, { guest, tree, now: true })), unmount: () => root.unmount() };
+}
+
 function ServerSlot({ html, slot, host }) {
   const guests = useSyncExternalStore(host.subscribe, () => host.guests, () => none);
   // A component can place its children twice. The server's HTML is in one place only, and so are the
   // islands in it. An effect keeps its claim while a Suspense boundary hides this.
   const [me] = useState(() => ({}));
   const owner = useSyncExternalStore(host.subscribe, () => host.owner, () => null);
+  // React runs a child's effects before its parent's. So the islands inside come with an outer one that is drawn anew,
+  // in one step. HTML it adopts has to be adopted first. A render that React drops leaves \`first\` behind, and then
+  // the effect below decides.
+  if (host.anew) host.first ??= me;
+  const mine = owner === me || (owner === null && host.first === me);
+  useLayoutEffect(() => { if (!host.owner && host.first === me) { host.owner = me; for (const run of [...host.listeners]) run(); } }, [host, me]);
   useEffect(() => {
     if (!host.owner) { host.owner = me; for (const run of [...host.listeners]) run(); }
   }, [host, me, owner]);
   useEffect(() => () => { if (host.owner === me) { host.owner = null; for (const run of [...host.listeners]) run(); } }, [host, me]);
   return createElement(Fragment, null, createElement(SlotContent, { html, slot, host }),
-    owner === me ? guests.map(({ guest, tree }) => createElement(Guest, { key: guest.key, guest, tree })) : null);
+    mine ? guests.map(({ guest, tree }) => createElement(Guest, { key: guest.key, guest, tree, now: host.anew })) : null);
 }
 
 function SlotContent({ html, slot, host }) {
@@ -838,7 +976,7 @@ function leave(el, state) {
   el.removeChild = (node) => node.parentNode === el && !state.served?.includes(node) ? Node.prototype.removeChild.call(el, node) : node;
   state.root.unmount();
   delete el.removeChild;
-  state.root = undefined;
+  state.root = state.first = undefined;
   drawn.add(el);
 }
 
@@ -863,8 +1001,10 @@ function render(el, state) {
   // even when the props are unchanged. Only React decides where they appear.
   const incoming = spHasChildren === "1" && spSsr !== "1" && el.querySelector(":scope > sp-slot");
   // The router removed the comments, and React can't adopt a Suspense boundary's HTML without them.
-  const adopt = !state.root && spSsr === "1" && !state.host && !drawn.has(el) && (el.dataset.spComments !== "1" || hasComment(el));
+  // What it draws changes with the clock or by chance, so it can't match: React starts over in its place.
+  const adopt = !state.root && spSsr === "1" && !state.host && !drawn.has(el) && el.dataset.spRedraw !== "1" && (el.dataset.spComments !== "1" || hasComment(el));
   if (!incoming && state.root && state.props === spProps && state.children === spHasChildren) return;
+  if (!state.root) state.anew = !adopt;
   const props = spProps ? JSON.parse(spProps) : {};
   if (spHasChildren === "1") {
     if (incoming) {
@@ -879,14 +1019,20 @@ function render(el, state) {
     }
     props.children = state.slot;
   } else {
+    // The server has cleared them, so they don't come back later.
+    slots.delete(el);
     state.slot = undefined;
   }
   const tree = createElement(state.island.component, props);
   if (adopt) {
     state.served = [...el.childNodes];
-    state.root = hydrateRoot(el, tree);
+    // Navigation can remove an island before React has adopted its HTML.
+    state.root = hydrateRoot(el, tree, { onRecoverableError(error) {
+      if (state.left && /error #424;|received an early update/.test(error?.message)) return;
+      options.onRecoverableError(error);
+    } });
   } else {
-    state.root ??= state.host ? guestRoot(state.host, el) : createRoot(el);
+    state.root ??= state.host ? guestRoot(state.host, el) : spSsr === "1" && !drawn.has(el) ? replacingRoot(el) : createRoot(el, options);
     // At once, so an emptied island is never shown.
     if (again && !state.host) flushSync(() => state.root.render(tree)); else state.root.render(tree);
   }
@@ -947,7 +1093,9 @@ function update(el) {
       return;
     }
     roots.delete(el);
+    original.delete(el);
     current.cancel?.();
+    current.left = !el.isConnected;
     if (current.root) leave(el, current);
     delete el.dataset.spScheduled;
     delete el.dataset.spHydrated;
@@ -963,6 +1111,18 @@ function update(el) {
     state.cancel = undefined;
     render(el, state);
   });
+}
+
+// The build drew an island for a page that has just been opened. When one comes into a component that is already on the
+// page, that one has gone on since, so nobody sees the build's HTML. This runs before the browser paints.
+function outdated(el) {
+  if (!imported || roots.has(el) || el.dataset.spSsr !== "1") return;
+  let host = hostOf(el);
+  while (host && !roots.get(host)?.root) host = hostOf(host);
+  if (!host) return;
+  const slot = findOwnSlot(el);
+  el.replaceChildren(...(slot ? [slot] : []));
+  delete el.dataset.spSsr;
 }
 
 // The WordPress router can keep the element but replace its attributes. History
@@ -982,7 +1142,16 @@ function observe() {
       if (change.type === "attributes") affected.add(change.target);
       for (const node of change.removedNodes) collect(node);
       for (const node of change.addedNodes) {
-        if (settled && node.nodeType === 1) for (const el of [...(node.matches(selector) ? [node] : []), ...node.querySelectorAll(selector)]) arrived.add(el);
+        // A newly mounted layout moves its server slot into React. That second
+        // insertion still belongs to the same page, even if a child's script
+        // has not registered yet. Only check for stale context on arrival.
+        if (settled && node.nodeType === 1) {
+          for (const el of [...(node.matches(selector) ? [node] : []), ...node.querySelectorAll(selector)]) {
+            if (arrived.has(el)) continue;
+            arrived.add(el);
+            outdated(el);
+          }
+        }
         collect(node);
         if (node.localName === "sp-slot" && roots.has(change.target)) affected.add(change.target);
       }
@@ -1001,7 +1170,13 @@ export function register(namespace, component, loading, usedBy) {
     document.addEventListener("DOMContentLoaded", () => register(namespace, component, loading, usedBy), { once: true });
     return;
   }
-  if (components.size === 0) { observe(); whenRead(); watchRouter().catch(() => {}); }
+  if (components.size === 0) {
+    // Without islands in the first document, this script came with a navigation too.
+    if (!settled) for (const el of document.querySelectorAll(selector)) original.add(el);
+    observe();
+    whenRead();
+    watchRouter().catch(() => {});
+  }
   components.set(namespace, { component, loading, usedBy });
   for (const el of document.querySelectorAll(selector)) {
     if (el.dataset.spReactIsland === namespace) update(el);
@@ -1069,6 +1244,74 @@ const assetKey = (root, id) => {
   return normalizePath(path.relative(root, file)) + (query ? `?${query}` : '');
 };
 
+const stylesheet = /\.(css|scss|sass|less|styl)(?:$|\?(?!.*(?:raw|url|inline)))/;
+
+// The stylesheets each entry needs, in the order it imports them, as Next.js links them. Vite puts a stylesheet
+// in the file of whichever chunk its importer lands in, so one that two islands share could come too early or too
+// late. Here sheets share a file only when they follow each other everywhere, and one that PHP pages use too is
+// alone, since the page links the compiler's copy.
+function styleOrder(root, shared) {
+  const lists = new Map();
+  /** Module → the parts it loads with `import()`, its own imports' too. */
+  const parts = new Map();
+  const group = new Map();
+  const files = new Map();
+  const own = (id) => normalizePath(path.relative(root, id.split('?')[0]));
+  return {
+    /** Entry's file → its stylesheets, as `/spacepress-islands/…` or the compiler's own file name. After them come those of the parts in `drawn`, whose HTML is in the page too. */
+    of: (entry, drawn = new Set()) => {
+      const seen = new Set([entry]);
+      for (const id of seen) for (const part of parts.get(id) ?? []) if (drawn.has(part)) seen.add(part);
+      return [...new Set([...seen].flatMap((id) => lists.get(id) ?? []).flatMap((id) => { const one = shared[own(id)]; return one ? [...one.composed ?? [], one.file] : files.get(group.get(id)) ?? []; }))];
+    },
+    name: (id) => group.get(id) ?? null,
+    plugin: {
+      name: 'spacepress:style-order',
+      buildEnd() {
+        const starts = new Set([...this.getModuleIds()].filter((id) => this.getModuleInfo(id)?.isEntry));
+        for (const start of starts) {
+          const seen = new Set();
+          const list = [];
+          const later = [];
+          const pending = [start];
+          while (pending.length) {
+            const id = pending.pop();
+            if (seen.has(id)) continue;
+            seen.add(id);
+            if (stylesheet.test(id)) { list.push(id); continue; }
+            const info = this.getModuleInfo(id);
+            later.push(...(info?.dynamicallyImportedIds ?? []));
+            pending.push(...[...(info?.importedIds ?? [])].reverse());
+          }
+          lists.set(start, list);
+          parts.set(start, later);
+          for (const id of later) starts.add(id);
+        }
+        // What comes right after a sheet, when that is the same sheet everywhere.
+        const next = new Map();
+        const before = new Map();
+        for (const list of lists.values()) list.forEach((id, i) => {
+          for (const [links, other] of [[next, list[i + 1]], [before, list[i - 1]]]) links.set(id, links.has(id) && links.get(id) !== other ? null : other);
+        });
+        let count = 0;
+        for (const id of next.keys()) {
+          const from = before.get(id);
+          if (from && next.get(from) === id && !shared[own(id)] && !shared[own(from)]) continue;
+          const name = `styles-${count++}`;
+          for (let at = id; at;) {
+            group.set(at, name);
+            const to = next.get(at);
+            at = to && before.get(to) === at && !shared[own(to)] && !shared[own(at)] ? to : undefined;
+          }
+        }
+      },
+      generateBundle(_options, bundle) {
+        for (const item of Object.values(bundle)) if (item.type === 'asset' && item.fileName.endsWith('.css')) for (const name of item.names) files.set(name.replace(/\.css$/, ''), `/${islandDirectory}/${item.fileName}`);
+      },
+    },
+  };
+}
+
 // Which modules of the bundle Vite made for an asset, and the data: URL of each one the bundle holds inside.
 // The others are files, which the manifest names. Only Vite's own answer is read, and nothing of it is run.
 function bundledAssets(root, assets) {
@@ -1099,6 +1342,23 @@ function builtAssets(root, manifest, assets) {
   };
 }
 
+// `new URL('./file', import.meta.url)`: the bundle has such a file under a name of its own.
+function builtUrls(root, manifest) {
+  return {
+    name: 'spacepress:built-urls',
+    enforce: 'pre',
+    transform(code, id) {
+      if (id.includes('/node_modules/') || !/\bimport\.meta\.url\b/.test(code)) return null;
+      const out = code.replace(/(\bnew\s+URL\(\s*)(["'])([^"']+)\2(\s*,\s*import\.meta\.url)/g, (all, start, quote, name, end) => {
+        const file = manifest[normalizePath(path.relative(root, path.resolve(path.dirname(id.split('?')[0]), name)))]?.file;
+        return file ? `${start}${JSON.stringify(`./${file}`)}${end}` : all;
+      });
+      return out === code ? null : { code: out, map: null };
+    },
+  };
+}
+
+/** For a project written by hand: each island's fixed props, in this process. */
 async function renderStaticSsr(root, islands, { manifest, assets, logLevel }) {
   const withSsr = islands.filter((island) => Array.isArray(island.ssrCases) && island.ssrCases.length > 0);
   if (!withSsr.length) return new Map();
@@ -1181,7 +1441,7 @@ async function renderStaticSsr(root, islands, { manifest, assets, logLevel }) {
                   }),
                 }
               : (entry.props ?? {});
-            rendered[entry.key] = ReactDOMServer.renderToString(React.createElement(Component, props));
+            rendered[entry.key] = published(ReactDOMServer.renderToString(React.createElement(Component, props)));
           } catch (error) {
             // It reads browser globals while it renders, say. The browser draws it.
             unseen(island, error);
@@ -1204,7 +1464,81 @@ async function renderStaticSsr(root, islands, { manifest, assets, logLevel }) {
   return ssrByNamespace;
 }
 
-let islandBuilds = Promise.resolve();
+/** For an imported app: what its own pages show, drawn in processes of their own. */
+async function drawApp(root, islands, options) {
+  // A project's .env can ask for development. Visitors never get what React says to a developer.
+  const mode = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'production';
+  try { return await drawAppPages(root, islands, options); } finally { if (mode === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = mode; }
+}
+
+async function drawAppPages(root, islands, { appDir, manifest, assets, shared, pages, sitemaps, logLevel }) {
+  const none = { drawings: {}, modules: new Set() };
+  if (!pages?.length && !islands.some((island) => island.ssrCases?.length)) return none;
+  const req = projectRequire(root);
+  try {
+    for (const name of ['react', 'react-dom/server']) req.resolve(name);
+  } catch {
+    return none;
+  }
+  const resolve = frontendResolve(root, { react: false });
+  const ownApp = resolve.alias.find(({ find }) => find.test('spacepress/app'));
+  const linkModule = ownApp?.replacement ?? req.resolve('spacepress/app');
+  const modules = new Set();
+  const server = await createServer({
+    root,
+    configFile: false,
+    logLevel: 'silent',
+    publicDir: false,
+    // The same variables as the bundle, or the HTML would differ from what the browser draws.
+    mode: 'production',
+    envPrefix: 'PUBLIC_',
+    appType: 'custom',
+    // The drawings run React's production build, which has no runtime for development's JSX.
+    oxc: { jsx: { runtime: 'automatic', development: false }, ...reactTypes() },
+    css: cssModules(root, shared),
+    // The SSR plugin below resolves React to Node's instance in the project.
+    resolve: { ...resolve, alias: resolve.alias.filter((item) => item !== ownApp) },
+    ssr: {
+      external: ['react', 'react-dom'],
+      // A linked spacepress package can live outside the project's React dependency tree.
+      noExternal: ['spacepress'],
+    },
+    plugins: [
+      tailwind(),
+      projectNames(root, appDir),
+      reactJsx(),
+      builtAssets(root, manifest, assets),
+      builtUrls(root, manifest),
+      pageModules(linkModule),
+      // This server reads a file only to run it, so these are the parts whose HTML was drawn.
+      { name: 'spacepress:drawn-modules', transform(_code, id) { modules.add(id); } },
+      {
+        name: 'spacepress:ssr-external-react',
+        enforce: 'pre',
+        resolveId(id) {
+          if (/^react(?:-dom)?(?:\/|$)/.test(id)) {
+            try {
+              return { id: pathToFileURL(req.resolve(id)).href, external: true };
+            } catch {
+              return null;
+            }
+          }
+          return null;
+        },
+      },
+      commonjsPackages(async (url) => { const child = startChild({ root, env: drawingEnv() }); try { return await child.call('exportsOf', url); } finally { child.stop(); } }),
+    ],
+    server: { middlewareMode: true, hmr: false, watch: null },
+  });
+  try {
+    const drawn = await drawPages({ server, root, env: drawingEnv(), islands, pages: pages ?? [], sitemaps, built: new Set(Object.values(manifest).flatMap(({ file, assets: more = [] }) => [file, ...more]).map((file) => `/${islandDirectory}/${file}`)), unreadable, warn: (text, broken) => { if (broken || logLevel !== 'silent') console.warn(text); } });
+    if (drawn.failed && process.env.SP_REQUIRE_HTML === '1') throw new Error('Some components are missing from the first HTML, and SP_REQUIRE_HTML=1 asks for all of them. The messages above name each one.');
+    return { ...drawn, modules };
+  } finally {
+    await server.close();
+  }
+}
 
 // Visitors get the HTML of a drawn island, so one that reads a private variable must find it empty, as
 // it does in the browser. What stays is public or belongs to the system.
@@ -1216,6 +1550,10 @@ function hidePrivateVariables() {
   for (const [name] of hidden) delete process.env[name];
   return () => { for (const [name, value] of hidden) process.env[name] ??= value; };
 }
+/** The same for a process of its own. */
+const drawingEnv = () => Object.fromEntries(Object.entries(process.env).filter(([name]) => drawable.test(name) || system.test(name)));
+
+let islandBuilds = Promise.resolve();
 
 // Creates public/ and <dir>/_generated/ and holds the build lock for public/<directory> while `use` runs.
 async function withGeneratedLock(root, appDir, directory, use) {
@@ -1323,7 +1661,7 @@ function reactJsx() {
       handler(code) {
         const { body } = this.parse(code);
         // A `require` of the file's own loads nothing.
-        const own = body.map((item) => item.declaration ?? item).some((item) => [item, ...item.declarations ?? [], ...item.specifiers ?? []].some(({ id, local }) => (id ?? local)?.name === 'require'));
+        const own = body.map((item) => item.declaration ?? item).some((item) => [item, ...item.declarations ?? [], ...item.specifiers ?? []].some(({ id, local }) => { const name = id ?? local; return name && /(?:^|[^\w$.])require(?![\w$]|\s*:)/.test(code.slice(name.start, name.end)); }));
         const sources = body.flatMap((item) => item.type === 'ImportDeclaration'
           ? /^spacepress\/jsx-(?:dev-)?runtime$/.test(item.source.value) || item.source.value === 'spacepress' && item.specifiers.some((part) => part.imported?.name === 'createElement') ? [item.source] : []
           : item.type === 'VariableDeclaration' && !own
@@ -1337,8 +1675,8 @@ function reactJsx() {
 }
 
 // Page code always finds `window`, so a branch for when there is none is server code: the build leaves it
-// out of what visitors download. It runs after JSX and types are gone. A worker has no window, and Vite
-// builds workers without these plugins.
+// out of what visitors download. It runs after JSX and types are gone. A worker has no window, and
+// viteBuild leaves this out of its plugins.
 function browserOnly() {
   return {
     name: 'spacepress:browser-only',
@@ -1351,28 +1689,32 @@ function browserOnly() {
 }
 
 // One production Vite build of `inputs` ([name, project-relative file]) into `output`; answers its manifest.
-async function viteBuild({ root, output, inputs, plugins, logLevel }) {
+async function viteBuild({ root, output, inputs, plugins, appDir, shared, groups, logLevel }) {
+  const loaded = process.env.SP_FRONTEND_LOADED && loadedFiles(process.env.SP_FRONTEND_LOADED);
   await build({
     root,
-    configFile: false,
+    ...browserConfig(root),
     logLevel,
     base: './',
     publicDir: false,
-    envPrefix: 'PUBLIC_',
-    plugins: [tailwind(), ...plugins, reactJsx(), browserOnly()],
-    worker: { plugins: () => [reactJsx()] },
-    oxc: { jsx: { runtime: 'automatic' } },
-    css: cssModules(root),
+    plugins: [browserEnv(root), tailwind(), ...plugins, reactJsx(), browserOnly(), loaded?.plugin],
+    // Vite builds a worker on its own, without the plugins above.
+    worker: { plugins: () => [projectNames(root, appDir), reactJsx(), loaded?.plugin] },
+    oxc: { jsx: { runtime: 'automatic' }, ...reactTypes() },
+    css: cssModules(root, shared),
     resolve: frontendResolve(root),
     build: {
       outDir: output,
       manifest: true,
       reportCompressedSize: false,
+      // Next.js gives every imported file an address of its own, and Vite would write a small one into the code.
+      ...(loaded || reactApp() === 'next' ? { assetsInlineLimit: (name) => { loaded?.inlined(name); return reactApp() === 'next' ? false : undefined; } } : {}),
       rolldownOptions: {
         input: Object.fromEntries(inputs.map(([name, file]) => [name, path.resolve(root, file)])),
         // Reads only the files behind the names a page imports from a package without side effects, as
         // webpack and Turbopack do. A broken file the page never uses then doesn't fail the build.
         experimental: { lazyBarrel: true },
+        ...(groups ? { output: { codeSplitting: { groups: [{ debugName: 'stylesheets', test: stylesheet, name: groups, minSize: 0 }] } } } : {}),
       },
     },
   });
@@ -1400,21 +1742,26 @@ const frontendLeftovers = ['.frontend-'];
  * optionally runs build-time `renderToString` SSR for static-prop call sites, and writes
  * `<dir>/_generated/react-islands.json`.
  */
-export async function buildReactIslands({ root = process.cwd(), dir, islands = [], logLevel = 'warn' } = {}) {
+export async function buildReactIslands({ root = process.cwd(), dir, islands = [], styles, pages, sitemaps, logLevel = 'warn' } = {}) {
+  // Only an imported app has its stylesheets in the order its framework gave them. A project written by hand gets Vite's.
+  const app = Boolean(reactApp());
+  const shared = app && styles || {};
   root = await realpath(root);
   const appDir = await resolveAppDir(root, dir);
   const header = '{"generatedBy":"spacepress-frontend","islands":';
+  // What was drawn for an imported app's pages.
+  let drawings;
   return withGeneratedLock(root, appDir, islandDirectory, ({ publicDir, generated }) => publishStaged({
     appDir, publicDir, generated, directory: islandDirectory, metadataName: 'react-islands.json',
     owns: (text) => text.startsWith(header),
-    serialize: (result) => `${header}${JSON.stringify(result)}}\n`,
+    serialize: (result) => `${header}${JSON.stringify(result)}${drawings ? `,"drawings":${JSON.stringify(drawings)}` : ''}}\n`,
     kind: 'React island', label: 'React islands build',
     async produce(output, staging) {
       const entryDir = path.join(staging, 'entries');
       await mkdir(entryDir, { recursive: true });
       const inputs = [];
       const islandEntries = new Map();
-      const writes = [writeFile(path.join(entryDir, reactRootsFile), reactRootsSource)];
+      const writes = [writeFile(path.join(entryDir, reactRootsFile), `const imported = ${app};\n${reactRootsSource}`)];
       for (const island of islands) {
         const targetAbs = path.resolve(root, island.source);
         const relImport = normalizePath(path.relative(entryDir, targetAbs));
@@ -1439,15 +1786,17 @@ export async function buildReactIslands({ root = process.cwd(), dir, islands = [
 
       const result = {};
       if (!inputs.length) return { result, immutableFiles: [] };
+      const assets = new Map();
+      const order = styleOrder(root, shared);
       // Drawing takes private variables out of process.env, which a bundle build may need. So the two
       // take turns, and so do builds that run at once.
-      const assets = new Map();
       const turn = islandBuilds.then(async () => {
-        const built = await viteBuild({ root, output, inputs, plugins: [reactFields(), bundledAssets(root, assets)], logLevel });
-        return [built, await renderStaticSsr(root, islands, { manifest: built, assets, logLevel })];
+        const built = await viteBuild({ root, output, inputs, plugins: [projectNames(root, appDir), reactFields(), bundledAssets(root, assets), app && order.plugin], appDir, shared, groups: app ? order.name : undefined, logLevel });
+        return [built, app ? await drawApp(root, islands, { appDir, manifest: built, assets, shared, pages, sitemaps, logLevel })
+          : { html: await renderStaticSsr(root, islands, { manifest: built, assets, logLevel }) }];
       });
       islandBuilds = turn.catch(() => {});
-      const [manifest, ssrByNamespace] = await turn;
+      const [manifest, drawn] = await turn;
       await mkdir(path.join(output, 'entrypoints'));
       const metadata = await Promise.all(islands.map((island) => {
         const info = islandEntries.get(island.namespace);
@@ -1461,19 +1810,23 @@ export async function buildReactIslands({ root = process.cwd(), dir, islands = [
         const [clientMeta, blockMeta] = metadata[index];
         launchers.push(clientMeta.launcher);
         const entry = {
+          source: normalizePath(island.source),
           scripts: clientMeta.scripts,
-          links: clientMeta.links,
+          // The page of an imported app links the stylesheets, in its own order.
+          links: app ? clientMeta.links.filter(({ rel }) => rel !== 'stylesheet') : clientMeta.links,
+          ...(app ? { styles: order.of(normalizePath(path.resolve(root, islandEntries.get(island.namespace).clientRel)), drawn.modules) } : {}),
         };
         if (blockMeta) {
           launchers.push(blockMeta.launcher);
           entry.blockScripts = blockMeta.scripts;
           entry.blockLinks = blockMeta.links;
         }
-        const ssr = ssrByNamespace.get(island.namespace);
+        const ssr = drawn.html?.get(island.namespace);
         if (ssr) entry.ssr = ssr;
         if (island.loading) entry.loading = island.loading;
         result[island.namespace] = entry;
       }
+      ({ drawings } = drawn);
       return { result, immutableFiles: collectImmutableFiles(manifest, launchers) };
     },
   }));
@@ -1490,7 +1843,7 @@ async function publishFrontend({ root, appDir, inputs, frameworks, compilerEntri
         const result = {};
         if (!inputs.length) return { result, immutableFiles: [] };
         const sources = uniqueInputs(inputs);
-        const manifest = await viteBuild({ root, output, inputs: [...sources].map(([file, name]) => [name, file]), plugins, logLevel });
+        const manifest = await viteBuild({ root, output, inputs: [...sources].map(([file, name]) => [name, file]), plugins, appDir, logLevel });
         const launchers = [];
         await mkdir(path.join(output, 'entrypoints'));
         for (const [name, file] of inputs) {

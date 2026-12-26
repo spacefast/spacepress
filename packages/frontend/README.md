@@ -135,7 +135,8 @@ them. The build only replaces a `public/spacepress-assets/` directory it
 generated.
 
 Browser modules can use npm dependencies installed in the project, `@/` imports
-rooted at `src/`, and `import.meta.env.PUBLIC_*`. JSX entries use the automatic
+rooted at `src/` (or, in an imported app with `reactApp`, at the project's root when
+`paths` in `tsconfig.json` says `"@/*": ["./*"]`), and `import.meta.env.PUBLIC_*`. JSX entries use the automatic
 JSX transform. Install React and React DOM when an entry uses React.
 
 ## Server-render a React island and hydrate it

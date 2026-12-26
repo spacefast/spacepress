@@ -23,6 +23,12 @@
 	const shown = new Map(); // The last copy each page's block named, by post.
 	if (Object.values(window.spContentBlocks || {}).some((spec) => spec.editableTsx)) {
 		const saves = new Map();
+		const became = (from, to) => {
+			for (const [old, now] of saves) if (now === from) saves.set(old, to);
+			saves.set(from, to);
+		};
+		// SpacePress Admin publishes several pages in one request, so the save is not seen here.
+		window.spPageCopies = { became };
 		wp.apiFetch.use((options, next) => {
 			const id = /^\/?wp\/v2\/sp-tsx-pages\/(\d+)(?=\?|$)/.exec(options.path ?? '')?.[1];
 			if (!id || !['POST', 'PUT', 'PATCH'].includes((options.method ?? 'GET').toUpperCase())) return next(options);
@@ -34,8 +40,7 @@
 			const _rev = saves.get(copy) ?? copy;
 			return next({ ...options, data: { ...options.data, _rev } }).then((saved) => {
 				if (saved?._rev) {
-					for (const [from, to] of saves) if (to === _rev) saves.set(from, saved._rev);
-					saves.set(_rev, saved._rev);
+					became(_rev, saved._rev);
 				}
 				return saved;
 			});
@@ -176,6 +181,15 @@
 		const key = JSON.stringify(attributes);
 		// The attributes the canvas shows. Leaving a text as it was needs no new preview.
 		const shown = useRef(null);
+		useEffect(() => {
+			if (!state.html?.includes('data-sp-record=')) return;
+			const refresh = () => {
+				shown.current = null;
+				setAttempt((n) => n + 1);
+			};
+			window.addEventListener('sp:records-changed', refresh);
+			return () => window.removeEventListener('sp:records-changed', refresh);
+		}, [state.html]);
 		useEffect(() => {
 			if (paused || shown.current === key) {
 				return undefined;
@@ -327,7 +341,7 @@
 			const returning = useRef(null);
 			// Gutenberg adds editor-only attributes such as __revisionDiffStatus. The REST
 			// renderer accepts only registered properties, even when comparing revisions.
-			const props = Object.fromEntries(Object.entries(attributes).filter(([key]) => Object.hasOwn(spec.attributes || {}, key)));
+			const props = Object.fromEntries(Object.entries(attributes).filter(([key]) => Object.hasOwn(spec.attributes || {}, key) || (spec.styles || []).includes(key)));
 			const preview = usePreview(name, props, !!adapter || editing !== null);
 
 			// Keep the app's React root (and its state) across prop changes. While
@@ -387,7 +401,7 @@
 
 			// With the panel closed, as on a phone, list items are edited beside the element.
 			const panel = useSelect((read) => wp.hooks.hasFilter('spacepress.blockFields', 'spacepress/editor') &&
-				read('core/interface')?.getActiveComplementaryArea('core') === 'edit-post/block', []);
+				wp.hooks.applyFilters('spacepress.blockPanel', read('core/interface')?.getActiveComplementaryArea('core') === 'edit-post/block'), []);
 
 			// A click leaves the focus in the canvas, where the popovers it opened never hear Escape.
 			useEffect(() => {
@@ -422,6 +436,13 @@
 				const template = node.ownerDocument.createElement('template');
 				template.innerHTML = preview.html;
 				inline.annotate(template.content, fields, latest.current);
+				for (const card of template.content.querySelectorAll('[data-sp-collection][data-sp-record]')) {
+					card.tabIndex = 0;
+					if (!card.hasAttribute('title')) {
+						card.setAttribute('data-sp-edit-record-title', '');
+						card.title = __('Open in Data');
+					}
+				}
 				// The elements in use, to find again among the new ones.
 				const alike = (old) => Array.from(node.querySelectorAll(old.localName)).filter((other) => sameElement(old, other));
 				const again = (old) => {
@@ -574,7 +595,7 @@
 				const label = url && labelOf(url);
 				const keyboard = event.type === 'keydown' && !!url && (!!label || !text);
 				setLink(url ? { path: url.dataset.spEditUrl, label, anchor: url, keyboard } : null);
-				if (picture && media.current.open) {
+				if (picture && media.current.open && !wp.hooks.applyFilters('spacepress.pictureInPanel', false)) {
 					media.current.path = picture.getAttribute('data-sp-edit-media');
 					media.current.open();
 					return;
@@ -643,7 +664,10 @@
 			return el(
 				Fragment,
 				null,
-				settings(spec, attributes, setAttributes, { active, onChange: update, onReveal }),
+				settings(spec, attributes, setAttributes, {
+					active, onChange: update, onReveal,
+					onFocusField: (path) => setActive((before) => before?.path === path ? before : { path }),
+				}),
 				el(MediaUploadCheck, null, el(MediaUpload, {
 					allowedTypes: ['image'],
 					// A picked image fills the prop and, when there is one and it is empty, its alt text.
@@ -757,8 +781,10 @@
 		return function PageEdit(props) {
 			const { _rev } = props.attributes;
 			useEffect(() => {
-				if (_rev) shown.set(Number(select('core/editor').getCurrentPostId()), _rev);
-			}, [_rev]);
+				// The editor names its next page after this block has mounted. The context already does.
+				const id = props.context?.postId ?? select('core/editor').getCurrentPostId();
+				if (_rev) shown.set(Number(id), _rev);
+			}, [_rev, props.context?.postId]);
 			return el(Edit, { ...props, ...window.spComponentText.useComponentText(spec, props.attributes, props.setAttributes) });
 		};
 	}
@@ -839,6 +865,7 @@
 			__experimentalLabel: blockLabel,
 			category: 'design',
 			attributes,
+			...(spec.editableTsx ? { usesContext: ['postId'] } : {}),
 			supports: spec.supports || { html: false },
 			edit: spec.reactIsland ? reactEdit(name, spec) : spec.editableTsx ? pageEdit(name, spec) : edit(name, spec),
 			deprecated: spec.reactIsland ? [{ attributes, save: saveContent }] : [],

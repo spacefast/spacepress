@@ -216,6 +216,8 @@ pub struct Column {
     pub show_if: Option<Json>,
     pub ui: Option<FieldUi>,
     pub bucket: Option<String>,
+    /// `f.upload(bucket)` on an action input, as an upload names it: `submitReport.attachment`.
+    pub purpose: Option<String>,
     pub derived: bool,
     pub hidden: bool,
     /// Computed by storage and never written: a term's `count` and `url`.
@@ -272,6 +274,7 @@ impl Column {
             show_if: None,
             ui: None,
             bucket: None,
+            purpose: None,
             derived: false,
             hidden: false,
             read_only: false,
@@ -758,6 +761,14 @@ pub struct Action {
     pub typed_input: bool,
 }
 
+/// A signed-in agent. Its tools are the registered names of app actions.
+#[derive(Debug, Clone)]
+pub struct Agent {
+    pub instructions: String,
+    pub tools: Vec<String>,
+    pub max_steps: u8,
+}
+
 /// `rateLimit: "10/min"`: `count` calls per `window` seconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RateLimit {
@@ -832,6 +843,21 @@ pub struct ColPath {
     pub path: Vec<String>,
 }
 
+/// The `f.upload()` inputs of an action by path (`items.photo` in a repeater), each with its bucket.
+pub fn upload_inputs(fields: &IndexMap<String, Column>) -> Vec<(&str, &str)> {
+    let mut out = Vec::new();
+    for c in fields.values() {
+        if let (Some(purpose), Some(bucket)) = (&c.purpose, &c.bucket) {
+            out.push((
+                purpose.split_once('.').expect("an action and its field").1,
+                bucket.as_str(),
+            ));
+        }
+        out.extend(c.fields.iter().flat_map(upload_inputs));
+    }
+    out
+}
+
 /// The whole app, keyed by table name.
 #[derive(Debug, Clone)]
 pub struct Schema {
@@ -840,6 +866,7 @@ pub struct Schema {
     pub globals: IndexMap<String, Global>,
     pub actions: IndexMap<String, Action>,
     pub jobs: IndexMap<String, Job>,
+    pub agents: IndexMap<String, Agent>,
     /// `adminScreen()` exports by screen id (the export name in kebab case): each one the
     /// declaration `sp_admin_register_screen()` takes (`crate::admin_screen`).
     pub screens: IndexMap<String, Json>,
@@ -855,6 +882,8 @@ pub struct Schema {
     pub islands: IndexMap<String, Island>,
     /// Tier 3 `"use client"` React 19 islands bundled via `@spacepress/frontend`: namespace → manifest.
     pub react_islands: IndexMap<String, ReactIsland>,
+    /// What the browser build drew for an imported app's pages, by the digest of a page's islands.
+    pub drawings: std::collections::BTreeMap<String, Drawing>,
     /// Components content may use as blocks (`export const blocks` in a component file).
     pub blocks: Vec<crate::content_blocks::Block>,
     /// Imported stylesheets and static assets (`crate::assets`), by output file name below
@@ -890,6 +919,15 @@ pub struct Schema {
     /// `defineConfig({ pings: false })`: pingbacks and trackbacks closed in and out. `true` (the
     /// default) leaves them to WordPress and the site's Discussion settings.
     pub pings: bool,
+    /// `defineConfig({ wordpressUrls: false })`: only the app's own pages and files answer, and pages written in WordPress.
+    pub wordpress_urls: bool,
+    /// `defineConfig({ headers, redirects, rewrites, trailingSlash })`, compiled (`crate::request_rules`).
+    pub requests: Option<Json>,
+    /// The app has `app/proxy.ts`, or a redirect or `beforeFiles` rewrite, so an address may not lead to the file of
+    /// its name. What these do is known per request only, so nothing is told from their patterns or conditions.
+    pub guarded: bool,
+    /// `defineConfig({ trailingSlash })`: how the one address of a page ends. `None` is WordPress's way, with a slash.
+    pub trailing_slash: Option<bool>,
     /// `defineConfig({ sealed: true })`: the slugs of the config's `plugins`, which run as plugins with
     /// SpacePress's own and the platform's (spec §6; docs/sealed.md). `None` when the site isn't sealed.
     pub sealed: Option<Vec<String>>,
@@ -966,6 +1004,7 @@ impl Default for Schema {
             globals: IndexMap::new(),
             actions: IndexMap::new(),
             jobs: IndexMap::new(),
+            agents: IndexMap::new(),
             screens: IndexMap::new(),
             widgets: IndexMap::new(),
             dashboards: IndexMap::new(),
@@ -974,6 +1013,7 @@ impl Default for Schema {
             app: None,
             islands: IndexMap::new(),
             react_islands: IndexMap::new(),
+            drawings: Default::default(),
             blocks: Vec::new(),
             assets: IndexMap::new(),
             assets_meta: IndexMap::new(),
@@ -991,6 +1031,10 @@ impl Default for Schema {
             public_authors: false,
             xmlrpc: false,
             pings: true,
+            wordpress_urls: true,
+            requests: None,
+            guarded: false,
+            trailing_slash: None,
             sealed: None,
             runtime_schema: None,
             retention: None,
@@ -1354,6 +1398,8 @@ pub struct App {
     /// Most specific first: the router takes the first match.
     pub routes: Vec<AppRoute>,
     pub not_found: Option<AppRoute>,
+    /// The 404 page inside the layout of an outermost route group, by that layout's file (`reactApp: "next"`).
+    pub not_found_in: IndexMap<String, AppRoute>,
     /// `login.tsx`: wp-login.php's sign-in view, rendered in the root layout.
     pub login: Option<AppRoute>,
     /// Layout chain that wraps native WordPress pages/singulars (`export const pageLayout = true`,
@@ -1379,6 +1425,7 @@ impl App {
         self.routes
             .iter()
             .chain(&self.not_found)
+            .chain(self.not_found_in.values())
             .chain(&self.login)
             .flat_map(|route| route.layouts.iter().chain(&route.error))
             .chain(
@@ -1420,12 +1467,54 @@ pub struct AppRoute {
     pub preloads: Vec<crate::assets::FontPreload>,
     /// The page is prebuilt: its file says `prerender = true`, or the config says `output: "static"`.
     pub prerender: bool,
+    /// The compiler chose to prebuild it: its code doesn't ask. Such a page is stored only when its
+    /// render read nothing that can differ next time (`Prebuilt::choose()`).
+    pub chosen: bool,
     pub plan: Option<RoutePlan>,
     /// The kind whose `url` this page serves (spec §2.7), with each pattern placeholder's folder
     /// parameter: the page receives that kind's `item`, and a missing one is a 404.
     pub kind: Option<(String, Vec<(String, String)>)>,
     /// Static `page.tsx` route that opts in and has editable literals (`App::editable_tsx`).
     pub editable_tsx: bool,
+}
+
+/// HTML in a [`Drawing`] longer than this is a file of its own, as many pages have the same header.
+const INLINE_DRAWING: usize = 1024;
+
+/// How a drawing's file holds one island's HTML, and the name of the HTML's own file when it has one.
+pub fn drawing(html: &str) -> (String, Option<String>) {
+    if html.len() <= INLINE_DRAWING {
+        return (html.to_string(), None);
+    }
+    let name = crate::sha256_hex(html)[..16].to_string();
+    (format!("file:{name}"), Some(name))
+}
+
+/// Stands for the stylesheets of the islands in a file, which are known once the browser build has run.
+pub const ISLAND_STYLES: &str = "island:";
+
+impl Schema {
+    /// A route's stylesheets in link order, each once, with every island's own where its file is imported.
+    pub fn linked_styles(&self, styles: &[String]) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for style in styles {
+            let found = match style.strip_prefix(ISLAND_STYLES) {
+                None => vec![style],
+                Some(source) => self
+                    .react_islands
+                    .values()
+                    .filter(|island| island.source == source)
+                    .flat_map(|island| &island.styles)
+                    .collect(),
+            };
+            for style in found {
+                if !out.contains(style) {
+                    out.push(style.clone());
+                }
+            }
+        }
+        out
+    }
 }
 
 impl AppRoute {
@@ -1620,10 +1709,26 @@ pub struct ReactIslandLink {
     pub href: String,
 }
 
+/// The first HTML of one page's React islands, in the page's order.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Drawing {
+    /// Nothing for one that waits for the browser.
+    pub html: Vec<Option<String>>,
+    /// The first one that the browser draws again, with all after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redraw: Option<usize>,
+}
+
 /// A bundled Tier 3 `"use client"` React 19 island (built through `@spacepress/frontend`).
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReactIsland {
+    /// The island's file, from the project's root.
+    #[serde(default)]
+    pub source: String,
+    /// Its stylesheets in import order: `/spacepress-islands/…`, or a file of `assets::DIR` that pages use too.
+    #[serde(default)]
+    pub styles: Vec<String>,
     /// Hashed ES module launcher URLs under `/spacepress-islands/...` for frontend hydration.
     #[serde(default)]
     pub scripts: Vec<String>,

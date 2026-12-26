@@ -108,19 +108,24 @@ final class App {
 		if ( isset( $action['rateLimit'] ) ) {
 			RateLimit::check( $name, $action['rateLimit'], $viewer?->user );
 		}
+		// The kind API runs as the caller; a signed action's caller is the system (§6.1).
+		$visitor = ( $action['signature'] ?? null ) !== null ? null : $viewer;
+		$fields  = $action['input'] ?? array();
+		$files   = array();
+		if ( null !== $visitor ) {
+			$input = Media\FileInput::read( $fields, $input, $visitor, $files );
+		}
 		$ctx   = $this->db->hookCtx();
-		$input = Schema::validateInput( $action['input'] ?? array(), $input, '', $ctx['user'] );
+		$input = Schema::validateInput( $fields, $input, '', $ctx['user'] );
+		$check = static fn () => array() === $files ? null : Media\FileInput::check( $files, $visitor );
 		$slot  = $action['handler'];
 		$fn    = $slot;
 		if ( is_string( $slot ) ) {
 			self::ensureFunction( $slot );
 			$fn    = '\\SpacePressApp\\' . $slot;
-			$input = Seam::toJs( $input, $action['input'] ?? array() );
+			$input = Seam::toJs( $input, $fields );
 			$ctx   = Seam::ctx( $ctx );
 		}
-
-		// The kind API runs as the caller; a signed action's caller is the system (§6.1).
-		$visitor = ( $action['signature'] ?? null ) !== null ? null : $viewer;
 
 		return Extensions::execute(
 			'action:' . $name,
@@ -128,7 +133,11 @@ final class App {
 			$rawBody, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			$headers,
 			$viewer,
-			static fn (): Response => Response::json( JsBinary::refuseWire( Seam::asVisitor( $visitor, static fn (): mixed => Timers::run( static fn (): mixed => $fn( $ctx, $input ) ) ), 'action ' . $name ) )
+			static function () use ( $check, $visitor, $fn, $ctx, $input, $name ): Response {
+				$check();
+
+				return Response::json( JsBinary::refuseWire( Seam::asVisitor( $visitor, static fn (): mixed => Timers::run( static fn (): mixed => $fn( $ctx, $input ) ) ), 'action ' . $name ) );
+			}
 		);
 	}
 
@@ -170,7 +179,7 @@ final class App {
 							)
 						);
 						self::ensureFunction( (string) $route['handler'] );
-						$fn      = '\\SpacePressApp\\' . $route['handler'];
+						$fn = '\\SpacePressApp\\' . $route['handler'];
 						// `once()` in a handler is keyed to this exact request body, as in actions.
 						$visitor = ( $route['signature'] ?? null ) !== null ? null : $viewer;
 						return Jobs\Receipts::withFingerprint(
@@ -180,9 +189,19 @@ final class App {
 								fn (): array => Timers::run(
 									fn (): array => JsJobs::run(
 										function () use ( $name, $fn, $request ): array {
-											$result = $fn( $request, Seam::ctx( $this->db->hookCtx() ) );
-											if ( $result instanceof JsPromise ) {
-												$result = JsJobs::settle( $result );
+											try {
+												$result = $fn( $request, Seam::ctx( $this->db->hookCtx() ) );
+												if ( $result instanceof JsPromise ) {
+													$result = JsJobs::settle( $result );
+												}
+											} catch ( Render\Halt $halt ) {
+												// redirect() and notFound() answer here too. What the handler wrote before stays.
+												$result = new JsObject(
+													array(
+														'status'  => $halt->status,
+														'headers' => new JsObject( null === $halt->location ? array() : array( 'location' => $halt->location ) ),
+													)
+												);
 											}
 											return self::route_response( $name, $result );
 										},
@@ -213,7 +232,9 @@ final class App {
 	/** @return array{int, array<string, string>, string}|array{download: array} */
 	private static function route_response( string $name, mixed $result ): array {
 		$result = $result instanceof FetchResponse ? $result->to_route_array() : Seam::container( $result );
-		$result = is_array( $result ) ? $result : array();
+		if ( ! is_array( $result ) ) {
+			throw new \LogicException( "Route $name returned neither a Response nor an object" );
+		}
 		// An optional property set to `undefined` is absent, as in JavaScript.
 		$result = array_filter( $result, static fn ( mixed $value ): bool => JsUndefined::Value !== $value );
 		if ( array_key_exists( 'download', $result ) ) {

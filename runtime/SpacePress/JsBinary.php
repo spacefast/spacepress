@@ -85,6 +85,8 @@ final class JsBinary {
 			return $name; }
 		if ( 'BYTES_PER_ELEMENT' === $key && JsTypedArray::isKind( $name ) ) {
 			return JsTypedArray::KINDS[ $name ][0]; }
+		if ( ! in_array( $name, self::GLOBALS, true ) ) {
+			throw new JsError( "$name.$key can't be read from a stored $name", 'TypeError' ); }
 		$static = 'ArrayBuffer' === $name ? 'isView' === $key : JsTypedArray::isKind( $name ) && ( 'from' === $key || 'of' === $key );
 		if ( ! $static ) {
 			return JsUndefined::Value; }
@@ -99,6 +101,14 @@ final class JsBinary {
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function instanceOf( mixed $value, string $name ): bool {
 		return match ( $name ) {
+			'Map' => $value instanceof JsMap,
+			'Set' => $value instanceof JsSet,
+			'WeakMap' => $value instanceof JsWeakMap,
+			'WeakSet' => $value instanceof JsWeakSet,
+			'Date' => $value instanceof JsDate,
+			'RegExp' => $value instanceof RegExp,
+			'URL' => $value instanceof JsUrl,
+			'URLSearchParams' => $value instanceof JsUrlSearchParams,
 			'ArrayBuffer' => $value instanceof JsArrayBuffer,
 			'DataView' => $value instanceof JsDataView,
 			'TextEncoder' => $value instanceof JsText && ! $value->decoder,

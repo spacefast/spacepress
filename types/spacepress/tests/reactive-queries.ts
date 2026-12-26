@@ -1,5 +1,5 @@
 import { createClient, type BoundClient, type ClientCache } from "spacepress/client";
-import { createHooks, useLive, useMutation, useQuery, type ActionRef, type LiveQueryRef } from "spacepress/react";
+import { createHooks, useLive, useMutation, useQuery, type ActionRef, type LiveActionQueryRef, type LiveQueryRef, type ReactLike } from "spacepress/react";
 import { expectType, type Equal } from "./inference";
 
 type Task = { id: number; title: string; done: boolean };
@@ -10,6 +10,7 @@ declare const api: {
     readonly get: (id: number) => LiveQueryRef<Task>;
     readonly count: (query?: { where?: { done?: boolean }; search?: string }) => LiveQueryRef<number>;
   };
+  readonly outstanding: (input: Record<string, never>) => LiveActionQueryRef<{ rows: Task[] }>;
   readonly addTask: ActionRef<{ title: string }, Task, "mutation">;
 };
 
@@ -57,4 +58,15 @@ const client: BoundClient = createClient(
   { realtime: { sync: true, sse: true } },
 );
 const cache: ClientCache = client.cache;
-void [createHooks, cache, addTask, countState];
+declare const React: ReactLike;
+const hooks = createHooks(React, client);
+const outstanding = hooks.useQuery(api.outstanding({}));
+expectType<Equal<typeof outstanding.data, { rows: Task[] } | undefined>>();
+const save = hooks.useAction(api.addTask);
+const result = save.run({ title: "Test" });
+expectType<Equal<typeof result, Promise<Task>>>();
+// @ts-expect-error a title is required
+save.run({});
+// @ts-expect-error a read is not a write
+hooks.useAction(api.outstanding({}));
+void [cache, addTask, countState];

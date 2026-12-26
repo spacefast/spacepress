@@ -1,10 +1,31 @@
 // "spacepress/app": pages, layouts and HTTP routes under <dir>/app/ (docs/spec/rendering.md §2–§4).
 // The native compiler lowers these helpers to PHP. Link also renders in React.
 /// <reference path="./assets.d.ts" />
-import type { AccessCtx, Action, f, FieldsConfig, KindOrderBy, KindRow, KindWhere, KindWith, LoopableKind, ReadOnlyDb, RouteRequest, RouteResponse, User } from "./index.d.ts";
+import type { AccessCtx, Action, f, FieldsConfig, KindOrderBy, KindRow, KindWhere, KindWith, LoopableKind, ReadOnlyDb, RouteRequest, RouteResponse, User, WebResponse } from "./index.d.ts";
 import type { JSX, NativeProps, ReactChild } from "./jsx-runtime.d.ts";
 
+/** A `URL` object. By its shape, so that a project without the browser's types can use this file. */
+interface Address { readonly href: string; toString(): string }
+
 export type { RouteRequest, RouteResponse };
+
+/**
+ * What `sp/app/proxy.ts` returns. It runs before every request that its `export const matcher` fits (all of
+ * them without one), before pages, files and Markdown copies. A Response, or an object with a `status`, is the
+ * answer: `{ status: 307, headers: { location: "/login" } }`. Anything else lets the request go on.
+ */
+export type ProxyResult = WebResponse | void | null | {
+  status?: number;
+  /** Response headers, also when the request goes on. As pairs, one name can come twice, such as `set-cookie`. */
+  headers?: Record<string, string> | [string, string][];
+  body?: string;
+  /** Shows another address of this site here. */
+  rewrite?: string;
+  /** All the headers `headers()`, `cookies()` and route handlers read instead of the visitor's. */
+  requestHeaders?: Record<string, string>;
+  /** Cookies `cookies()` reads besides the visitor's. Without it, those in `set-cookie` headers. */
+  requestCookies?: Record<string, string>;
+};
 
 /**
  * The app's routes, by id (the folder below `sp/app/`) → the params its folders bind.
@@ -83,9 +104,9 @@ export interface LoginProps {
 
 /** `export const metadata` in a page or layout, or a function of the page props returning it. */
 export interface Metadata {
-  /** A page title, or (in a layout) a default plus a `%s` template child pages fill. */
-  title?: string | { default: string; template: string };
-  description?: string;
+  /** A page title, or (in a layout) a default plus a `%s` template child pages fill. `absolute` leaves the template out. */
+  title?: string | { default: string; template: string } | { absolute: string; template?: string | null } | null;
+  description?: string | null;
   /** The page's language as `<html lang>` names it (`"es-ES"`). Default: the site's. */
   lang?: string;
   /** A sharing image URL, site path or imported asset. Null inherits the parent image. A sibling openGraph.image wins. */
@@ -95,14 +116,15 @@ export interface Metadata {
   /**
    * The robots meta tag. `index`/`follow` false add `noindex`/`nofollow`, true writes `index`/`follow`
    * out; `maxImagePreview` sets `max-image-preview` (WordPress's default on a public site is `large`).
+   * Other rules keep the crawlers' names, `googleBot` has its own tag, and text is every rule as written.
    */
-  robots?: { index?: boolean; follow?: boolean; maxImagePreview?: "none" | "standard" | "large" };
+  robots?: string | (RobotsRules & { maxImagePreview?: "none" | "standard" | "large"; googleBot?: string | RobotsRules }) | null;
   /**
    * Open Graph tags. `title` and `description` default to the page's; `image` and `video` may be a
    * path on this site or an imported asset. The image's and video's details print only with them.
    */
   openGraph?: {
-    title?: string;
+    title?: string | TitleParts;
     description?: string;
     type?: string;
     siteName?: string;
@@ -119,14 +141,67 @@ export interface Metadata {
     videoWidth?: number;
     videoHeight?: number;
     /** `og:url`, a URL or a path on this site. Without it, `og:url` is the canonical URL. */
-    url?: string;
-  };
+    url?: string | Address | null;
+  } & OpenGraphMore | null;
   /** Twitter card tags: `card` is `"summary"` or `"summary_large_image"`, `site` the site's handle. */
-  twitter?: { card?: string; site?: string; title?: string; description?: string; image?: string; imageAlt?: string };
+  twitter?: {
+    card?: string; site?: string; title?: string | TitleParts; description?: string; image?: string; imageAlt?: string;
+    siteId?: string; creator?: string; creatorId?: string; images?: OneOrMany<MediaFile>;
+    /** For `card: "player"`. */
+    players?: OneOrMany<{ playerUrl: string | Address; streamUrl: string | Address; width: number; height: number }>;
+    /** For `card: "app"`. */
+    app?: { name?: string; id: Partial<Record<"iphone" | "ipad" | "googleplay", string | number>>; url?: Partial<Record<"iphone" | "ipad" | "googleplay", string | Address>> };
+  } | null;
   /** `<meta name="viewport">`, in place of `width=device-width, initial-scale=1` (`viewport-fit=cover`, say). */
-  viewport?: string;
-  /** `<meta name="theme-color">`: the browser's own chrome color. */
-  themeColor?: string;
+  viewport?: string | Viewport;
+  /** `<meta name="theme-color">`: the browser's own chrome color, or one for each `media`. */
+  themeColor?: OneOrMany<string | { color: string; media?: string }> | null;
+  colorScheme?: string | null;
+  /** What a path in `alternates`, `openGraph` and `twitter` is below. Default: this site. */
+  metadataBase?: string | Address | null;
+  applicationName?: string | null;
+  authors?: OneOrMany<{ name?: string; url?: string | Address }> | null;
+  generator?: string | null;
+  keywords?: OneOrMany<string> | null;
+  referrer?: string | null;
+  creator?: string | null;
+  publisher?: string | null;
+  category?: string | null;
+  classification?: string | null;
+  abstract?: string | null;
+  /** `rel="canonical"` and `rel="alternate"` links, by language, media query and type. */
+  alternates?: {
+    canonical?: string | Address | { url: string | Address; title?: string } | null;
+    languages?: Record<string, AlternateLink>;
+    media?: Record<string, AlternateLink>;
+    types?: Record<string, AlternateLink>;
+  } | null;
+  icons?: OneOrMany<MetadataIcon> | { icon?: OneOrMany<MetadataIcon>; shortcut?: OneOrMany<MetadataIcon>; apple?: OneOrMany<MetadataIcon>; other?: OneOrMany<MetadataIcon> } | null;
+  manifest?: string | Address | null;
+  verification?: { google?: OneOrMany<string | number> | null; yahoo?: OneOrMany<string | number> | null; yandex?: OneOrMany<string | number> | null; me?: OneOrMany<string | number> | null; other?: Record<string, OneOrMany<string | number>> };
+  appleWebApp?: boolean | { capable?: boolean; title?: string; statusBarStyle?: string; startupImage?: OneOrMany<string | { url: string; media?: string }> } | null;
+  formatDetection?: Partial<Record<"telephone" | "date" | "address" | "email" | "url", boolean>> | null;
+  itunes?: { appId: string; appArgument?: string } | null;
+  facebook?: { appId?: string; admins?: OneOrMany<string> } | null;
+  pinterest?: { richPin?: string | boolean } | null;
+  appLinks?: Record<string, OneOrMany<Record<string, string | number | boolean | Address | undefined>> | undefined> | null;
+  archives?: OneOrMany<string> | null;
+  assets?: OneOrMany<string> | null;
+  bookmarks?: OneOrMany<string> | null;
+  pagination?: { previous?: string | Address | null; next?: string | Address | null };
+  /** Any other `<meta name>`, one tag for each value. Robots rules belong in `robots`. */
+  other?: Record<string, OneOrMany<string | number>>;
+  /** Classes for `<html>` and `<body>`. A page's join its layouts'. */
+  htmlClass?: string;
+  bodyClass?: string;
+  /** More `<meta>` tags. Each layout's and the page's all appear, each once. */
+  meta?: ({ content: string; media?: string } & ({ name: string } | { property: string }))[];
+  /**
+   * In the root layout: `"next"` joins a page's metadata with its layouts' as Next.js does. Each field a file
+   * sets replaces the whole field above it, where SpacePress joins `openGraph`, `twitter` and `robots` key by key.
+   * `create-spacepress --import` sets it.
+   */
+  merge?: "next";
   /** When the page's content last changed (`"2026-12-04"` or an ISO timestamp): its sitemap `lastmod`. */
   modified?: string;
   /**
@@ -150,6 +225,45 @@ export interface Metadata {
   scripts?: (string | MetadataScript)[];
 }
 
+type OneOrMany<T> = T | T[];
+type TitleParts = { default: string; template: string } | { absolute: string; template?: string | null };
+type AlternateLink = string | Address | { url: string | Address; title?: string }[] | null;
+type MediaFile = string | Address | { url: string | Address; secureUrl?: string | Address; alt?: string; type?: string; width?: string | number; height?: string | number };
+type MetadataIcon = string | Address | { url: string | Address; rel?: string; type?: string; sizes?: string; color?: string; media?: string; fetchPriority?: "high" | "low" | "auto" };
+type RobotsRules = {
+  index?: boolean; follow?: boolean; noarchive?: boolean; nosnippet?: boolean; noimageindex?: boolean; nocache?: boolean;
+  notranslate?: boolean; indexifembedded?: boolean; nositelinkssearchbox?: boolean; unavailable_after?: string;
+  "max-video-preview"?: number | string; "max-image-preview"?: "none" | "standard" | "large"; "max-snippet"?: number;
+};
+/** Open Graph's own lists, and what each `type` adds. */
+interface OpenGraphMore {
+  images?: OneOrMany<MediaFile>;
+  videos?: OneOrMany<MediaFile>;
+  audio?: OneOrMany<MediaFile>;
+  determiner?: string; countryName?: string; ttl?: number;
+  emails?: OneOrMany<string>; phoneNumbers?: OneOrMany<string>; faxNumbers?: OneOrMany<string>; alternateLocale?: OneOrMany<string>;
+  publishedTime?: string; modifiedTime?: string; expirationTime?: string; section?: string | null;
+  authors?: OneOrMany<string | Address> | null; tags?: OneOrMany<string> | null;
+  isbn?: string | null; releaseDate?: string | null; firstName?: string | null; lastName?: string | null; username?: string | null; gender?: string | null;
+  duration?: number | null; albums?: OneOrMany<OpenGraphItem> | null; musicians?: OneOrMany<string | Address> | null; songs?: OneOrMany<OpenGraphItem> | null;
+  creators?: OneOrMany<string | Address> | null; actors?: OneOrMany<OpenGraphItem> | null; directors?: OneOrMany<string | Address> | null; writers?: OneOrMany<string | Address> | null; series?: string | Address | null;
+}
+type OpenGraphItem = string | Address | { url: string | Address; disc?: number; track?: number; role?: string };
+
+/** `metadata.viewport` by its settings. */
+export interface Viewport {
+  width?: string | number;
+  height?: string | number;
+  initialScale?: number;
+  minimumScale?: number;
+  maximumScale?: number;
+  userScalable?: boolean;
+  viewportFit?: "auto" | "cover" | "contain";
+  interactiveWidget?: "resizes-visual" | "resizes-content" | "overlays-content";
+  themeColor?: OneOrMany<string | { color: string; media?: string }> | null;
+  colorScheme?: string | null;
+}
+
 /** One `<link>` in the head. */
 export interface MetadataLink {
   rel: string;
@@ -160,6 +274,9 @@ export interface MetadataLink {
   sizes?: string;
   as?: string;
   crossorigin?: "" | "anonymous" | "use-credentials";
+  media?: string;
+  color?: string;
+  fetchpriority?: "high" | "low" | "auto";
 }
 
 /** A classic (non-module) script in `metadata.scripts`. */
@@ -191,6 +308,12 @@ export type SearchParams<S> = string extends keyof S ? S : S extends FieldsConfi
       : never }
   : S;
 
+/**
+ * A module-level value made when a request first reads it, and kept for that request:
+ * `const origin = perRequest(() => process.env.ORIGIN || "https://example.com")`. For values that depend on
+ * where or when the site runs. Other module-level values are worked out once, in the build.
+ */
+export declare function perRequest<T>(make: () => T): T;
 /** Stops the render and answers with `app/not-found.tsx` and a 404. */
 export declare function notFound(): never;
 /** Stops the render and redirects (302 unless given 301, 303, 307 or 308). */

@@ -222,19 +222,21 @@ fn build_runtime_tree(root: &Path) -> std::io::Result<Vec<(String, Vec<u8>)>> {
 }
 
 /// Generated plugins are prepared in the same private tree as acquired dependencies. Without
-/// `runtime`, only the app plugin is written (the build store holds the runtime tree separately).
+/// `runtime`, only the app plugin is written (the build store holds the runtime tree separately). `private` are files
+/// of `public/` that a capture carried with the app's code.
 pub(crate) fn emit_generated(
     project: &Path,
     migrations: &Path,
     plugins: &Path,
     built: &Built,
     runtime: bool,
+    private: Files,
 ) -> std::io::Result<()> {
     if runtime {
         let slugs = ["spacepress-runtime", "spacepress-identity", "spacepress-admin"];
         emit_runtime(plugins, &slugs[..if built.schema.admin { 3 } else { 2 }])?;
     }
-    let (_, files) = app_files(project, migrations, built)?;
+    let (_, files) = app_files(project, migrations, built, private)?;
     // The migrations directory exists even when the ledger has no SQL yet, as it always has.
     std::fs::create_dir_all(plugins.join(format!(
         "{}/sp/app/migrations",
@@ -274,15 +276,22 @@ pub(crate) type Files = Vec<(String, Vec<u8>)>;
 
 /// The app plugin's files (path below the plugins directory, bytes), and the `schema.php` they
 /// were made with.
-pub(crate) fn app_files(project: &Path, migrations: &Path, built: &Built) -> std::io::Result<(String, Files)> {
+pub(crate) fn app_files(
+    project: &Path,
+    migrations: &Path,
+    built: &Built,
+    private: Files,
+) -> std::io::Result<(String, Files)> {
+    let mut public = public_files(project)?;
+    public.extend(private);
     // A host compiles into a ledger it wrote itself, outside the source tree: that folder is its bound.
     let bound = if migrations.starts_with(project) {
         project
     } else {
         migrations
     };
-    let (schema_php, mut files) =
-        crate::app_plugin::package(built, read_migrations(bound, migrations)?, public_files(project)?);
+    let (schema_php, mut files) = crate::app_plugin::package(built, read_migrations(bound, migrations)?, public)
+        .map_err(std::io::Error::other)?;
     let slug = crate::app_plugin::app_slug(&built.schema.name);
     if built
         .schema

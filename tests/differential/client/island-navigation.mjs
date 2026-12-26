@@ -13,6 +13,7 @@ try {
   const shows = (selector, text) => page.waitForFunction(([css, want]) => document.querySelector(css)?.textContent === want, [selector, text], { timeout: 10000 });
   // The server's HTML shows an island's text before React answers clicks in it.
   const starts = (selector) => page.waitForFunction((css) => document.querySelector(css)?.closest("[data-sp-react-island]")?.dataset.spHydrated === "1", selector);
+  const descriptions = () => page.$$eval('head meta[name="description"]', (tags) => tags.map((tag) => tag.content));
   const out = {};
   await page.goto(`${url}/`);
   await page.evaluate(() => { window.mark = "first document"; });
@@ -21,10 +22,12 @@ try {
   await page.click("#add");
   await shows("#add", "home 1");
 
+  out.descriptions = [await descriptions()];
   // A server page's link, to a page with plain elements where the island was, and Back.
   await page.click("#to-plain");
   await at("/plain");
   await shows("h1", "Plain page");
+  out.descriptions.push(await descriptions());
   out.kept = await page.textContent("#total");
   await page.click("#to-bare");
   await at("/bare");
@@ -51,9 +54,11 @@ try {
   await page.click("#go-about");
   await at("/about?from=push");
   await shows("#add", "about 2");
+  out.descriptions.push(await descriptions());
   out.pushed = await page.evaluate(() => location.hash);
   await page.goBack();
   await shows("#add", "home 2");
+  out.descriptions.push(await descriptions());
   out.document = await page.evaluate(() => window.mark);
 
   // An address that isn't a page loads as the browser would load it.

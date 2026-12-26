@@ -1,10 +1,10 @@
 //! Registers what the app exports (docs/spec/spec.md §1.1). Every exported kind, global, file
-//! bucket, action, job and admin screen in `spacepress.config.ts` or a module under `sp/` registers under its export
+//! bucket, action, job, agent and admin screen in `spacepress.config.ts` or a module under `sp/` registers under its export
 //! name, whatever the file is called and whether or not anything imports it. Other exports are
 //! ignored, so helper modules need no special place.
 //!
 //! Registration fills the config's internal registries (`collections`, `tables`, `users`, `taxonomies`,
-//! `globals`, `files`, `actions`, `jobs`, `screens`), so everything after it reads one shape. `defineConfig`
+//! `globals`, `files`, `actions`, `jobs`, `agents`, `screens`), so everything after it reads one shape. `defineConfig`
 //! itself no longer takes those keys (docs/decisions/2026-11-11-authoring-surface.md, ruling 36);
 //! the compiler rejects them before collecting exports.
 
@@ -31,6 +31,7 @@ fn registry(value: &Value) -> Option<&'static str> {
         Value::FileBucket(_) => "files",
         Value::Action(_) => "actions",
         Value::Job(_) => "jobs",
+        Value::Agent(_) => "agents",
         Value::Screen(_) => "screens",
         Value::Widget(_) => "widgets",
         Value::Dashboard(_) => "dashboards",
@@ -48,6 +49,7 @@ fn same(a: &Value, b: &Value) -> bool {
         (Value::FileBucket(a), Value::FileBucket(b)) => Rc::ptr_eq(a, b),
         (Value::Action(a), Value::Action(b))
         | (Value::Job(a), Value::Job(b))
+        | (Value::Agent(a), Value::Agent(b))
         | (Value::Screen(a), Value::Screen(b))
         | (Value::Widget(a), Value::Widget(b))
         | (Value::Dashboard(a), Value::Dashboard(b)) => Rc::ptr_eq(a, b),
@@ -62,7 +64,12 @@ fn span_of(value: &Value) -> Span {
         Value::Store(a) => a.span,
         Value::Global(g) => g.span,
         Value::FileBucket(b) => b.span,
-        Value::Action(a) | Value::Job(a) | Value::Screen(a) | Value::Widget(a) | Value::Dashboard(a) => a.span,
+        Value::Action(a)
+        | Value::Job(a)
+        | Value::Agent(a)
+        | Value::Screen(a)
+        | Value::Widget(a)
+        | Value::Dashboard(a) => a.span,
         Value::WpHook(h) => h.span,
         _ => Span::NONE,
     }
@@ -211,6 +218,8 @@ fn noun(value: &Value) -> &'static str {
         Value::Action(a) if a.form == FnForm::Mutation => "a mutation",
         Value::Action(_) => "an action",
         Value::Job(j) if j.form == FnForm::Cron => "a cron job",
+        Value::Agent(_) => "an agent",
+        Value::Screen(s) if s.form == FnForm::DefineView => "a view",
         Value::Screen(_) => "an admin screen",
         Value::Widget(_) => "an admin widget",
         Value::Dashboard(_) => "an admin dashboard",
@@ -230,6 +239,8 @@ fn builder(value: &Value) -> &'static str {
         Value::Action(a) if a.form == FnForm::Mutation => "mutation",
         Value::Action(_) => "action",
         Value::Job(j) if j.form == FnForm::Cron => "cron",
+        Value::Agent(_) => "agent",
+        Value::Screen(s) if s.form == FnForm::DefineView => "defineView",
         Value::Screen(_) => "adminScreen",
         Value::Widget(_) => "adminWidget",
         Value::Dashboard(_) => "adminDashboard",
@@ -255,10 +266,11 @@ pub(crate) fn register(program: &Program, ev: &mut Evaluator<'_>, config: &Value
             diagnostics.push(d.phase(Code::Schema));
             continue;
         }
-        // `screens`, `widgets` and `dashboards` are registries exports fill, never config options.
-        if matches!(key.as_str(), "screens" | "widgets" | "dashboards") {
+        // These registries are filled by exports, never config options.
+        if matches!(key.as_str(), "agents" | "screens" | "widgets" | "dashboards") {
             let span = key_span(ev, program, config, key);
             let (noun, example) = match key.as_str() {
+                "agents" => ("an agent", "export const support = agent({ ... })"),
                 "widgets" => ("a widget", "export const salesWidget = adminWidget({ ... })"),
                 "dashboards" => ("a dashboard", "export const opsDashboard = adminDashboard({ ... })"),
                 _ => ("a screen", "export const pendingOrders = adminScreen({ ... })"),
@@ -292,11 +304,14 @@ pub(crate) fn register(program: &Program, ev: &mut Evaluator<'_>, config: &Value
             let span = span_of(&value);
             // The export name is the registered name; a default export has none.
             if name == "default" {
-                diagnostics.push(
+                let diagnostic = if matches!(value, Value::Agent(_)) {
+                    Diag::new(span, "an agent needs a named export")
+                        .help("write `export const support = agent({ ... })`; the name is its REST route")
+                } else {
                     Diag::new(span, "a kind, query, mutation or job can't be a default export")
-                        .code(Code::DuplicateExport)
-                        .help("export it by name, e.g. `export const notes = table({ ... })`; the name is its API"),
-                );
+                        .help("export it by name, e.g. `export const notes = table({ ... })`; the name is its API")
+                };
+                diagnostics.push(diagnostic.code(Code::DuplicateExport));
                 refused.push(value);
                 continue;
             }
@@ -313,7 +328,7 @@ pub(crate) fn register(program: &Program, ev: &mut Evaluator<'_>, config: &Value
                 diagnostics.push(
                     Diag::new(span, format!("`{name}` and `{other}` export the same definition"))
                         .code(Code::DuplicateExport)
-                        .help("export each kind, query, mutation or job under one name"),
+                        .help("export each definition under one name"),
                 );
                 continue;
             }

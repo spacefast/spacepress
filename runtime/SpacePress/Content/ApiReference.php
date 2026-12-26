@@ -68,11 +68,7 @@ final class ApiReference {
 		if ( null === $plugin || '' === $relative || str_contains( '/' . $relative . '/', '/../' ) ) {
 			return null;
 		}
-		$file = $plugin->dir . '/public/' . $relative;
-		if ( ! is_file( $file ) ) {
-			return null;
-		}
-		$document = json_decode( (string) file_get_contents( $file ), true );
+		$document = json_decode( \SpacePress\Wp\PublicFiles::read( $plugin, $relative ) ?? '', true );
 
 		return is_array( $document ) ? $document : null;
 	}

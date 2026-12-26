@@ -194,6 +194,7 @@ final class Subtle implements Dispatch {
 		if ( in_array( $name, array( 'AES-CBC', 'AES-GCM', 'HMAC' ), true ) ) {
 			self::validate_usages( $name, 'secret', $usages );
 			$length = self::key_length( $metadata, $options );
+			\SpacePress\Js::vary( 'a random value' );
 			$key    = KeyObject::createSecretKey( Buffer::wrap( random_bytes( intdiv( $length, 8 ) ) ) );
 			return new CryptoKey( $key, 'secret', $extractable, $metadata + array( 'length' => $length ), $usages );
 		}

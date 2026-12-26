@@ -44,6 +44,11 @@ final class Rev {
 		return self::digest( array( $post->ID, $post->post_content, $save ) );
 	}
 
+	/** What a page says, whoever saved it and however fast. A date would miss two saves in one second. */
+	public static function page( \WP_Post $post ): string {
+		return self::digest( array( $post->ID, $post->post_status, $post->post_name, $post->post_title, $post->post_content, $post->post_excerpt ) );
+	}
+
 	/** The item's live token (what an item read carries), or null for a kind without `_rev`. */
 	public static function live( string $collection, int|string $id ): ?string {
 		$state = self::state( $collection, $id );

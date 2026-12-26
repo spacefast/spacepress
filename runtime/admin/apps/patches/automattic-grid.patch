@@ -1,0 +1,30 @@
+diff --git a/dist/cjs/grid-item.js b/dist/cjs/grid-item.js
+--- a/dist/cjs/grid-item.js
++++ b/dist/cjs/grid-item.js
+@@ -10,8 +10,10 @@
+ function GridItem({ item, maxColumns, disabled = false, children, actionableArea = null, onResize, onResizeEnd, }) {
+     const [previewDelta, setPreviewDelta] = (0, react_1.useState)(null);
+-    const { attributes, listeners, setNodeRef, transform, transition, isDragging } = (0, sortable_1.useSortable)({
++    const { attributes: dragAttributes, listeners, setNodeRef, transform, transition, isDragging } = (0, sortable_1.useSortable)({
+         id: item.key,
+         disabled,
+     });
++    // Outside Customize only sorting is disabled. A disabled button would disable the widget's controls too.
++    const attributes = disabled ? {} : dragAttributes;
+     const dragCursor = isDragging ? 'grabbing' : 'grab';
+     const style = {
+diff --git a/dist/esm/grid-item.js b/dist/esm/grid-item.js
+--- a/dist/esm/grid-item.js
++++ b/dist/esm/grid-item.js
+@@ -6,8 +6,10 @@
+ export function GridItem({ item, maxColumns, disabled = false, children, actionableArea = null, onResize, onResizeEnd, }) {
+     const [previewDelta, setPreviewDelta] = useState(null);
+-    const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
++    const { attributes: dragAttributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+         id: item.key,
+         disabled,
+     });
++    // Outside Customize only sorting is disabled. A disabled button would disable the widget's controls too.
++    const attributes = disabled ? {} : dragAttributes;
+     const dragCursor = isDragging ? 'grabbing' : 'grab';
+     const style = {

@@ -94,6 +94,9 @@ final class Plugin {
 		CoreAccess::register();
 		Coediting::register();
 		AgentScope::register();
+		if ( ! empty( $schema->raw()['agents'] ) ) {
+			Agents\Conversation::register( $this );
+		}
 		$this->register_editor_save();
 		if ( ( $this->schema->auth()['collection'] ?? null ) !== null ) {
 			ProfileForm::register();
@@ -255,6 +258,9 @@ final class Plugin {
 		);
 		Facade::register( $this );
 		\SpacePress\Render\Cache::watch();
+		WordPressUrls::register( $this );
+		PublicFiles::close( $this );
+		\SpacePress\Islands::arrived( Address::here() );
 		AppRouter::register( $this );
 		ThemeStyles::register( $this );
 		SiteMeta::register( $this );
@@ -282,7 +288,9 @@ final class Plugin {
 		if ( is_string( $skills ) && $this->schema->hasCollection( $skills ) ) {
 			AgentSkills::register( $skills );
 		}
-		MarkdownTwins::register( $this->mainFile ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		if ( $this->schema->wordpress_urls() ) {
+			MarkdownTwins::register( $this->mainFile ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		}
 		Sitemap::register( $this );
 		SearchHandler::register( $this );
 		Purges::register( $this );
@@ -967,6 +975,9 @@ final class Plugin {
 			throw new SchemaRefused( array_map( static fn ( array $r ): array => $r + array( 'rows' => 0 ), $runtime['refusals'] ) );
 		}
 		$applied = $this->migrator()->migrate();
+		if ( false === get_option( $this->schema_option() ) ) {
+			NativePosts::start( $this );
+		}
 		NativePosts::adopt( $this );
 		if ( ( $compiled = \SpacePress\RuntimeSchema\Loader::compiled() ) !== null ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			// `runtimeSchema`: runtime changes are checked against the fields of every build that ran here.

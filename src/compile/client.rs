@@ -19,6 +19,9 @@ pub(super) const LIVE_SEED: &str = "__sp_live_";
 /// The name a `useMutation` field's initial server state is read through: `{ pending: false, error: undefined }`.
 pub(super) const MUTATION_SEED: &str = "__sp_mutation_";
 
+/// A `useUpload` field's initial server state: no uploads yet.
+pub(super) const UPLOAD_SEED: &str = "__sp_uploads";
+
 /// The client component being compiled: its analysis, and whether the root element is still to come.
 pub(super) struct ClientCtx {
     pub analysis: Analysis,
@@ -137,9 +140,11 @@ impl Compiler<'_, '_> {
                     span,
                     ..
                 } if let Some(seed) = if analysis.live.iter().any(|q| q.field == *name) {
-                    Some(LIVE_SEED)
+                    Some(format!("{LIVE_SEED}{name}"))
                 } else if analysis.mutations.iter().any(|m| m.field == *name) {
-                    Some(MUTATION_SEED)
+                    Some(format!("{MUTATION_SEED}{name}"))
+                } else if analysis.uploads.iter().any(|u| u.field == *name) {
+                    Some(UPLOAD_SEED.to_string())
                 } else {
                     None
                 } =>
@@ -149,7 +154,7 @@ impl Compiler<'_, '_> {
                         pat: Pat::Id(name.clone(), *nspan),
                         ann: None,
                         init: Some(Expr {
-                            kind: ExprKind::Ident(format!("{seed}{name}")),
+                            kind: ExprKind::Ident(seed),
                             span: *span,
                         }),
                         span: *span,
@@ -924,6 +929,7 @@ impl Compiler<'_, '_> {
     /// descriptor and token beside it for the browser's subscription. Typed `{ data, error,
     /// loading }`, with `data` as the kind query API types the read.
     pub(super) fn client_live_seed(&mut self, field: &str, span: Span) -> Result<Out> {
+        self.route_varies();
         let live_query = {
             let ctx = self.client();
             ctx.analysis
@@ -980,17 +986,56 @@ impl Compiler<'_, '_> {
         Ok(Out::atom(php_call, state))
     }
 
-    /// A `useMutation` field's initial state on first server render: `{ pending: false, error: undefined }`.
-    pub(super) fn client_mutation_seed(&mut self) -> Result<Out> {
-        let state = types::obj(&[
+    /// A `useMutation` field's initial state on first server render: `{ pending: false, error: undefined }`,
+    /// with the `uploads` of an action that takes files.
+    pub(super) fn client_mutation_seed(&mut self, field: &str) -> Result<Out> {
+        let mut state = vec![
             ("pending", Ty::Bool),
             ("error", Ty::union([action_error(), Ty::Undefined])),
-        ]);
+        ];
+        let mut uploads = String::new();
+        if self
+            .client()
+            .analysis
+            .mutations
+            .iter()
+            .any(|m| m.field == field && m.takes_files)
+        {
+            let seed = upload_seed();
+            uploads = format!(", 'uploads' => {}", seed.php);
+            state.push(("uploads", seed.ty));
+        }
         Ok(Out::atom(
-            "(new \\SpacePress\\JsObject(['pending' => false, 'error' => \\SpacePress\\JsUndefined::Value]))",
-            state,
+            format!(
+                "(new \\SpacePress\\JsObject(['pending' => false, 'error' => \\SpacePress\\JsUndefined::Value{uploads}]))"
+            ),
+            types::obj(&state),
         ))
     }
+}
+
+/// The state of uploads that haven't begun (`SpacePressUploadListState`).
+pub(super) fn upload_seed() -> Out {
+    let phases = ["uploading", "paused", "failed", "cancelling", "cancelled", "stored"];
+    let file = types::obj(&[
+        ("uploadId", Ty::Str),
+        ("name", Ty::Str),
+        ("type", Ty::Str),
+        ("phase", Ty::union(phases.map(|phase| Ty::StrLit(phase.to_string())))),
+        ("loaded", Ty::Num),
+        ("total", Ty::Num),
+        ("file", Ty::union([types::file_row(), Ty::Undefined])),
+        ("error", Ty::union([action_error(), Ty::Undefined])),
+    ]);
+    Out::atom(
+        "\\SpacePress\\Islands::uploads()",
+        types::obj(&[
+            ("files", Ty::Array(Box::new(file))),
+            ("loaded", Ty::Num),
+            ("total", Ty::Num),
+            ("pending", Ty::Bool),
+        ]),
+    )
 }
 
 /// The `{ code, message }` error a failed action, live read or mutation reports.

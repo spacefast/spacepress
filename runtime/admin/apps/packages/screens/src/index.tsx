@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import apiFetch from '@wordpress/api-fetch';
-import { Button, Modal, Notice, Spinner } from '@wordpress/components';
+import { Notice, Spinner } from '@wordpress/components';
+import { Button, Dialog } from '@spacepress-admin/design-system';
 import {
 	DataForm,
 	type Action,
@@ -24,7 +25,10 @@ import {
 } from './model';
 import './style.scss';
 
+import { useViewComponent, type Placement } from './views';
+
 export * from './model';
+export { registerView, ViewAction, ViewHeader, useViewComponent, type ViewProps, type Placement } from './views';
 
 /** Which admin hosts the screen: SpacePress Admin's route, or a classic wp-admin page. */
 export type Host = 'spacepress-admin' | 'classic';
@@ -98,12 +102,18 @@ function Loading( { state }: { state: Load< unknown > } ) {
 }
 
 function ScreenList( {
+	placement,
 	screen,
 	setNotice,
 }: {
+	placement: Exclude< Placement, 'widget' >;
 	screen: Screen;
 	setNotice: ( n: { status: 'success' | 'error'; text: string } | null ) => void;
 } ) {
+	const Custom = useViewComponent( screen.id, placement );
+	const pending = useRef( false );
+	const currentRows = useRef< Item[] >( [] );
+	const [ busy, setBusy ] = useState( false );
 	const declared = screen.view!;
 	const [ state, setState ] = useState< Load< Item[] > >( { kind: 'loading' } );
 	const [ round, setRound ] = useState( 0 );
@@ -114,12 +124,31 @@ function ScreenList( {
 	useEffect( () => {
 		let live = true;
 		apiFetch( { path: readPath( declared ) } )
-			.then( ( out ) => live && setState( { kind: 'ready', value: items( declared, out ) } ) )
-			.catch( ( e ) => live && setState( { kind: 'error', message: message( e ) } ) );
+			.then( ( out ) => {
+				if ( ! live ) return;
+				currentRows.current = items( declared, out );
+				setState( { kind: 'ready', value: currentRows.current } );
+			} )
+			.catch( ( e ) => live && setState( { kind: 'error', message: message( e ) } ) )
+			.finally( () => {
+				if ( ! live ) return;
+				pending.current = false;
+				setBusy( false );
+			} );
 		return () => {
+			currentRows.current = [];
 			live = false;
 		};
 	}, [ declared, round ] );
+	// A completed action can remove the focused row. Keep keyboard navigation
+	// inside the screen, including when it is open in a Canvas dialog.
+	const list = useRef< HTMLDivElement >( null );
+	useEffect( () => {
+		const node = list.current;
+		if ( round && node && node.ownerDocument.activeElement === node.ownerDocument.body ) {
+			node.focus( { preventScroll: true } );
+		}
+	}, [ round, state ] );
 	const viewFields = useMemo( () => fields( declared.fields ), [ declared ] );
 	const defaultView = useMemo< View >( () => ( {
 		type: 'table',
@@ -143,16 +172,26 @@ function ScreenList( {
 	} );
 	const run = useCallback(
 		async ( action: ScreenAction, item: Item ) => {
+			if ( pending.current || ! currentRows.current.includes( item ) ) return;
+			pending.current = true;
+			setBusy( true );
 			try {
 				await runAction( action, item );
 				setNotice( { status: 'success', text: `${ action.label }: done.` } );
 				setRound( ( r ) => r + 1 );
 			} catch ( e ) {
 				setNotice( { status: 'error', text: message( e ) } );
+				pending.current = false;
+				setBusy( false );
 			}
 		},
 		[ setNotice ]
 	);
+	const request = useCallback( ( action: ScreenAction, item: Item ) => {
+		if ( pending.current || ! currentRows.current.includes( item ) ) return;
+		if ( action.confirm || action.destructive ) setConfirming( { action, item } );
+		else void run( action, item );
+	}, [ run ] );
 	const actions: Action< Item >[] = useMemo(
 		() =>
 			screen.actions.map( ( action ) => ( {
@@ -160,15 +199,10 @@ function ScreenList( {
 				label: action.label,
 				isDestructive: action.destructive,
 				callback: ( selected: Item[] ) => {
-					const item = selected[ 0 ];
-					if ( action.confirm ) {
-						setConfirming( { action, item } );
-					} else {
-						void run( action, item );
-					}
+					if ( selected[ 0 ] ) request( action, selected[ 0 ] );
 				},
 			} ) ),
-		[ screen.actions, run ]
+		[ screen.actions, request ]
 	);
 	const textFields = useMemo(
 		() => declared.fields.filter( ( f ) => f.type === undefined || f.type === 'text' ),
@@ -197,8 +231,7 @@ function ScreenList( {
 	const perPage = view.perPage ?? 20;
 	const page = view.page ?? 1;
 	const key = declared.id ?? 'id';
-	return (
-		<>
+	const builtIn = (
 			<DataViews< Item >
 				data={ filtered.slice( ( page - 1 ) * perPage, page * perPage ) }
 				fields={ viewFields }
@@ -216,32 +249,56 @@ function ScreenList( {
 					totalPages: Math.max( 1, Math.ceil( filtered.length / perPage ) ),
 				} }
 			/>
+	);
+	return (
+		<div ref={ list } tabIndex={ -1 } aria-busy={ busy }>
+			{ Custom ? (
+				<Custom placement={ placement } rows={ state.value } busy={ busy }
+					actions={ screen.actions.map( ( { id, label, destructive } ) => ( { id, label, destructive } ) ) }
+					refresh={ () => {
+						if ( pending.current ) return;
+						pending.current = true;
+						setBusy( true );
+						setRound( ( r ) => r + 1 );
+					} }
+					run={ ( id, row ) => {
+						const action = screen.actions.find( ( candidate ) => candidate.id === id );
+						if ( action ) request( action, row );
+					} }>
+					{ builtIn }
+				</Custom>
+			) : builtIn }
 			{ confirming && (
-				<Modal
+				<Dialog.Root
+					open
 					title={ confirming.action.label }
-					onRequestClose={ () => setConfirming( null ) }
-					size="small"
+					onOpenChange={ ( open ) => { if ( ! open ) setConfirming( null ); } }
 				>
-					<p>{ confirming.action.confirm }</p>
-					<div className="spacepress-admin-screen__confirm">
-						<Button variant="tertiary" onClick={ () => setConfirming( null ) }>
-							Cancel
-						</Button>
-						<Button
-							variant="primary"
-							isDestructive={ confirming.action.destructive }
-							onClick={ () => {
-								const { action, item } = confirming;
-								setConfirming( null );
-								void run( action, item );
-							} }
-						>
-							{ confirming.action.label }
-						</Button>
-					</div>
-				</Modal>
+					<Dialog.Popup size="small">
+						<Dialog.Header>
+							<Dialog.Heading />
+							<Dialog.CloseIcon />
+						</Dialog.Header>
+						<p>{ confirming.action.confirm || confirming.action.label + '?' }</p>
+						<Dialog.Footer>
+							<Button variant="ghost" onClick={ () => setConfirming( null ) }>
+								Cancel
+							</Button>
+							<Button
+								variant={ confirming.action.destructive ? 'destructive' : 'default' }
+								onClick={ () => {
+									const { action, item } = confirming;
+									setConfirming( null );
+									void run( action, item );
+								} }
+							>
+								{ confirming.action.label }
+							</Button>
+						</Dialog.Footer>
+					</Dialog.Popup>
+				</Dialog.Root>
 			) }
-		</>
+		</div>
 	);
 }
 
@@ -298,7 +355,8 @@ function ScreenForm( {
 				onChange={ ( edits ) => setValues( { ...values, ...edits } ) }
 			/>
 			{ submit && (
-				<Button variant="primary" type="submit" isBusy={ busy } disabled={ busy }>
+				<Button type="submit" aria-busy={ busy } disabled={ busy }>
+					{ busy && <Spinner /> }
 					{ submit.label }
 				</Button>
 			) }
@@ -313,10 +371,12 @@ function ScreenForm( {
 export function ScreenBody( {
 	id,
 	host,
+	placement = 'page',
 	frame = ( _screen, body ) => body,
 }: {
 	id: string;
 	host: Host;
+	placement?: Exclude< Placement, 'widget' >;
 	/** The host's chrome around the body: SpacePress Admin's Page with the declared title. */
 	frame?: ( screen: Screen | null, body: JSX.Element ) => JSX.Element;
 } ) {
@@ -350,7 +410,7 @@ export function ScreenBody( {
 					{ display( line ) }
 				</p>
 			) ) }
-			{ screen.view && <ScreenList key={ screen.id } screen={ screen } setNotice={ setNotice } /> }
+			{ screen.view && <ScreenList key={ screen.id } placement={ placement } screen={ screen } setNotice={ setNotice } /> }
 			{ screen.form && <ScreenForm screen={ screen } setNotice={ setNotice } /> }
 		</div>
 	);

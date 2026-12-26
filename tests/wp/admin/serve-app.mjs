@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -19,12 +19,13 @@ export const compiler = join(process.env.CARGO_TARGET_DIR ?? join(root, 'target'
  * Builds `app`, adds the dev bar and `offline` (the body of mu-plugins/offline.php) to its wp-content,
  * serves it with a `reader` subscriber, and launches Chromium. Returns the site's url and users.
  */
-export async function serveApp(t, app, offline) {
+export async function serveApp(t, app, offline, adminModules = []) {
   execFileSync(compiler, ['build', app], { cwd: root, stdio: 'inherit' });
   const content = join(app, 'sp/dist/wp-content');
   await mkdir(join(content, 'mu-plugins'), { recursive: true });
   await writeFile(join(content, 'mu-plugins/dev.php'), DEV_PLUGIN);
   await writeFile(join(content, 'mu-plugins/offline.php'), offline);
+  for (const [file, source] of adminModules) await copyFile(source, join(content, 'plugins/spacepress-admin', file));
   const wp = spawn('php', ['tests/php/wp.php', 'serve', content, 'reader=subscriber'], {
     cwd: root, env: { ...process.env, SP_WP_THEMES: '1' }, stdio: ['ignore', 'pipe', 'inherit'],
   });
@@ -56,4 +57,11 @@ export async function toggleView(editor, name) {
   await editor.getByRole('menuitemcheckbox', { name, exact: true }).press('Escape');
   await editor.getByRole('menuitem', { name: 'Appearance', exact: true }).press('Escape');
   await expect(editor.getByRole('menu')).toHaveCount(0);
+}
+
+/** Opens Gutenberg's own toolbars and sidebar, from the menu under the site's name. */
+export async function editingTools(editor) {
+  await editor.getByRole('group', { name: 'Space', exact: true }).locator('[aria-haspopup]').click();
+  await editor.getByRole('menuitem', { name: 'Editing tools', exact: true }).click();
+  await expect(editor.getByRole('navigation', { name: 'Page editing' })).toBeVisible();
 }

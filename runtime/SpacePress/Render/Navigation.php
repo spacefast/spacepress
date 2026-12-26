@@ -84,6 +84,7 @@ final class Navigation {
 				// When a file of the form could not be uploaded: the form itself was not sent.
 				'upload'    => __( 'The file could not be uploaded. Send the form again to continue.' ),
 				'choose'    => __( "The connection dropped, and the site can't say whether it has the file. Choose the file again, then send the form." ),
+				'attach'    => __( "Your file was saved, but this form couldn't attach it. Keep your answers and contact the site owner before trying again." ),
 				'uploading' => __( 'Uploading' ),
 			)
 		);

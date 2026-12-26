@@ -159,6 +159,50 @@ try {
       await delayed.close();
     }
 
+    // Older runtimes ignore the purpose. Ask the real bucket for its ordinary, unsigned
+    // receipt. Neither form path may send it as a reference, even on a second click.
+    out.unsigned = [];
+    for (const fallback of [false, true]) {
+      const mixed = await visitor.newPage();
+      if (fallback) await mixed.route("**/interactivity-router/**", (route) => route.abort("failed"));
+      await mixed.goto(new URL("report/", url).href, { waitUntil: "networkidle" });
+      const posted = mixed.locator("form.posted");
+      const title = posted.locator('[name="title"]');
+      const attachment = posted.locator('[name="attachment"]');
+      const send = posted.getByRole("button", { name: "Send" });
+      const posts = [];
+      mixed.on("request", (r) => {
+        if (r.method() === "POST" && !small.test(r.url())) posts.push([r.isNavigationRequest(), new URLSearchParams(r.postData()).get("attachment")]);
+      });
+      await mixed.route(small, (route) => route.continue({ postData: route.request().postData().replace('name="for"', 'name="old"') }));
+      await title.fill("Keep this title");
+      await attachment.setInputFiles(text("unsigned.txt", 10));
+      const before = await count();
+      const storedFile = mixed.waitForResponse(small);
+      await send.click();
+      const receipt = await storedFile;
+      const file = (await receipt.json()).data;
+      const alert = posted.locator("[data-sp-form-error]");
+      await alert.waitFor();
+      await idle(mixed);
+      await send.click();
+      await idle(mixed);
+      const rejected = {
+        stored: receipt.status() === 201 && file.id > 0 && !("ref" in file) && (await count()) === before + 1,
+        kept: [await title.inputValue(), await attachment.evaluate((i) => i.files[0]?.name)],
+        error: [await attachment.getAttribute("aria-invalid"), (await alert.textContent()).includes("contact the site owner")],
+        sent: posts.length,
+      };
+      // A replacement file with a reference can still be submitted normally.
+      await mixed.unroute(small);
+      await attachment.setInputFiles(text("replacement.txt", 10));
+      await send.click();
+      await posted.getByRole("status").waitFor();
+      const valid = posts.length === 1 && posts[0][0] === fallback && /^\d+\.0\.[a-f0-9]{64}$/.test(posts[0][1]);
+      out.unsigned.push({ ...rejected, valid });
+      await mixed.close();
+    }
+
     // Only the first legend of a disabled fieldset takes part in a submit. A refusal stops
     // the other transfer while its first part is waiting for the server.
     const group = await visitor.newPage();

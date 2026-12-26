@@ -984,7 +984,7 @@ test("an action whose file fails is not run, continues later, and uploads again 
     assert.deepEqual([await client.actions.submitReport(input), site.files.length], [{ ok: true }, 2]);
     // A file id, or a file uploaded for nothing in particular, is no reference.
     const plain = await client.files.decks.upload(new File(["x"], "x.txt"));
-    for (const value of [1, { id: 1 }, plain]) assert.equal((await client.actions.submitReport({ attachment: value }).catch((e: any) => e)).code, "invalid_file_ref");
+    for (const value of [1, { id: 1 }, plain, " ", { ref: "" }]) assert.equal((await client.actions.submitReport({ attachment: value }).catch((e: any) => e)).code, "invalid_file_ref");
     const named = await client.files.decks.upload(new File(["x"], "x.txt"), { for: "submitReport.attachment" });
     await client.actions.submitReport({ attachment: named });
     assert.equal(inputs.at(-1).attachment, named.ref);

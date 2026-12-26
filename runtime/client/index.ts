@@ -2739,7 +2739,7 @@ export function createClient(options: ClientOptions = {}): Client {
         options?.uploads?.add(task);
         file = await task.result;
       }
-      if (typeof file?.ref !== "string") throw authError(422, "invalid_file_ref", `Pass a File, or a file uploaded with { for: "${purpose}" }`);
+      if (typeof file?.ref !== "string" || !file.ref.trim()) throw authError(422, "invalid_file_ref", `Pass a File, or a file uploaded with { for: "${purpose}" }`);
       // FileInput signs id.owner.signature. Owner 0 selects the signed-out request even for a bare ref.
       unowned ||= file.ownerId === null || /^[1-9]\d*\.0\./.test(file.ref);
       return file.ref;

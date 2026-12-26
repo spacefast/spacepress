@@ -171,6 +171,7 @@ const overtaken = () => (getConfig("sp/router") ?? {}).overtaken || "Another for
 
 // The form's chosen files that are uploaded before it posts.
 const chosenFiles = (form) => [...form.elements].filter((el) => el.type === "file" && !el.matches(":disabled") && el.name && el.hasAttribute("data-sp-upload") && el.files.length > 0);
+class MissingFileReference extends Error {}
 const pageClient = Symbol.for("sp/pageClient");
 const formUpload = (input) => `form ${input.getAttribute("data-sp-for")}`;
 
@@ -228,7 +229,10 @@ const uploadFiles = async (form, inputs, signal) => {
       const task = uploadOnce(file, formUpload(input), () => client.files[input.getAttribute("data-sp-upload")].uploadTask(file, { for: purpose }));
       list.add(task);
       try {
-        return [input.name, (await task.result).ref];
+        const ref = (await task.result)?.ref;
+        // An older bucket may store the file without signing a reference for this input.
+        if (typeof ref !== "string" || !ref.trim()) throw new MissingFileReference(config.attach || "Your file was saved, but this form couldn't attach it. Keep your answers and contact the site owner before trying again.");
+        return [input.name, ref];
       } catch (error) {
         failed ??= input;
         throw error;
@@ -242,6 +246,7 @@ const uploadFiles = async (form, inputs, signal) => {
     }
     if (signal.aborted || error?.code === "upload_cancelled") return null;
     if (failed) refuse(failed);
+    if (error instanceof MissingFileReference) throw error;
     if (error?.code === "outcome_unknown") throw new Error(config.choose || "The connection dropped, and the site can't say whether it has the file. Choose the file again, then send the form.", { cause: error });
     // The site's own words when it refused the file; else what to do about a connection that failed.
     throw new Error((error?.status >= 400 && error.status < 500 && error.message) || config.upload || "The file could not be uploaded. Send the form again to continue.", { cause: error });

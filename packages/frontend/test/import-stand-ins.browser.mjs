@@ -92,7 +92,7 @@ test('links, the router and images behave as Next.js\'s do', async (t) => {
   assert.deepEqual(await click('dynamic'), [to('/users/7'), true]);
   for (const id of ['hash', 'top', 'away', 'tab']) assert.deepEqual(await click(id), [[], true], id);
   assert.deepEqual(await click('stopped'), [[], false]);
-  assert.deepEqual(await click('as', { modifiers: ['Control'] }), [[], true]);
+  assert.deepEqual(await click('as', { modifiers: ['ControlOrMeta'] }), [[], true]);
 
   // Router events: a move that another one replaced never completes.
   await page.evaluate(() => { window.heard = []; });

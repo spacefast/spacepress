@@ -597,10 +597,10 @@ test('a drawing has no network, and waits for nothing but a file', async (t) => 
     Socket: wait(`new Promise((done) => { const s = new WebSocket("ws://${at}"); s.onopen = s.onerror = () => done("ANSWERED"); })`),
     Never: wait('new Promise(() => {})'),
     Timer: wait('new Promise((done) => setTimeout(done, 5, "LATE"))'),
-    Part: 'const Later = lazy(() => import("./part")); const In = () => <Later />;',
+    Part: 'const Later = lazy(() => import("./lazy-part")); const In = () => <Later />;',
   };
   const names = Object.keys(views);
-  const files = { 'sp/components/part.tsx': 'export default function Part() { return <b>part</b>; }' };
+  const files = { 'sp/components/lazy-part.tsx': 'export default function Part() { return <b>part</b>; }' };
   for (const [name, code] of Object.entries(views)) files[`sp/components/${name}.tsx`] = `"use client"; import { lazy, Suspense, use } from "react"; ${code} export function ${name}() { return <Suspense fallback={<i>wait</i>}><In /></Suspense>; }`;
   const pages = { all: `export default () => <>${names.map((name) => `<${name} />`).join('')}</>;` };
   const started = Date.now();

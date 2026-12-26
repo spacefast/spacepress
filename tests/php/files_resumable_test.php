@@ -404,7 +404,8 @@ eq( 'another account learns nothing by cancelling', $brief( $cancel( 'files/docs
 
 /** Uploads $bytes for an action's input, in parts or whole, and returns the answer. */
 function upload_for( string $route, string $purpose, string $bytes, array $as, bool $whole = false, ?string $id = null ): array {
-	$id ??= bin2hex( random_bytes( 16 ) );
+	$id    ??= bin2hex( random_bytes( 16 ) );
+	$route .= '/attachment';
 	if ( $whole ) {
 		return upload_send( 'POST', $route, $as + array( 'Idempotency-Key' => $id ), array( 'for' => $purpose, 'file' => new \CURLStringFile( $bytes, 'notes.txt', 'text/plain' ) ) );
 	}
@@ -419,6 +420,14 @@ $run      = static fn ( string $name, array $input, array $as, array $more = arr
 $ref      = static fn ( array $answer ): string => ( $answer['data']['file'] ?? $answer['data'] )['ref'];
 $file_id  = static fn ( array $answer ): int => ( $answer['data']['file'] ?? $answer['data'] )['id'];
 $stale    = array( 422, 'invalid_file_ref' );
+$upload = $id();
+$route  = 'files/docs/attachment';
+$begun  = upload_begin( $route, $upload, $text, $alice, array( 'for' => 'submit.attachment' ) );
+$part   = upload_url( $route, $upload );
+eq( 'the action upload has its own address', str_ends_with( $begun['headers']['location'], $part ), true );
+eq( 'an ordinary bucket worker cannot finish an attachment', $brief( upload_send( 'PATCH', 'files/docs/tus/' . $begun['data']['id'], upload_part_headers( $alice, 0, $text ), $text ) ), array( 404, 'upload_not_found' ) );
+eq( 'the same bytes reach the action input through its own route', upload_part( $route, $upload, 0, $text, $alice )['status'], 200 );
+eq( 'an attachment needs a purpose, whole or in parts', array( $brief( upload_multipart( $route, $id(), $text, $alice ) ), $brief( upload_begin( $route, $id(), $text, $alice ) ) ), array( array( 422, 'invalid_input' ), array( 422, 'invalid_input' ) ) );
 $attached = upload_for( 'files/docs', 'submit.attachment', $text, $alice );
 $whole    = upload_for( 'files/docs', 'submit.items.photo', $text, $alice, true );
 $ran      = $run( 'submit', array( 'attachment' => $ref( $attached ), 'items' => array( array( 'photo' => $ref( $whole ) ), array( 'photo' => null ) ) ), $alice );

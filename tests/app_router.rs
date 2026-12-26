@@ -16237,7 +16237,7 @@ fn uploads_continue_in_the_browser() {
     assert_eq!(seen["reset"], serde_json::json!({ "runs": 0, "error": 0 }), "{seen}");
     assert_eq!(
         seen["beforePost"],
-        serde_json::json!([["clips"], ["clips"], ["clips"]]),
+        serde_json::json!([["attachment"], ["attachment"], ["attachment"]]),
         "{seen}"
     );
     let unsigned = serde_json::json!({

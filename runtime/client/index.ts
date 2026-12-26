@@ -2661,7 +2661,9 @@ export function createClient(options: ClientOptions = {}): Client {
   }
 
   /** Uploads to one of SpacePress's REST routes (abilities carry no files), all of them as the visitor who began. */
-  const visitorUploads = (route: string) => {
+  const visitorUploads = (base: string, fields?: Record<string, string>) => {
+    // Older workers ignore a new metadata field. A separate path makes them refuse the upload instead.
+    const route = fields?.for === undefined ? base : base + "/attachment";
     const from = currentSid();
     /** Someone signed out stays that until the end, also when another write makes them a guest meanwhile. */
     let visitor = !held();
@@ -2700,12 +2702,12 @@ export function createClient(options: ClientOptions = {}): Client {
   };
   const upload = async (route: string, file: Blob, given: SpacePressUploadOptions, fields?: Record<string, string>) => {
     const opts = { ...given };
-    const { send, run } = visitorUploads(route);
+    const { send, run } = visitorUploads(route, fields);
     return run(() => sendFile(send, file, opts, fields), opts.signal);
   };
   const enter = turnstile(3);
   const uploadTask = <T>(route: string, file: Blob, given: SpacePressUploadTaskOptions, fields: Record<string, string> = {}): SpacePressUploadTask<T> => {
-    const { send, run } = visitorUploads(route);
+    const { send, run } = visitorUploads(route, fields);
     return steeredUpload<T>(send, file, given, fields, async (attempt, signal) => {
       const leave = await enter(signal);
       try {

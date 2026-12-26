@@ -128,6 +128,11 @@ body:has( .studio ) .block-editor-block-popover { display: none !important; }
 	}
 }
 .studio-space .studio-text > span { max-width: 170px; overflow: hidden; text-overflow: ellipsis; }
+.studio-space [data-studio-fields] {
+	flex: none;
+	min-width: 44px;
+	&[aria-expanded="true"] { background: var( --studio-pressed ); }
+}
 .studio-modes { display: flex; gap: 7px; }
 .studio-space-between { flex: 1; }
 .studio-sizes { gap: 2px; }
@@ -913,7 +918,7 @@ body:has( .studio ) .spacepress-admin-notices__snackbar {
 			li::before { align-self: center; }
 			button { min-height: 44px; }
 		}
-		.studio-sheet-toggle, .studio-done { min-width: 44px; }
+		.studio-sheet-toggle, .studio-done { min-width: 44px; min-height: 44px; }
 		.studio-reset { min-height: 40px; }
 		inset: auto 0 var( --studio-keyboard, 0px );
 		width: auto;

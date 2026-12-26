@@ -129,7 +129,7 @@ test('work on pages in the visual editor', { concurrency: true }, async (t) => {
         const drag = async (drop) => {
           // The page can still be on its way to where the block is in sight.
           let at = await handle.boundingBox();
-          await expect.poll(async () => { const last = at; at = await handle.boundingBox(); return at.y === last.y; }).toBe(true);
+          await expect.poll(async () => { const last = at; at = await handle.boundingBox(); return at.x === last.x && at.y === last.y; }).toBe(true);
           const [x, y] = [at.x + at.width / 2, at.y + at.height / 2];
           const to = await canvas.locator('h2.wp-block-heading').first().boundingBox();
           const step = (share) => [x + 20 * share, y + (to.y - 10 - y) * share];

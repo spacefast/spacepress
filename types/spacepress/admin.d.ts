@@ -176,6 +176,30 @@ export type AdminWidgetDefinition<A extends AnyAction = AnyAction> = ScreenAcces
 /** Declare a reusable dashboard widget backed by a query action. */
 export declare function adminWidget<A extends AnyAction>(definition: AdminWidgetDefinition<A>): AdminWidget;
 
+/** A page in Data with a reusable dashboard widget showing the same query. */
+export type AdminView = AdminScreen & AdminWidget;
+export type AdminViewDefinition<
+  F extends string = string,
+  TSource extends AnyAction = AnyAction,
+  TActions extends readonly AnyAction[] = readonly AnyAction[],
+> = ScreenBase<TActions> & ScreenAccess & {
+  view: ScreenView<TSource, F>;
+  widget?: Pick<AdminWidgetDefinition, "width" | "height"> & {
+    display?: "list" | "table";
+    /** A nonempty subset of the list fields in display order. Defaults to all fields. */
+    fields?: readonly [NoInfer<F>, ...NoInfer<F>[]];
+    /** Opens the full screen. Defaults to the view title. */
+    linkLabel?: string;
+  };
+};
+
+/** Export once. Place the returned view directly in any `adminDashboard().widgets` list. */
+export declare function adminView<
+  F extends string,
+  TSource extends AnyAction,
+  const TActions extends readonly AnyAction[] = [],
+>(definition: AdminViewDefinition<F, TSource, TActions>): AdminView;
+
 export type DashboardWidgetPlacement =
   | AdminWidget
   | BuiltinWidgetId

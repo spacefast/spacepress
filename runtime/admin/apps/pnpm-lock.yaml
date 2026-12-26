@@ -1167,6 +1167,9 @@ importers:
       '@spacepress-admin/schema':
         specifier: workspace:*
         version: link:../schema
+      '@spacepress-admin/screens':
+        specifier: workspace:*
+        version: link:../screens
       '@wordpress/api-fetch':
         specifier: 8.4.1
         version: 8.4.1

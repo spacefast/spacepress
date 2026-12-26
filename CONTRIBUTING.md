@@ -302,6 +302,47 @@ another control. Run `spacepress check tests/fixtures/app-router --json`
 to see all four owners, and use `tests/wp/admin/react-editing.test.mjs`
 for the import, edit and sync journey.
 
+## Building one view for Data, Overview and Canvas
+
+Export an `adminView` from `spacepress/admin` alongside the app's query and
+mutations. The [Copy Checks app](tests/fixtures/copy-checks/sp/server.ts) uses
+`outstanding` for the rows and `checkProof` for the command.
+
+```ts
+export const copyChecks = adminView({
+  title: "Copy Checks",
+  access: "editor",
+  view: { action: outstanding, items: "rows", fields: { title: {}, path: {} } },
+  actions: [{ id: "review", label: "Mark reviewed", action: checkProof, input: { id: item("id") } }],
+  widget: { fields: ["title"], linkLabel: "Review copy" },
+});
+export const overview = adminDashboard({ title: "Overview", access: "editor", home: true, widgets: [copyChecks] });
+```
+
+The compiler names both outputs `copy-checks`. The widget reads the same
+query and links to `/screens/copy-checks`. Selecting widget fields changes
+the display only. Protect private fields in the query, and enforce write
+access in the mutation. A record action takes effect independently of any
+page version open in Canvas. Use `adminScreen` for a standalone form and
+`adminWidget` for a standalone metric.
+
+A trusted WordPress admin plugin can customize these placements with React.
+Register its script module on `sp_admin_init` with `@spacepress-admin/screens`
+as a dependency and pass its module ID to `sp_admin_register_init_module`.
+The [example module](tests/fixtures/copy-checks/review-queue.js) exports
+`init()` and calls `registerView("copy-checks", Queue)`. The host supplies
+`rows`, `busy`, `refresh`, `placement` and the built-in renderer as
+`children`. Compose `ViewHeader` and `ViewAction` with your own elements.
+Only `page` and `canvas` provide commands. The compact `widget` is read-only.
+Pass a third argument like `["widget"]` to limit the override. Keep the
+returned cleanup function to restore the default. A second registration
+for the same view and placement fails before changing any placement.
+
+The compiler never loads browser modules from app code into the admin.
+Run `tests/wp/admin/react-editing.test.mjs` to exercise the plugin and
+`tests/wp/admin/canvas-records.test.mjs` for the round trip from a
+`CollectionLoop` card to its record.
+
 ## Layout
 
 | Path | What |

@@ -273,7 +273,7 @@ export function Studio( { postType, postId, isPreview, entityEditorPath, childre
 	useEffect( () => { if ( ! data ) setDataBlock( null ); }, [ data ] );
 	const setData = ( next: boolean ) => {
 		if ( next === data ) return;
-		// Editing the same attribute in the other mode starts a new undo step.
+		// Switching between the canvas and Fields starts a new undo step on the same document.
 		void registry.dispatch( blockStore ).__unstableMarkLastChangeAsPersistent();
 		if ( next && component ) {
 			setOutline( false );
@@ -284,6 +284,10 @@ export function Studio( { postType, postId, isPreview, entityEditorPath, childre
 			setDataBlock( null );
 			revealField();
 		}
+	};
+	const closeFields = () => {
+		setData( false );
+		document.querySelector< HTMLElement >( '[data-studio-fields]' )?.focus( { preventScroll: true } );
 	};
 	const comments = useSelect( ( select ) => !! select( spAdminStore ).getDashboardContext()?.page_comments, [] );
 	const near = people.some( ( person ) => person.here );
@@ -418,14 +422,17 @@ export function Studio( { postType, postId, isPreview, entityEditorPath, childre
 				{ on && ! previewing && live && body && area && near && <Pointers page={ key } body={ body } stage={ area } me={ me } /> }
 				{ on && ! previewing && <NotesPanel notes={ notes } room={ setNotesRoom } comments={ comments && current && current.path !== null ? current.link + '#spacefastPanel=comments' : null } /> }
 				{ on && follow.following && <div className="studio-following" role="status" style={ { '--person': follow.following.color, '--person-ink': inkOn( follow.following.color ) } as CSSProperties }><button type="button" onClick={ () => follow.follow( null ) }>{ sprintf( /* translators: %s: name. */ __( 'Following %s. Stop', 'spacepress-admin' ), follow.following.name ) }</button></div> }
-				{ editing && body && ! notes.open && <Inspector index={ all ? index : 0 } body={ body } height={ frame.height } locked={ !! mounted?.locked } field={ field } narrow={ narrow } /> }
+				{ editing && body && ! notes.open && <Inspector closeFields={ closeFields } index={ all ? index : 0 } body={ body } height={ frame.height } locked={ !! mounted?.locked } field={ field } narrow={ narrow } /> }
 				{ on && previewing && <Preview key={ previewing.key } switcher={ switcher } start={ previewing } from={ start.current } shown={ inPreview } phone={ phone } copyOf={ copyOf } exit={ () => setPreviewing( null ) } /> }
 				{ on && ! previewing && ! data && (
 					<div role="group" aria-label={ __( 'Zoom', 'spacepress-admin' ) } className="studio-pill studio-zoom">
 						<Tool icon={ lineSolid } label={ __( 'Zoom out', 'spacepress-admin' ) } onClick={ () => zoomBy( -1 ) } />
 						<button type="button" className="studio-text" aria-label={ __( 'Fit to the window', 'spacepress-admin' ) } onClick={ stage.fit }>{ Math.round( zoom * 100 ) }%</button>
 						<Tool icon={ plus } label={ __( 'Zoom in', 'spacepress-admin' ) } onClick={ () => zoomBy( 1 ) } />
-						{ pages.length > 1 && <Tool icon={ pagesIcon } label={ all ? __( 'Edit one page', 'spacepress-admin' ) : __( 'Show all pages', 'spacepress-admin' ) } pressed={ all } onClick={ () => setAll( ! all ) } /> }
+						{
+							/* On phones the Space menu already switches pages. Keep the centre of the page clear for taps. */
+							( ! small || all ) && pages.length > 1 && <Tool icon={ pagesIcon } label={ all ? __( 'Edit one page', 'spacepress-admin' ) : __( 'Show all pages', 'spacepress-admin' ) } pressed={ all } onClick={ () => setAll( ! all ) } />
+						}
 					</div>
 				) }
 				{ on && <Notices versions={ versions } /> }

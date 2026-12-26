@@ -11,7 +11,7 @@ use crate::diag::{Diag, Result, Span, suggest};
 use crate::eval::{Evaluator, to_json};
 use crate::extract::Extracted;
 use crate::schema::Action;
-use crate::value::{ActionVal, Value};
+use crate::value::{ActionVal, FnForm, Value};
 use crate::wordpress::abilities::kebab;
 use indexmap::IndexMap;
 use serde_json::{Map, Value as Json, json};
@@ -81,6 +81,9 @@ pub fn screens(v: &Value, span: Span, ev: &Evaluator<'_>, out: &mut Extracted) -
             );
         }
         let declaration = Screen { ev, out, app: &app }.declaration(screen)?;
+        if screen.form == FnForm::AdminView {
+            crate::admin_dashboard::view_widget(&id, screen, &declaration, ev, out)?;
+        }
         out.schema.screens.insert(id, declaration);
     }
     Ok(())
@@ -213,7 +216,17 @@ impl Screen<'_, '_, '_> {
     fn declaration(&self, screen: &Rc<ActionVal>) -> Result<Json> {
         let cfg = &screen.config;
         let span = screen.span;
-        let o = options(cfg, span, "adminScreen()", SCREEN_KEYS, self.ev)?;
+        let o = if screen.form == FnForm::AdminView {
+            let keys = [SCREEN_KEYS, &["widget"]].concat();
+            let opts = options(cfg, span, "adminView()", &keys, self.ev)?;
+            if !opts.contains_key("view") || opts.contains_key("form") {
+                return Err(Diag::new(self.at(cfg, "form", span), "adminView() needs a list `view`")
+                    .help("use adminScreen() for a standalone form"));
+            }
+            opts
+        } else {
+            options(cfg, span, "adminScreen()", SCREEN_KEYS, self.ev)?
+        };
         let mut decl = Map::new();
         let Some(title) = text(&o, "title", self.at(cfg, "title", span), "the screen's")? else {
             return Err(Diag::new(span, "adminScreen() needs a `title`")

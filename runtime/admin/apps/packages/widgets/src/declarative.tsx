@@ -9,36 +9,7 @@ import type {
 } from '@spacepress-admin/boot';
 import type { DashboardWidgetType, WidgetRenderProps } from '@spacepress-admin/dashboard';
 
-function atPath(value: unknown, path?: string): unknown {
-	if (!path) return value;
-	return path.split('.').reduce<unknown>(
-		(acc, key) =>
-			acc !== null && typeof acc === 'object'
-				? (acc as Record<string, unknown>)[key]
-				: undefined,
-		value
-	);
-}
-
-function buildAbilityPath(ability: string, input?: Record<string, unknown>): string {
-	const base = `/wp-abilities/v1/abilities/${ability}/run`;
-	if (!input || Object.keys(input).length === 0) return base;
-	const query = new URLSearchParams();
-	const append = (prefix: string, val: unknown) => {
-		if (val === null || val === undefined) return;
-		if (typeof val === 'object') {
-			for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
-				append(`${prefix}[${k}]`, v);
-			}
-		} else {
-			query.append(prefix, String(val));
-		}
-	};
-	for (const [k, v] of Object.entries(input)) {
-		append(`input[${k}]`, v);
-	}
-	return `${base}?${query.toString()}`;
-}
+import { at as atPath, readPath, useViewComponent } from '@spacepress-admin/screens';
 
 function formatMetricValue(value: unknown, format?: string): string {
 	if (value === null || value === undefined) return '—';
@@ -103,6 +74,7 @@ function DeclarativeWidgetBody({
 	const [loading, setLoading] = useState(true);
 	const [tick, setTick] = useState(0);
 
+	const Custom = useViewComponent(definition.id, 'widget');
 	const ability = definition.ability || definition.action || '';
 
 	const reload = useCallback(() => {
@@ -113,7 +85,7 @@ function DeclarativeWidgetBody({
 		let active = true;
 		setLoading(true);
 		setError?.(null);
-		apiFetch({ path: buildAbilityPath(ability, definition.input) })
+		apiFetch({ path: readPath({ ability, input: definition.input, fields: [] }) })
 			.then((res) => {
 				if (active) {
 					setData(res);
@@ -273,6 +245,13 @@ function DeclarativeWidgetBody({
 						</li>
 					))}
 				</ul>
+			);
+		}
+		if (Custom && definition.link?.to === '/screens/' + definition.id) {
+			body = (
+				<Custom placement="widget" rows={rows} actions={[]} busy={loading} refresh={reload}>
+					{body}
+				</Custom>
 			);
 		}
 	} else {

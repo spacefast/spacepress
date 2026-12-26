@@ -42,10 +42,21 @@ $other = wp_insert_post(
 	)
 );
 
+sp_admin_register_screen( 'review', array( 'view' => array( 'ability' => 'admin-home/review' ) ) );
+sp_admin_register_screen( 'hidden', array( 'menu' => false, 'view' => array( 'ability' => 'admin-home/hidden' ) ) );
+$views = array(
+	array( 'to' => '/screens/review', 'label' => 'Review' ),
+	array( 'to' => '/screens/hidden', 'label' => 'Hidden' ),
+	array( 'to' => '/screens/unknown', 'label' => 'Unknown' ),
+);
+eq( 'Data offers only registered, visible app views', sp_admin_home_data( $views )['homeItems'], array(
+	array( 'path' => '/screens/review', 'label' => 'Review', 'section' => 'data' ),
+) );
 $posts = array( array( 'to' => '/types/post', 'label' => 'Posts' ) );
 $empty = array( 'homeItems' => array(), 'homeActions' => array() );
 eq( 'removing the posts menu also removes native post actions and recent titles', sp_admin_home_data( array() ), $empty );
 $site->actAs( 'subscriber' );
+eq( 'a reader cannot discover a restricted view through Home', sp_admin_home_data( $views ), $empty );
 eq( 'a reader has no post links', sp_admin_home_data( $posts ), $empty );
 $events = array( array( 'to' => '/collections/events', 'label' => 'Events' ) );
 eq( 'read-only access offers no creation', sp_admin_home_data( $events )['homeActions'], array() );

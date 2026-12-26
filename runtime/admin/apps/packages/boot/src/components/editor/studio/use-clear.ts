@@ -124,6 +124,11 @@ export function useClear( { on, stage, body, narrow, makeRoom }: {
 			state.follow = 0;
 			clearTimeout( state.timer );
 		};
+		// Once the handle is in use, a pending reveal must not slide the page
+		// sideways under the pointer, especially between Escape and a second drag.
+		const grab = ( event: PointerEvent ) => {
+			if ( event.target instanceof Element && event.target.closest( '.studio-drag' ) ) cancel();
+		};
 		const press = ( event: PointerEvent ) => {
 			Object.assign( state, { down: true, browsing: false, pressed: performance.now(), point: { x: event.clientX, y: event.clientY }, follow: 0 } );
 			clearTimeout( state.timer );
@@ -139,6 +144,7 @@ export function useClear( { on, stage, body, narrow, makeRoom }: {
 			ask( 'caret', 0 );
 		};
 		const typed = () => { type(); follow(); };
+		window.addEventListener( 'pointerdown', grab, true );
 		doc.addEventListener( 'pointerdown', press, true );
 		// The settings can come up under the pointer before it is lifted, and get the rest of the press.
 		for ( const target of [ doc, window ] ) {
@@ -154,6 +160,7 @@ export function useClear( { on, stage, body, narrow, makeRoom }: {
 		stage.addEventListener( 'wheel', cancel, { passive: true } );
 		return () => {
 			clearTimeout( state.timer );
+			window.removeEventListener( 'pointerdown', grab, true );
 			doc.removeEventListener( 'pointerdown', press, true );
 			for ( const target of [ doc, window ] ) {
 				target.removeEventListener( 'pointerup', lift, true );
@@ -210,7 +217,7 @@ export function useClear( { on, stage, body, narrow, makeRoom }: {
 		};
 	}, [ on, stage, body, ask ] );
 
-	// A restored visit keeps its scroll position. Returning from Data is an
+	// A restored visit keeps its scroll position. Returning from Fields is an
 	// explicit selection, even if the last interaction on the canvas was a swipe.
 	const hush = useCallback( () => { now.current.quiet = performance.now() + 900; clearTimeout( now.current.timer ); }, [] );
 	const revealField = () => {

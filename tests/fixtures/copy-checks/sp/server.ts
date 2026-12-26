@@ -1,5 +1,5 @@
 import { mutation, query } from 'spacepress';
-import { adminDashboard, adminScreen, adminWidget, item } from 'spacepress/admin';
+import { adminDashboard, adminView, item } from 'spacepress/admin';
 import { proofs } from './schema';
 
 export const outstanding = query({ access: 'editor' }, async ({ db }) => {
@@ -19,7 +19,7 @@ export const checkProof = mutation(
   },
 );
 
-export const copyChecks = adminScreen({
+export const copyChecks = adminView({
   title: 'Copy Checks',
   description:
     'Check the live copy for each page. Marking a page reviewed leaves its content unchanged.',
@@ -33,18 +33,7 @@ export const copyChecks = adminScreen({
   actions: [
     { id: 'review', label: 'Mark Reviewed', action: checkProof, input: { id: item('id') } },
   ],
-});
-
-export const openCopyChecks = adminWidget({
-  title: 'Copy Checks',
-  access: 'editor',
-  action: outstanding,
-  display: 'list',
-  items: 'rows',
-  fields: { title: { label: 'Page' } },
-  width: 2,
-  height: 2,
-  link: { label: 'Review Copy', to: '/screens/copy-checks' },
+  widget: { fields: ['title'], width: 2, height: 2, linkLabel: 'Review Copy' },
 });
 
 export const copyOverview = adminDashboard({
@@ -52,7 +41,7 @@ export const copyOverview = adminDashboard({
   access: 'editor',
   home: true,
   widgets: [
-    openCopyChecks,
+    copyChecks,
     { widget: 'sp/content-overview', width: 2, height: 2 },
     { widget: 'sp/recent-activity', width: 2, height: 2 },
   ],

@@ -1,5 +1,5 @@
 import { mutation, query } from 'spacepress';
-import { adminDashboard, adminView, item } from 'spacepress/admin';
+import { adminDashboard, defineView, item } from 'spacepress/admin';
 import { proofs } from './schema';
 
 export const outstanding = query({ access: 'editor' }, async ({ db }) => {
@@ -19,7 +19,7 @@ export const checkProof = mutation(
   },
 );
 
-export const copyChecks = adminView({
+export const copyChecks = defineView({
   title: 'Copy Checks',
   description:
     'Check the live copy for each page. Marking a page reviewed leaves its content unchanged.',

@@ -177,8 +177,8 @@ export type AdminWidgetDefinition<A extends AnyAction = AnyAction> = ScreenAcces
 export declare function adminWidget<A extends AnyAction>(definition: AdminWidgetDefinition<A>): AdminWidget;
 
 /** A page in Data with a reusable dashboard widget showing the same query. */
-export type AdminView = AdminScreen & AdminWidget;
-export type AdminViewDefinition<
+export type View = AdminScreen & AdminWidget;
+export type ViewDefinition<
   F extends string = string,
   TSource extends AnyAction = AnyAction,
   TActions extends readonly AnyAction[] = readonly AnyAction[],
@@ -194,11 +194,11 @@ export type AdminViewDefinition<
 };
 
 /** Export once. Place the returned view directly in any `adminDashboard().widgets` list. */
-export declare function adminView<
+export declare function defineView<
   F extends string,
   TSource extends AnyAction,
   const TActions extends readonly AnyAction[] = [],
->(definition: AdminViewDefinition<F, TSource, TActions>): AdminView;
+>(definition: ViewDefinition<F, TSource, TActions>): View;
 
 export type DashboardWidgetPlacement =
   | AdminWidget

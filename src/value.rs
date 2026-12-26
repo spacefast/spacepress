@@ -335,8 +335,8 @@ pub enum Builtin {
     DestructiveMigrations,
     /// `adminScreen({ ... })` from "spacepress".
     AdminScreen,
-    /// `adminView({ ... })` from "spacepress/admin".
-    AdminView,
+    /// `defineView({ ... })` from "spacepress/admin".
+    DefineView,
     /// `adminWidget({ ... })` from "spacepress".
     AdminWidget,
     /// `adminDashboard({ ... })` from "spacepress".
@@ -663,7 +663,7 @@ pub enum FnForm {
     /// `cron("0 3 * * *", handler)`: a job Action Scheduler runs on the schedule.
     Cron,
     /// One list screen that also supplies its own dashboard widget.
-    AdminView,
+    DefineView,
     /// One configuration object, for builders like `adminScreen` and `definePlugin`.
     Object,
     /// A built-in plugin shipped inside SpacePress itself (e.g. `destructiveMigrations()` from

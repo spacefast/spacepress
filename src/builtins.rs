@@ -298,7 +298,7 @@ pub const CONTRACTS: &[(&str, &[&str], Contract)] = &[
     ("spacepress", &["product", "productCategory", "productTag", "order"], overload("options?: object", arity(0, 1), None, None)),
     ("spacepress", &["taxonomy"], overload("fields?: object, options?: object", arity(0, 2), None, None)),
     ("spacepress", &["terms"], overload("taxonomy: Taxonomy | () => Taxonomy", arity(1, 1), None, None)),
-    ("spacepress", &["defineConfig", "env", "adminScreen", "adminView", "adminWidget", "adminDashboard", "item"], overload("one configuration or environment name", arity(1, 1), None, None)),
+    ("spacepress", &["defineConfig", "env", "adminScreen", "defineView", "adminWidget", "adminDashboard", "item"], overload("one configuration or environment name", arity(1, 1), None, None)),
     ("spacepress", &["query", "mutation"], overload("options: object, handler: function", arity(2, 2), None, None)),
     ("spacepress", &["job"], overload("optionsOrHandler, handler?: function", arity(1, 2), None, None)),
     ("spacepress", &["cron"], overload("schedule: string, handler: function", arity(2, 2), None, None)),

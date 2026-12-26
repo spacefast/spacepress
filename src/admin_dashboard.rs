@@ -78,7 +78,7 @@ pub(crate) fn view_widget(
         Some(v) => options(
             v,
             span,
-            "adminView() `widget`",
+            "defineView() `widget`",
             &["display", "fields", "width", "height", "linkLabel"],
             ev,
         )?,
@@ -491,9 +491,9 @@ impl DashboardExtractor<'_, '_> {
 
     fn resolve_widget_type(&self, v: &Value, span: Span) -> Result<String> {
         match v {
-            Value::Screen(s) if s.form != FnForm::AdminView => {
+            Value::Screen(s) if s.form != FnForm::DefineView => {
                 Err(Diag::new(span, "adminScreen() has no dashboard widget")
-                    .help("use adminView() to show the same query on a dashboard"))
+                    .help("use defineView() to show the same query on a dashboard"))
             }
             Value::Widget(w) | Value::Screen(w) => self
                 .out

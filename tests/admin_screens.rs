@@ -155,11 +155,11 @@ export const orderForm = adminScreen({{
 }
 
 #[test]
-fn an_admin_view_shares_its_read_and_access_but_keeps_writes_on_the_page() {
+fn a_view_shares_its_read_and_access_but_keeps_writes_on_the_page() {
     let tmp = project(
-        r#"import { adminDashboard, adminView } from "spacepress/admin";
+        r#"import { adminDashboard, defineView } from "spacepress/admin";
 
-export const pendingOrders = adminView({
+export const pendingOrders = defineView({
   title: "Pending orders",
   access: "editor",
   view: {
@@ -169,7 +169,7 @@ export const pendingOrders = adminView({
   actions: [{ id: "ship", label: "Ship", action: markShipped, input: { id: item("id") } }],
   widget: { display: "table", fields: ["total"], linkLabel: "Review orders", width: 2 },
 });
-export const allOrders = adminView({
+export const allOrders = defineView({
   title: "Orders", view: { action: listPending, fields: { id: {}, total: {} } },
 });
 export const sales = adminDashboard({ title: "Sales", widgets: [pendingOrders, { widget: allOrders, height: 3 }] });
@@ -212,8 +212,8 @@ fn compact_views_cannot_change_the_query_or_grant_extra_access() {
         ("width: 5", "must be an integer from 1 to 4"),
     ] {
         let tmp = project(&format!(
-            r#"import {{ adminView }} from "spacepress/admin";
-export const orders = adminView({{ title: "Orders", view: {{ action: listPending, fields: {{ id: {{}} }} }}, widget: {{ {widget} }} }});"#
+            r#"import {{ defineView }} from "spacepress/admin";
+export const orders = defineView({{ title: "Orders", view: {{ action: listPending, fields: {{ id: {{}} }} }}, widget: {{ {widget} }} }});"#
         ));
         assert_refused(&check(tmp.path()), problem, 1);
     }

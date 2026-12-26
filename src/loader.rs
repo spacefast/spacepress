@@ -37,7 +37,7 @@ pub const SERVER_MODULE: &str = "spacepress/server";
 pub const APP_MODULE: &str = "spacepress/app";
 /// Commerce schema builders (`store`, `product`, `productCategory`, `productTag`, `order`).
 pub const COMMERCE_MODULE: &str = "spacepress/commerce";
-/// Admin UI builders (`adminScreen`, `adminView`, `adminWidget`, `adminDashboard`, `item`).
+/// Admin UI builders (`adminScreen`, `defineView`, `adminWidget`, `adminDashboard`, `item`).
 pub const ADMIN_MODULE: &str = "spacepress/admin";
 /// Opt-in CLI-only destructive migration escape hatch (ADR 2026-11-21 §3).
 pub const DANGER_MODULE: &str = "spacepress/danger";

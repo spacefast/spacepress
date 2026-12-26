@@ -81,7 +81,7 @@ pub fn screens(v: &Value, span: Span, ev: &Evaluator<'_>, out: &mut Extracted) -
             );
         }
         let declaration = Screen { ev, out, app: &app }.declaration(screen)?;
-        if screen.form == FnForm::AdminView {
+        if screen.form == FnForm::DefineView {
             crate::admin_dashboard::view_widget(&id, screen, &declaration, ev, out)?;
         }
         out.schema.screens.insert(id, declaration);
@@ -216,11 +216,11 @@ impl Screen<'_, '_, '_> {
     fn declaration(&self, screen: &Rc<ActionVal>) -> Result<Json> {
         let cfg = &screen.config;
         let span = screen.span;
-        let o = if screen.form == FnForm::AdminView {
+        let o = if screen.form == FnForm::DefineView {
             let keys = [SCREEN_KEYS, &["widget"]].concat();
-            let opts = options(cfg, span, "adminView()", &keys, self.ev)?;
+            let opts = options(cfg, span, "defineView()", &keys, self.ev)?;
             if !opts.contains_key("view") || opts.contains_key("form") {
-                return Err(Diag::new(self.at(cfg, "form", span), "adminView() needs a list `view`")
+                return Err(Diag::new(self.at(cfg, "form", span), "defineView() needs a list `view`")
                     .help("use adminScreen() for a standalone form"));
             }
             opts

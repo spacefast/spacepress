@@ -335,7 +335,7 @@ pub const SP_EXPORTS: &[&str] = &[
 /// Commerce schema builders exported by `"spacepress/commerce"`.
 pub const COMMERCE_EXPORTS: &[&str] = &["store", "product", "productCategory", "productTag", "order"];
 /// Admin UI builders exported by `"spacepress/admin"`.
-pub const ADMIN_EXPORTS: &[&str] = &["adminScreen", "adminView", "adminWidget", "adminDashboard", "item"];
+pub const ADMIN_EXPORTS: &[&str] = &["adminScreen", "defineView", "adminWidget", "adminDashboard", "item"];
 /// Field builders available on `f` (`f.text()`, `f.integer()`, ...).
 pub const FIELD_EXPORTS: &[&str] = &[
     "integer",
@@ -442,8 +442,8 @@ const SP_TYPES: &[&str] = &[
     "AnyJob",
     "AdminScreen",
     "AdminScreenDefinition",
-    "AdminView",
-    "AdminViewDefinition",
+    "View",
+    "ViewDefinition",
     "AdminWidget",
     "AdminWidgetDefinition",
     "AdminDashboard",
@@ -3480,7 +3480,7 @@ impl<'p> Evaluator<'p> {
             Builtin::Mutation => Some("mutation"),
             Builtin::Cron => Some("cron"),
             Builtin::AdminScreen => Some("adminScreen"),
-            Builtin::AdminView => Some("adminView"),
+            Builtin::DefineView => Some("defineView"),
             Builtin::AdminWidget => Some("adminWidget"),
             Builtin::AdminDashboard => Some("adminDashboard"),
             Builtin::Item => Some("item"),
@@ -3648,19 +3648,19 @@ impl<'p> Evaluator<'p> {
                 "declare `location: ref(locations)` on the referencing kind; `with: { location: true }` loads the row, and the target gets the reverse list named after the referencing kind",
             ),
             Builtin::DefineConfig | Builtin::DefineStyle => Ok(arg(0)),
-            Builtin::AdminScreen | Builtin::AdminView => match arg(0) {
+            Builtin::AdminScreen | Builtin::DefineView => match arg(0) {
                 config @ Value::Object(_) => {
                     let mut screen = ActionVal::object(config, span);
-                    if *b == Builtin::AdminView {
-                        screen.form = FnForm::AdminView;
+                    if *b == Builtin::DefineView {
+                        screen.form = FnForm::DefineView;
                     }
                     let value = Value::Screen(Rc::new(screen));
                     self.built.push(value.clone());
                     Ok(value)
                 }
-                _ if *b == Builtin::AdminView => err_help(
+                _ if *b == Builtin::DefineView => err_help(
                     span,
-                    "adminView() needs `{ title, view, ... }`",
+                    "defineView() needs `{ title, view, ... }`",
                     "pass a list with a query and fields: `view: { action: listOrders, fields: { title: {} } }`",
                 ),
                 _ => err_help(
@@ -5379,14 +5379,14 @@ fn commerce_export(name: &str, span: Span) -> R<Value> {
 fn admin_export(name: &str, span: Span) -> R<Value> {
     Ok(Value::Builtin(match name {
         "adminScreen" => Builtin::AdminScreen,
-        "adminView" => Builtin::AdminView,
+        "defineView" => Builtin::DefineView,
         "adminWidget" => Builtin::AdminWidget,
         "adminDashboard" => Builtin::AdminDashboard,
         "item" => Builtin::Item,
         "AdminScreen"
         | "AdminScreenDefinition"
-        | "AdminView"
-        | "AdminViewDefinition"
+        | "View"
+        | "ViewDefinition"
         | "AdminWidget"
         | "AdminWidgetDefinition"
         | "AdminDashboard"

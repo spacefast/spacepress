@@ -26,6 +26,7 @@ final class Builtins {
 		'spacepress.terms'                 => null,
 		'spacepress.defineConfig'          => null,
 		'spacepress.env'                   => null,
+		'spacepress.agent'                 => null,
 		'spacepress.adminScreen'           => null,
 		'spacepress.defineView'            => null,
 		'spacepress.adminWidget'           => null,

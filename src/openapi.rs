@@ -1181,6 +1181,82 @@ impl Builder<'_> {
         }
     }
 
+    /// Only application agents get a conversation endpoint. A caller never supplies
+    /// history, a user id or a tool input when approving a write.
+    fn agents(&mut self) {
+        if self.schema.agents.is_empty() {
+            return;
+        }
+        self.tag("Agents", "The signed-in user's conversations with the app's agents.");
+        self.define("AgentConversation", json!({
+            "type": "object", "required": ["messages", "pending", "running"],
+            "properties": {
+                "messages": { "type": "array", "items": {
+                    "type": "object", "required": ["role", "content"],
+                    "properties": {
+                        "role": { "type": "string", "enum": ["user", "assistant"] },
+                        "content": { "type": "string" }
+                    }
+                } },
+                "pending": {
+                    "type": ["object", "null"], "required": ["id", "tool", "input"],
+                    "description": "Review this action and its input before approving it.",
+                    "properties": {
+                        "id": { "type": "string" }, "tool": { "type": "string" }, "input": { "type": "object" }
+                    }
+                },
+                "running": { "type": "boolean", "description": "A turn is in progress. Read the conversation again before sending another turn." }
+            }
+        }));
+        self.define("AgentTurn", json!({
+            "oneOf": [
+                {
+                    "type": "object", "required": ["message"], "additionalProperties": false,
+                    "properties": { "message": { "type": "string", "minLength": 1, "maxLength": 4000, "pattern": r"\S" } }
+                },
+                {
+                    "type": "object", "required": ["approvalId", "decision"], "additionalProperties": false,
+                    "properties": {
+                        "approvalId": { "type": "string", "description": "The current `pending.id`." },
+                        "decision": { "type": "string", "enum": ["approve", "deny"] }
+                    }
+                }
+            ]
+        }));
+        let result = envelope("The current conversation.", self.own_ref("AgentConversation"));
+        for name in self.schema.agents.keys() {
+            let path = format!("/agents/{}", crate::uri::encode_path_segment(name));
+            self.paths.add(
+                &path,
+                "get",
+                Op::new(
+                    "Agents",
+                    format!("agents.{name}.read"),
+                    format!("Read the conversation with {name}"),
+                    "Returns your messages, the agent's replies and any pending approval.",
+                )
+                .rule(&Access::authenticated())
+                .ok(200, result.clone())
+                .errors(&[503]),
+            );
+            self.paths.add(
+                &path,
+                "post",
+                Op::new(
+                    "Agents",
+                    format!("agents.{name}.turn"),
+                    format!("Continue the conversation with {name}"),
+                    "Send a message or decide whether to run the pending action.",
+                )
+                .note("If the conversation is busy or the approval has expired, read it again before continuing.")
+                .rule(&Access::authenticated())
+                .body(body("A message or an approval decision.", self.own_ref("AgentTurn")))
+                .ok(200, result.clone())
+                .errors(&[409, 502, 503]),
+            );
+        }
+    }
+
     /// Uploads that continue after a dropped connection (`runtime/SpacePress/Media/ResumableUpload.php`).
     fn resumable(&mut self, tag: &str, base: &str, id: &str, rule: &Access, file: &Value) {
         let header = |name: &str, required: bool, description: &str| json!({ "name": name, "in": "header", "required": required, "description": description, "schema": { "type": "string" } });
@@ -2030,6 +2106,7 @@ pub fn document(schema: &Schema) -> Value {
     for a in schema.actions.values() {
         b.action(a);
     }
+    b.agents();
     for (name, bucket) in &schema.files {
         b.bucket(name, bucket);
     }

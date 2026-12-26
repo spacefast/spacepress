@@ -272,6 +272,7 @@ const REGISTRIES: &[&str] = &[
     "files",
     "actions",
     "jobs",
+    "agents",
     "wpHooks",
     "screens",
     "widgets",
@@ -1388,6 +1389,9 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
     if let Some(v) = cfg_map.get("use").filter(|v| !matches!(v, Value::Undef)) {
         uses(v, span_of(ev, config, "use", config_span), ev, &mut out)?;
     }
+    if let Some(v) = cfg_map.get("agents") {
+        agents(v, ev, config_span, &mut out)?;
+    }
     if let Some(v) = cfg_map.get("agentSkills").filter(|v| !matches!(v, Value::Undef)) {
         agent_skills(v, span_of(ev, config, "agentSkills", config_span), &mut out)?;
     }
@@ -1506,6 +1510,98 @@ fn kind_hooks(table: &str, per: &Value, kspan: Span, ev: &mut Evaluator<'_>, out
             name: format!("{table}__{hname}"),
             plugin: None,
         });
+    }
+    Ok(())
+}
+
+/// Resolve tool references by identity after all actions have their registered names.
+fn agents(v: &Value, ev: &Evaluator<'_>, span: Span, out: &mut Extracted) -> Result<()> {
+    for (name, value) in object(v, span, "agents")? {
+        let Value::Agent(agent) = value else {
+            return Err(Diag::new(span, "agent definitions must use agent()"));
+        };
+        if !valid_ident(&name) {
+            return Err(Diag::new(agent.span, format!("`{name}` isn't a valid agent name")));
+        }
+        // WordPress matches REST routes case-insensitively.
+        if let Some(other) = out.schema.agents.keys().find(|k| k.eq_ignore_ascii_case(&name)) {
+            return Err(Diag::new(
+                agent.span,
+                format!("agents `{other}` and `{name}` share a REST route"),
+            ));
+        }
+        let cfg = object(&agent.config, agent.span, "agent()")?;
+        keys(
+            &cfg,
+            &["instructions", "tools", "access", "maxSteps"],
+            agent.span,
+            "agent()",
+        )?;
+        let at = |key| ev.key_span(&agent.config, key).unwrap_or(agent.span);
+        let instructions = string(cfg.get("instructions"), at("instructions"), "agent instructions")?;
+        if instructions.trim().is_empty() {
+            return Err(Diag::new(at("instructions"), "agent instructions must not be blank"));
+        }
+        if !matches!(cfg.get("access"), Some(Value::Str(s)) if s.as_ref() == "authenticated") {
+            return Err(Diag::new(at("access"), "agent() requires `access: \"authenticated\"`"));
+        }
+        let max_steps = match cfg.get("maxSteps") {
+            None | Some(Value::Undef) => 6,
+            Some(Value::Num(n)) if (1.0..=20.0).contains(n) && n.fract() == 0.0 => *n as u8,
+            _ => return Err(Diag::new(at("maxSteps"), "maxSteps must be an integer from 1 to 20")),
+        };
+        let tools_at = at("tools");
+        let Some(Value::Array(refs)) = cfg.get("tools") else {
+            return Err(Diag::new(
+                tools_at,
+                "agent tools must be an array of query() or mutation() references",
+            ));
+        };
+        let mut tools = Vec::new();
+        for tool in refs.borrow().iter() {
+            let tool = match tool {
+                Value::Action(a) => out.action_values.get(&(Rc::as_ptr(a) as usize)),
+                _ => None,
+            }
+            .ok_or_else(|| {
+                Diag::new(tools_at, "agent tools must reference exported queries or mutations")
+                    .help("pass the action itself, e.g. `tools: [findOrder]`")
+            })?;
+            let action = &out.schema.actions[tool];
+            if !action.agents {
+                return Err(Diag::new(
+                    tools_at,
+                    format!("`{tool}` is hidden from agents by `agents: false`"),
+                ));
+            }
+            if action.signature.is_some() {
+                return Err(Diag::new(
+                    tools_at,
+                    format!("`{tool}` requires a webhook signature and cannot be an agent tool"),
+                ));
+            }
+            if !action.query && !action.idempotent {
+                return Err(
+                    Diag::new(tools_at, format!("agent mutation `{tool}` requires `idempotent: true`"))
+                        .help("use an idempotent mutation so resuming an approved turn cannot repeat the write"),
+                );
+            }
+            if tools.contains(tool) {
+                return Err(Diag::new(tools_at, format!("agent tool `{tool}` is listed twice")));
+            }
+            tools.push(tool.clone());
+        }
+        if tools.is_empty() {
+            return Err(Diag::new(tools_at, "agent() needs at least one tool"));
+        }
+        out.schema.agents.insert(
+            name,
+            Agent {
+                instructions,
+                tools,
+                max_steps,
+            },
+        );
     }
     Ok(())
 }

@@ -6291,6 +6291,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             | Value::Column(_)
             | Value::ColRef(_)
             | Value::Action(_)
+            | Value::Agent(_)
             | Value::Plugin(_)
             | Value::Screen(_)
             | Value::Bound(..) => err(

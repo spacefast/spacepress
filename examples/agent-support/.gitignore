@@ -1,0 +1,7 @@
+/node_modules/
+/_generated/*
+!/_generated/migrations/
+!/_generated/wp-plugins.lock.json
+/public/spacepress-islands/
+/.sp/
+/dist/

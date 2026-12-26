@@ -103,6 +103,17 @@ const fixture = (bindings) => `
     pendingComponent: () => <h1>Loading {root.useRouteContext().site}</h1>,
     component: () => <h1>Slow page</h1>,
   });
+  const nested = createRoute({
+    path: 'parent', getParentRoute: () => root, pendingMinMs: 500,
+    loader: () => new Promise(resolve => { window.completeParent = resolve; }),
+    pendingComponent: () => <h1>Loading parent</h1>,
+  });
+  nested.addChildren([createRoute({
+    path: 'child', getParentRoute: () => nested, pendingMinMs: 20,
+    loader: () => new Promise(resolve => { window.completeChild = resolve; }),
+    pendingComponent: () => <h1>Loading child</h1>,
+    component: () => <h1>Child</h1>,
+  })]);
   // An effect may finish an in-page operation by replacing the search.
   // The pending URL must not restart that effect with the old route data.
   const pick = createFileRoute('/pick')({
@@ -119,7 +130,7 @@ const fixture = (bindings) => `
     return <h1>{choice} {location.searchStr}</h1>;
   }
   const router = createRouter({
-    routeTree: root._addFileChildren({ home, plant, slow, pick })._addFileTypes(),
+    routeTree: root._addFileChildren({ home, plant, slow, pick, nested })._addFileTypes(),
     defaultPendingMinMs: 300,
     defaultNotFoundComponent: () => <h1>Unknown URL</h1>,
     context: { site: 'garden' },
@@ -136,6 +147,7 @@ test('native navigation keeps the layout and resolves links, blockers, lazy page
   page.on('pageerror', (err) => errors.push(err.message));
   await page.route('**/*', (route) => {
     switch (route.request().url()) {
+      case 'https://garden.example/parent/child':
       case 'https://garden.example/slow':
       case 'https://garden.example/slow/unknown':
       case 'https://garden.example/': return route.fulfill({ contentType: 'text/html', body:
@@ -205,6 +217,19 @@ test('native navigation keeps the layout and resolves links, blockers, lazy page
   assert.equal(await robots(), 'noindex');
   await page.click('#pick');
   await heading('rose ?choice=rose');
+  await page.goto('https://garden.example/parent/child');
+  await heading('Loading parent');
+  await page.evaluate(() => window.completeParent());
+  await page.clock.runFor(499);
+  assert.equal(await page.innerText('h1'), 'Loading parent');
+  assert.equal(await page.evaluate(() => typeof window.completeChild), 'function');
+  await page.clock.runFor(1);
+  await heading('Loading child');
+  await page.evaluate(() => window.completeChild());
+  await page.clock.runFor(19);
+  assert.equal(await page.innerText('h1'), 'Loading child');
+  await page.clock.runFor(1);
+  await heading('Child');
   await page.clock.resume();
   await page.goto('https://garden.example/slow');
   await heading('Loading garden');

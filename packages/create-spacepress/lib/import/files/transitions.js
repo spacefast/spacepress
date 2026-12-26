@@ -169,7 +169,11 @@ export function createRouter(options) {
     if (match.abortController !== active || pending?.id === match.id) return;
     const route = urls.routesById[match.routeId].options;
     const minimum = route.pendingMinMs ?? options.defaultPendingMinMs ?? 0;
-    pending = { id: match.id, until: Date.now() + minimum };
+    const screen = pending = { id: match.id };
+    if (minimum > 0) screen.wait = new Promise((done) => {
+      const timeout = setTimeout(() => { screen.wait = undefined; done(); }, minimum);
+      active.signal.addEventListener('abort', () => { clearTimeout(timeout); done(); }, { once: true });
+    });
   }
   function publish(patch) {
     state = { ...state, ...patch };
@@ -255,6 +259,13 @@ export function createRouter(options) {
       if (!signal.aborted) publish({ showPending: true });
     }, delay) : undefined;
     signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+    // On a direct visit, load descendants while the parent's fallback is
+    // visible. When it can leave, reveal only the latest unfinished child.
+    function showProgress() {
+      if (!signal.aborted && matches.some((item) => item.status === 'pending')) {
+        publish({ pendingMatches: snapshot() });
+      }
+    }
     let index = 0;
     async function prepare() {
       let context = options.context ?? {};
@@ -301,7 +312,10 @@ export function createRouter(options) {
           spec.component = component;
         }
         match.status = 'success';
-        if (!fromLocation && index + 1 < matches.length) publish({ pendingMatches: snapshot() });
+        if (!fromLocation && index + 1 < matches.length) {
+          if (pending?.wait) pending.wait.then(showProgress);
+          else showProgress();
+        }
         if (signal.aborted) return;
       }
       if (missing) {
@@ -346,12 +360,8 @@ export function createRouter(options) {
       fail(error);
     } finally { clearTimeout(timer); }
     if (signal.aborted) return;
-    const remaining = pending?.until - Date.now();
-    if (remaining > 0) {
-      await new Promise((done) => {
-        const timeout = setTimeout(done, remaining);
-        signal.addEventListener('abort', () => { clearTimeout(timeout); done(); }, { once: true });
-      });
+    if (pending?.wait) {
+      await pending.wait;
       if (signal.aborted) return;
     }
     for (const old of previous) if (matches[old.index]?.id !== old.id) urls.routesById[old.routeId].options.onLeave?.(old);

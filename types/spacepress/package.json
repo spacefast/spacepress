@@ -15,6 +15,9 @@
     "./commerce": {
       "types": "./commerce.d.ts"
     },
+    "./agents": {
+      "types": "./agents.d.ts"
+    },
     "./admin": {
       "types": "./admin.d.ts"
     },

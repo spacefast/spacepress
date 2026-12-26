@@ -18,6 +18,7 @@ use SpacePress\Js;
  *   PATCH  /wp-json/spacepress/v1/<kind>/<id>     → POST /wp/v2/<base>/<id>
  *   DELETE /wp-json/spacepress/v1/<kind>/<id>     → DELETE /wp/v2/<base>/<id> (post kinds: force)
  *   GET    /wp-json/spacepress/v1/me              → GET  /wp/v2/users/me      { id, name, role } + the user's row
+ *   GET/POST /wp-json/spacepress/v1/agents/<name> → current conversation, new message or approval decision
  *   POST   /wp-json/spacepress/v1/actions/<name>  → /wp-abilities/v1/abilities/<app>/<name>/run (GET if readonly)
  *   GET/PATCH /wp-json/spacepress/v1/<global>      → the global's get/update Ability, through the same run route
  *   GET/PATCH /wp-json/spacepress/v1/settings      → GET /wp/v2/settings (public fields from the index for others)
@@ -259,6 +260,12 @@ final class Facade {
 			$plugin->app(); // the running app describes itself fully (its site id, for sync)
 
 			return self::json( 200, array( 'data' => Kinds::describe( $plugin ) ) );
+		}
+		if ( 'agents' === $name && 2 === count( $segments ) && isset( $plugin->schema->raw()['agents'][ $segments[1] ] ) ) {
+			\SpacePress\App::allow( $method, array( 'GET', 'HEAD', 'POST' ) );
+			$data = Agents\Conversation::request( $plugin, $segments[1], 'POST' === $method ? self::body( $body ) : null );
+
+			return self::json( 200, array( 'data' => $data ) );
 		}
 		$history = array( 'sync', 'pages', 'history' ) === $segments;
 		if ( $history || array( 'sync', 'pages', 'export' ) === $segments ) {
@@ -890,7 +897,7 @@ final class Facade {
 	}
 
 	/** One run of the app's ability `<app>/<ability>` with $input (a JSON object) through core's run route. */
-	private static function ability( Plugin $plugin, string $ability, string $input, string $missing ): mixed {
+	public static function ability( Plugin $plugin, string $ability, string $input, string $missing, ?string $receipt = null ): mixed {
 		$name   = Abilities\Register::kebab( $plugin->schema->name() ) . '/' . $ability;
 		$object = wp_get_ability( $name ) ?? throw HttpError::notFound( $missing );
 		self::body( $input ); // a JSON object, or the facade's 400/422
@@ -904,7 +911,11 @@ final class Facade {
 		} else {
 			$request->set_query_params( array( 'input' => json_decode( trim( $input ) === '' ? '{}' : $input, true ) ) );
 		}
-		self::forward_idempotency_key( $request );
+		if ( null === $receipt ) {
+			self::forward_idempotency_key( $request );
+		} else {
+			$request->set_header( 'idempotency-key', $receipt );
+		}
 		// The only elevation the facade makes: for this one run, an `agents: false` ability (hidden
 		// from core REST discovery and MCP) is shown to core's run route, which still runs every check
 		// of its own (input, permission callback, output). Nothing else the facade dispatches sees it.

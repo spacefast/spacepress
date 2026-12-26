@@ -2710,7 +2710,7 @@ export function createClient(options: ClientOptions = {}): Client {
     });
   };
   const mediaFields = ({ alt, title }: { alt?: string; title?: string }) => ({ ...(alt !== undefined ? { alt } : {}), ...(title !== undefined ? { title } : {}) });
-  const purposeFields = (opts: { for?: string }) => (opts.for === undefined ? {} : { for: opts.for });
+  const purposeFields = (opts: { for?: string }): Record<string, string> => (opts.for === undefined ? {} : { for: opts.for });
   const bucketRoute = (bucket: string) => `${API}/files/${seg(bucket)}`;
 
   /**

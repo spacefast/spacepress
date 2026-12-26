@@ -278,7 +278,16 @@ final class Facade {
 			) : ContentPages::changes( $query, $history );
 			if ( $tsx && ! isset( $data['next'] ) && ( $include_tsx || ! $history ) ) {
 				$remaining = 50 - max( 0, $offset - $after );
-				$more      = EditableTsx::changes( max( 0, $after - $offset ), $history, $remaining, $components );
+				try {
+					$more = EditableTsx::changes( max( 0, $after - $offset ), $history, $remaining, $components );
+				} catch ( HttpError $error ) {
+					// An earlier CLI still gets the Markdown first.
+					if ( $include_tsx || ! $data['records'] ) {
+						throw $error;
+					}
+					$data['next'] = $offset;
+					return self::json( 200, array( 'data' => $data ) );
+				}
 				if ( ! $include_tsx && $more['records'] ) {
 					// Legacy sync and push use the same export. Let sync pull Markdown,
 					// then stop the push check at the first page of pending TSX edits.

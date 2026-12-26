@@ -237,13 +237,16 @@ final class Prebuilt {
 	/**
 	 * What a prebuilt file was rendered from: the app's compiled schema, page functions and content
 	 * pages, and the runtime that rendered them. A deploy that changes any of them starts an empty
-	 * directory, so no file from another build is ever served.
+	 * directory, so no file from another build is ever served. So does a list of edits that differs: two
+	 * versions of the same files show different texts then.
 	 */
 	private static function build_id(): string {
-		static $id = null;
-		if ( null !== $id || null === self::$plugin ) {
+		static $id = null, $of = null;
+		$edits = null === self::$plugin ? '' : \SpacePress\Wp\EditableTsx::list_id();
+		if ( ( null !== $id && $of === $edits ) || null === self::$plugin ) {
 			return (string) $id;
 		}
+		$of = $edits;
 		// The store has already hashed managed app and runtime trees. A loose app must inspect its
 		// files. Hash the small script map even on a cache hit: an asset-only rebuild can replace
 		// it with another map of the same size in the same second.
@@ -281,12 +284,15 @@ final class Prebuilt {
 			$map_hash = PublicFiles::manifestHash( self::$plugin ) ?? '-';
 			$key[]    = $map_hash;
 		}
+		if ( '' !== $edits ) {
+			$key[] = $edits;
+		}
 		$key    = md5( (string) wp_json_encode( $key ) );
 		$stored = get_option( 'sp_prebuilt_id' );
 		if ( is_array( $stored ) && ( $stored['key'] ?? null ) === $key && is_string( $stored['id'] ?? null ) ) {
 			return $id = $stored['id']; // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
 		}
-		$id = self::compute_id( $trees, $map_hash, $mu_plugins );
+		$id = self::compute_id( $trees, $map_hash, $mu_plugins, $edits );
 		update_option(
 			'sp_prebuilt_id',
 			array(
@@ -312,8 +318,11 @@ final class Prebuilt {
 	 * @param ?array{app: string, runtime: string} $trees
 	 * @param list<string> $mu_plugins
 	 */
-	private static function compute_id( ?array $trees, string $map_hash, array $mu_plugins ): string {
+	private static function compute_id( ?array $trees, string $map_hash, array $mu_plugins, string $edits ): string {
 		$hash = hash_init( 'sha256' );
+		if ( '' !== $edits ) {
+			hash_update( $hash, 'edits:' . $edits . "\n" );
+		}
 		if ( null !== $trees ) {
 			hash_update( $hash, 'app:' . $trees['app'] . "\nruntime:" . $trees['runtime'] . "\n" );
 		} else {

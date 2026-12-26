@@ -227,7 +227,7 @@ trait ComponentTexts {
 	private function component_overrides( string $file ): array {
 		$entry = $this->entry( self::FILE . $file );
 
-		return ( $entry['sourceHash'] ?? null ) === $this->files[ $file ]['sourceHash'] && empty( $entry['published'] ) ? $entry['overrides'] : array();
+		return ( $entry['sourceHash'] ?? null ) === $this->files[ $file ]['sourceHash'] && ! self::is_marked( $entry ) && ! self::is_listed( $entry ) ? $entry['overrides'] : array();
 	}
 
 	private function component_value( string $file, string $key, bool $displayed ): mixed {
@@ -600,34 +600,63 @@ trait ComponentTexts {
 
 	/** Edits wait here when the file changed in code before they were synced. */
 	private function held( string $file ): bool {
-		$entry = $this->entry( self::FILE . $file );
-
-		return $this->component_pending( $file, $entry ) && $entry['sourceHash'] !== $this->files[ $file ]['sourceHash'];
-	}
-
-	private function component_pending( string $file, array $entry ): bool {
-		return ! empty( $entry['overrides'] ) && empty( $entry['published'] ) && ! self::incorporated( $this->files[ $file ], $entry );
+		return $this->is_held( self::FILE . $file, $this->files[ $file ] );
 	}
 
 	/** Whether a save of this file has somewhere to go. Only opening the editor makes it so. */
 	private function provisioned( string $file ): bool {
-		$entry = $this->entry( self::FILE . $file );
+		$entry = $this->stored( self::FILE . $file );
 
-		return ( $entry['sourceHash'] ?? null ) === $this->files[ $file ]['sourceHash'] && empty( $entry['published'] ) && $this->keeps( $entry['post'], $file );
+		return ( $entry['sourceHash'] ?? null ) === $this->files[ $file ]['sourceHash'] && ! self::is_marked( $entry ) && ! self::is_listed( $entry )
+			&& null === $this->revived( self::FILE . $file ) && $this->keeps( $entry['post'], $file );
 	}
 
 	/** Whether this document is the one that keeps the file's text. Another page can start or stop using a file that stays as it is. */
 	private function keeps( int $id, string $file ): bool {
-		return $this->files[ $file ]['shared'] ? self::is_text( $id ) : $id > 0 && isset( $this->pages[ get_post_meta( $id, self::ROUTE_META, true ) ]['components'][ $file ] );
+		return $this->files[ $file ]['shared'] ? self::is_text( $id, $file ) && 'trash' !== get_post_status( $id ) : $id > 0 && isset( $this->pages[ get_post_meta( $id, self::ROUTE_META, true ) ]['components'][ $file ] );
 	}
 
-	/** WordPress takes the ID 0 for its current post, which can be another record. */
-	private static function is_text( int $id ): bool {
-		return $id > 0 && self::TEXT_TYPE === get_post_type( $id );
+	/** Whether this is the record of this file. WordPress takes the ID 0 for its current post, which can be another record. */
+	private static function is_text( int $id, string $file ): bool {
+		return $id > 0 && self::TEXT_TYPE === get_post_type( $id ) && get_post_meta( $id, self::FILE_META, true ) === $file;
+	}
+
+	/**
+	 * A write of this document leaves out the text of a file whose saved edits were lost, also of one
+	 * that this editor is not shown.
+	 */
+	private function keep_lost_texts( int $id ): void {
+		foreach ( self::opened( self::attributes_in( get_post( $id )->post_excerpt ), $id )[ self::STORED ] ?? array() as $file => $stored ) {
+			if ( ! empty( $stored['texts'] ) && array() === $this->entry( self::FILE . $file ) ) {
+				$this->keep_document( $id );
+				return;
+			}
+		}
+	}
+
+	/** Whether a document or its history has edits of this file. Those of an earlier runtime hold the texts themselves. */
+	private static function had_texts( int $id, string $file ): bool {
+		$post = $id > 0 ? get_post( $id ) : null;
+		if ( null === $post ) {
+			return false;
+		}
+		$part = self::TEXT_TYPE === $post->post_type ? 'post_content' : 'post_excerpt';
+		$kept = self::copies( $id );
+		foreach ( array( $post, ...wp_get_post_revisions( $id ) ) as $copy ) {
+			$kept[] = self::attributes_in( $copy->$part )[ self::STORED ] ?? null;
+		}
+		foreach ( $kept as $files ) {
+			if ( is_array( $files ) && ! empty( $files[ $file ]['texts'] ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/** Prepares the files whose text this editor sees on the page. */
 	private function provision( string $route, int $page_id ): void {
+		$this->keep_lost_texts( $page_id );
 		$fields = $this->component_fields( $this->pages[ $route ] );
 		$files  = array_unique( array_map( static fn ( string $name ): string => $fields[ $name ][0], array_keys( $this->visible( $route )['values'] ) ) );
 		foreach ( $files as $file ) {
@@ -640,33 +669,63 @@ trait ComponentTexts {
 	private function provision_file( string $file, int $page_id ): void {
 		// Another editor may have created the record while we waited for the lease.
 		wp_cache_delete( 'alloptions', 'options' );
-		$entry = $this->entry( self::FILE . $file );
+		$entry = $this->stored( self::FILE . $file );
 		if ( $this->provisioned( $file ) || $this->held( $file ) ) {
 			return;
 		}
 		$this->require_readable( $this->option( self::FILE . $file ) );
 		$overrides = $this->component_overrides( $file );
-		$record    = $entry['record'] ?? 0;
+		$record    = is_int( $entry['record'] ?? null ) ? $entry['record'] : 0;
 		$post      = $page_id;
-		if ( $this->files[ $file ]['shared'] ) {
-			if ( ! self::is_text( $record ) ) {
-				$record = self::write_document(
+		$older     = ! empty( $entry['older'] );
+		$shared    = $this->files[ $file ]['shared'];
+		if ( array() === $entry ) {
+			$record = self::older_document( self::TEXT_TYPE, self::FILE_META, $file );
+			// A page can use a file for a while before anyone edits its text.
+			$holder = $shared ? $record : $page_id;
+			$older  = self::had_texts( $holder, $file );
+			if ( $older ) {
+				self::log_lost( $this->option( self::FILE . $file ), $holder );
+				if ( $shared ) {
+					$this->keep_document( $record );
+				}
+			}
+		}
+		$replaced = ! empty( $entry['overrides'] ) && $overrides !== $entry['overrides'];
+		if ( $shared ) {
+			if ( self::is_text( $record, $file ) ) {
+				$this->take_out_of_trash( $record );
+			} else {
+				$record = $this->recover_document(
 					array(
 						'post_type'    => self::TEXT_TYPE,
 						'post_status'  => 'private',
 						'post_title'   => self::TEXT_TITLE,
 						'post_content' => '',
-					)
+					),
+					self::FILE_META,
+					$file,
+					function ( int $id ) use ( $file, $entry, $overrides, $replaced ): void {
+						if ( $replaced ) {
+							$this->keep_file_text( $file, $entry, $id );
+						}
+						$this->write_text( $id, 'post_content', $this->text_document( array( $file => $overrides ) ) );
+					}
 				);
 				if ( is_wp_error( $record ) || ! $record ) {
 					return;
 				}
-				update_post_meta( $record, self::FILE_META, wp_slash( $file ) );
-				$this->write_text( $record, 'post_content', $this->text_document( array( $file => $overrides ) ) );
+				$replaced = false;
 			}
 			$post = $record;
 		}
-		$this->store( self::FILE . $file, $post, $overrides, null, array_filter( array( 'record' => $record ) ) );
+		if ( $replaced ) {
+			$this->keep_file_text( $file, $entry, $post );
+		}
+		// Another document can take over edits that stay live. Those aren't an earlier edit.
+		$revived = $this->revived( self::FILE . $file );
+		$kept    = array() !== $overrides && null === $revived ? array_intersect_key( $entry, array_fill_keys( array( 'save', 'before' ), true ) ) : $this->succession( $this->files[ $file ], $entry, $revived );
+		$this->store( self::FILE . $file, $post, $overrides, null, array_filter( array( 'record' => $record, 'older' => $older ) ) + $kept );
 		// A publish that changed the code is a step in the record's history, as it is in a page's. So is text
 		// that a page kept while it alone showed the file: any later write makes the record's copy live.
 		if ( $post === $record && $overrides !== $this->stored_texts( $file, get_post( $record )->post_content, $record ) ) {
@@ -679,6 +738,43 @@ trait ComponentTexts {
 				)
 			);
 		}
+	}
+
+	/** A recovery document exists only if its earlier text can be kept. */
+	private function recover_document( array $data, string $meta, string $owner, callable $keep ): int|\WP_Error {
+		$db = $this->plugin->connection();
+
+		return $db->transaction(
+			static function () use ( $db, $data, $meta, $owner, $keep ): int|\WP_Error {
+				$id = self::write_document( $data );
+				if ( ! is_wp_error( $id ) && $id > 0 ) {
+					$db->touchPost( $id );
+					update_post_meta( $id, $meta, wp_slash( $owner ) );
+					$keep( $id );
+				}
+				return $id;
+			}
+		);
+	}
+
+	/** A revision of this document with the edits that the file's entry has now. */
+	private function keep_file_text( string $file, array $entry, int $id ): void {
+		$part  = self::TEXT_TYPE === get_post_type( $id ) ? 'post_content' : 'post_excerpt';
+		$files = static fn ( \WP_Post $copy ): array => self::opened( self::attributes_in( $copy->$part ), $id )[ self::STORED ] ?? array();
+		$saved = array(
+			$file => array(
+				'source' => $entry['sourceHash'],
+				'texts'  => $entry['overrides'],
+			),
+		) + $files( get_post( $id ) );
+		// As JSON gives them back.
+		$wanted = json_decode( (string) wp_json_encode( $entry['overrides'] ), true );
+		$this->keep_text(
+			$id,
+			$part,
+			get_comment_delimited_block_content( self::TEXT_BLOCK, array( self::STORED => $saved ), '' ),
+			static fn ( \WP_Post $copy ): bool => ( $files( $copy )[ $file ]['texts'] ?? null ) === $wanted
+		);
 	}
 
 	/** @param array<string, array<string, mixed>> $files The edits of each file. */
@@ -1007,7 +1103,7 @@ trait ComponentTexts {
 		$owner = self::FILE . $file;
 		$entry = $this->entry( $owner );
 		if ( $overrides !== $entry['overrides'] ) {
-			$this->store( $owner, $entry['post'], $overrides, $entry, array_intersect_key( $entry, array( 'record' => true ) ) );
+			$this->store( $owner, $entry['post'], $overrides, $entry, array_intersect_key( $entry, array_fill_keys( array( 'record', 'before' ), true ) ) );
 			GitDispatch::notify();
 		}
 		Cache::optionWritten( $this->option( $owner ) );
@@ -1127,7 +1223,7 @@ trait ComponentTexts {
 
 	/** Text saved with the page counts as part of its document. */
 	private function save_id( string $route ): string {
-		$id = $this->entry( $route )['save'];
+		$id = $this->entry( $route )['save'] ?? '';
 		foreach ( $this->own_files( $this->pages[ $route ] ) as $file ) {
 			$id .= ':' . $this->entry( self::FILE . $file )['save'];
 		}
@@ -1146,6 +1242,11 @@ trait ComponentTexts {
 			'tsxSections' => $seen['sections'],
 			'tsxShared'   => array(),
 			'tsxHeld'     => array_map( fn ( string $file ): string => $this->files[ $file ]['name'], $seen['held'] ),
+			// Whose history can have edits that were lost, until someone edits the text again.
+			'tsxOlder'    => array(
+				'page'   => ! empty( $this->entry( $route )['older'] ),
+				'shared' => array(),
+			),
 		);
 		$shared = array();
 		foreach ( $seen['values'] as $name => $value ) {
@@ -1163,6 +1264,16 @@ trait ComponentTexts {
 					'record'     => $this->entry( self::FILE . $file )['post'],
 				) + $this->shared_with( $spec, $field, $name, $this->pages[ $route ]['path'] );
 				$shared[ $file ][ $name ]   = $value;
+			}
+		}
+		foreach ( array_unique( array_map( static fn ( string $name ): string => $fields[ $name ][0], array_keys( $out['tsxFields'] ) ) ) as $file ) {
+			if ( empty( $this->entry( self::FILE . $file )['older'] ) ) {
+				continue;
+			}
+			if ( $this->files[ $file ]['shared'] ) {
+				$out['tsxOlder']['shared'][] = $this->files[ $file ]['name'];
+			} else {
+				$out['tsxOlder']['page'] = true;
 			}
 		}
 		foreach ( $shared as $file => $values ) {
@@ -1523,53 +1634,76 @@ trait ComponentTexts {
 	// ================================================================ sync
 
 	/** Pending edits of component files, by path. Never the default of a field nobody changed. */
-	private function component_change( string $file, bool $history ): ?array {
-		$entry = $this->entry( self::FILE . $file );
-		if ( ! $this->component_pending( $file, $entry ) ) {
-			return null;
+	private function component_changes( string $file, bool $history ): array {
+		$waiting = $this->waiting( self::FILE . $file, $this->files[ $file ] );
+		if ( ! $history && $this->is_damaged( $this->option( self::FILE . $file ) ) ) {
+			// Which files hold text that no page shows this account is not theirs to know.
+			throw self::unreadable_export( $this->option( self::FILE . $file ), current_user_can( 'manage_options' ) ? $file : 'a component file' );
+		}
+		if ( array() === $waiting ) {
+			return array();
 		}
 		$record = array(
 			'kind' => 'tsx-file',
 			'file' => $file,
 		);
-		$hidden = array() !== $this->unseen( $file, array_keys( $entry['overrides'] ) );
+		$hidden = array() !== $this->unseen( $file, array_keys( array_merge( ...array_column( $waiting, 'overrides' ) ) ) );
 		if ( $history ) {
-			$post = get_post( $entry['post'] );
+			$entry = $this->stored( self::FILE . $file );
+			$post  = $entry['post'] > 0 ? get_post( $entry['post'] ) : null;
 			// The edits are live and exported even if someone deleted their document.
-			return null === $post || $hidden ? null : $record + array(
-				'postId'     => $post->ID,
-				'title'      => self::TEXT_TYPE === $post->post_type ? $this->files[ $file ]['name'] : $post->post_title,
-				'modifiedAt' => str_replace( ' ', 'T', $post->post_modified_gmt ) . '.000Z',
-				'revisions'  => RevisionVersions::recent( $post ),
+			return null === $post || $hidden ? array() : array(
+				$record + array(
+					'postId'     => $post->ID,
+					'title'      => self::TEXT_TYPE === $post->post_type ? $this->files[ $file ]['name'] : $post->post_title,
+					'modifiedAt' => str_replace( ' ', 'T', $post->post_modified_gmt ) . '.000Z',
+					'revisions'  => RevisionVersions::recent( $post ),
+				),
 			);
 		}
 		if ( $hidden ) {
 			throw new HttpError( 403, 'component_text_hidden', 'This site has pending edits to text that no page shows this account. Run ' . self::sync_command() . ' as an administrator.' );
 		}
 
-		return $record + array(
-			'base'      => $entry['sourceHash'],
-			'overrides' => (object) $entry['overrides'],
-		);
+		return self::exported( $record, $waiting );
 	}
 
 	/**
 	 * Edits whose file this build no longer has text of: it moved, went away, or opted out. No page
-	 * shows them, so only an administrator can tell what they are.
+	 * shows them, so only an administrator can tell what they are. An entry that cannot be read may
+	 * have lost the name of its file, so its option stands for it.
 	 */
 	private function left_behind(): array {
-		$out = array();
-		foreach ( current_user_can( 'manage_options' ) ? array_keys( wp_load_alloptions() ) : array() as $name ) {
-			$entry = str_starts_with( (string) $name, $this->prefix() ) ? get_option( $name ) : null;
+		if ( ! current_user_can( 'manage_options' ) ) {
+			return array();
+		}
+		$owners = array_merge( array_keys( $this->pages ), array_map( static fn ( string $file ): string => self::FILE . $file, array_keys( $this->files ) ) );
+		$known  = array_flip( array_map( fn ( mixed $owner ): string => $this->option( (string) $owner ), $owners ) );
+		$out    = array();
+		foreach ( array_keys( wp_load_alloptions() ) as $name ) {
+			$name = (string) $name;
+			// Another plugin's option can begin like this too.
+			if ( ! str_starts_with( $name, $this->prefix() ) || 1 !== preg_match( '/^[0-9a-f]{64}$/D', substr( $name, strlen( $this->prefix() ) ) ) || isset( $known[ $name ] ) ) {
+				continue;
+			}
+			$entry = get_option( $name );
 			$file  = is_array( $entry ) ? ( $entry['file'] ?? null ) : null;
-			if ( null !== $file && ! isset( $this->files[ $file ] ) && ! empty( $entry['overrides'] ) && empty( $entry['published'] ) ) {
+			$waits = array_filter(
+				self::has_edits( $entry ) ? array( self::rest( $entry ), $entry ) : array(),
+				static fn ( ?array $edits ): bool => ! empty( $edits['overrides'] ) && ! self::is_marked( $edits ) && ! self::is_listed( $edits )
+			);
+			if ( $this->is_damaged( $name ) || ( array() !== $waits && null !== $file && ! is_string( $file ) ) ) {
 				$out[] = array(
-					'kind'      => 'tsx-file',
-					'file'      => $file,
-					'base'      => $entry['sourceHash'],
-					'overrides' => (object) $entry['overrides'],
-					'gone'      => true,
+					'file'       => is_string( $file ) ? $file : "the option $name",
+					'unreadable' => $name,
 				);
+			} elseif ( null !== $file ) {
+				$record = array(
+					'kind' => 'tsx-file',
+					'file' => $file,
+					'gone' => true,
+				);
+				array_push( $out, ...self::exported( $record, array_values( $waits ) ) );
 			}
 		}
 
@@ -1579,28 +1713,80 @@ trait ComponentTexts {
 		return $out;
 	}
 
-	private function install_texts(): void {
-		foreach ( $this->files as $file => $spec ) {
-			$owner = self::FILE . $file;
-			$entry = $this->entry( $owner );
-			if ( empty( $entry['overrides'] ) || ! empty( $entry['published'] ) || ! self::incorporated( $spec, $entry ) ) {
-				continue;
+	/** An earlier runtime asks the document. Someone can delete that, or change a text and keep the save, so the entry comes first. */
+	private function mark_published( string $owner, array $entry ): void {
+		$blog = get_current_blog_id();
+		$mark = function () use ( $owner, $entry ): void {
+			if ( ! $this->write_mark( $owner, $entry ) || ! $this->lacks_mark( $owner, $entry ) ) {
+				return;
 			}
-			\SpacePress\Render\Prebuilt::forget_builds();
-			Migrator::locked(
-				$this->plugin->connection(),
-				$this->option( $owner ),
-				function () use ( $owner, $entry ): void {
-					wp_cache_delete( 'alloptions', 'options' );
-					if ( $this->entry( $owner ) === $entry ) {
-						update_option( $this->option( $owner ), $entry + array( 'published' => true ), true );
-						unset( $this->values[ get_current_blog_id() ][ $owner ] );
-						$this->seen = array();
-					}
-				}
-			);
-			// A page rendered in the meantime still had the edit.
-			\SpacePress\Render\Prebuilt::forget_builds();
+			// The database was asked, and update_post_meta() compares with the cache.
+			wp_cache_delete( $entry['post'], 'post_meta' );
+			$wpdb = $this->plugin->connection()->wpdb();
+			update_post_meta( $entry['post'], '_sp_tsx_published', wp_slash( $entry['save'] ) );
+			$failed = '' !== $wpdb->last_error;
+			if ( $this->lacks_mark( $owner, $entry ) ) {
+				$message = "The note of the document {$entry['post']} for the option {$this->option( $owner )} was not written.";
+				// A plugin can refuse it for good. Only an earlier runtime needs it, so that may not stop an installation.
+				throw $failed || '' !== $wpdb->last_error ? new \RuntimeException( $message ) : new NoteRefused( $message );
+			}
+		};
+		$this->plugin->connection()->afterCommit( static fn () => Runtime::on_blog( $blog, $mark ) );
+	}
+
+	/**
+	 * Whether a page's document is there and does not name the save that its entry says is published. One
+	 * of another page keeps the note of that page: each would replace the other's on every visit.
+	 *
+	 * @param ?array<int, string> $published What the documents say, when that is known.
+	 */
+	private function lacks_mark( string $owner, array $entry, ?array $published = null ): bool {
+		$id = $entry['post'];
+
+		return isset( $this->pages[ $owner ] ) && $id > 0 && ( ( $published ?? $this->published( array( $id ) ) )[ $id ] ?? '' ) !== $entry['save']
+			&& self::POST_TYPE === get_post_type( $id ) && get_post_meta( $id, self::ROUTE_META, true ) === $owner;
+	}
+
+	/**
+	 * Notes it only if the option still holds this save with these texts: anyone may write meanwhile, and
+	 * another tool can change a text and keep the save. The rest stays as it is stored, also a part that
+	 * opening the editor has to refuse. It is about what is committed, and begins no transaction: that
+	 * would end one that another plugin began.
+	 *
+	 * @return bool Whether the option says so now.
+	 */
+	private function write_mark( string $owner, array $entry ): bool {
+		$key  = $this->option( $owner );
+		$wpdb = $this->plugin->connection()->wpdb();
+		// MySQL 9.6 has no MD5() of its own any more, and WordPress's SQLite plugin has no SHA2().
+		$hash = $this->plugin->connection()->sqlite() ? 'MD5( option_value )' : 'SHA2( option_value, 256 )';
+		// The table compares text without regard to case, and the database can hold it in another charset.
+		$read   = static fn (): ?object => $wpdb->get_row( $wpdb->prepare( "SELECT option_value, {$hash} AS bytes FROM {$wpdb->options} WHERE option_name = %s", $key ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- One of two expressions.
+		$is     = static fn ( mixed $saved ): bool => is_array( $saved ) && ( $saved['save'] ?? null ) === $entry['save'] && ( $saved['overrides'] ?? null ) === $entry['overrides'];
+		$row    = $read();
+		$saved  = maybe_unserialize( $row->option_value ?? '' );
+		$same   = $is( $saved );
+		$marked = $same && self::is_marked( $saved );
+		$failed = '' !== $wpdb->last_error;
+		if ( $same && ! $marked && ! $failed ) {
+			$marked = 1 === $wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND {$hash} = %s", serialize( array( 'published' => true ) + $saved ), $key, (string) $row->bytes ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_serialize, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- As update_option() stores it, and one of two expressions.
+			if ( ! $marked ) {
+				$failed = '' !== $wpdb->last_error;
+				$now    = $failed ? null : $read();
+				$failed = $failed || '' !== $wpdb->last_error || $now?->bytes === $row->bytes;
+				// Another request can have noted it meanwhile, and ended before it came to the document.
+				$saved  = maybe_unserialize( $now->option_value ?? '' );
+				$marked = $is( $saved ) && self::is_marked( $saved );
+			}
 		}
+		// Also when someone else wrote it: this request may have read an old copy.
+		wp_cache_delete( 'alloptions', 'options' );
+		unset( $this->values[ get_current_blog_id() ][ $owner ] );
+		$this->seen = array();
+		if ( $failed ) {
+			throw new \RuntimeException( "The database did not write the option $key." );
+		}
+
+		return $marked;
 	}
 }

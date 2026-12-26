@@ -889,6 +889,66 @@ export function slug({ params }: PageProps<"notes/[slug]">): string {
     let _ = std::fs::remove_dir_all(project);
 }
 
+/// A build that goes live again gets its own `page.md` pages back: who may read them, titles and texts,
+/// but not over what the site edited (tests/php/content_restore.php).
+#[test]
+fn a_build_that_goes_live_again_gets_its_pages_back() {
+    let page = |title: &str, more: &str, text: &str| format!("---\ntitle: {title}\n{more}---\n\n{text}\n");
+    let first = fixture("app-router", "restore-first");
+    let second = fixture("app-router", "restore-second");
+    let (one, two) = (first.join("sp/app"), second.join("sp/app"));
+    for (dir, path, text) in [
+        (&one, "prices", page("Price list", "", "Old prices.")),
+        (&two, "prices", page("New price list", "", "New prices.")),
+        (
+            &one,
+            "plans",
+            page("Launch plans", "status: draft\n", "Secret plans, first text."),
+        ),
+        (&two, "plans", page("Launch plans", "", "Secret plans, now public.")),
+        (
+            &one,
+            "account/salaries",
+            page("Salaries", "id: site.salaries\n", "Secret salaries, first text."),
+        ),
+        (
+            &two,
+            "salaries",
+            page("Salaries", "id: site.salaries\n", "Secret salaries, now public."),
+        ),
+        (&one, "quiet", page("Quiet", "", "For everyone in v1.")),
+        (&two, "quiet", page("Quiet", "status: draft\n", "Hidden in v2.")),
+        (&one, "retired", page("Retired page", "", "Only in the first version.")),
+        (&two, "newest", page("Newest page", "", "Only in the second version.")),
+    ] {
+        std::fs::create_dir_all(dir.join(path)).unwrap();
+        std::fs::write(dir.join(path).join("page.md"), text).unwrap();
+    }
+    build(&first);
+    common::copy_tree(
+        &first.join("sp/_generated/migrations"),
+        &second.join("sp/_generated/migrations"),
+        &[],
+    );
+    build(&second);
+    let out = Command::new("php")
+        .args(["-d", "memory_limit=512M"])
+        .arg(root().join("tests/php/content_restore.php"))
+        .arg(first.join("sp/dist/wp-content"))
+        .arg(second.join("sp/dist/wp-content"))
+        .output()
+        .unwrap();
+    for dir in [&first, &second] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// `page.md` is a real WordPress Page (rendering.md §2): the file is its first version, the route
 /// renders it inside its layouts, an editor changes it in wp-admin, and nothing of a draft or a
 /// guarded page reaches an anonymous visitor (tests/php/app_content.php).

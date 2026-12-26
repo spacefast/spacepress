@@ -296,7 +296,7 @@ the viewer and record before offering an edit.
 The editor starts at `runtime/SpacePress/Content/Blocks.php`. Its
 `client/blocks.js` uses `client/inline.js` for dotted paths, field defaults,
 immutable list edits and clearing required values. The `spacepress.blockFields`
-filter connects `@spacepress/admin-ui` SectionFields and Studio’s focused
+filter connects `@spacepress/admin-ui` SectionFields and the focused Space Canvas
 panel to that same update function. Add a field rule there before adding
 another control. Run `spacepress check tests/fixtures/app-router --json`
 to see all four owners, and use `tests/wp/admin/react-editing.test.mjs`

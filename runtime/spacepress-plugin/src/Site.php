@@ -369,6 +369,18 @@ final class Site {
 		return null !== $root && self::validId( $build ) && is_file( $root . '/ready/' . $build . '.json' );
 	}
 
+	/**
+	 * The editors' changes that the live build has in its code, for the build that follows it.
+	 *
+	 * @throws \JsonException When its receipt cannot be read. An empty list would bring back edits that the code has replaced.
+	 */
+	public static function edits_in_code(): array {
+		$file    = self::root() . '/ready/' . self::live() . '.json';
+		$receipt = is_file( $file ) ? json_decode( (string) file_get_contents( $file ), true, 512, JSON_THROW_ON_ERROR ) : null;
+
+		return is_array( $receipt['editsInCode'] ?? null ) ? $receipt['editsInCode'] : array();
+	}
+
 	/** @return list<array{build: string, name: string, compiler: string, at: string, user: int, kind: string}> */
 	public static function history(): array {
 		$history = get_option( self::HISTORY, array() );

@@ -118,6 +118,11 @@
 				dispatch('core/notices').createWarningNotice(__('Shared content on this page may have changed. Reload the page before you edit it.'), { id: 'sp-shared-content' })
 			);
 		}, [id]);
+		useEffect(() => {
+			const warn = (key, text) => dispatch('core/notices').createWarningNotice(text, { id: 'sp-older-edits-' + key });
+			if (page?.tsxOlder?.page) warn('page', __('Earlier edits of this page may be missing, for example because the site was copied. Look for them in the page’s revisions.'));
+			for (const name of page?.tsxOlder?.shared ?? []) warn(name, sprintf(__('Earlier edits of %s may be missing, for example because the site was copied. Look for them in its history.'), name));
+		}, [id]);
 
 		const records = useSelect((read) => (page?.tsxShared ?? []).map((given) =>
 			read('core').hasEntityRecord('postType', TYPE, given.id) ? read('core').getEditedEntityRecord('postType', TYPE, given.id) : given

@@ -1,4 +1,4 @@
-// The visual editor on tests/fixtures/visual-editor, for the browser tests of the studio.
+// Space Canvas on tests/fixtures/visual-editor.
 import assert from 'node:assert/strict';
 import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';

@@ -224,8 +224,8 @@ export function PageNavigation( { page, site, pageStyles, body, deck, canvas, ch
 					label={ __( 'Back to page', 'spacepress-admin' ) } onClick={ leavePage } />
 			) : children }
 			{ studio.available && ! revisions && ( roomy
-				? <Button size="compact" onClick={ studio.showStudio }>{ __( 'Close editing tools', 'spacepress-admin' ) }</Button>
-				: <IconButton variant="minimal" tone="neutral" icon={ closeSmall } label={ __( 'Close editing tools', 'spacepress-admin' ) } onClick={ studio.showStudio } /> ) }
+				? <Button size="compact" onClick={ studio.showStudio }>{ __( 'Back to Space Canvas', 'spacepress-admin' ) }</Button>
+				: <IconButton variant="minimal" tone="neutral" icon={ closeSmall } label={ __( 'Back to Space Canvas', 'spacepress-admin' ) } onClick={ studio.showStudio } /> ) }
 			{ body && ! canvas.fixed && <ModePicker { ...canvas } /> }
 			{ ! roomy && ! revisions && <><EditorHistoryUndo size="compact" /><EditorHistoryRedo size="compact" /></> }
 			<ViewMoreMenuGroup>

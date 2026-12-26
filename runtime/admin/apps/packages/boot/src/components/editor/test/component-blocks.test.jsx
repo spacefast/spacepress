@@ -470,6 +470,19 @@ describe( 'links and fixed text on a React page', () => {
 		beforeEach( () => editRecord.mockClear() );
 		afterEach( () => { tsxPage = null; stored = null; drafts = {}; } );
 
+		it( 'says whose history can have edits that are missing, and nothing otherwise', async () => {
+			createWarningNotice.mockClear();
+			tsxPage = { ...given( [] ), tsxOlder: { page: false, shared: [] } };
+			const { unmount } = await open( {}, 'main h2', fireEvent.click, html );
+			expect( createWarningNotice.mock.calls.filter( ( [ , { id } ] ) => id.startsWith( 'sp-older-edits' ) ) ).toEqual( [] );
+			unmount();
+			tsxPage = { ...given( [] ), tsxOlder: { page: true, shared: [ 'Closing banner' ] } };
+			await open( {}, 'main h2', fireEvent.click, html );
+			const said = new Map( createWarningNotice.mock.calls.map( ( [ text, { id } ] ) => [ id, text ] ) );
+			expect( said.get( 'sp-older-edits-page' ) ).toContain( 'Look for them in the page’s revisions' );
+			expect( said.get( 'sp-older-edits-Closing banner' ) ).toContain( 'Earlier edits of Closing banner may be missing' );
+		} );
+
 		it( 'marks it, and names it and its other pages when it is clicked', async () => {
 			tsxPage = given( [ '/es/', '/pricing/', '/story/' ] );
 			const { container } = await open( {}, 'main h2', fireEvent.click, html );

@@ -110,7 +110,7 @@ test('a check in a place the importer can\'t carry over is refused, and no other
       assert.deepEqual(drawn.blocks, []);
       assert.ok(![...drawn.islands.values()].some((item) => item.name === 'UserCard'));
     }
-    const state = name.startsWith('sibling') ? plan(dir, undefined, undefined, undefined, new Set(['ui'])) : plan(dir);
+    const state = name.startsWith('sibling') ? plan(dir, { react: new Set(['ui']) }) : plan(dir);
     const reasons = state.blocks.map(({ reason }) => reason);
     if (refused) assert.ok(reasons.some((reason) => refusal(name).test(reason)), reasons.join('\n') || 'nothing was refused');
     else assert.deepEqual(reasons, []);

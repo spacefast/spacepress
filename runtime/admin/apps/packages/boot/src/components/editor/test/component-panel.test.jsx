@@ -10,7 +10,7 @@ jest.mock( '@wordpress/components', () => ( {
 
 const inline = require( '../../../../../../../../SpacePress/Content/client/inline' );
 
-it( 'edits a nested number and its list in Studio with the block editor’s clearing and ordering rules', () => {
+it( 'edits a nested number and its list in Space Canvas with the block editor’s clearing and ordering rules', () => {
 	const fields = { plans: { kind: 'list', minItems: 1, item: { kind: 'object', fields: { price: { kind: 'number', label: 'Price' } } } } };
 	const initial = { plans: [ { price: 25 }, { price: 10 } ] };
 	let values = initial;

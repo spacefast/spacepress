@@ -53,7 +53,8 @@ test('edit several pages in one editor', { concurrency: true }, async (t) => {
 
     t.test('a phone reaches every page action and the settings of a block', async () => {
       const { page, canvas, button, menu, close } = await editor({ viewport: { width: 390, height: 780 } });
-      const tools = page.getByRole('region', { name: 'Page tools' });
+      const tools = page.getByRole('region', { name: 'Space Canvas' });
+      await expect(tools).toBeVisible();
       const outside = await tools.getByRole('button').evaluateAll((all) => all.filter((node) => {
         const { left, right, bottom } = node.getBoundingClientRect();
         return left < 0 || right > window.innerWidth || bottom > 100;
@@ -72,7 +73,9 @@ test('edit several pages in one editor', { concurrency: true }, async (t) => {
       await button('Hide settings').click();
       await expect(settings.getByRole('slider', { name: 'Size' })).toBeHidden();
       await settings.getByRole('button', { name: 'Content', exact: true }).click();
-      await menu('Show all pages');
+      await tools.getByRole('group', { name: 'Space', exact: true }).locator('[aria-haspopup]').click();
+      await expect(page.getByRole('menu').getByText('Space Canvas', { exact: true })).toBeVisible();
+      await page.getByRole('menuitem', { name: 'Show all pages' }).click();
       const last = page.getByRole('button', { name: 'Edit Programme' });
       await last.click();
       await expect(canvas.locator('.sessions h2')).toHaveText('Saturday');
@@ -201,14 +204,14 @@ test('edit several pages in one editor', { concurrency: true }, async (t) => {
       await button('Undo').click();
       await expect(saturday).toHaveText('Saturday');
       await saveOnly('Home');
-      await button('Close editing tools').click();
+      await button('Back to Space Canvas').click();
       await expect(button('Save Version')).toBeEnabled();
 
       await page.getByRole('link', { name: 'Go back' }).click();
       await expect(page.getByRole('dialog', { name: 'Save changes before leaving?' })).toBeVisible();
       await button('Discard changes').click();
       // The list has a preview canvas of its own, so look at where this went and not for a missing frame.
-      await expect(page.getByRole('region', { name: 'Page tools' })).toHaveCount(0);
+      await expect(page.getByRole('region', { name: 'Space Canvas' })).toHaveCount(0);
       assert.equal(new URL(page.url()).searchParams.get('p'), '/types/page/list/all');
       assert.equal(await page.evaluate(() => window.wp.data.select('core').__experimentalGetDirtyEntityRecords().length), 0);
       await close();
@@ -342,10 +345,10 @@ test('edit several pages in one editor', { concurrency: true }, async (t) => {
     // The second section is dragged over the first.
     await sections.nth(1).locator('h2').click();
     await settings.getByRole('button', { name: 'Section', exact: true }).click();
-    const handle = await button('Drag to move').boundingBox();
-    const first = await sections.nth(0).boundingBox();
-    await page.mouse.move(handle.x + 8, handle.y + 8);
+    // Wait for the handle to settle as the selection scrolls into view.
+    await button('Drag to move').hover();
     await page.mouse.down();
+    const first = await sections.nth(0).boundingBox();
     await page.mouse.move(first.x + 80, first.y + 40, { steps: 12 });
     await page.mouse.move(first.x + 80, first.y + 8);
     await expect(page.locator('.studio-chip')).toHaveText(/Before “First”/);

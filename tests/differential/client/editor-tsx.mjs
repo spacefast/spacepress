@@ -263,7 +263,7 @@ try {
   if (process.env.SP_TSX_SHOT) {
     await admin.screenshot({ path: join(dirname(process.env.SP_TSX_SHOT), "home.png"), animations: "disabled" });
   }
-  await admin.getByRole("link", { name: "Edit homepage", exact: true }).click();
+  await admin.getByRole("region", { name: "Space Pages", exact: true }).getByRole("link", { name: "Open Space Canvas", exact: true }).click();
   const reopened = admin.frameLocator('iframe[name="editor-canvas"]');
   await reopened.locator("main h1[data-sp-edit]").waitFor();
   assert.equal(await reopened.locator("main h1[data-sp-edit]").innerText(), "Saturday print club");

@@ -28,6 +28,52 @@ const start = { '@tanstack/react-start': '1.0.0', '@tanstack/react-router': '1.0
 const root = 'import { createRootRoute, HeadContent, Outlet, Scripts } from "@tanstack/react-router"; export const Route = createRootRoute({ component: Root }); function Root() { return <html><head><HeadContent /></head><body><Outlet /><Scripts /></body></html>; }';
 const reasons = (state) => state.blocks.map(({ at, reason }) => `${at} ${reason}`).join('\n');
 
+const withCanvas = (root, ...selections) => plan(root, { canvas: selections });
+
+test('Space Canvas owns only the requested page and its scoped browser copy, and undo restores the app', async (t) => {
+  const view = `"use client";
+    import { useId } from 'react';
+    import Footer from '../Footer';
+    export default function Intro() {
+      return <section id={useId()}><h1>Books &amp; maps</h1><p>Browse
+        the &quot;library&quot;.</p><Footer /></section>;
+    }`;
+  const page = `import Intro from '../views/Intro'; export default function Page() { return <Intro />; }`;
+  const root = await app(t, {
+    'app/page.tsx': page,
+    'app/other/page.tsx': page.replace('../views', '../../views'),
+    'views/Intro.tsx': view,
+    'Footer.tsx': 'export default function Footer() { return <p>Shared footer</p>; }',
+  });
+  const state = withCanvas(root, '/:views');
+  assert.deepEqual(state.blocks, []);
+  assert.deepEqual(state.canvas, [{ route: '/', file: 'sp/app/(canvas)/page.md', fields: ['introHeading', 'introParagraph'] }]);
+  assert.equal(state.files.has('sp/app/other/page.tsx'), true);
+  assert.equal(state.files.has('sp/app/page.tsx'), false);
+  assert.equal(strangers(state, root, [...state.canvasFiles].map((path) => join(root, path)).join('\n')), undefined);
+  await apply(state, root);
+  assert.equal(await readFile(join(root, state.canvas[0].file), 'utf8'), '---\ntitle: "Home"\n---\n\n<HomeContent introHeading="Books &amp; maps" introParagraph="Browse the &quot;library&quot;." />\n');
+  await undo(root);
+  assert.equal(await readFile(join(root, 'views/Intro.tsx'), 'utf8'), view);
+  assert.equal(await readFile(join(root, 'app/page.tsx'), 'utf8'), page);
+});
+
+test('Space Canvas refuses missing copy, unknown routes, branches and collisions', async (t) => {
+  const source = '"use client"; import { useId } from "react"; export default function Hero() { return <h1 id={useId()}>Words</h1>; }';
+  const page = 'import Hero from "../Hero"; export default function Page() { return <Hero />; }';
+  const root = await app(t, { 'app/page.tsx': page, 'Hero.tsx': source });
+  assert.match(reasons(withCanvas(root, '/:Hero.tsx', '/:Other.tsx')), /choose one folder/);
+  assert.match(reasons(withCanvas(root, '/missing:Hero.tsx')), /fixed page route/);
+  assert.match(reasons(withCanvas(root, '/:../Hero.tsx')), /relative\/path/);
+  assert.match(reasons(withCanvas(root, '/:Other.tsx')), /no editable JSX/);
+  await writeFile(join(root, 'app/page.tsx'), page.replace('return <Hero />;', 'if (Math.random()) return null; return <Hero />;'));
+  assert.match(reasons(withCanvas(root, '/:Hero.tsx')), /branches or guards/);
+  await writeFile(join(root, 'app/page.tsx'), page);
+  await mkdir(join(root, 'src/spacepress'), { recursive: true });
+  await writeFile(join(root, 'src/spacepress/canvas-copy.tsx'), 'export const original = true;');
+  assert.match(reasons(withCanvas(root, '/:Hero.tsx')), /already exists/);
+});
+
 test('request guards and server settings are refused, never dropped', async (t) => {
   const page = 'export default function Page() { return <p>Hi</p>; }';
   for (const [files, expected] of [
@@ -1657,7 +1703,7 @@ test('a package\'s server component doesn\'t send visitors what it was given', a
   const card = (own = '') => ({ 'node_modules/card/package.json': '{"name":"card","version":"1.0.0","main":"i.js","peerDependencies":{"react":"*"}}', 'node_modules/card/i.js': `${own}exports.Card = (p) => p.user.name;` });
   const show = (props) => ({ 'app/page.tsx': `import { Card } from "card"; const user = { name: "Ada", hash: "h" }; export default function P() { return <Card ${props} />; }` });
   // PHP draws it. Only when PHP can't, it would have to become an island.
-  const page = async (files, react = new Set()) => plan(await app(t, files), undefined, undefined, undefined, react);
+  const page = async (files, react = new Set()) => plan(await app(t, files), { react });
   const drawn = await page({ ...card(), ...show('user={user}') });
   assert.deepEqual(drawn.blocks, []);
   assert.equal(drawn.islands.size, 0);
@@ -2246,7 +2292,7 @@ test('code the build bundled and the import never checked stops the import', asy
   assert.equal(at(varied, 'parts/keys.json'), 'parts/keys.json');
   // Which of the files a pattern may name the build loads, only the build says. Those are browser code from then on.
   assert.deepEqual(strangers(varied, '/stage', '/stage/parts/lang/en.json\n/stage/parts/views/a.tsx').follow, ['parts/views/a.tsx']);
-  const again = (root, ...names) => plan(root, undefined, undefined, undefined, undefined, undefined, new Set(names));
+  const again = (root, ...names) => plan(root, { named: new Set(names) });
   const followed = again(root, 'parts/views/a.tsx');
   assert.deepEqual(followed.blocks, []);
   assert.equal(at(followed, 'parts/views/a.tsx', 'src/spacepress/link.tsx'), undefined);

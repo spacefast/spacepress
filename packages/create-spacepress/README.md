@@ -32,6 +32,20 @@ npx create-spacepress@latest --import
 
 It converts the app in place, compiles the result before writing it, and lists what to check. An app it can't convert is left as it was, with the file and reason for each problem. Every file it replaces or removes is copied to `.spacepress-import-backup/`, and `--undo-import` puts them back. The last step runs your package manager's normal install, package scripts included. `--no-install` skips it. Options: `--dry-run`, `--no-install`, `--allow-dirty`, `--json`. `--dry-run` changes nothing in your project, but like an import it runs the app's own Sass and MDX packages, so use it on code you trust.
 
+### Edit imported copy in Space Canvas
+
+Choose a fixed route and the React file or folder containing its public copy. Use one `--canvas` option per route.
+
+```sh
+npx create-spacepress@latest --import --dry-run --canvas=/:views/Home --canvas=/about:views/About --json
+```
+
+Read `canvas[]` for the fields and `editing[]` for each page's owner. Remove `--dry-run` to apply the import. Open **Space Pages → Open Space Canvas**, edit the text, then choose **Save Version**. Visitors see the change after **Review & publish**. Run `spacepress sync` to bring the published copy back into `page.md`. Use **Data** for individual posts and collection records.
+
+Each selected page must return a single React island. Its server layout keeps the original request data. The editor renders the island with empty input, so select components that can render without server data. Literal JSX text in supported HTML elements becomes string fields on one page block. Repeated uses of the same text node in a loop share a field. Other routes keep the original copy unless selected separately. Only select files whose copy may all be edited together. Leave guarded pages, private data, expressions, links, media and per-record values in their existing owners.
+
+Check the result in your own styles. The editable fields use inline spans, and WordPress renders a Page title. If the component already draws its own heading, style `.wp-block-post-title` accordingly. A host-specific image loader or an embedding restriction may also need attention in the preview.
+
 What converts, and what needs your changes first: [Import a Next.js or TanStack Start app](https://spacepress.dev/docs/getting-started/installation#import-a-nextjs-or-tanstack-start-app).
 
 ## Documentation & License

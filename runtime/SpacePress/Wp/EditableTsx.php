@@ -29,6 +29,10 @@ final class EditableTsx {
 	private const REST_BASE  = 'sp-tsx-pages';
 	private const ROUTE_META = '_sp_tsx_route';
 	private const SOURCE     = '_spSource';
+	/** The least a document keeps, whatever the site keeps of its posts. */
+	private const REVISIONS = 10;
+	/** Opening the editor adds revisions, and core deletes the oldest for them. So text is kept only in one of the newest. */
+	private const RECENT = 3;
 
 	private static ?self $instance = null;
 	/** @var ?array{blog: int, route: string, values: array, texts: array, marks: array, nonce: string, evaluated: array} Only while rendering the matching editor block. */
@@ -43,6 +47,8 @@ final class EditableTsx {
 	private array $leases = array();
 	/** @var array<int, array<string, array>> Overrides by blog and route or component file. */
 	private array $values = array();
+	/** @var array<string, true>|false|null The saves this version's code has, false without a list of its own, null until asked. */
+	private static array|false|null $in_code = null;
 
 	private function __construct( private readonly Plugin $plugin, private readonly array $pages, private readonly array $files ) {
 	}
@@ -60,6 +66,7 @@ final class EditableTsx {
 		if ( Runtime::installs() ) {
 			add_action( 'init', array( self::class, 'install' ), 5 );
 		}
+		add_action( 'before_delete_post', array( $self, 'keep_mark' ), 10, 2 );
 		add_filter( 'map_meta_cap', array( $self, 'capabilities' ), 10, 4 );
 		add_filter( 'rest_prepare_' . self::POST_TYPE, array( $self, 'prepare_edit' ), 10, 3 );
 		add_filter( 'rest_prepare_' . self::TEXT_TYPE, array( $self, 'prepare_text' ), 10, 3 );
@@ -79,6 +86,10 @@ final class EditableTsx {
 		add_filter( 'wxr_export_skip_postmeta', static fn ( mixed $skip, mixed $key = null ): mixed => self::COPIES === $key ? true : $skip, PHP_INT_MAX, 2 );
 		add_filter( 'xmlrpc_prepare_post', array( $self, 'hide_xmlrpc_text' ), PHP_INT_MAX, 2 );
 		add_filter( 'wp_insert_post_data', array( $self, 'protect_post' ), 10, 3 );
+		foreach ( array( self::POST_TYPE, self::TEXT_TYPE ) as $type ) {
+			// A site can keep none, but text that opening the editor replaces is only in a revision then.
+			add_filter( "wp_{$type}_revisions_to_keep", static fn ( mixed $keep ): int => (int) $keep < 0 ? -1 : max( self::REVISIONS, (int) $keep ), PHP_INT_MAX );
+		}
 		add_action( 'wp_after_insert_post', array( $self, 'on_save' ), 20, 2 );
 		add_action( 'deleted_post', static fn ( mixed $id, mixed $post = null ) => $self->drop_copy( $post ), 10, 2 );
 		add_action( 'post_updated', static fn ( mixed $id, mixed $post = null, mixed $before = null ) => $self->drop_copy( $before ), 10, 3 );
@@ -685,18 +696,22 @@ final class EditableTsx {
 		if ( ! self::has_route( $route ) ) {
 			return null;
 		}
-		$entry = $self->entry( $route );
+		$entry = $self->stored( $route );
 		$id    = $entry['post'] ?? null;
 
-		return null !== $id && self::current( $self->pages[ $route ], $entry )
+		return null !== $id && self::current( $self->pages[ $route ], $entry ) && null === $self->revived( $route )
 			&& self::can_access( $route, $id ) ? $id : null;
 	}
 
-	private static function can_access( string $route, int $id ): bool {
+	private static function route_document( string $route, int $id ): ?\WP_Post {
 		$post = get_post( $id );
 
 		return self::POST_TYPE === $post?->post_type && 'private' === $post->post_status
-			&& get_post_meta( $id, self::ROUTE_META, true ) === $route
+			&& get_post_meta( $id, self::ROUTE_META, true ) === $route ? $post : null;
+	}
+
+	private static function can_access( string $route, int $id ): bool {
+		return null !== self::route_document( $route, $id )
 			&& current_user_can( 'read_post', $id ) && current_user_can( 'edit_post', $id );
 	}
 
@@ -707,7 +722,10 @@ final class EditableTsx {
 			return null;
 		}
 
-		$id = self::post_id( $route ) ?? Migrator::locked( $self->plugin->connection(), $self->option( $route ), fn () => $self->open( $route ) );
+		$id = self::post_id( $route );
+		if ( null === $id || ! self::has_document( $self->pages[ $route ], $id ) ) {
+			$id = Migrator::locked( $self->plugin->connection(), $self->option( $route ), fn () => $self->open( $route ) );
+		}
 		if ( null !== $id ) {
 			$self->provision( $route, $id );
 			$self->record_texts( $route, $id );
@@ -718,28 +736,78 @@ final class EditableTsx {
 		return $id;
 	}
 
+	/** A request on another version can stop after it wrote the document and before it stored the entry. */
+	private static function has_document( array $page, int $id ): bool {
+		$post = get_post( $id );
+
+		return $post instanceof \WP_Post && null !== self::document( $page, $post->post_content );
+	}
+
 	private function open( string $route ): ?int {
 		// Another editor may have created the post while we waited for the lease.
 		wp_cache_delete( 'alloptions', 'options' );
 		$this->require_readable( $this->option( $route ) );
-		$page  = $this->pages[ $route ];
-		$entry = $this->entry( $route );
-		$id    = $entry['post'] ?? 0;
+		$page     = $this->pages[ $route ];
+		$entry    = $this->stored( $route );
+		$revived  = $this->revived( $route );
+		$older    = array() === $entry ? self::older_document( self::POST_TYPE, self::ROUTE_META, $route ) : 0;
+		$id       = $entry['post'] ?? $older;
+		$current  = false;
+		if ( $id && ( self::POST_TYPE !== get_post_type( $id ) || get_post_meta( $id, self::ROUTE_META, true ) !== $route ) ) {
+			// A deleted or unrelated document does not erase the edits in the entry.
+			$id = 0;
+		}
+		if ( $id && current_user_can( 'edit_post', $id ) ) {
+			$this->take_out_of_trash( $id );
+		}
 		if ( $id ) {
 			if ( ! self::can_access( $route, $id ) ) {
 				return null;
 			}
-			if ( self::current( $page, $entry ) ) {
+			$current = self::current( $page, $entry ) && null === $revived;
+			if ( $current && self::has_document( $page, $id ) ) {
 				return $id;
 			}
-			// A redeploy may have incorporated all the edits. Never overwrite an unsynced conflict.
-			if ( self::pending( $page, $entry ) ) {
-				throw new HttpError( 409, 'source_conflict', 'Sync the pending page edits before editing this version.' );
-			}
 		}
+		// A redeploy may have incorporated all the edits. Never overwrite an unsynced conflict.
+		if ( ! $current && ( self::pending( $page, $entry ) || $this->is_held( $route, $page ) ) ) {
+			throw new HttpError( 409, 'source_conflict', 'Sync the pending page edits before editing this version.' );
+		}
+		$shown = ( $current ? $entry : $revived )['overrides'] ?? array();
 		$attrs = array( self::SOURCE => $page['sourceHash'] );
 		foreach ( $page['fields'] as $key => $field ) {
-			$attrs[ $key ] = $field['default'];
+			$attrs[ $key ] = $shown[ $key ] ?? $field['default'];
+		}
+		if ( $id ) {
+			$this->keep_lost_texts( $id );
+		}
+		if ( $older ) {
+			self::log_lost( $this->option( $route ), $older );
+			$this->keep_document( $older );
+		} elseif ( ! empty( $entry['overrides'] ) ) {
+			// The saved edits, as a document of the code they were made to.
+			$saved = self::storable( get_comment_delimited_block_content( $page['block'], $entry['overrides'] + array( self::SOURCE => $entry['sourceHash'] ) + $attrs, '' ) );
+			// Compare the values as the table and JSON return them.
+			$wanted = array_intersect_key( self::attributes_in( $saved ), $entry['overrides'] );
+			$keep   = fn ( int $post_id ) => $this->keep_text( $post_id, 'post_content', $saved, static fn ( \WP_Post $copy ): bool => array_intersect_key( self::attributes_in( $copy->post_content ), $wanted ) === $wanted );
+			if ( $id ) {
+				$keep( $id );
+			} else {
+				$id = $this->recover_document(
+					array(
+						'post_type'    => self::POST_TYPE,
+						'post_status'  => 'private',
+						'post_title'   => self::label( $page['path'] ),
+						'post_content' => $saved,
+					),
+					self::ROUTE_META,
+					$route,
+					$keep
+				);
+				if ( is_wp_error( $id ) || ! $id ) {
+					return null;
+				}
+			}
 		}
 		$data = array(
 			'ID'           => $id,
@@ -753,10 +821,142 @@ final class EditableTsx {
 		if ( is_wp_error( $id ) || ! $id ) {
 			return null;
 		}
+		if ( $current ) {
+			return $id;
+		}
 		update_post_meta( $id, self::ROUTE_META, wp_slash( $route ) );
-		$this->store( $route, $id, array() );
+		// A page without a text of its own has none that could be missing.
+		$more = array_filter( array( 'older' => array() !== $page['fields'] && ( $older > 0 || ! empty( $entry['older'] ) ) ) );
+		$this->store( $route, $id, $shown, null, $more + $this->succession( $page, $entry, $revived ) );
 
 		return $id;
+	}
+
+	/**
+	 * The document from before its saved edits were lost: a database export can mask the option, and
+	 * someone can delete it. Its history still has the texts, which a new document would hide.
+	 */
+	private static function older_document( string $type, string $meta, string $value ): int {
+		foreach ( array( 'private', 'trash' ) as $status ) {
+			$ids = get_posts(
+				array(
+					'post_type'   => $type,
+					'post_status' => $status,
+					'meta_key'    => $meta, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- Only when an editor opens a text without saved edits.
+					'meta_value'  => $value, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- As above.
+					'orderby'     => 'ID',
+					'numberposts' => -1,
+					'fields'      => 'ids',
+				)
+			);
+			foreach ( $ids as $id ) {
+				// The database can compare without regard to case.
+				if ( get_post_meta( $id, $meta, true ) === $value ) {
+					return $id;
+				}
+			}
+		}
+
+		return 0;
+	}
+
+	/** Its text is the page's, whoever threw it away. This changes no text, so it is no save. */
+	private function take_out_of_trash( int $id ): void {
+		if ( 'trash' !== get_post_status( $id ) ) {
+			return;
+		}
+		$wpdb = $this->plugin->connection()->wpdb();
+		$wpdb->update( $wpdb->posts, array( 'post_status' => 'private' ), array( 'ID' => $id ) );
+		clean_post_cache( $id );
+	}
+
+	/**
+	 * Opening the editor is about to replace text that may be nowhere else, so a revision must have it.
+	 * The document lacks it when someone restored only the options, or deleted the document.
+	 *
+	 * @param callable(\WP_Post): bool $has
+	 */
+	private function keep_text( int $id, string $part, string $content, callable $has ): void {
+		if ( self::in_history( $id, $has ) ) {
+			return;
+		}
+		$db = $this->plugin->connection();
+		$db->transaction(
+			function () use ( $db, $id, $part, $content, $has ): void {
+				$db->touchPost( $id );
+				$before = get_post( $id );
+				if ( $before instanceof \WP_Post && ! $has( $before ) ) {
+					$this->keep_document( $id );
+					$this->write_text( $id, $part, $content );
+				}
+				// Core or a plugin can refuse a revision or leave out the text it should preserve.
+				$revision = _wp_put_post_revision( $id );
+				$copy     = is_int( $revision ) && $revision > 0 ? get_post( $revision ) : null;
+				if ( $copy instanceof \WP_Post && $has( $copy ) ) {
+					$this->make_newest( $id, $revision );
+					return;
+				}
+				error_log( "[spacepress] Document $id could not keep its earlier text as a revision, so it was not opened for new edits." );
+				throw new HttpError( 500, 'tsx_save_failed', __( 'The earlier text of this page could not be kept, so it was not replaced. Ask an administrator to check the site log.' ) );
+			}
+		);
+	}
+
+	/** Core dates a revision like its document, and deletes the oldest first. A restored document can be older than its history. */
+	private function make_newest( int $id, int $revision ): void {
+		$newest = current( wp_get_post_revisions( $id ) );
+		if ( ! $newest || $newest->ID === $revision ) {
+			return;
+		}
+		$wpdb = $this->plugin->connection()->wpdb();
+		$wpdb->update(
+			$wpdb->posts,
+			array(
+				'post_date'     => $newest->post_date,
+				'post_date_gmt' => $newest->post_date_gmt,
+			),
+			array( 'ID' => $revision )
+		);
+		clean_post_cache( $revision );
+	}
+
+	/** A revision with the document as it is now. */
+	private function keep_document( int $id ): void {
+		// A plugin can add to what a revision holds.
+		$text  = static function ( string $content ) use ( $id ): array|string {
+			$attrs = self::attributes_in( $content );
+			// A document of an earlier runtime holds the texts that a revision of it only names.
+			if ( is_string( $attrs[ self::STORED ] ?? null ) ) {
+				$attrs[ self::STORED ] = self::copies( $id )[ $attrs[ self::STORED ] ] ?? $attrs[ self::STORED ];
+			}
+
+			return array() === $attrs ? $content : $attrs;
+		};
+		$texts = static fn ( \WP_Post $copy ): array => array( $text( $copy->post_content ), $text( $copy->post_excerpt ) );
+		$now   = get_post( $id );
+		$this->keep_text( $id, 'post_content', $now->post_content, static fn ( \WP_Post $copy ): bool => $texts( $copy ) === $texts( $now ) );
+	}
+
+	/** Whether one of the newest revisions has it, which the next saves do not push out. */
+	private static function in_history( int $id, callable $has ): bool {
+		$left = self::RECENT;
+		foreach ( wp_get_post_revisions( $id ) as $revision ) {
+			if ( wp_is_post_autosave( $revision ) ) {
+				continue;
+			}
+			if ( $has( $revision ) ) {
+				return true;
+			}
+			if ( 0 === --$left ) {
+				return false;
+			}
+		}
+
+		return false;
+	}
+
+	private static function log_lost( string $key, int $id ): void {
+		error_log( "[spacepress] The option $key has no saved edits that can be used, so the text of the code shows. Document $id or its history can still have them." );
 	}
 
 	/** Require one complete block, rejecting stale tabs as well as added or malformed fields. */
@@ -825,7 +1025,11 @@ final class EditableTsx {
 	}
 
 	private static function stored_attributes( int $id ): array {
-		return ( new \WP_Block_Parser() )->parse( get_post( $id )->post_content )[0]['attrs'] ?? array();
+		return self::attributes_in( get_post( $id )->post_content );
+	}
+
+	private static function attributes_in( string $content ): array {
+		return ( new \WP_Block_Parser() )->parse( $content )[0]['attrs'] ?? array();
 	}
 
 	private static function valid_attributes( array $page, array $attrs ): bool {
@@ -1207,7 +1411,7 @@ final class EditableTsx {
 		}
 		// The same text saved again still purges: the last purge may not have reached the host.
 		if ( $overrides !== $entry['overrides'] ) {
-			$this->store( $route, $id, $overrides, $entry );
+			$this->store( $route, $id, $overrides, $entry, array_intersect_key( $entry, array( 'before' => true ) ) );
 			// The dispatch job and its Action Scheduler delivery must commit with the document.
 			GitDispatch::notify();
 		}
@@ -1232,38 +1436,64 @@ final class EditableTsx {
 		}
 		$self    = self::$instance;
 		$records = array();
+		$seen    = 0;
 		foreach ( array_slice( $self->pages, $after, $limit, true ) as $route => $page ) {
-			$route = (string) $route;
-			$entry = $self->entry( $route );
-			$open  = self::is_open( $page );
+			$route   = (string) $route;
+			$waiting = $self->waiting( $route, $page );
+			$entry   = $self->stored( $route ); // It names the document, whichever edits wait.
+			$has     = null !== self::route_document( $route, $entry['post'] ?? 0 );
+			++$seen;
 			// Nobody can open the document of a page that no longer opts in, and its history with it. Its
 			// edits go to whoever could open it before: a page can hold a text that it shows to staff only.
-			if ( ! self::pending( $page, $entry ) || ( $open
-				? ! self::can_access( $route, $entry['post'] )
-				: $history || ! current_user_can( 'edit_private_pages' ) || ! current_user_can( 'read_private_pages' ) ) ) {
+			$may = self::is_open( $page )
+				? ( $has ? self::can_access( $route, $entry['post'] ) : ! $history && current_user_can( 'edit_others_pages' ) && AppRouter::instance()?->can_edit_tsx( $route ) )
+				: ! $history && current_user_can( 'edit_private_pages' ) && current_user_can( 'read_private_pages' );
+			if ( $may && $self->is_damaged( $self->option( $route ) ) ) {
+				throw self::unreadable_export( $self->option( $route ), $page['file'] );
+			}
+			if ( ! $may || array() === $waiting ) {
 				continue;
 			}
-			$post      = get_post( $entry['post'] );
-			$records[] = array(
+			$record = array(
 				'kind'  => 'tsx',
 				'route' => $route,
 				'file'  => $page['file'],
-			) + ( $history ? array(
-				'postId'     => $post->ID,
-				'title'      => $post->post_title,
-				'modifiedAt' => str_replace( ' ', 'T', $post->post_modified_gmt ) . '.000Z',
-				'revisions'  => RevisionVersions::recent( $post ),
-			) : array(
-				'base'      => $entry['sourceHash'],
-				'overrides' => (object) $entry['overrides'],
-			) );
+			);
+			if ( $history ) {
+				$post      = get_post( $entry['post'] );
+				$records[] = $record + array(
+					'postId'     => $post->ID,
+					'title'      => $post->post_title,
+					'modifiedAt' => str_replace( ' ', 'T', $post->post_modified_gmt ) . '.000Z',
+					'revisions'  => RevisionVersions::recent( $post ),
+				);
+				continue;
+			}
+			if ( ! $components && count( $waiting ) > 1 ) {
+				// An earlier CLI takes one record for a file. It pulls the pages before this one, then stops here.
+				if ( $seen > 1 ) {
+					return array(
+						'records' => $records,
+						'next'    => $after + $seen - 1,
+					);
+				}
+				throw self::update_required( 'edits to one page that were made to different versions of its code' );
+			}
+			array_push( $records, ...self::exported( $record, $waiting ) );
 		}
 		$pages = count( $self->pages );
 		if ( $after + $limit > $pages ) {
 			$from = max( 0, $after - $pages );
 			foreach ( array_slice( array_keys( $self->files ), $from, $after + $limit - $pages - $from ) as $file ) {
-				$change = $self->component_change( $file, $history );
-				if ( null === $change ) {
+				try {
+					$changes = $self->component_changes( $file, $history );
+				} catch ( HttpError $error ) {
+					if ( $components || ( array() === $records && $after >= $pages ) ) {
+						throw $error;
+					}
+					$changes = array( array() );
+				}
+				if ( array() === $changes ) {
 					continue;
 				}
 				if ( ! $components ) {
@@ -1279,7 +1509,7 @@ final class EditableTsx {
 					}
 					throw self::update_required();
 				}
-				$records[] = $change;
+				array_push( $records, ...$changes );
 			}
 		}
 
@@ -1295,8 +1525,13 @@ final class EditableTsx {
 				}
 				throw self::update_required();
 			}
-			$from    = max( 0, $after - $known );
-			$records = array_merge( $records, array_slice( $left, $from, $after + $limit - $known - $from ) );
+			$from = max( 0, $after - $known );
+			foreach ( array_slice( $left, $from, $after + $limit - $known - $from ) as $record ) {
+				if ( isset( $record['unreadable'] ) ) {
+					throw self::unreadable_export( $record['unreadable'], $record['file'] );
+				}
+				$records[] = $record;
+			}
 		}
 
 		return array(
@@ -1322,19 +1557,84 @@ final class EditableTsx {
 		return new HttpError( 409, 'tsx_sync_required', "This site has pending $pending. $todo before pushing." );
 	}
 
+	/** One record for each version of the code, so that a sync tells where a text belongs. */
+	private static function exported( array $record, array $waiting ): array {
+		return array_map(
+			static fn ( array $entry ): array => $record + array(
+				'base'      => $entry['sourceHash'],
+				'overrides' => (object) $entry['overrides'],
+			),
+			$waiting
+		);
+	}
+
 	/** Remember the exact save incorporated by this build, even if nobody opens its editor
 	 * before the next build changes the same field again. Never mutate the saved document. */
 	public static function install(): void {
-		self::$instance?->install_texts();
-		foreach ( self::$instance?->pages ?? array() as $route => $page ) {
-			$entry = self::$instance->entry( (string) $route );
-			if ( ! empty( $entry['overrides'] ) && self::incorporated( $page, $entry ) && get_post_meta( $entry['post'], '_sp_tsx_published', true ) !== $entry['save'] ) {
+		$self = self::$instance;
+		foreach ( $self?->unnoted() ?? array() as $owner => $entry ) {
+			$owner = (string) $owner;
+			$wait  = 'sp_tsx_note_' . substr( hash( 'sha256', $self->option( $owner ) ), 0, 32 );
+			if ( ! Runtime::managed() ) {
+				if ( false !== get_transient( $wait ) ) {
+					continue;
+				}
+				// While one visit tries, or after it failed, the others go on. The database can keep each waiting.
+				set_transient( $wait, 1, 5 * MINUTE_IN_SECONDS );
+			}
+			try {
 				\SpacePress\Render\Prebuilt::forget_builds();
-				update_post_meta( $entry['post'], '_sp_tsx_published', $entry['save'] );
+				$self->mark_published( $owner, $entry );
 				// A page rendered in the meantime still had the edit.
 				\SpacePress\Render\Prebuilt::forget_builds();
+				if ( ! Runtime::managed() ) {
+					delete_transient( $wait );
+				}
+			} catch ( \Throwable $error ) {
+				if ( Runtime::managed() && ! $error instanceof NoteRefused ) {
+					throw $error;
+				}
+				// A visit shows the page without the note. A later one tries again ({@see installed()}).
+				error_log( '[spacepress] Could not note that a build has the saved edits of ' . $self->option( $owner ) . ': ' . $error->getMessage() );
 			}
 		}
+	}
+
+	/** What {@see install()} leaves: nothing to note. */
+	public static function installed(): bool {
+		return array() === ( self::$instance?->unnoted() ?? array() );
+	}
+
+	/** @return array<string, array> The entries whose edits a build has in its code, and that don't say so yet or whose document doesn't. */
+	private function unnoted(): array {
+		$out = array();
+		if ( null !== self::in_code() ) {
+			return $out; // The version's own list says it, and another version must not read it.
+		}
+		foreach ( $this->files as $file => $spec ) {
+			$out[ self::FILE . $file ] = $spec;
+		}
+		$entries = array();
+		$marked  = array();
+		foreach ( $out + $this->pages as $owner => $spec ) {
+			$entry             = $this->stored( (string) $owner );
+			$entries[ $owner ] = $entry;
+			if ( isset( $this->pages[ $owner ] ) && ! empty( $entry['overrides'] ) && self::is_marked( $entry ) ) {
+				$marked[] = $entry['post'];
+			}
+		}
+		$published = $this->published( $marked );
+		foreach ( $out + $this->pages as $owner => $spec ) {
+			$entry = $entries[ $owner ];
+			// A request can end between the note in the option and the one in the document.
+			if ( ! empty( $entry['overrides'] ) && ( self::is_marked( $entry ) ? $this->lacks_mark( (string) $owner, $entry, $published ) : self::incorporated( $spec, $entry ) ) ) {
+				$out[ $owner ] = $entry;
+			} else {
+				unset( $out[ $owner ] );
+			}
+		}
+
+		return $out;
 	}
 
 	private static function incorporated( array $page, array $entry ): bool {
@@ -1358,14 +1658,151 @@ final class EditableTsx {
 
 	private static function pending( array $page, array $entry ): bool {
 		return ! empty( $entry['overrides'] ) && ! self::incorporated( $page, $entry )
-			&& self::$instance->published( (int) ( $entry['post'] ?? 0 ) ) !== $entry['save'];
+			&& ! self::$instance->is_published( $entry );
 	}
 
-	/** The save that a build published. Visits ask this, and get_post_meta() would load every copy of the history with it. */
-	private function published( int $id ): ?string {
-		$wpdb = $this->plugin->connection()->wpdb();
+	/** An earlier runtime noted a published save with the document only, and that goes with it. */
+	public function keep_mark( int $id, \WP_Post $post ): void {
+		$route = self::POST_TYPE === $post->post_type ? get_post_meta( $id, self::ROUTE_META, true ) : null;
+		$entry = is_string( $route ) ? $this->stored( $route ) : array();
+		if ( ( $entry['post'] ?? null ) === $id && ! self::is_marked( $entry ) && $this->is_noted( $entry ) ) {
+			$blog  = get_current_blog_id();
+			$write = function () use ( $route, $entry ): void {
+				try {
+					$this->write_mark( $route, $entry );
+				} catch ( \Throwable $error ) {
+					error_log( '[spacepress] Could not keep the note that a build has the saved edits of ' . $this->option( $route ) . ': ' . $error->getMessage() );
+				}
+			};
+			// Not in a transaction that someone may have open: a write that MariaDB refuses can end theirs. The
+			// note stays true if they take the deletion back.
+			add_action( 'shutdown', static fn () => Runtime::on_blog( $blog, $write ), PHP_INT_MAX );
+		}
+	}
 
-		return $wpdb->get_var( $wpdb->prepare( "SELECT meta_value FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = '_sp_tsx_published' ORDER BY meta_id LIMIT 1", $id ) );
+	private function is_published( array $entry ): bool {
+		return self::is_listed( $entry ) || $this->is_noted( $entry );
+	}
+
+	/** An earlier runtime noted it with the document only. */
+	private function is_noted( array $entry ): bool {
+		return self::is_marked( $entry ) || ( $entry['post'] > 0 && ( $this->published( array( $entry['post'] ) )[ $entry['post'] ] ?? null ) === $entry['save'] );
+	}
+
+	/**
+	 * The saves whose edits this version has in its code. A host that keeps versions gives each its own
+	 * list ({@see \SpacePress\Loader\Loader::initialize()}), so a version that fails or is rolled back
+	 * takes it along. Null without one: then a note in the database says it for every version.
+	 *
+	 * @return ?array<string, true>
+	 */
+	private static function in_code(): ?array {
+		if ( null === self::$in_code ) {
+			$list   = null;
+			$loaded = class_exists( \SpacePress\Loader\Loader::class, false ) ? \SpacePress\Loader\Loader::loaded() : null;
+			if ( null !== $loaded ) {
+				try {
+					$list = \SpacePress\Loader\Store::receipt( $loaded['root'], $loaded['build'] )['editsInCode'] ?? null;
+				} catch ( \JsonException $error ) {
+					error_log( '[spacepress] The receipt of the build ' . $loaded['build'] . ' cannot be read: ' . $error->getMessage() );
+				}
+			}
+			self::$in_code = is_array( $list ) ? array_fill_keys( array_filter( $list, is_string( ... ) ), true ) : false;
+		}
+
+		return false === self::$in_code ? null : self::$in_code;
+	}
+
+	/**
+	 * Gives the version that is being installed its list: what the version it follows had in its code, and
+	 * what its own code has now. Only saves that the database still has are passed on.
+	 *
+	 * @param array $before The list of the version that is live, or of the one that this version restores.
+	 * @return list<string>
+	 */
+	public static function list_edits( array $before ): array {
+		wp_cache_delete( 'alloptions', 'options' );
+		$self          = self::$instance;
+		$before        = array_fill_keys( array_filter( $before, is_string( ... ) ), true );
+		self::$in_code = array();
+		foreach ( null === $self ? array() : array_keys( wp_load_alloptions() ) as $name ) {
+			if ( ! str_starts_with( (string) $name, $self->prefix() ) ) {
+				continue;
+			}
+			$entry = get_option( $name );
+			foreach ( array( $entry, is_array( $entry ) ? $entry['before'] ?? null : null ) as $edit ) {
+				if ( self::has_edits( $edit ) && isset( $before[ $edit['save'] ] ) ) {
+					self::$in_code[ $edit['save'] ] = true;
+				}
+			}
+		}
+		foreach ( $self?->specs() ?? array() as $owner => $spec ) {
+			$entry = $self->stored( (string) $owner );
+			if ( ! empty( $entry['overrides'] ) && self::incorporated( $spec, $entry ) ) {
+				self::$in_code[ $entry['save'] ] = true;
+			}
+			// Later edits can have replaced a part of the earlier ones, or all of them.
+			$older = self::earlier( $entry );
+			$rest  = self::rest( $entry );
+			if ( null !== $older && ( self::incorporated( $spec, $rest ?? $older ) || ( null === $rest && ! self::pending( $spec, $entry ) ) ) ) {
+				self::$in_code[ $older['save'] ] = true;
+			}
+		}
+		if ( null !== $self ) {
+			$self->values = array();
+			$self->seen   = array();
+		}
+		ksort( self::$in_code, SORT_STRING );
+
+		return array_map( strval( ... ), array_keys( self::$in_code ) );
+	}
+
+	/** Two versions with the same files show different texts when their lists differ. Empty without a list, or with an empty one. */
+	public static function list_id(): string {
+		$list = array() === ( self::$instance?->pages ?? array() ) ? array() : array_keys( self::in_code() ?? array() );
+		sort( $list, SORT_STRING );
+
+		return array() === $list ? '' : hash( 'sha256', implode( "\n", $list ) );
+	}
+
+	/** @return array<string, array> Every page and component file with text, by owner. */
+	private function specs(): array {
+		$out = $this->pages;
+		foreach ( $this->files as $file => $spec ) {
+			$out[ self::FILE . $file ] = $spec;
+		}
+
+		return $out;
+	}
+
+	private static function is_listed( array $entry ): bool {
+		return isset( self::in_code()[ $entry['save'] ] );
+	}
+
+	/** Whether the entry says that a build published its edits. */
+	private static function is_marked( array $entry ): bool {
+		return true === ( $entry['published'] ?? null );
+	}
+
+	/**
+	 * The save of each document that a build published. Visits ask this, and get_post_meta() would load
+	 * every copy of the history with it.
+	 *
+	 * @param list<int> $ids
+	 * @return array<int, string>
+	 */
+	private function published( array $ids ): array {
+		if ( array() === $ids ) {
+			return array();
+		}
+		$wpdb = $this->plugin->connection()->wpdb();
+		$out  = array();
+		foreach ( $wpdb->get_results( $wpdb->prepare( "SELECT post_id, meta_value FROM {$wpdb->postmeta} WHERE meta_key = '_sp_tsx_published' AND post_id IN (" . implode( ',', array_fill( 0, count( $ids ), '%d' ) ) . ') ORDER BY meta_id', $ids ) ) as $row ) { // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- One placeholder for each ID.
+			// WordPress reads the first of several.
+			$out[ (int) $row->post_id ] ??= (string) $row->meta_value;
+		}
+
+		return $out;
 	}
 
 	/** Changes with every saved text, so `<Live>` knows an answer from before a save. */
@@ -1378,7 +1815,7 @@ final class EditableTsx {
 		$saved  = array_filter( wp_load_alloptions(), static fn ( string $name ): bool => str_starts_with( $name, $prefix ), ARRAY_FILTER_USE_KEY );
 		ksort( $saved, SORT_STRING );
 
-		return hash( 'sha256', serialize( $saved ) );
+		return hash( 'sha256', serialize( $saved ) . self::list_id() );
 	}
 
 	private function prefix(): string {
@@ -1389,22 +1826,178 @@ final class EditableTsx {
 		return $this->prefix() . hash( 'sha256', $route );
 	}
 
+	/** The edits of this version: those saved last, or the ones before when only those were made to its code. */
 	private function entry( string $route ): array {
+		return $this->revived( $route ) ?? $this->stored( $route );
+	}
+
+	/**
+	 * The edits before the last ones, when only those were made to the code of this version. An editor
+	 * opened or changed the page on another version, and that one was rolled back.
+	 */
+	private function revived( string $route ): ?array {
+		$entry = $this->stored( $route );
+		$older = self::earlier( $entry );
+		$spec  = $this->pages[ $route ] ?? $this->files[ substr( $route, strlen( self::FILE ) ) ] ?? null;
+		// Later edits of the same code took their place, also when a build has published those.
+		if ( null === $older || ( $spec['sourceHash'] ?? null ) !== $older['sourceHash'] || ( ! empty( $entry['overrides'] ) && $entry['sourceHash'] === $older['sourceHash'] ) || $this->is_published( $older ) ) {
+			return null;
+		}
+
+		// A text that the last edits put back is in this code, so the one that they replaced is over here too.
+		$waits = self::pending( $spec, $entry );
+		$over  = array_filter(
+			self::replaced( $older, $entry ),
+			static fn ( mixed $text, string $key ): bool => ! $waits || ( $spec['fields'][ $key ]['default'] ?? null ) === $text,
+			ARRAY_FILTER_USE_BOTH
+		);
+		$texts = array_diff_key( $older['overrides'], $over );
+
+		return array() === $texts ? null : array( 'overrides' => $texts ) + $older;
+	}
+
+	private static function earlier( array $entry ): ?array {
+		$older = $entry['before'] ?? null;
+
+		return self::has_edits( $older ) && ! empty( $older['overrides'] ) && is_int( $older['post'] ?? null ) ? $older : null;
+	}
+
+	/** What the last edits left of the earlier ones. Null when nothing is left. */
+	private static function rest( array $entry ): ?array {
+		$older = self::earlier( $entry );
+		if ( null === $older || ( ! empty( $entry['overrides'] ) && $entry['sourceHash'] === $older['sourceHash'] ) ) {
+			return null;
+		}
+		$texts = array_diff_key( $older['overrides'], self::replaced( $older, $entry ) );
+
+		return array() === $texts ? null : array( 'overrides' => $texts ) + $older;
+	}
+
+	/** The last edits of the same texts. The names of the fields count from the top, so in other code the same one can be another text. */
+	private static function replaced( array $older, array $entry ): array {
+		return array_diff_key( $entry['overrides'], array_fill_keys( array_filter( (array) ( $older['apart'] ?? array() ), is_string( ... ) ), true ) );
+	}
+
+	/** An entry as the earlier edits of the next one, with the fields that hold another text in the code of that. */
+	private static function set_back( array $spec, array $entry ): array {
+		$apart = array_filter( array_keys( $entry['overrides'] ), static fn ( string $key ): bool => ( $spec['fields'][ $key ]['default'] ?? null ) !== $entry['overrides'][ $key ] );
+
+		return array_diff_key( $entry, array_fill_keys( array( 'before', 'apart' ), true ) ) + ( array() === $apart ? array() : array( 'apart' => array_values( $apart ) ) );
+	}
+
+	/**
+	 * The edits that a sync has to bring into the code, the earlier ones first. After a rollback, these can
+	 * be live while the last ones wait.
+	 *
+	 * @return list<array>
+	 */
+	private function waiting( string $route, array $spec ): array {
+		$edits = $this->unsynced( $route, $spec );
+		if ( count( $edits ) < 2 || array() === array_intersect_key( $edits[0]['overrides'], $edits[1]['overrides'] ) ) {
+			return $edits;
+		}
+
+		// A field takes one text. The edits that visitors see go first, and the next sync has the others.
+		return array( $edits[1]['sourceHash'] === $spec['sourceHash'] ? $edits[1] : $edits[0] );
+	}
+
+	/**
+	 * A host without lists cannot tell earlier edits from those that its code had.
+	 *
+	 * @return list<array>
+	 */
+	private function unsynced( string $route, array $spec ): array {
+		$entry = $this->stored( $route );
+		// What visitors see comes first, with every text of it.
+		$older = $this->revived( $route ) ?? self::rest( $entry );
+		if ( null === self::in_code() && null !== $older && $older['sourceHash'] !== $spec['sourceHash'] ) {
+			$older = null;
+		}
+
+		return array_values( array_filter( array( $older ?? array(), $entry ), static fn ( array $edits ): bool => self::pending( $spec, $edits ) ) );
+	}
+
+	/** Whether edits of other code wait here. They must reach the code before anything replaces them. */
+	private function is_held( string $route, array $spec ): bool {
+		foreach ( $this->unsynced( $route, $spec ) as $edits ) {
+			if ( $edits['sourceHash'] !== $spec['sourceHash'] ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/** What an entry that takes the place of `$entry` keeps beside its own edits: one earlier edit, for a rollback to its version. */
+	private function succession( array $spec, array $entry, ?array $revived ): array {
+		$older = null === $revived ? self::earlier( $entry ) : null;
+		// Edits that are noted in the database stay published in every version.
+		if ( ! empty( $entry['overrides'] ) && ! $this->is_noted( $entry ) && ( null !== self::in_code() || ! self::incorporated( $spec, $entry ) ) ) {
+			$older = $entry;
+		}
+
+		// The same edits keep their save, so a version that has them in its code still knows them.
+		return ( null === $revived ? array() : array( 'save' => $revived['save'] ) ) + ( null === $older ? array() : array( 'before' => self::set_back( $spec, $older ) ) );
+	}
+
+	/** The entry as it is stored, whichever version its edits were made on. */
+	private function stored( string $route ): array {
 		$key = $this->option( $route );
 
 		// Explicit autoload means an unopened route is a cache miss, not a query per page.
 		$entry = isset( wp_load_alloptions()[ $key ] ) ? get_option( $key ) : array();
 
 		// A database export can mask the value. require_readable() keeps one that is only damaged.
-		return is_array( $entry ) ? $entry : array();
+		if ( ! self::has_edits( $entry ) ) {
+			return array();
+		}
+		// The edits stay live without their document. No post has the ID 0.
+		if ( ! is_int( $entry['post'] ?? null ) ) {
+			$entry['post'] = 0;
+		}
+
+		return $entry;
+	}
+
+	/** Whether an option has every part that a visit reads. Another tool can have written it. */
+	private static function has_edits( mixed $entry ): bool {
+		return is_array( $entry ) && is_array( $entry['overrides'] ?? null )
+			&& is_string( $entry['sourceHash'] ?? null ) && is_string( $entry['save'] ?? null );
+	}
+
+	/**
+	 * Whether edits wait here that cannot be read. `$document`: whether opening the editor would lose
+	 * something, which includes the history of a document that the entry can no longer name.
+	 */
+	private function is_damaged( string $key, bool $document = false ): bool {
+		$raw = wp_load_alloptions()[ $key ] ?? null;
+		// WordPress does not call a value that was cut off serialized. A cut can leave nothing at all.
+		if ( ! is_string( $raw ) || 1 !== preg_match( '/^([as](:|$)|$)/', $raw ) ) {
+			return false;
+		}
+		$entry = get_option( $key );
+		if ( ! $document && is_array( $entry ) && ( array() === ( $entry['overrides'] ?? null ) || self::is_marked( $entry ) || ( is_string( $entry['save'] ?? null ) && self::is_listed( $entry ) ) ) ) {
+			return false;
+		}
+
+		return ! self::has_edits( $entry ) || ( $document && ( ! is_int( $entry['post'] ?? null ) || ! is_int( $entry['record'] ?? 0 ) ) );
+	}
+
+	/** Sync stops here. A publish from this code could otherwise hide the edits for good, and nobody was told. */
+	private static function unreadable_export( string $key, string $file ): HttpError {
+		self::log_unreadable( $key );
+
+		return new HttpError( 409, 'tsx_edits_unreadable', "The saved edits of $file cannot be read, so sync stopped. The site log names the option. Ask an administrator to repair or delete it." );
+	}
+
+	private static function log_unreadable( string $key ): void {
+		error_log( "[spacepress] The option $key holds edits that cannot be read. Repair or delete it to edit this text again." );
 	}
 
 	/** Saved edits that are only damaged are never replaced. */
 	private function require_readable( string $key ): void {
-		$raw = wp_load_alloptions()[ $key ] ?? null;
-		// WordPress does not call a value that was cut off serialized.
-		if ( is_string( $raw ) && 1 === preg_match( '/^[as]:\d/', $raw ) && ! is_array( get_option( $key ) ) ) {
-			error_log( "[spacepress] The option $key holds edits that cannot be read. Repair or delete it to edit this text again." );
+		if ( $this->is_damaged( $key, true ) ) {
+			self::log_unreadable( $key );
 			throw new HttpError( 500, 'tsx_edits_unreadable', __( 'The saved edits of this text cannot be read, so they were not replaced. Ask an administrator to check the site log.' ) );
 		}
 	}
@@ -1417,7 +2010,7 @@ final class EditableTsx {
 		$db    = $this->plugin->connection();
 		$entry = array(
 			'post'       => $id,
-			'save'       => wp_generate_uuid4(),
+			'save'       => $more['save'] ?? wp_generate_uuid4(),
 			'sourceHash' => ( $this->pages[ $route ] ?? $this->files[ substr( $route, strlen( self::FILE ) ) ] )['sourceHash'],
 			'overrides'  => $overrides,
 		) + $more + ( isset( $this->pages[ $route ] ) ? array() : array( 'file' => substr( $route, strlen( self::FILE ) ) ) );
@@ -1425,7 +2018,7 @@ final class EditableTsx {
 		$saved = null !== $previous && $db->inTransaction()
 			? $this->update_in_transaction( $route, $key, $previous, $entry )
 			: update_option( $key, $entry, true );
-		if ( ! $saved || $this->entry( $route ) !== $entry ) {
+		if ( ! $saved || $this->stored( $route ) !== $entry ) {
 			throw new HttpError( 500, 'tsx_save_failed', __( 'The page could not be saved. Try again.' ) );
 		}
 	}

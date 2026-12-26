@@ -505,8 +505,12 @@ if ( ! class_exists( Store::class, false ) ) {
 		 * - `phase` (`'all'` default, `'migrate'`, `'seed'`): run all phases or stop after migrations.
 		 * - `deferSeed` (bool, default false): when Action Scheduler is initialized, queue heavy seeding
 		 *   into an async Action Scheduler job (`sp_deploy_seed`) instead of blocking the HTTP request.
+		 * - `editsInCode` (list<string>): for a host that can put an earlier version back. The list in the
+		 *   receipt of the live version, or of the version that this one restores; empty when that has
+		 *   none. The receipt then has the list of this version: which of the editors' changes its code
+		 *   has. Without the option the site's database says it, for every version at once.
 		 *
-		 * @param array{phase?: string, deferSeed?: bool} $options
+		 * @param array{phase?: string, deferSeed?: bool, editsInCode?: list<string>} $options
 		 * @return array{migrations: list<string>, seed: ?array}
 		 */
 		public static function initialize( string $root, string $build, array $options = array() ): array {
@@ -522,6 +526,8 @@ if ( ! class_exists( Store::class, false ) ) {
 				throw new \InvalidArgumentException( "Invalid SpacePress initialization phase: $phase" );
 			}
 			$defer_seed = ! empty( $options['deferSeed'] );
+			$lists      = is_array( $options['editsInCode'] ?? null );
+			$edits      = static fn (): array => $lists ? array( 'editsInCode' => \SpacePress\Wp\EditableTsx::list_edits( $options['editsInCode'] ) ) : array();
 			$receipt    = Store::receipt( $root, $build );
 			if ( null !== $receipt ) {
 				if ( 'migrate' !== $phase && is_array( $receipt['seed'] ?? null ) && ! empty( $receipt['seed']['deferred'] ) ) {
@@ -535,6 +541,11 @@ if ( ! class_exists( Store::class, false ) ) {
 					if ( empty( $seed['deferred'] ) ) {
 						self::clear_pending_seed( $root, $build );
 					}
+				}
+				if ( 'migrate' !== $phase && $lists ) {
+					// The build goes live again after another one, and its code is meant.
+					self::require_mounted();
+					Store::writeJson( $root, 'ready/' . $build . '.json', $edits() + $receipt ); // A host that deploys holds the store's lock.
 				}
 
 				return array(
@@ -577,6 +588,7 @@ if ( ! class_exists( Store::class, false ) ) {
 				}
 				// Phase 3: system tables, migrations, runtime installation, and identity maintenance schedule.
 				if ( empty( $progress['runtime'] ) ) {
+					$edits(); // The runtime writes no note for a version that has a list.
 					$migrations = \SpacePress\Wp\Runtime::initialize();
 					if ( self::$loaded['identity'] && ! wp_next_scheduled( 'sp_identity_maintenance' ) ) {
 						$scheduled = wp_schedule_event( time() + 60, 'hourly', 'sp_identity_maintenance', array(), true );
@@ -607,13 +619,39 @@ if ( ! class_exists( Store::class, false ) ) {
 				array(
 					'build'         => $build,
 					'initializedAt' => gmdate( 'c' ),
-				) + $result
+				) + $result + $edits() // Again: an editor can have saved meanwhile.
 			);
 			if ( empty( $result['seed']['deferred'] ) ) {
 				self::clear_pending_seed( $root, $build );
 			}
 			@unlink( $progress_path );
 			return $result;
+		}
+
+		/**
+		 * For a build that was initialized before and goes live again after another one: gives the site back
+		 * the Pages that its code has. The receipt stays as it is. Call it twice:
+		 * - `phase` 'close' before visitors reach the build. It only takes from them what the build keeps from
+		 *   them, so the live build can stay live if the switch fails. While a returned step has `closes`,
+		 *   don't switch.
+		 * - `phase` 'all' (the default) right after the switch: Pages open again, titles and texts.
+		 * When the switch fails after 'close', restore the build that stays live.
+		 *
+		 * @param array{phase?: string} $options
+		 * @return list<array{kind: string, id: string, state: string, closes?: true}> what is still to do
+		 */
+		public static function restore( string $root, string $build, array $options = array() ): array {
+			$phase = $options['phase'] ?? 'all';
+			if ( ! in_array( $phase, array( 'close', 'all' ), true ) ) {
+				throw new \InvalidArgumentException( 'Invalid SpacePress restore phase' );
+			}
+			$root = rtrim( $root, '/' );
+			if ( ! self::is_loaded( $root, $build ) || self::$loaded['inspect'] || null === Store::receipt( $root, $build ) ) {
+				throw new \LogicException( 'Load an initialized SpacePress build before restoring it' );
+			}
+			self::require_mounted();
+
+			return \SpacePress\Wp\Runtime::restore( 'close' === $phase );
 		}
 
 		/** Whether this request loaded `$build` from `$root`. */

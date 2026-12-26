@@ -8,6 +8,8 @@
 /** Shared by the PHP template and its interactive replacement. */
 function sp_admin_home_labels(): array {
 	return array(
+		'pages'       => __( 'Space Pages', 'spacepress-admin' ),
+		'data'        => __( 'Data', 'spacepress-admin' ),
 		'content'     => __( 'Content', 'spacepress-admin' ),
 		'recent'      => __( 'Recently Edited', 'spacepress-admin' ),
 		'design'      => __( 'Design', 'spacepress-admin' ),
@@ -75,18 +77,18 @@ function sp_admin_home_data( array $menu ) {
 		if ( ! is_string( $path ) || empty( $entry['label'] ) ) {
 			continue;
 		}
-		if ( preg_match( '#^/types/(post|page)(?:/list)?$#D', $path, $matches ) ) {
+		if ( preg_match( '#^/types/(post|page|product|shop_order)(?:/list)?$#D', $path, $matches ) ) {
 			$type = get_post_type_object( $matches[1] );
 			if ( ! $type || ! current_user_can( $type->cap->edit_posts ) ) {
 				continue;
 			}
-			$section = 'content';
-			if ( current_user_can( $type->cap->create_posts ) ) {
+			$section = 'page' === $type->name ? 'pages' : 'data';
+			if ( in_array( $type->name, array( 'page', 'post' ), true ) && current_user_can( $type->cap->create_posts ) ) {
 				$action                     = sp_admin_native_action( $type );
 				$actions[ $action['path'] ] = $action;
 			}
 		} elseif ( str_starts_with( $path, '/collections/' ) ) {
-			$section = 'collections';
+			$section = 'data';
 			if ( false === $viewer ) {
 				$viewer = \SpacePress\Wp\CoreAccess::viewer();
 			}
@@ -95,7 +97,7 @@ function sp_admin_home_data( array $menu ) {
 				$actions[ $action['path'] ] = $action;
 			}
 		} elseif ( '/media' === $path && current_user_can( 'upload_files' ) ) {
-			$section = 'content';
+			$section = 'data';
 		} elseif ( str_starts_with( $path, '/globals/' ) || in_array( $path, array( '/settings/general', '/settings/reading', '/users' ), true ) ) {
 			$section = 'manage';
 		} else {
@@ -107,7 +109,15 @@ function sp_admin_home_data( array $menu ) {
 			'section' => $section,
 		);
 	}
-	// Public route identities stay out of Pages. Open the same editor as the site toolbar.
+	// The same homepage as the public toolbar, provided its native list is still in the menu.
+	$canvas = null;
+	if ( ( isset( $items['/types/page'] ) || isset( $items['/types/page/list'] ) ) && null === \SpacePress\Wp\AgentScope::current() ) {
+		$home = \SpacePress\Wp\Editing::describe( '/' )['current'];
+		if ( ! empty( $home['inplace'] ) && 'page' === $home['postType'] && null === $home['collection'] ) {
+			$canvas = sp_admin_record_route( $home );
+		}
+	}
+	// A site can run a runtime older than the page switcher. Use the same route check as the launch.
 	$router = \SpacePress\Wp\AppRouter::instance();
 	if ( $router && null === \SpacePress\Wp\AgentScope::current() && current_user_can( 'edit_pages' ) ) {
 		foreach ( \SpacePress\Wp\Runtime::plugin()->schema->app()['editableTsx'] ?? array() as $page ) {
@@ -115,13 +125,26 @@ function sp_admin_home_data( array $menu ) {
 			if ( null === $router->editable_tsx_route( \SpacePress\Wp\Address::of( $path ) ) ) {
 				continue;
 			}
+			if ( '/' === $path ) {
+				$canvas = '/edit-page/';
+				continue;
+			}
 			$items[] = array(
 				'path'    => '/edit-page' . $path,
 				/* translators: %s: Path of a public page. */
-				'label'   => '/' === $path ? __( 'Edit homepage', 'spacepress-admin' ) : sprintf( __( 'Edit %s', 'spacepress-admin' ), $path ),
-				'section' => 'content',
+				'label'   => sprintf( __( 'Edit %s', 'spacepress-admin' ), $path ),
+				'section' => 'pages',
 			);
 		}
+	}
+	if ( null !== $canvas ) {
+		$items = array(
+			$canvas => array(
+				'path'    => $canvas,
+				'label'   => __( 'Open Space Canvas', 'spacepress-admin' ),
+				'section' => 'pages',
+			),
+		) + $items;
 	}
 	// Hiding an empty Pages list must leave editors a way to create the first page.
 	if ( ! isset( $actions['/types/page/new'] ) && ! sp_admin_pages_relevant() && null === \SpacePress\Wp\Runtime::plugin()->schema->frontend() ) {

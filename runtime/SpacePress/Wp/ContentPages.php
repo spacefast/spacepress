@@ -23,6 +23,9 @@ use SpacePress\Sync\Markdown;
  * - A file version is applied once. A later version of the file replaces the Page only while
  *   nobody has edited the Page since the last one was stored; an edited (or trashed) Page keeps
  *   the site's version, except that a file which newly makes the page non-public unpublishes it.
+ * - A managed build that goes live again takes its Pages back ({@see restore()}): first who may read
+ *   them, then their text. The site's own edits stay, but a Page that this build keeps from visitors
+ *   is closed again, and one that came with a later build is held private.
  * - A layout can keep signed-out visitors from a page in code, by redirecting them or leaving the
  *   page out. Its Page is then held private, since WordPress's REST API and search run no layout,
  *   and published again once the layouts show it. Only a Page held here is ever published again. A
@@ -45,8 +48,10 @@ final class ContentPages {
 	public const META = '_sp_route';
 	/** On a Page held private for its layouts: written with the status, so neither is ever without the other. */
 	private const HELD = '_sp_held';
-	/** File versions and build tables remembered, so two live builds never undo each other. */
+	/** File versions and build tables remembered, the last one stored at the end; '' when {@see close()} came after it. On a site that installs on requests, two live builds then never undo each other. */
 	private const HISTORY = 8;
+	/** Builds whose age is remembered: which of two came first, however often each went live again. */
+	private const AGES = 64;
 
 	private static ?self $instance = null;
 	/** Whether the write under way is this class's own, so {@see released()} leaves it alone. */
@@ -95,7 +100,7 @@ final class ContentPages {
 		return 'sp_' . $this->plugin->schema->name() . '_content';
 	}
 
-	/** @return array{builds: list<string>, pages: array<string, array{post: int, applied: list<string>, stored: string, sourceHash?: ?string, status?: string}>} */
+	/** @return array{builds: list<string>, ages?: array<string, int>, pages: array<string, array{post: int, applied: list<string>, stored: string, sourceHash?: ?string, status?: string, closed?: string, from?: int}>} */
 	private function state( bool $fresh = false ): array {
 		if ( $fresh ) {
 			wp_cache_delete( $this->option(), 'options' );
@@ -229,6 +234,57 @@ final class ContentPages {
 		}
 	}
 
+	/**
+	 * Whether the site already has this file version or build. A managed build stores its own only when it
+	 * goes live, so an earlier one is stored again. Elsewhere two builds can serve at once: once is enough.
+	 *
+	 * @param list<string> $stored
+	 */
+	private static function has( array $stored, string $digest ): bool {
+		return Runtime::managed() ? end( $stored ) === $digest : in_array( $digest, $stored, true );
+	}
+
+	/** @param list<string> $stored */
+	private static function remember( array $stored, string $digest ): array {
+		return array_slice( array( ...array_diff( $stored, array( $digest ) ), $digest ), -self::HISTORY );
+	}
+
+	/** Whether the site changed the Page since its last file version. Going back would also drop a password. */
+	private static function edited( ?\WP_Post $post, bool $held, array $entry, bool $back ): bool {
+		return ! $post instanceof \WP_Post || self::fingerprint( $post, $held ) !== $entry['stored'] || ( $back && '' !== $post->post_password );
+	}
+
+	/** Whether an edited Page is closed only because a later file version closed it, and this earlier one shows it. */
+	private static function reopens( ?\WP_Post $post, array $page, array $entry, bool $back ): bool {
+		return $back && 'publish' === $page['status'] && $post instanceof \WP_Post && isset( $entry['closed'] ) && self::fingerprint( $post, false ) === $entry['closed'];
+	}
+
+	/** This build's pages, those that visitors may not read first. */
+	private function closed_first(): array {
+		$closed = array_filter( $this->pages, static fn ( array $page ): bool => 'publish' !== $page['status'] );
+		return $closed + $this->pages;
+	}
+
+	/**
+	 * The public Pages of a later build that this one doesn't have, when it goes live again. One that the
+	 * site edited stays, and so does one whose file was gone before this build.
+	 *
+	 * @return array<string, array{post: int}>
+	 */
+	private function later( array $state ): array {
+		$mine = $state['ages'][ $this->build() ] ?? null;
+		if ( ! Runtime::managed() || null === $mine || self::has( $state['builds'], $this->build() ) ) {
+			return array();
+		}
+		return array_filter(
+			array_diff_key( $state['pages'], $this->pages ),
+			static function ( array $entry ) use ( $mine ): bool {
+				$post = get_post( $entry['post'] );
+				return ( $entry['from'] ?? 0 ) > $mine && 'publish' === $post?->post_status && ! self::edited( $post, false, $entry, true );
+			}
+		);
+	}
+
 	private function build(): string {
 		return $this->build ??= substr( hash( 'sha256', (string) wp_json_encode( $this->pages ) ), 0, 16 );
 	}
@@ -236,6 +292,57 @@ final class ContentPages {
 	/** Stores this build's file versions now, for a managed build's initialize; nothing without content pages. */
 	public static function install(): void {
 		self::$instance?->store();
+	}
+
+	/**
+	 * For a build that goes live again: with `$close` only takes from visitors what it keeps from them,
+	 * which the live build can bear; else stores its pages. Returns the steps still to do; one with
+	 * `closes` leaves a Page public that this build keeps from visitors.
+	 */
+	public static function restore( bool $close ): array {
+		if ( ! $close ) {
+			self::install();
+			return self::plan();
+		}
+		$closes = static fn (): array => array_values( array_filter( self::plan(), static fn ( array $step ): bool => isset( $step['closes'] ) ) );
+		$self   = self::$instance;
+		if ( null !== $self && array() !== $closes() ) {
+			Migrator::upgrade( $self->plugin->connection(), $self->option(), static fn (): bool => array() === $closes(), static fn () => $self->close() );
+		}
+		return $closes();
+	}
+
+	/** Closes what this build keeps from visitors, and nothing else. Whichever build is stored next then stores its pages again. */
+	private function close(): void {
+		$state = $this->state( true );
+		foreach ( $this->later( $state ) as $entry ) {
+			$this->withdraw( $entry );
+		}
+		$state['builds'] = self::remember( $state['builds'], '' );
+		foreach ( $this->pages as $route => $page ) {
+			$entry = $state['pages'][ $route ] ?? null;
+			$post  = null !== $entry ? get_post( $entry['post'] ) : $this->lost( $route );
+			if ( ! $post instanceof \WP_Post || self::has( $entry['applied'] ?? array(), $page['digest'] ) ) {
+				continue;
+			}
+			$held = self::held( $post );
+			$was  = $entry['status'] ?? 'publish';
+			if ( ! self::hides( $post, $was, $page['status'], $held ) ) {
+				continue;
+			}
+			$edited = null === $entry || self::edited( $post, $held, $entry, true );
+			$closed = $this->hide( $post, $was, $page['status'], $held );
+			if ( null !== $entry ) {
+				$entry['applied']         = self::remember( $entry['applied'], '' );
+				$state['pages'][ $route ] = ( $edited ? $closed : array( 'stored' => self::fingerprint( get_post( $post->ID ), false ) ) ) + $entry;
+			}
+			$this->keep( $state );
+		}
+		$this->keep( $state );
+		AppRouter::instance()?->layouts_changed();
+		foreach ( array_filter( $this->moved( $state ) ) as $route => $hold ) {
+			$this->hold( $this->pages[ $route ], $state['pages'][ $route ], $hold );
+		}
 	}
 
 	/** A managed build seeds its content after {@see install()}: a layout can answer by what it holds. */
@@ -264,28 +371,36 @@ final class ContentPages {
 		$state = $self->state( true );
 		$steps = array();
 		foreach ( $self->moved( $state ) as $route => $hold ) {
-			$steps[] = Runtime::step( $hold ? 'page.hide' : 'page.show', 'layouts:' . $route, array( 'post' => $state['pages'][ $route ]['post'] ) );
+			$steps[] = Runtime::step( $hold ? 'page.hide' : 'page.show', 'layouts:' . $route, array( 'post' => $state['pages'][ $route ]['post'] ) + ( $hold ? array( 'closes' => true ) : array() ) );
 		}
-		if ( in_array( $self->build(), $state['builds'], true ) ) {
+		if ( self::has( $state['builds'], $self->build() ) ) {
 			return $steps;
 		}
-		foreach ( $self->pages as $route => $page ) {
-			$entry = $state['pages'][ $route ] ?? null;
-			if ( in_array( $page['digest'], $entry['applied'] ?? array(), true ) ) {
+		foreach ( $self->later( $state ) as $route => $entry ) {
+			$steps[] = Runtime::step( 'page.hide', 'content:' . $route, array( 'post' => $entry['post'] ) + array( 'closes' => true ) );
+		}
+		foreach ( $self->closed_first() as $route => $page ) {
+			$entry   = $state['pages'][ $route ] ?? null;
+			$applied = $entry['applied'] ?? array();
+			if ( self::has( $applied, $page['digest'] ) ) {
 				continue;
 			}
+			$back  = in_array( $page['digest'], $applied, true );
 			$was   = $entry['status'] ?? 'publish';
 			$post  = null !== $entry ? get_post( $entry['post'] ) : $self->lost( $route );
 			$held  = self::held( $post );
 			$hides = $post instanceof \WP_Post && self::hides( $post, $was, $page['status'], $held );
+			$more  = $hides ? array( 'closes' => true ) : array();
 			if ( null === $entry && $post instanceof \WP_Post ) {
-				$steps[] = Runtime::step( $hides ? 'page.adopt-hide' : 'page.adopt', 'content:' . $route, array( 'post' => $post->ID ) );
-			} elseif ( null !== $entry && ( ! $post instanceof \WP_Post || self::fingerprint( $post, $held ) !== $entry['stored'] ) ) {
+				$steps[] = Runtime::step( $hides ? 'page.adopt-hide' : 'page.adopt', 'content:' . $route, array( 'post' => $post->ID ) + $more );
+			} elseif ( null !== $entry && self::edited( $post, $held, $entry, $back ) ) {
 				if ( $hides ) {
-					$steps[] = Runtime::step( 'page.hide', 'content:' . $route, array( 'post' => $post->ID ) );
+					$steps[] = Runtime::step( 'page.hide', 'content:' . $route, array( 'post' => $post->ID ) + $more );
+				} elseif ( self::reopens( $post, $page, $entry, $back ) ) {
+					$steps[] = Runtime::step( 'page.show', 'content:' . $route, array( 'post' => $post->ID ) );
 				}
 			} else {
-				$steps[] = $post instanceof \WP_Post ? Runtime::step( 'page.update', 'content:' . $route, array( 'post' => $post->ID ) ) : Runtime::step( 'page.create', 'content:' . $route );
+				$steps[] = $post instanceof \WP_Post ? Runtime::step( 'page.update', 'content:' . $route, array( 'post' => $post->ID ) + $more ) : Runtime::step( 'page.create', 'content:' . $route );
 			}
 		}
 
@@ -293,7 +408,7 @@ final class ContentPages {
 	}
 
 	private function current( array $state ): bool {
-		return in_array( $this->build(), $state['builds'], true ) && array() === $this->moved( $state );
+		return self::has( $state['builds'], $this->build() ) && array() === $this->moved( $state );
 	}
 
 	/** init: stores this build's file versions, once, whichever request comes first. Returns what failed. */
@@ -314,10 +429,17 @@ final class ContentPages {
 	private function apply(): void {
 		$bodies = require $this->plugin->dir . '/sp/app/content.php';
 		$state  = $this->state( true );
-		foreach ( $this->pages as $route => $page ) {
+		// Who may read a page comes before any text: a failure further on leaves nothing open that this build closes.
+		foreach ( $this->later( $state ) as $entry ) {
+			$this->withdraw( $entry );
+		}
+		$ages          = $state['ages'] ?? array();
+		$age           = $ages[ $this->build() ] ??= 1 + max( array( 0, ...array_values( $ages ) ) );
+		$state['ages'] = array_slice( $ages, -self::AGES, null, true );
+		foreach ( $this->closed_first() as $route => $page ) {
 			$entry   = $state['pages'][ $route ] ?? null;
 			$applied = $entry['applied'] ?? array();
-			if ( in_array( $page['digest'], $applied, true ) ) {
+			if ( self::has( $applied, $page['digest'] ) ) {
 				// Pre-sync builds recorded only the page digest. An unchanged latest digest
 				// identifies its source, even if an editor has since changed the stored Page.
 				if ( isset( $page['sourceHash'] ) && end( $applied ) === $page['digest'] ) {
@@ -331,7 +453,8 @@ final class ContentPages {
 				continue;
 			}
 			$file    = 'the page.md at ' . $route;
-			$history = array_slice( array( ...$applied, $page['digest'] ), -self::HISTORY );
+			$back    = in_array( $page['digest'], $applied, true );
+			$history = self::remember( $applied, $page['digest'] );
 			// What the last applied file said: a page only becomes non-public when it was public.
 			// A record from before statuses were kept, or an adopted Page, counts as public.
 			$was  = $entry['status'] ?? 'publish';
@@ -345,11 +468,11 @@ final class ContentPages {
 					'stored'  => '',
 					'status'  => $page['status'],
 				);
-				$this->hide( $post, $was, $page['status'], $held );
+				$state['pages'][ $route ] += $this->hide( $post, $was, $page['status'], $held );
 				$this->keep( $state );
 				continue;
 			}
-			if ( null !== $entry && ( ! $post instanceof \WP_Post || self::fingerprint( $post, $held ) !== $entry['stored'] ) ) {
+			if ( null !== $entry && self::edited( $post, $held, $entry, $back ) ) {
 				// A publish of the exact source exported by sync establishes a fresh base without
 				// rewriting the post. An editor saving again meanwhile keeps the newer revision.
 				if ( $post instanceof \WP_Post && self::matches_source( $route, $page, $post, $held ) ) {
@@ -358,10 +481,18 @@ final class ContentPages {
 				} else {
 					error_log( "[spacepress] $file changed, but its Page was edited on the site; the site keeps its version" );
 				}
+				if ( self::reopens( $post, $page, $entry, $back ) ) {
+					self::save(
+						array(
+							'ID'          => $post->ID,
+							'post_status' => 'publish',
+						)
+					);
+				}
 				$state['pages'][ $route ]['applied'] = $history;
 				$state['pages'][ $route ]['status']  = $page['status'];
 				if ( $post instanceof \WP_Post ) {
-					$this->hide( $post, $was, $page['status'], $held );
+					$state['pages'][ $route ] = $this->hide( $post, $was, $page['status'], $held ) + array_diff_key( $state['pages'][ $route ], 'publish' === $page['status'] ? array( 'closed' => 1 ) : array() );
 				}
 				$this->keep( $state );
 				continue;
@@ -373,6 +504,9 @@ final class ContentPages {
 			} catch ( \SpacePress\HttpError $error ) {
 				// The same file fails the same way on every request: report it once per build.
 				error_log( "[spacepress] $file was not stored: " . $error->getMessage() );
+				if ( $back && $post instanceof \WP_Post ) {
+					$this->hide( $post, $was, $page['status'], $held );
+				}
 				continue;
 			}
 			// A Page nobody has edited, so not public until now for its file, a guard or its layouts.
@@ -442,7 +576,7 @@ final class ContentPages {
 				'stored'     => $stored[1],
 				'sourceHash' => $page['sourceHash'] ?? null,
 				'status'     => $page['status'],
-			);
+			) + array_filter( array( 'from' => null === $entry ? $age : ( $entry['from'] ?? null ) ) );
 			// Each Page as it lands: a failure later in the loop leaves no Page the record doesn't know.
 			$this->keep( $state );
 		}
@@ -451,8 +585,8 @@ final class ContentPages {
 		foreach ( $this->moved( $state ) as $route => $hold ) {
 			$this->hold( $this->pages[ $route ], $state['pages'][ $route ], $hold );
 		}
-		if ( ! in_array( $this->build(), $state['builds'], true ) ) {
-			$state['builds'] = array_slice( array( ...$state['builds'], $this->build() ), -self::HISTORY );
+		if ( ! self::has( $state['builds'], $this->build() ) ) {
+			$state['builds'] = self::remember( $state['builds'], $this->build() );
 			$this->keep( $state );
 		}
 	}
@@ -468,10 +602,12 @@ final class ContentPages {
 	 * this, WordPress's REST API and sitemap would keep showing a page the code took away. So does
 	 * a Page `$held` private for its layouts, which was published before. A new guard also takes a
 	 * Page whose file was a draft an editor published.
+	 *
+	 * @return array{closed?: string} for the Page's record: how it looks closed
 	 */
-	private function hide( \WP_Post $post, string $was, string $status, bool $held ): void {
+	private function hide( \WP_Post $post, string $was, string $status, bool $held ): array {
 		if ( ! self::hides( $post, $was, $status, $held ) ) {
-			return;
+			return array();
 		}
 		self::save(
 			array(
@@ -480,6 +616,28 @@ final class ContentPages {
 			)
 		);
 		delete_post_meta( $post->ID, self::HELD );
+		// Closed by the file alone, so an earlier file version may open it. WordPress drops the password of
+		// a private Page: that one never opens by itself.
+		return '' === $post->post_password ? array( 'closed' => self::fingerprint( get_post( $post->ID ), false ) ) : array();
+	}
+
+	/** Holds a later build's Page private while an earlier build is live. Its own build publishes it again. */
+	private function withdraw( array $entry ): void {
+		$this->plugin->connection()->transaction(
+			function () use ( $entry ): void {
+				$post = $this->lock( $entry['post'] );
+				if ( 'publish' !== $post?->post_status || self::edited( $post, false, $entry, true ) ) {
+					return;
+				}
+				update_post_meta( $post->ID, self::HELD, '1' );
+				self::save(
+					array(
+						'ID'          => $post->ID,
+						'post_status' => 'private',
+					)
+				);
+			}
+		);
 	}
 
 	private static function hides( \WP_Post $post, string $was, string $status, bool $held ): bool {

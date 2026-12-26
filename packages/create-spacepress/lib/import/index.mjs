@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { Edits, ImportError, parseModule, source, walk } from './ast.mjs';
+import { canvasPages } from './canvas.mjs';
 import { CONTENT } from './content.mjs';
 import { lasting } from './kept.mjs';
 import { SERVER_IMPORT, SHIM, browserModule, place, renamed, shimSource, standSource } from './client.mjs';
@@ -27,19 +28,23 @@ const exec = promisify(execFile);
 const FRAMEWORK_PACKAGES = /^(next|@next\/(?!eslint-plugin-next).*|@tanstack\/(react-router|react-start|react-router-devtools|react-devtools|router-.*|start-.*|react-router-ssr-query|devtools-vite)|nitro|vinxi|vite|@vitejs\/.*|vite-tsconfig-paths|babel-plugin-react-compiler|server-only|geist|tailwindcss|@tailwindcss\/(postcss|vite)|postcss|autoprefixer)$/;
 
 /** `still` holds the pages whose getStaticProps only runs before the build, and why PHP can't run it. */
-export function plan(root, forced = new Set(), version = undefined, unchecked = new Set(), react = new Set(), still = new Map(), named = new Set(), loose = new Set()) {
-  const state = planOnce(root, forced, version, unchecked, react, still, named, loose);
+export function plan(root, options = {}) {
+  const { still = new Map() } = options;
+  const state = planOnce(root, { ...options, still });
   if (!state.blocks.length || !state.live.size) return state;
   // Running a loader on the site is extra. It must not stop an app that imports without it.
   const known = new Map(still);
   for (const { at, reason } of state.blocks) for (const page of loadersIn(state, at.replace(/:\d+$/, ''))) if (!known.has(page)) known.set(page, reason);
   if (known.size === still.size) for (const page of state.live) known.set(page, 'the importer can\'t follow this app\'s server code with it');
-  const next = plan(root, forced, version, unchecked, react, known, named, loose);
+  const next = plan(root, { ...options, still: known });
   if (next.blocks.length >= state.blocks.length) return state;
   for (const [page, reason] of next.still) still.set(page, reason);
   return next;
 }
-function planOnce(root, forced, version, unchecked, react, still, named, loose) {
+function planOnce(root, {
+  forced = new Set(), version, unchecked = new Set(), react = new Set(), still,
+  named = new Set(), loose = new Set(), canvas = [],
+}) {
   const project = new Project(root);
   const blocks = new Map();
   const notes = new Map();
@@ -67,7 +72,7 @@ function planOnce(root, forced, version, unchecked, react, still, named, loose) 
   if (state.unrendered.size) state.note('sp/components/islands/', `${state.unrendered.size} browser component${state.unrendered.size === 1 ? '' : 's'} with data from the request (${[...state.unrendered].slice(0, 4).join(', ')}${state.unrendered.size > 4 ? ', …' : ''}) run as React. The build draws the ones on pages whose addresses it finds, in generateStaticParams, links and the sitemap. One that gets data known only at request time appears once its JavaScript runs, and the build names those pages. A component that uses only useState, useEffect and useRef is compiled to PHP instead and is in the HTML. Props travel as JSON, so a Date arrives as text`);
   if (state.native.size) state.note([...state.native.values()][0].file, `${state.native.size} browser component${state.native.size === 1 ? '' : 's'} (${[...state.native.values()].slice(0, 4).map((item) => item.id).join(', ')}${state.native.size > 4 ? ', …' : ''}) now compile${state.native.size === 1 ? 's' : ''} to PHP and WordPress's Interactivity API, so ${state.native.size === 1 ? 'its' : 'their'} HTML has the request's data and needs no React`);
   if (state.env.size) state.note('.env', `browser code reads renamed variables: ${[...state.env].join(', ')}. Rename them where you set them`);
-  output(state);
+  output(state, canvas);
   state.blocks = [...blocks.values()];
   state.notes = [...notes.values()];
   return state;
@@ -101,12 +106,13 @@ function changing(routes) {
   return [...paths.filter((path) => !path.includes('[') && tests.some((test) => test.test(path))), ...moving].sort((a, b) => weight(a).localeCompare(weight(b)));
 }
 
-function output(state) {
+function output(state, canvas) {
   const { project, files } = state;
   for (const [file, text] of state.browser) if (text !== null) files.set(place(state, file), text);
   if (state.shim) files.set(SHIM, `${state.unchecked.has(SHIM) ? '// @ts-nocheck\n' : ''}${shimSource.replace('const ROUTES: string[] = [];', () => `const ROUTES: string[] = ${JSON.stringify(changing(state.routes))};`)}`);
   for (const file of state.stands) if (file !== SHIM) files.set(file, `${state.unchecked.has(file) ? '// @ts-nocheck\n' : ''}${standSource(file)}`);
   if (state.names.size) files.set(...project.withNames(state.names));
+  canvasPages(state, canvas);
   for (const file of state.loose) if (files.has(file)) files.set(file, `"use javascript";\n${files.get(file)}`);
   if (state.googleShim) files.set(GOOGLE_SHIM, `${state.unchecked.has(GOOGLE_SHIM) ? '// @ts-nocheck\n' : ''}${googleShimSource}`);
   if (state.pagesShim) files.set(PAGES_SHIM, `${state.unchecked.has(PAGES_SHIM) ? '// @ts-nocheck\n' : ''}${pagesShimSource}`);
@@ -399,7 +405,7 @@ export function strangers(state, stage, loaded) {
   const known = new Set([
     ...[...state.browser.keys()].map((file) => place(state, file)),
     // What the import wrote for the browser itself.
-    ...state.stands, SHIM, PAGES_SHIM, GOOGLE_SHIM, 'browser/index.ts', ...(state.files.has(ACTIVE_LINKS) ? [ACTIVE_LINKS] : []), ...[...state.islands.values()].map((item) => item.file),
+    ...(state.canvasFiles ?? []), ...state.stands, SHIM, PAGES_SHIM, GOOGLE_SHIM, 'browser/index.ts', ...(state.files.has(ACTIVE_LINKS) ? [ACTIVE_LINKS] : []), ...[...state.islands.values()].map((item) => item.file),
     ...state.addressed,
   ]);
   const named = new Set();
@@ -455,7 +461,7 @@ function importers(state, file) {
 /** What the compiler refused, at the file it came from. */
 const reported = (state, problems) => problems.map(({ file, line, message, help }) => ({ at: state.origins.get(file) ?? file ?? 'project', reason: `${message}${help ? ` (${help})` : ''}${file ? ` [${file}:${line}]` : ''}` }));
 /** Compiles the plan in a copy. Components PHP can't run become browser components, then it tries again. */
-async function check(root, bin, scratch, version) {
+async function check(root, bin, scratch, version, canvas) {
   const forced = new Set();
   const unchecked = new Set();
   const react = new Set();
@@ -465,7 +471,7 @@ async function check(root, bin, scratch, version) {
   const loose = new Set();
   let refused;
   for (let round = 0; ; round++) {
-    const state = plan(root, forced, version, unchecked, react, still, named, loose);
+    const state = plan(root, { forced, version, unchecked, react, still, named, loose, canvas });
     if (state.blocks.length) {
       // Only when moving files to the browser would solve every problem. Any other one must be seen.
       const solvable = state.blocks.every(({ at, reason }) => state.browserFixes.has(`${at} ${reason}`));
@@ -590,6 +596,8 @@ const run = (command, args, cwd) => new Promise((done, fail) => { const child = 
 export const usage = `Import a Next.js or TanStack Start app:
   npx create-spacepress@latest --import [directory]
 
+  --canvas=/route:folder
+                  Edit JSX text in a React page with Space Canvas. Repeat per page
   --dry-run       Report what would change and write nothing. It still runs the
                   app's own Sass and MDX compilers, which the plan needs
   --no-install    Skip your package manager's install, which runs package scripts as usual
@@ -602,7 +610,8 @@ Put the app back as it was before the import:
 
 export async function importApp(args, version) {
   const flags = new Set(args.filter((arg) => arg.startsWith('-')));
-  const unknown = [...flags].find((flag) => !['--dry-run', '--no-install', '--allow-dirty', '--json', '--undo-import'].includes(flag));
+  const canvas = [...flags].filter((flag) => flag.startsWith('--canvas=')).map((flag) => flag.slice('--canvas='.length));
+  const unknown = [...flags].find((flag) => !flag.startsWith('--canvas=') && !['--dry-run', '--no-install', '--allow-dirty', '--json', '--undo-import'].includes(flag));
   const directories = args.filter((arg) => !arg.startsWith('-'));
   if (unknown || directories.length > 1) throw new Error(usage);
   const root = resolve(directories[0] ?? '.');
@@ -628,7 +637,7 @@ export async function importApp(args, version) {
   try {
     say('Reading the app and compiling it with SpacePress...\n');
     let state;
-    try { state = await check(root, await compiler(scratch, version), scratch, version); } catch (error) {
+    try { state = await check(root, await compiler(scratch, version), scratch, version, canvas); } catch (error) {
       if (!(error instanceof TypeError || error instanceof RangeError)) throw error;
       throw new Error(`The importer failed on code it didn't expect: ${error.message}. Nothing was changed. Please report this with ${error.stack.split('\n')[1]?.trim()}`);
     }
@@ -639,6 +648,7 @@ export async function importApp(args, version) {
       say(`\nThis ${state.framework} app can't be imported yet. Nothing was changed.\n\n${state.blocks.map(({ at, reason }) => `  ${at}\n    ${reason}\n`).join('')}\nFix ${state.blocks.length === 1 ? 'this' : 'these'} and run the command again, or give this list to your coding agent.\n${notice}`);
       return 2;
     }
+    if (state.canvas) report.canvas = state.canvas;
     if (state.editing) report.editing = state.editing;
     if (!flags.has('--dry-run')) {
       settle();
@@ -648,6 +658,7 @@ export async function importApp(args, version) {
     if (flags.has('--json')) process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
     const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
     const code = report.editing?.filter(({ owner }) => owner === 'code').length;
+    for (const page of state.canvas ?? []) say(`\nSpace Canvas: ${page.route} → ${page.file} (${count(page.fields.length, 'text field')})\n`);
     const ownership = code ? `\nEdit ${count(code, 'page route')} in source. See --json for each route’s file and editing owner.` : '';
     say(`\n${flags.has('--dry-run') ? 'This app can be imported' : `Your ${state.framework} app is now a SpacePress app`}: ${count(report.pages.length, 'page')}, ${count(report.browserComponents.length, 'browser component')}.${ownership}\n${state.notes.length ? `\nCheck these:\n${state.notes.map(({ at, reason }) => `  ${at}\n    ${reason}\n`).join('')}` : ''}${flags.has('--dry-run') ? '\nNothing was changed.\n' : `\nNext: ${report.next}\nReview the change with git diff.${report.backup ? ` The files it replaced, with any Git ignores, are in ${BACKUP}. Delete that folder when you're done.` : ''}\nTo undo it, run npx create-spacepress@latest --undo-import here.\n`}${notice}`);
     // Last, so a failed install can't hide the report.

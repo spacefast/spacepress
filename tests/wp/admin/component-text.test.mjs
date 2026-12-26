@@ -118,7 +118,7 @@ test('edit text of a shared component beside the page and sync it into its file'
   await shows('/story/', 'Closing again');
 
   // Shared content has its own history. An earlier text comes back as an edit, which Undo takes away.
-  await button('Close editing tools').click();
+  await button('Back to Space Canvas').click();
   await expect(host.locator('.studio-editor[data-live]')).toBeVisible();
   await closing.click();
   await expect(section.getByText('Also on 4 other pages')).toBeVisible();

@@ -993,7 +993,7 @@ toolbar and the sidebar, and the heading and paragraph are ordinary blocks.
 
 ### Edit several pages together
 
-In SpacePress Admin, open a page to edit it on the canvas. **Pages and sections** lists the other pages and
+In SpacePress Admin, open a page in **Space Canvas**. **Pages and sections** lists the other pages and
 the sections of the open one. **Show all pages** puts every page side by side. Unsaved changes and Undo cover
 every page you opened, and **Preview** shows all of them with your unsaved text.
 
@@ -1001,8 +1001,8 @@ every page you opened, and **Preview** shows all of them with your unsaved text.
 still see the live pages, and the version is there when you open the editor again. **Review & publish** then
 lists every page and shared text that would change. Only **Publish** in that list makes them live, all of them
 or none. Nothing is published if someone has saved one of the pages since. A change to a page's settings, such
-as its address, is not part of a version. Make it under **Editing tools**, in the menu with the name of your
-site.
+as its address, is not part of a version. Open the menu with your Space’s name and choose **Editing tools**
+to change those settings. Choose **Back to Space Canvas** to resume editing pages.
 
 Changes that you have not saved yet stay in the browser tab. After a reload or a crash the editor offers to put
 them back, unless the page or the code of the site has changed since. Signing out removes them.

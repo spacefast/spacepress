@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { compiler, editingTools, expect, root, serveApp, signIn } from './serve-app.mjs';
@@ -105,4 +105,67 @@ test('import a React page, edit the mounted component and sync content without s
   assert.match(saved, /<Report heading="Edited report"/);
   assert.match(saved, /"title":"Refunds"/);
   assert.doesNotMatch(saved, /Count 1|data-sp-edit/);
+});
+
+test('Space Canvas edits one imported route without changing a shared React view on another', async (t) => {
+  const app = await mkdtemp(join(tmpdir(), 'sp-import-edit-'));
+  await mkdir(join(app, 'app/other'), { recursive: true });
+  await mkdir(join(app, 'node_modules/@types'), { recursive: true });
+  for (const dep of ['react', 'react-dom']) {
+    await symlink(join(root, 'packages/frontend/node_modules', dep), join(app, 'node_modules', dep), 'dir');
+  }
+  await symlink(join(root, 'runtime/admin/apps/node_modules/@types/react'), join(app, 'node_modules/@types/react'), 'dir');
+  await writeFile(join(app, 'package.json'), JSON.stringify({ name: 'travel', dependencies: { next: '16', react: '19', 'react-dom': '19' } }));
+  await writeFile(join(app, 'app/layout.tsx'), 'export default function Layout({ children }: { children: React.ReactNode }) { return <html><body>{children}</body></html>; }');
+  await writeFile(join(app, 'Intro.tsx'), `"use client";
+    import { useId } from "react";
+    export default function Intro({ count }: { count?: number }) {
+      return <section id={useId()}><p>Day &amp; night</p><output>{count}</output></section>;
+    }`);
+  for (const [file, from, count] of [['app/page.tsx', '../Intro', 8], ['app/other/page.tsx', '../../Intro', 3]]) {
+    await writeFile(join(app, file), `import Intro from "${from}"; export default function Page() { return <Intro count={${count}} />; }`);
+  }
+  const report = JSON.parse(execFileSync(process.execPath, [
+    'packages/create-spacepress/bin/create-spacepress.mjs', '--import', app, '--allow-dirty', '--no-install', '--canvas=/:Intro.tsx', '--json',
+  ], { cwd: root, env: { ...process.env, SP_BIN: compiler }, encoding: 'utf8' }));
+  assert.deepEqual(report.canvas[0].fields, ['introParagraph']);
+  const { url, browser, users } = await serveApp(t, app, "<?php add_filter('pre_http_request', static fn () => new WP_Error('offline'));");
+  // The PHP shutdown hooks still read the built plugin when the server stops.
+  t.after(() => rm(app, { recursive: true, force: true }));
+  const guest = await browser.newPage();
+  const visit = async (path, text, count) => {
+    await guest.goto(url + path);
+    await expect(guest.locator('section p')).toHaveText(text);
+    await expect(guest.locator('section output')).toHaveText(count);
+    await expect(guest.locator('[data-sp-edit]')).toHaveCount(0);
+  };
+  await visit('/', 'Day & night', '8');
+  const page = await browser.newPage();
+  await page.goto(url + '/');
+  await signIn(page, 'admin');
+  await page.locator('#wp-submit').click();
+  await page.waitForURL(url + '/');
+  const pages = await (await fetch(url + '/wp-json/wp/v2/pages?_fields=id,link')).json();
+  const home = pages.find(({ link }) => new URL(link).pathname === '/');
+  await page.goto(url + '/wp-admin/new/types/page/edit/' + home.id);
+  const field = page.frameLocator('iframe[name="editor-canvas"]').locator('[data-sp-edit="introParagraph"]');
+  await expect(field).toHaveText('Day & night', { timeout: 30000 });
+  await field.click();
+  await field.fill('Dawn');
+  await page.keyboard.press('Enter');
+  await page.getByRole('button', { name: 'Save Version', exact: true }).click();
+  const review = page.getByRole('button', { name: 'Review & publish' });
+  await expect(review).toBeEnabled({ timeout: 20000 });
+  await visit('/', 'Day & night', '8');
+  await page.reload();
+  await expect(field).toHaveText('Dawn', { timeout: 30000 });
+  await review.click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Publish', exact: true }).click();
+  await expect(page.locator('.studio-live')).toContainText('is live', { timeout: 20000 });
+  await visit('/', 'Dawn', '8');
+  await visit('/other', 'Day & night', '3');
+  execFileSync(compiler, ['sync', app, '--site', url, '--no-commit', '--json'], {
+    cwd: root, env: { ...process.env, SP_APP_PASSWORD: users.admin.appPassword },
+  });
+  assert.match(await readFile(join(app, report.canvas[0].file), 'utf8'), /introParagraph="Dawn"/);
 });

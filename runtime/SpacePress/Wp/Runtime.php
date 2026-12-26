@@ -188,6 +188,28 @@ final class Runtime {
 	}
 
 	/**
+	 * Gives the site back the Pages of a build that was initialized before and goes live again: with
+	 * `$close` only takes from visitors what the build keeps from them, else titles, texts and the rest.
+	 * Returns the steps still to do, like {@see installPlan()}; one with `closes` leaves a Page public
+	 * that this build keeps from visitors.
+	 *
+	 * @return list<array{kind: string, id: string, state: string, closes?: true}>
+	 */
+	public static function restore( bool $close = false ): array {
+		if ( ! self::$managed || null === self::$plugin ) {
+			throw new \LogicException( 'Mount a managed app before restoring it' );
+		}
+		$left = ContentPages::restore( $close );
+		if ( $close ) {
+			RoutePages::close();
+			return array( ...$left, ...RoutePages::closes() );
+		}
+		RoutePages::install();
+
+		return array( ...$left, ...RoutePages::plan() );
+	}
+
+	/**
 	 * What a plugin-installed site installs on requests and a managed build installs only here, once
 	 * storage matches the build: each step is idempotent and checks whether it is already done.
 	 */

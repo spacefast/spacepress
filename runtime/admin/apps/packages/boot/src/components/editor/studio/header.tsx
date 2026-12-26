@@ -167,7 +167,7 @@ export function Header( { back, previewing, setPreviewing, phone, setPhone, outl
 	const site = useSelect( ( select ) => select( coreStore ).getEntityRecord( 'root', '__unstableBase', undefined as never ) as { name?: string; home?: string } | undefined, [] );
 	const name = decodeEntities( site?.name ?? '' ) || __( 'Pages', 'spacepress-admin' );
 	return (
-		<header className="studio-header" role="region" aria-label={ __( 'Page tools', 'spacepress-admin' ) }>
+		<header className="studio-header" role="region" aria-label={ __( 'Space Canvas', 'spacepress-admin' ) }>
 			<Pill label={ __( 'Space', 'spacepress-admin' ) } className="studio-space">
 				{ back }
 				<Dropdown popoverProps={ MENU }
@@ -178,7 +178,7 @@ export function Header( { back, previewing, setPreviewing, phone, setPhone, outl
 						const then = ( run: () => void ) => () => { onClose(); run(); };
 						return (
 							<Menu label={ name }>
-								<MenuGroup>
+								<MenuGroup label={ __( 'Space Canvas', 'spacepress-admin' ) }>
 									{ many && <MenuItem icon={ pagesIcon } iconPosition="left" onClick={ then( () => setAll( ! all ) ) }>{ all ? __( 'Edit one page', 'spacepress-admin' ) : __( 'Show all pages', 'spacepress-admin' ) }</MenuItem> }
 									<MenuItem icon={ share } iconPosition="left" disabled={ ! shareable } onClick={ then( openShare ) }>{ __( 'Share for review', 'spacepress-admin' ) }</MenuItem>
 									<MenuItem icon={ settings } iconPosition="left" onClick={ then( openTools ) }>{ __( 'Editing tools', 'spacepress-admin' ) }</MenuItem>

@@ -150,6 +150,47 @@ final class RoutePages {
 		self::$instance?->reconcile();
 	}
 
+	/** Hides the Pages of guarded routes from WordPress's own lists, and changes nothing else: for a build about to go live again. */
+	public static function close(): void {
+		$self = self::$instance;
+		foreach ( null === $self ? array() : $self->open_guarded() as $post ) {
+			self::$writing = true;
+			try {
+				$result = EditorSave::asSystem(
+					static fn () => wp_update_post(
+						array(
+							'ID'          => $post,
+							'post_status' => 'private',
+						),
+						true
+					),
+					'page',
+					$post
+				);
+			} finally {
+				self::$writing = false;
+			}
+			if ( $result instanceof \WP_Error ) {
+				error_log( '[spacepress] cannot hide the Page of a guarded route: ' . $result->get_error_message() );
+			}
+		}
+	}
+
+	/** @return array<string, int> route ID => the public Page of a route that has a guard */
+	private function open_guarded(): array {
+		$guarded = array_filter( $this->routes, static fn ( array $route ): bool => 'publish' !== $route['status'] );
+		return array_filter( array_intersect_key( $this->state( true )['pages'], $guarded ), static fn ( int $post ): bool => 'publish' === get_post_status( $post ) );
+	}
+
+	/** What {@see close()} left undone. */
+	public static function closes(): array {
+		$steps = array();
+		foreach ( self::$instance?->open_guarded() ?? array() as $id => $post ) {
+			$steps[] = Runtime::step( 'page.hide', 'route:' . $id, array( 'post' => $post ) + array( 'closes' => true ) );
+		}
+		return $steps;
+	}
+
 	/**
 	 * What {@see install()} would write, read without writing: one step per Page {@see apply()} would
 	 * create, change, restore from the trash or trash, and one for the front-page options when they

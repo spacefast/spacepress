@@ -649,6 +649,11 @@ final class Receiver {
 					if ( 'prepare' === $phase && $init_method->getNumberOfParameters() < 3 ) {
 						throw new Refusal( 'sp_unsupported', 'This build runtime does not support staged activation phases; activate with phase=all.', 409 );
 					}
+					try {
+						$edits_in_code = Site::edits_in_code();
+					} catch ( \JsonException ) {
+						throw new Refusal( 'sp_receipt', 'The receipt of the live build (ready/' . Site::live() . '.json) cannot be read, so nothing says which edits its code has. Roll back to another build, then deploy again. Without another build, delete that file and deploy: the next sync can then name edits that the code already has.', 503 );
+					}
 					$already_prepared = Site::prepared() === $build;
 					if ( 'prepare' === $phase && ! $already_prepared ) {
 						// Persist the schema reservation BEFORE running migrations so an interruption mid-DDL
@@ -656,8 +661,10 @@ final class Receiver {
 						Site::reservePrepared( $build );
 					}
 					$init_options = array(
-						'deferSeed' => true,
-						'phase'     => 'prepare' === $phase ? 'migrate' : 'all',
+						'deferSeed'   => true,
+						'phase'       => 'prepare' === $phase ? 'migrate' : 'all',
+						// The code of a deploy is meant, also when an earlier build had the same. A rollback leaves the build's list.
+						'editsInCode' => $edits_in_code,
 					);
 					try {
 						$receipt = $init_method->getNumberOfParameters() >= 3

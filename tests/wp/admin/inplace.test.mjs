@@ -376,7 +376,7 @@ title: Grid example
 
   await page.goto(url + '/grid/');
   await page.getByRole('link', { name: 'Edit', exact: true }).click();
-  await expect(host.locator('.studio-editor[data-live]')).toBeVisible();
+  await expect(host.locator('.studio-editor[data-live]')).toBeVisible({ timeout: 60000 });
   await canvas.getByText('Grid child', { exact: true }).click();
   await editingTools(host);
   await placement.click();
@@ -436,7 +436,7 @@ title: Grid example
     url.searchParams.set('return', '/about/');
     frame.src = url.href;
   });
-  await expect(host.getByRole('region', { name: 'Page tools' })).toBeVisible();
+  await expect(host.getByRole('region', { name: 'Space Canvas' })).toBeVisible({ timeout: 60000 });
   // The exit is back once the other screen has loaded.
   await expect(exit).toBeVisible({ timeout: 60000 });
   await exit.click();

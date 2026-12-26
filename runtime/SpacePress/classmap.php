@@ -272,6 +272,7 @@ return array(
 	'SpacePress\\Wp\\NativePosts'                  => __DIR__ . '/Wp/NativePosts.php',
 	'SpacePress\\Wp\\NginxStatic'                  => __DIR__ . '/Wp/NginxStatic.php',
 	'SpacePress\\Wp\\NoteAnchors'                  => __DIR__ . '/Wp/NoteAnchors.php',
+	'SpacePress\\Wp\\NoteRefused'                  => __DIR__ . '/Wp/NoteRefused.php',
 	'SpacePress\\Wp\\PageCaches'                   => __DIR__ . '/Wp/PageCaches.php',
 	'SpacePress\\Wp\\PendingPassword'              => __DIR__ . '/Wp/PendingPassword.php',
 	'SpacePress\\Wp\\Platform'                     => __DIR__ . '/Wp/Platform.php',

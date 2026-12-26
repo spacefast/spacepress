@@ -63,8 +63,35 @@ ob_start();
 sp_admin_render_home( $calendar, array( 'return_path' => '/calendar' ) );
 $single = (string) ob_get_clean();
 check( 'a single create link preserves the standalone return path', str_contains( $single, esc_url( sp_admin_url( '/collections/events/-/new?return=%2Fcalendar' ) ) ) && str_contains( $single, 'New Appointment' ) );
-add_filter( 'gettext_spacepress-admin', static fn( $translated, $text ) => 'Collections' === $text ? 'Arts & Crafts' : $translated, 10, 2 );
+add_filter( 'gettext_spacepress-admin', static fn( $translated, $text ) => 'Data' === $text ? 'Arts & Crafts' : $translated, 10, 2 );
 
+wp_set_current_user( 1 );
+$front = wp_insert_post( array( 'post_type' => 'page', 'post_title' => 'Home', 'post_status' => 'publish' ) );
+update_option( 'show_on_front', 'page' );
+update_option( 'page_on_front', $front );
+$pages = array( array( 'to' => '/types/page', 'label' => 'Pages' ) );
+eq( 'removing Pages removes its canvas launch', sp_admin_home_data( array() ), $empty );
+eq( 'the authorized homepage launches its editor before the native Pages list', sp_admin_home_data( $pages )['homeItems'], array(
+	array( 'path' => "/types/page/edit/$front", 'label' => 'Open Space Canvas', 'section' => 'pages' ),
+	array( 'path' => '/types/page', 'label' => 'Pages', 'section' => 'pages' ),
+) );
+$commerce = array(
+	array( 'to' => '/types/product/list', 'label' => 'Products' ),
+	array( 'to' => '/types/shop_order', 'label' => 'Orders' ),
+);
+foreach ( array( 'product', 'shop_order' ) as $type ) {
+	register_post_type( $type, array( 'show_ui' => true, 'show_in_rest' => true, 'capabilities' => array( 'edit_posts' => 'manage_options' ) ) );
+}
+eq( 'Data uses the final commerce paths and offers no native commerce creation', sp_admin_home_data( $commerce ), array(
+	'homeItems'   => array(
+		array( 'path' => '/types/product/list', 'label' => 'Products', 'section' => 'data' ),
+		array( 'path' => '/types/shop_order', 'label' => 'Orders', 'section' => 'data' ),
+	),
+	'homeActions' => array(),
+) );
+eq( 'a filtered order link stays absent', array_column( sp_admin_home_data( array( $commerce[0] ) )['homeItems'], 'path' ), array( '/types/product/list' ) );
+$site->actAs( 'author' );
+eq( 'an author cannot open commerce or the homepage even with stale menu entries', sp_admin_home_data( array_merge( $commerce, $pages ) ), $empty );
 wp_set_current_user( 1 );
 add_menu_page( 'Jetpack', 'Jetpack', 'read', 'jetpack' );
 $_GET['page']           = 'spacepress-admin';
@@ -92,7 +119,10 @@ foreach ( array(
 }
 check( 'the server includes home styles before the client script runs', str_contains( $html, 'build/home.css' ) );
 $boot = spAdminBoot( $html );
-eq( 'the client receives translated headings', $boot['homeLabels']['collections'], 'Arts & Crafts' );
+$sections = array_column( $boot['homeItems'], 'section', 'path' );
+eq( 'native Posts and collections share Data', array( $sections['/types/post/list'], $sections['/collections/events'] ), array( 'data', 'data' ) );
+eq( 'the native homepage is visible in Space Pages', $sections[ "/types/page/edit/$front" ], 'pages' );
+eq( 'the client receives translated headings', $boot['homeLabels']['data'], 'Arts & Crafts' );
 check( 'the server escapes translated headings and landmarks', str_contains( $html, 'aria-label="Arts &amp; Crafts"' ) && str_contains( $html, 'Arts &amp; Crafts</h2>' ) );
 check( 'the server renders the custom create destination', in_array( 'New Appointment', $links, true ) );
 eq( 'the standalone client uses the server heading', $boot['homeTitle'], $root->getElementsByTagName( 'h1' )[0]->textContent );

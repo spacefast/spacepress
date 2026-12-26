@@ -49,7 +49,7 @@
 	.interface-interface-skeleton__content > :not( .editor-visual-editor ),
 	.block-editor-block-contextual-toolbar { display: none !important; }
 
-	// Gutenberg normally owns scrolling. In Studio a swipe over its frame belongs to the stage.
+	// Gutenberg normally owns scrolling. In Space Canvas a swipe over its frame belongs to the stage.
 	.interface-interface-skeleton__body { overscroll-behavior: auto; }
 
 	.interface-interface-skeleton,

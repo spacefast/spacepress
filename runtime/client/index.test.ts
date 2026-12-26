@@ -809,6 +809,21 @@ test("a refusal after a lost last answer does not make a stored file count as no
   });
 });
 
+test("a stored file that was deleted before the client learned of it is uploaded again", async () => {
+  await online(async () => {
+    let deleted = false;
+    const { site, client } = reportSite(() => json(200, { ok: true }), {
+      fault: ({ path, method }, when) => {
+        if (when === "out" && path.startsWith("/tus/") && site.files.length === 1 && !deleted) { deleted = true; dropped(); }
+        if (when === "in" && deleted && site.files.length === 1 && path === "/tus" && method === "POST" && site.sent.filter((s) => s.path === "/tus" && s.method === "POST").length < 3) return refusedWith(410, "upload_deleted");
+      },
+    });
+    const attachment = new File([pattern(MIB + 5)], "a.bin");
+    assert.equal((await client.actions.submitReport({ attachment }).catch((e: any) => e)).code, "upload_deleted");
+    assert.deepEqual([await client.actions.submitReport({ attachment }), site.files.length], [{ ok: true }, 2]);
+  });
+});
+
 test("an action goes as the signed-out visitor whose files it takes, when another write starts a guest meanwhile", async () => {
   const seenAs: (string | null)[] = [];
   const site = uploadSite();
@@ -821,18 +836,23 @@ test("an action goes as the signed-out visitor whose files it takes, when anothe
       const as = new Headers(init.headers).get("authorization");
       if (String(input).endsWith("/auth/guest")) return json(200, { data: { accessToken: "za_1", refreshToken: "zr_1", expiresIn: 900, user: { id: 9, name: "x", role: "guest" } } });
       if (String(input).includes("/approve-comment/run")) return as === null ? refusedWith(401, "unauthenticated") : json(200, {});
-      if (String(input).includes("/submit-report/run")) return seenAs.push(as), json(200, { ok: true });
+      if (String(input).includes("/submit-report/run")) return seenAs.push(as) === 1 ? refusedWith(500, "down") : json(200, { ok: true });
       const answer = await site.fetch(input, init);
       await held;
       return Response.json({ data: { ...(await answer.json()).data, ownerId: null } }, { status: answer.status });
     },
   });
-  const sent = client.actions.submitReport({ attachment: new File(["x"], "x.txt") });
+  const attachment = new File(["x"], "x.txt");
+  const early = client.files.decks.upload(new File(["y"], "y.txt"), { for: "submitReport.attachment" });
+  const sent = client.actions.submitReport({ attachment }).catch((e: any) => e.code);
   await client.actions.approveComment({ id: 1 });
   hold();
-  await sent;
+  assert.equal(await sent, "down");
+  await client.actions.submitReport({ attachment });
+  assert.equal(site.files.length, 2, "the retry uses the file from before the guest");
+  await client.actions.submitReport({ attachment: await early });
   await client.actions.submitReport({ title: "no file" });
-  assert.deepEqual(seenAs, [null, "Bearer za_1"]);
+  assert.deepEqual(seenAs, [null, null, null, "Bearer za_1"]);
 });
 
 test("a failed upload continues with retry, and three of a list run at a time", async () => {
@@ -957,6 +977,9 @@ test("the hooks show the uploads of a bucket and of an action's files", async ()
     await started;
     assert.deepEqual([clips().files.map((f: any) => `${f.name} ${f.phase} ${f.file.id}`), clips().loaded], [["a.txt stored 1", "b.txt stored 2"], 2]);
 
+    // The same bucket of a client made in render is the same list.
+    const again = one.render(() => hooks.useUpload(mod.createClient({ url, fetch: site.fetch }).files.decks));
+    assert.equal(again.files.length, 2);
     // Another input of the same bucket is another list: its files name that input.
     const named = one.render(() => hooks.useUpload(client.files.decks, { for: "submitReport.attachment" }));
     assert.deepEqual(named.files, []);

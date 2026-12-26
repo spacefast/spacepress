@@ -235,20 +235,22 @@ export function createHooks(React) {
     return React.useSyncExternalStore(store.subscribe, store.snapshot, store.server);
   }
 
-  /** One list for as long as `deps` stay. */
-  function useList(make, deps) {
-    const list = React.useMemo(make, deps);
+  /** One list for as long as `key` stays. */
+  function useList(make, key = "") {
+    const [held, hold] = React.useState(() => ({ key, list: make() }));
+    let { list } = held;
+    if (held.key !== key) hold({ key, list: (list = make()) });
     const { getSnapshot, subscribe, add: _, ...steer } = list;
     return { list, uploads: { ...React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot), ...steer } };
   }
 
   function useUploadHook(bucket, options) {
-    return useList(() => bucketUploads(bucket, options), [bucket, options?.for]).uploads;
+    return useList(() => bucketUploads(bucket, options), `${typeof bucket === "string" ? bucket : bucket?.bucket ?? bucket?.[UPLOADS]} ${options?.for}`).uploads;
   }
 
   function useMutationHook(target, options = {}) {
     const run = resolveAction(target);
-    const { list, uploads } = useList(() => mutationUploads(target), []);
+    const { list, uploads } = useList(() => mutationUploads(target));
     const [state, setState] = React.useState({ pending: 0, error: undefined });
     const latest = React.useRef({ run, options });
     useLatestEffect(() => {

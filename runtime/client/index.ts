@@ -16,7 +16,7 @@ import { SCHEMA } from "./schema.ts";
 import { createSession, nonceExpired, pageData } from "./session.ts";
 import type { SpacePressSessionData } from "./session.ts";
 import type { Actions, Collections, Globals, Locale, Media, PrivateFile, RevisionDiff, RevisionSummary, Status, User } from "./types.ts";
-import { sendFile, steeredUpload, turnstile, uploadList, uploadOnce, uploadUsed } from "./uploads.ts";
+import { sendFile, steeredUpload, turnstile, uploadList, uploadOnce, uploadSent, uploadUsed } from "./uploads.ts";
 import type { SpacePressUploadList, SpacePressUploadOptions, SpacePressUploadSend, SpacePressUploadTask, SpacePressUploadTaskOptions } from "./uploads.ts";
 
 export type * from "./types.ts";
@@ -1202,16 +1202,20 @@ export function createClient(options: ClientOptions = {}): Client {
   /** The sid of the guest session this client started ("" when none), and the anonymous sid it replaced. */
   let guestSid = "";
   let guestFromSid = "";
+  /** Whether nobody was signed in there: a guest can also replace another one. */
+  let guestFromNobody = false;
   // Shared only between calls starting from the same session state; an older completion never
   // clears a newer request.
   const guestings = new Map<string, Promise<User>>();
   function startGuest(from: string): Promise<User> {
     const existing = guestings.get(from);
     if (existing) return existing;
+    const nobody = !held();
     const started: Promise<User> = request<Issued>("POST", `${API}/auth/guest`, { json: {}, anonymous: true })
       .then((out) => {
         const user = adopt(out, from);
         guestFromSid = from;
+        guestFromNobody = nobody;
         guestSid = currentSid();
         return user;
       })
@@ -2721,7 +2725,6 @@ export function createClient(options: ClientOptions = {}): Client {
     // Read before anything is awaited: the caller may change its input once the call returns.
     const copy = JSON.parse(JSON.stringify(input)) as Json;
     const from = currentSid();
-    const owner = `${clientKey} ${from}`;
     let unowned = false;
     const sent: [Blob, string][] = [];
     const waits: Promise<void>[] = [];
@@ -2729,14 +2732,16 @@ export function createClient(options: ClientOptions = {}): Client {
       if (typeof value === "string") return value;
       let file = value as { ref?: string; ownerId?: number | null };
       if (value instanceof Blob) {
-        const key = `${owner} ${purpose}`;
+        // A guest's earlier upload can be from before they were one.
+        const keys = (from === guestSid && guestFromNobody ? [guestFromSid, from] : [from]).map((sid) => `${clientKey} ${sid} ${purpose}`);
+        const key = keys.find((one) => uploadSent(value, one)) ?? `${clientKey} ${from} ${purpose}`;
         sent.push([value, key]);
         const task = uploadOnce(value, key, () => uploadTask<PrivateFile>(bucketRoute(bucket), value, {}, { for: purpose }));
         options?.uploads?.add(task);
         file = await task.result;
-        unowned ||= file.ownerId === null;
       }
       if (typeof file?.ref !== "string") throw authError(422, "invalid_file_ref", `Pass a File, or a file uploaded with { for: "${purpose}" }`);
+      unowned ||= file.ownerId === null;
       return file.ref;
     };
     const walk = (from: unknown, to: unknown, [key, ...rest]: string[], bucket: string, purpose: string, pointer: string): void => {
@@ -2751,8 +2756,8 @@ export function createClient(options: ClientOptions = {}): Client {
     };
     for (const [path, bucket] of Object.entries(fields)) walk(input, copy, path.split("."), bucket, `${name}.${path}`, "");
     await Promise.all(waits);
-    // Another write made this visitor a guest meanwhile: the files are still the signed-out visitor's, so the action is too.
-    const anonymous = unowned && from !== currentSid() && currentSid() === guestSid && guestFromSid === from;
+    // Another write made this visitor a guest since: the files are still the signed-out visitor's, so the action is too.
+    const anonymous = unowned && guestFromNobody && guestSid !== "" && currentSid() === guestSid && [guestSid, guestFromSid].includes(from);
     return { input: copy, anonymous, used: () => sent.forEach(([file, key]) => uploadUsed(file, key)) };
   };
 
@@ -2782,6 +2787,7 @@ export function createClient(options: ClientOptions = {}): Client {
         {
           upload: (file: Blob, opts: SpacePressUploadOptions & { for?: string } = {}) => upload(bucketRoute(bucket), file, opts, purposeFields(opts)),
           uploadTask: (file: Blob, opts: SpacePressUploadTaskOptions & { for?: string } = {}) => uploadTask(bucketRoute(bucket), file, opts, purposeFields(opts)),
+          [UPLOADS]: bucket,
           uploads: (opts: { for?: string } = {}) => uploadList((file) => uploadTask(bucketRoute(bucket), file, {}, purposeFields(opts))),
           get: (id: number) => request("GET", `${bucketRoute(bucket)}/${seg(id)}`),
           delete: (id: number) => request("DELETE", `${bucketRoute(bucket)}/${seg(id)}`),
@@ -2842,7 +2848,7 @@ const QUERY_STATE = Symbol.for("sp/queryState");
 const CACHE_STATE = Symbol.for("sp/cacheState");
 /** On a function that asks at once (a query action, a global's `get`): the same read, not sent yet. A hook calls it on every render. */
 const READ = Symbol.for("sp/read");
-/** On an action with `f.upload()` inputs: makes the list that shows their uploads. A hook passes it with each call. */
+/** On an action with `f.upload()` inputs: makes the list that shows their uploads, which a hook passes with each call. On a bucket: its name. */
 const UPLOADS = Symbol.for("sp/uploads");
 
 /**

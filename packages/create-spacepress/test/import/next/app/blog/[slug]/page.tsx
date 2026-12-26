@@ -11,7 +11,8 @@ export async function generateStaticParams() {
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { slug } = await params;
   const post = await getPost(slug);
-  if (!post) return {};
+  if (slug === "early") notFound();
+  if (!post) return { title: "Unknown post", description: "No post at this address" };
   const title = post.title;
   return { title, openGraph: { title } };
 }

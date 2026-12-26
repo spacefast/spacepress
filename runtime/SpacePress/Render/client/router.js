@@ -52,8 +52,8 @@ const end = () => {
 // site sets on <html> itself stays until a page with its own language is shown.
 const page = document.querySelector("[data-wp-router-region][data-sp-lang]");
 if (page) {
-  new MutationObserver((changes) => {
-    for (const name of new Set(changes.map((change) => change.attributeName.slice("data-sp-".length)))) {
+  const apply = (names) => {
+    for (const name of names) {
       if (name === "islands") {
         // WordPress's router would load these as copies of its own, with a second React in them, and an
         // island in another one's children couldn't read its context. The browser loads a module once.
@@ -63,6 +63,10 @@ if (page) {
       const value = page.getAttribute(`data-sp-${name}`);
       // A page cached by an earlier build may omit this field. Keep the one shown.
       if (value === null) continue;
+      if (name === "title") {
+        document.title = value;
+        continue;
+      }
       if (name === "description") {
         // A plugin can add a description of its own, even before the app's tag.
         const tag = document.head.querySelector("meta[data-sp-description]");
@@ -80,7 +84,10 @@ if (page) {
       if (value) document.documentElement.setAttribute(name, value);
       else document.documentElement.removeAttribute(name);
     }
-  }).observe(page, { attributes: true, attributeFilter: ["data-sp-lang", "data-sp-dir", "data-sp-description", "data-sp-islands"] });
+  };
+  if (page.hasAttribute("data-sp-title")) apply(["title", "description"]);
+  new MutationObserver((changes) => apply(new Set(changes.map((change) => change.attributeName.slice("data-sp-".length)))))
+    .observe(page, { attributes: true, attributeFilter: ["data-sp-lang", "data-sp-dir", "data-sp-title", "data-sp-description", "data-sp-islands"] });
 }
 
 const routerLink = (ref) =>

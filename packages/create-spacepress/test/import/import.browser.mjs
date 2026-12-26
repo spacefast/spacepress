@@ -114,9 +114,18 @@ test('an imported Next.js app serves its pages, islands, metadata and API routes
   await open('/blog/first');
   assert.equal(await page.title(), 'First light | Field notes');
   assert.equal(await page.innerHTML('.prose'), '<p>Hello <strong>sky</strong></p>');
-  assert.equal((await fetch(`${url}/blog/nope`)).status, 404);
-  await open('/blog/nope');
+  // Next.js serves the fallback head, then hydrates with the matched page's completed metadata.
+  const missing = await open('/blog/nope');
+  assert.equal(missing.status(), 404);
+  assert.match(await missing.text(), /<title>Field notes<\/title>/);
+  assert.match(await page.getAttribute('meta[name=robots]', 'content'), /noindex/);
   assert.match(await page.textContent('#missing'), /No page here/);
+  assert.equal(await page.title(), 'Unknown post | Field notes');
+  assert.equal(await page.getAttribute('meta[name=description]', 'content'), 'No post at this address');
+  for (const path of ['/blog/early', '/not-a-route']) {
+    assert.equal((await open(path)).status(), 404);
+    assert.equal(await page.title(), 'Field notes');
+  }
   const about = await (await fetch(`${url}/about`)).text();
   const year = about.match(/id="published"[^>]*>(\d{4})</)?.[1];
   assert.ok(year);
@@ -164,7 +173,9 @@ test('an app that reads content files and makes values when it loads answers as 
   assert.equal(await page.textContent('#tags'), 'Cold, Soil');
   assert.equal(await page.textContent('#body'), 'The beans are done. Cover the beds \u{1F331} before Friday.');
   assert.equal(await page.textContent('#plain'), 'The beans are done Cover the beds  before Friday');
-  for (const path of ['/entries/nope', '/entries/constructor', '/label/rose', '/label/constructor']) assert.equal((await fetch(url + path)).status, 404, path);
+  assert.equal((await open('/entries/nope')).status(), 404);
+  assert.equal(await page.title(), 'No such entry');
+  for (const path of ['/entries/constructor', '/label/rose', '/label/constructor']) assert.equal((await fetch(url + path)).status, 404, path);
   assert.deepEqual(await (await fetch(`${url}/feed.json`)).json(), [{ title: 'Seed swap', url: 'https://live.garden.example/entries/seed-swap' }, { title: 'First frost', url: 'https://live.garden.example/entries/first-frost' }]);
   const label = await fetch(`${url}/label/pea`);
   assert.equal(label.status, 200);

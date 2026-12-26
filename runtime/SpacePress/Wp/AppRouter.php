@@ -1184,8 +1184,11 @@ final class AppRouter {
 		$query->setup_postdata( $post );
 	}
 
-	/** @param ?array<string, mixed> $from the page that turned out to have nothing to show */
-	private function notFound( bool $sharedItemMiss = false, ?array $from = null ): never { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
+	/**
+	 * @param ?array<string, mixed> $from The page that turned out to have nothing to show.
+	 * @param ?array{title:string,description:string} $matched_head Its completed Next.js metadata for the browser.
+	 */
+	private function notFound( bool $sharedItemMiss = false, ?array $from = null, ?array $matched_head = null ): never { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
 		global $wp_query;
 		$wp_query->set_404();
 		$route  = $this->app['notFound'] ?? null;
@@ -1222,7 +1225,7 @@ final class AppRouter {
 			}
 			$this->document( 404, $head, $body );
 		}
-		$this->serve( $route, array(), $viewer, 404, null, null, $sharedItemMiss ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		$this->serve( $route, array(), $viewer, 404, null, null, $sharedItemMiss, $matched_head ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
 	/**
@@ -1338,8 +1341,9 @@ final class AppRouter {
 	 * @param ?string                            $moved          The page's one address, when the request spelled it otherwise: a page
 	 *                                                           that renders for this visitor redirects there instead.
 	 * @param bool                               $shareable_miss Whether a 404 render may use the short shared edge cache.
+	 * @param ?array{title:string,description:string} $matched_head The matched page's metadata after hydration.
 	 */
-	private function serve( array $route, array $params, Viewer $viewer, int $status, ?string $moved = null, ?\WP_Post $native = null, bool $shareable_miss = false ): never {
+	private function serve( array $route, array $params, Viewer $viewer, int $status, ?string $moved = null, ?\WP_Post $native = null, bool $shareable_miss = false, ?array $matched_head = null ): never {
 		$this->styles   = $route['styles'] ?? array();
 		$this->preloads = $route['preloads'] ?? array();
 		if ( 404 !== $status ) {
@@ -1444,7 +1448,8 @@ final class AppRouter {
 			$this->notFound(
 				$error instanceof Halt && isset( $route['kind'] ) && null === $moved
 				&& $this->shareable_item_miss( $route, $params, $viewer, $uri ),
-				$route
+				$route,
+				$error instanceof Halt && ! isset( $route['kind'] ) ? $error->matched_head : null
 			);
 		} catch ( \Throwable $error ) {
 			$this->failed( $route, $error, $viewer, $params );
@@ -1497,6 +1502,10 @@ final class AppRouter {
 					\SpacePress\Render\Prebuilt::unrecorded();
 				}
 			}
+		}
+		if ( null !== $matched_head && ( ( $head['title'] ?? '' ) !== $matched_head['title'] || ( $head['description'] ?? '' ) !== $matched_head['description'] ) ) {
+			Navigation::used();
+			$head['matched'] = $matched_head;
 		}
 		do_action( 'sp_app_rendered', (string) $route['id'], (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), $reads );
 		$this->document( $status, $head, $body );
@@ -2170,7 +2179,22 @@ final class AppRouter {
 			}
 			$html = $this->wrap_layouts( $html, $layouts, $props );
 			// Rendering runs every component now, so their reads happen inside the visitor binding.
-			$body = \SpacePress\Islands::whole( static fn (): string => Html::child( $html ) );
+			try {
+				$body = \SpacePress\Islands::whole( static fn (): string => Html::child( $html ) );
+			} catch ( Halt $halt ) {
+				// Next.js sends the 404 head, then restores the matched page's title and description
+				// in the browser. Only a completed metadata pass followed by notFound() does this.
+				if ( ! $next || ! $wrap || null !== $halt->location || ! isset( $page['metadata'] ) || str_ends_with( $page['path'] ?? '', '/page.md' ) ) {
+					throw $halt;
+				}
+				$matched = self::head( $metadata, $this->here()?->sent ?? '/' );
+				throw Halt::notFoundSignal(
+					array(
+						'title'       => $matched['title'] ?? '',
+						'description' => is_string( $matched['description'] ?? null ) ? $matched['description'] : '',
+					)
+				);
+			}
 			if ( ! $wrap ) {
 				$body = explode( $mark, $body )[1] ?? throw Halt::notFoundSignal();
 			}
@@ -3335,7 +3359,7 @@ final class AppRouter {
 		wp_head();
 		echo "</head>\n<body class=\"" . esc_attr( implode( ' ', get_body_class( $body_class ) ) ) . "\" data-sp-template=\"document\">\n";
 		wp_body_open();
-		echo Navigation::region( language: $attributes, description: $description ) . $body . Navigation::END . "\n" . Navigation::ready();
+		echo Navigation::region( language: $attributes, description: $head['matched']['description'] ?? $description, title: $head['matched']['title'] ?? null ) . $body . Navigation::END . "\n" . Navigation::ready();
 		wp_footer();
 		echo "</body>\n</html>\n";
 		// Code blocks are kept between requests only from a page everyone may see.

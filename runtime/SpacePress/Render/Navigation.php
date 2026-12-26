@@ -42,8 +42,9 @@ final class Navigation {
 	 *
 	 * @param ?string $language the attributes this page's `<html>` has
 	 * @param ?string $description the app's description, or an empty string when the page has none
+	 * @param ?string $title the title after hydration when it differs from the 404 document
 	 */
-	public static function region( string $class = 'wp-site-blocks', ?string $language = null, ?string $description = null ): string { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.classFound -- Preserve the existing PHP parameter name.
+	public static function region( string $class = 'wp-site-blocks', ?string $language = null, ?string $description = null, ?string $title = null ): string { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.classFound -- Preserve the existing PHP parameter name.
 		$data = '';
 		foreach ( null === $language ? array() : array( 'lang', 'dir' ) as $name ) {
 			$value = preg_match( '/(?:^|\s)' . $name . '=(["\'])(.*?)\1/', $language, $m ) === 1 ? $m[2] : '';
@@ -51,6 +52,9 @@ final class Navigation {
 		}
 		if ( null !== $description ) {
 			$data .= ' data-sp-description="' . esc_attr( $description ) . '"';
+		}
+		if ( null !== $title ) {
+			$data .= ' data-sp-title="' . esc_attr( $title ) . '"';
 		}
 		// The scripts of the React islands on this page, for a page shown without loading a new document. A
 		// page with no link of its own can be reached by one, so this doesn't ask whether it has any.

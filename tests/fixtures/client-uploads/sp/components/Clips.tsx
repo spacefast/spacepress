@@ -14,7 +14,7 @@ export function Clips() {
         {clips.files.map((file) => (
           <li key={file.uploadId}>
             <span>{file.name} {file.phase} {file.loaded} of {file.total}</span>
-            <button className="pause" onClick={() => clips.pause(file.uploadId)}>Pause</button>
+            <button className="pause" onClick={() => clips["pause"](file.uploadId)}>Pause</button>
             <button className="resume" onClick={() => clips.resume(file.uploadId)}>Resume</button>
             <button className="cancel" onClick={() => clips.cancel(file.uploadId)}>Cancel</button>
           </li>

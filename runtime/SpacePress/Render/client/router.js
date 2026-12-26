@@ -165,7 +165,7 @@ const showError = (form, message = (getConfig("sp/router") ?? {}).failed || "Som
 const overtaken = () => (getConfig("sp/router") ?? {}).overtaken || "Another form on this page was sent after this one, and its result is the one shown.";
 
 // The form's chosen files that are uploaded before it posts.
-const chosenFiles = (form) => [...form.elements].filter((el) => el.type === "file" && !el.disabled && el.name && el.hasAttribute("data-sp-upload") && el.files.length > 0);
+const chosenFiles = (form) => [...form.elements].filter((el) => el.type === "file" && !el.matches(":disabled") && el.name && el.hasAttribute("data-sp-upload") && el.files.length > 0);
 const pageClient = Symbol.for("sp/pageClient");
 const formUpload = (input) => `form ${input.getAttribute("data-sp-for")}`;
 
@@ -187,24 +187,17 @@ const refuse = (input) => {
 };
 
 /** Uploads the files of `inputs`. Resolves to each one's reference by field name, once every file is stored, or to null after a reset. */
-const uploadFiles = async (form, inputs) => {
+const uploadFiles = async (form, inputs, signal) => {
   const config = getConfig("sp/router") ?? {};
   const files = inputs.map((input) => [input, input.files[0]]);
-  // Heard from the start, also while the client loads and when the site had stored a file by then: the visitor no
-  // longer sends this form.
-  let reset = false;
-  let list = null;
-  const cancel = () => {
-    reset = true;
-    list?.cancel();
-  };
-  form.addEventListener("reset", cancel);
+  let list;
+  const cancel = () => list.cancel();
   const bar = document.createElement("progress");
   let failed = null;
   let stop = () => {};
   try {
     const { createClient, uploadList, uploadOnce } = await import(inputs[0].getAttribute("data-sp-client"));
-    if (reset) return null;
+    if (signal.aborted) return null;
     const shared = (globalThis[pageClient] ??= createClient());
     // The client of a page opened before a deploy doesn't know a new bucket. The form's own module does.
     const takes = (input) => typeof shared.files?.[input.getAttribute("data-sp-upload")]?.uploadTask === "function";
@@ -214,6 +207,7 @@ const uploadFiles = async (form, inputs) => {
     bar.setAttribute("aria-label", config.uploading || "Uploading");
     form.append(bar);
     list = uploadList();
+    signal.addEventListener("abort", cancel);
     stop = list.subscribe(() => {
       const state = list.getSnapshot();
       if (state.total > 0) {
@@ -224,7 +218,7 @@ const uploadFiles = async (form, inputs) => {
     });
     const refs = new Map(await Promise.all(files.map(async ([input, file]) => {
       // A listener of `sp:upload` can reset the form as soon as the first file starts.
-      if (reset) return [];
+      if (signal.aborted) return [];
       const purpose = input.getAttribute("data-sp-for");
       const task = uploadOnce(file, formUpload(input), () => client.files[input.getAttribute("data-sp-upload")].uploadTask(file, { for: purpose }));
       list.add(task);
@@ -235,16 +229,20 @@ const uploadFiles = async (form, inputs) => {
         throw error;
       }
     })));
-    return reset ? null : refs;
+    return signal.aborted ? null : refs;
   } catch (error) {
-    if (reset || error?.code === "upload_cancelled") return null;
+    // A refused field stops its siblings. Leave failed and stored tasks alone so a retry can recover them.
+    for (const { uploadId, phase } of list?.getSnapshot().files ?? []) {
+      if (phase === "uploading" || phase === "paused") list.cancel(uploadId);
+    }
+    if (signal.aborted || error?.code === "upload_cancelled") return null;
     if (failed) refuse(failed);
     if (error?.code === "outcome_unknown") throw new Error(config.choose || "The connection dropped, and the site can't say whether it has the file. Choose the file again, then send the form.", { cause: error });
     // The site's own words when it refused the file; else what to do about a connection that failed.
     throw new Error((error?.status >= 400 && error.status < 500 && error.message) || config.upload || "The file could not be uploaded. Send the form again to continue.", { cause: error });
   } finally {
     stop();
-    form.removeEventListener("reset", cancel);
+    signal.removeEventListener("abort", cancel);
     bar.remove();
   }
 };
@@ -552,38 +550,41 @@ store("sp/router", {
       const navigations = forms.navigations;
       const left = pops;
       const files = inputs.map((input) => [input, input.files[0], input.getAttribute("data-sp-client")]);
-      let refs;
-      if (files.length > 0) {
-        try {
-          refs = yield uploadFiles(form, inputs);
-        } catch (error) {
-          done();
-          showError(form, error.message);
-          return;
-        }
-        // Cancelled, or the visitor left the page: the form is not sent.
-        if (refs === null || forms.navigations !== navigations || pops !== left || !form.isConnected) {
-          done();
-          return;
-        }
-        for (const [name, ref] of refs) body.set(name, ref);
-      }
-      if (!url) {
-        const posted = nativeSubmit(form, submitter, refs);
-        // This page stays when the post opens elsewhere, and can come back from the browser's cache.
-        if (posted && ["", "_self"].includes(attr(submitter, "formtarget") ?? attr(form, "target") ?? "")) window.addEventListener("pageshow", done, { once: true });
-        else done();
-        return;
-      }
-      const ticket = begin();
+      // Reset still wins after a file was stored, including while the router module loads.
+      const transfer = files.length > 0 ? new AbortController() : null;
+      const reset = () => transfer.abort();
+      const current = () => !transfer || (!transfer.signal.aborted && forms.navigations === navigations &&
+        pops === left && pagePath(window.location.href) === from && form.isConnected);
+      let ticket;
       let keepPending = false;
       try {
+        let refs;
+        if (transfer) {
+          form.addEventListener("reset", reset);
+          try {
+            refs = yield uploadFiles(form, inputs, transfer.signal);
+          } catch (error) {
+            if (current()) showError(form, error.message);
+            return;
+          }
+          if (refs === null || !current()) return;
+          for (const [name, ref] of refs) body.set(name, ref);
+        }
         let actions;
-        try {
-          ({ actions } = yield import("@wordpress/interactivity-router"));
-        } catch {
-          // Nothing was sent: the browser posts the form, which stays pending while the page loads.
-          keepPending = nativeSubmit(form, submitter, refs);
+        if (url) {
+          ticket = begin();
+          try {
+            ({ actions } = yield import("@wordpress/interactivity-router"));
+          } catch {
+            // Nothing was sent. Fall back to the browser's own submit below.
+          }
+        }
+        if (!current()) return;
+        if (!actions) {
+          const posted = nativeSubmit(form, submitter, refs);
+          // This page stays when the post opens elsewhere, and can come back from the browser's cache.
+          keepPending = posted && ["", "_self"].includes(attr(submitter, "formtarget") ?? attr(form, "target") ?? "");
+          if (keepPending) window.addEventListener("pageshow", done, { once: true });
           return;
         }
         let html = null;
@@ -660,8 +661,9 @@ store("sp/router", {
         if (files.length > 0) yield releaseFiles(form, files);
         announce();
       } finally {
+        if (transfer) form.removeEventListener("reset", reset);
         if (!keepPending) done();
-        end();
+        if (ticket !== undefined) end();
       }
     }),
   },

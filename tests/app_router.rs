@@ -14165,6 +14165,16 @@ fn uploads_continue_in_the_browser() {
     );
     assert_eq!(seen["mark"], serde_json::json!(["true", null]), "{seen}");
     assert_eq!(seen["reset"], serde_json::json!({ "runs": 0, "error": 0 }), "{seen}");
+    assert_eq!(
+        seen["beforePost"],
+        serde_json::json!([["clips"], ["clips"], ["clips"]]),
+        "{seen}"
+    );
+    assert_eq!(
+        seen["siblings"],
+        serde_json::json!({ "legend.txt": "failed", "sibling.txt": "cancelled" }),
+        "{seen}"
+    );
     assert_eq!(seen["early"], serde_json::json!([0, ["a.txt"], 0]), "{seen}");
     assert!(
         seen["unknown"].as_str().unwrap().contains("Choose the file again"),

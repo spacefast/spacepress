@@ -1820,6 +1820,18 @@ fn action_files_and_steered_uploads() {
     assert!(read("client/schema.ts").contains("\"more.note\": \"notes\""));
     assert!(read("openapi.json").contains("f.upload()"));
 
+    std::fs::write(
+        dir.path().join("sp/app/page.tsx"),
+        r#"import { submit } from "../server";
+export default function Home() {
+  return <form action={submit}><input name="scan" type="file" multiple /></form>;
+}
+"#,
+    )
+    .unwrap();
+    let stderr = check_fails(dir.path());
+    assert!(stderr.contains("`scan` takes one file"), "{stderr}");
+
     for (server, component, message) in [
         (
             "export const find = query({ input: { scan: f.upload(scans) } }, async (_ctx, { scan }) => scan);",
@@ -1845,6 +1857,21 @@ fn action_files_and_steered_uploads() {
             submit,
             "const send = useMutation(api.submit);\nreturn <button onClick={() => send.uploads.start(null)}>x</button>;",
             "uploads have no `.start()` here",
+        ),
+        (
+            submit,
+            "const send = useMutation(api.submit);\nreturn <button onClick={() => send[\"uploads\"][\"start\"](null)}>x</button>;",
+            "uploads have no `.start()` here",
+        ),
+        (
+            submit,
+            "const photos = useUpload(api.scans);\nreturn <button onClick={() => photos[\"clear\"](1)}>x</button>;",
+            "`.clear()` takes no argument",
+        ),
+        (
+            submit,
+            "const photos = useUpload(api.scans);\nreturn <button onClick={() => photos[\"pause\"]}>x</button>;",
+            "`.pause` of uploads can only be called",
         ),
         (
             submit,

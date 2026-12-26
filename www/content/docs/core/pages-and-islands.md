@@ -650,7 +650,7 @@ A file field posts to a mutation input declared with [`f.upload(bucket)`](/docs/
 </form>
 ```
 
-The browser uploads the file first and then posts the form with a reference to it. While it uploads, the form has `aria-busy="true"` and ends with a `<progress data-sp-form-progress>`. It also dispatches `sp:upload` events, whose `detail` has `files`, `loaded` and `total`. Resetting the form cancels the upload. If the upload fails, the form isn't posted and says why; sending it again continues from the bytes the site has. If the mutation refuses the form, the file stays chosen and isn't uploaded again.
+The browser uploads the file first and then posts the form with a reference to it. While it uploads, the form has `aria-busy="true"` and ends with a `<progress data-sp-form-progress>`. It also dispatches `sp:upload` events, whose `detail` has `files`, `loaded` and `total`. Resetting the form cancels the upload. If the upload fails, the form explains why and stops before submitting. Submit again to continue a resumable upload. If the site may have stored the whole file but the reply was lost, check for the file first. Choose it again if the form asks you to and you still need to upload it. If the mutation refuses the form, the file stays chosen and isn't uploaded again.
 
 Without JavaScript the form still posts its other fields. A form with a chosen file then comes back with an error at that field.
 

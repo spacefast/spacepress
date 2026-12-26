@@ -110,12 +110,14 @@ try {
     // Reset while the answer of a stored file is on its way: the form is not sent.
     const answer = Promise.withResolvers();
     const arrived = Promise.withResolvers();
+    const released = Promise.withResolvers();
     const small = /\/files\/clips$/;
     await page.route(small, async (route) => {
-      await route.fetch();
+      const response = await route.fetch();
       arrived.resolve();
       await answer.promise;
-      await route.abort().catch(() => {});
+      await route.fulfill({ response }).catch(() => {});
+      released.resolve();
     });
     const sentBefore = sent.runs.length;
     await form.locator('[name="title"]').fill("Never sent");
@@ -123,10 +125,83 @@ try {
     await form.getByRole("button", { name: "Send" }).click();
     await arrived.promise;
     await form.evaluate((f) => f.reset());
+    answer.resolve();
+    await released.promise;
     await idle();
     out.reset = { runs: sent.runs.length - sentBefore, error: await form.locator("[data-sp-form-error]").count() };
-    answer.resolve();
     await page.unroute(small);
+
+    // The file is already stored. Reset or leave the page before the router loads. Even a failed
+    // import (normally a native browser submit) must respect that choice.
+    out.beforePost = [];
+    for (const step of ["reset", "reset-fallback", "navigate"]) {
+      const delayed = await visitor.newPage();
+      const resume = Promise.withResolvers();
+      const requests = [];
+      delayed.on("request", (r) => { if (r.method() === "POST") requests.push(r.url().split("/").at(-1)); });
+      await delayed.route("**/interactivity-router/**", async (route) => {
+        await resume.promise;
+        if (step === "reset-fallback") await route.abort("failed");
+        else await route.continue();
+      });
+      await delayed.goto(new URL("report/", url).href);
+      const posted = delayed.locator("form.posted");
+      await posted.locator('[name="title"]').fill("Never sent");
+      await posted.locator('[name="attachment"]').setInputFiles(text("delayed.txt", 10));
+      const importing = delayed.waitForRequest("**/interactivity-router/**");
+      await posted.getByRole("button", { name: "Send" }).click();
+      await importing;
+      if (step === "navigate") await delayed.evaluate(() => history.pushState({}, "", "/elsewhere/"));
+      else await posted.evaluate((f) => f.reset());
+      resume.resolve();
+      await idle(delayed);
+      out.beforePost.push(requests);
+      await delayed.close();
+    }
+
+    // Only the first legend of a disabled fieldset takes part in a submit. A refusal stops
+    // the other transfer while its first part is waiting for the server.
+    const group = await visitor.newPage();
+    await group.goto(new URL("report/", url).href, { waitUntil: "networkidle" });
+    const batch = group.locator("form.posted");
+    await batch.evaluate((f) => {
+      const input = f.querySelector('[name="attachment"]');
+      const fieldset = document.createElement("fieldset");
+      fieldset.disabled = true;
+      const legend = document.createElement("legend");
+      const omitted = input.cloneNode();
+      omitted.name = "omitted";
+      const sibling = input.cloneNode();
+      sibling.name = "sibling";
+      legend.append(input);
+      fieldset.append(legend, omitted);
+      f.append(fieldset, sibling);
+      window.phases = {};
+      f.addEventListener("sp:upload", (e) => {
+        for (const file of e.detail.files) window.phases[file.name] = file.phase;
+      });
+    });
+    const firstPart = Promise.withResolvers();
+    const continuePart = Promise.withResolvers();
+    await group.route("**/clips/tus/*", async (route) => {
+      if (route.request().method() === "PATCH") {
+        firstPart.resolve();
+        await continuePart.promise;
+      }
+      await route.continue().catch(() => {});
+    });
+    await group.route(small, async (route) => {
+      await firstPart.promise;
+      await route.fulfill({ status: 422, contentType: "application/json", body: '{"code":"refused","message":"Choose another file."}' });
+    });
+    await batch.locator('[name="attachment"]').setInputFiles(text("legend.txt", 10));
+    await batch.locator('[name="omitted"]').setInputFiles(text("disabled.txt", 10));
+    await batch.locator('[name="sibling"]').setInputFiles(text("sibling.txt", 2 * MIB));
+    await batch.getByRole("button", { name: "Send" }).click();
+    await batch.locator("[data-sp-form-error]").waitFor();
+    continuePart.resolve();
+    out.siblings = await group.evaluate(() => window.phases);
+    await group.close();
 
     // Reset while the client still loads, then by a listener as the first of two files starts.
     const early = [];

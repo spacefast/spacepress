@@ -470,7 +470,14 @@ $moved = upload_for( 'files/docs', 'submit.attachment', $text, $alice );
 $wp->exec( 'UPDATE {prefix}sp__files SET ownerId = ? WHERE id = ?', array( $wp->userId( 'bob' ), $file_id( $moved ) ) );
 eq( 'so is one whose file now belongs to someone else', $brief( $run( 'submit', array( 'attachment' => $ref( $moved ) ), $alice ) ), $stale );
 $form = upload_send( 'POST', 'actions/report', array( 'Content-Type' => 'application/x-www-form-urlencoded' ), http_build_query( array( '_sp_return' => '/', 'attachment' => $ref( $first_guest ) ) ) );
-eq( 'a form posts the reference too', $form['status'], 303 );
+// A rejected form redirects too. Read the result the returning page receives from the flash.
+parse_str( (string) parse_url( $form['headers']['location'], PHP_URL_QUERY ), $query );
+[$cookie, $value]   = explode( '=', explode( ';', $form['headers']['set-cookie'] )[0], 2 );
+$_GET['_flash']     = $query['_flash'];
+$_COOKIE[ $cookie ] = $value;
+$state              = \SpacePress\Render\Forms::state( 'report' )->p;
+unset( $_GET['_flash'], $_COOKIE[ $cookie ] );
+eq( 'a form passes the stored file id to its action', array( $form['status'], $state['error'], $state['result']->p['attachment'] ?? null ), array( 303, null, $file_id( $first_guest ) ) );
 
 // ================================================================ rules, at the start and at the commit
 
@@ -689,7 +696,9 @@ foreach ( array( 0500, 0000 ) as $mode ) {
 	$age( $expired, 86_500 );
 	$directory = \SpacePress\Wp\WpFiles::parts_root() . '/.uploads';
 	chmod( $directory, $mode );
-	$answer = upload_send( 'DELETE', upload_url( 'files/docs', $cancelled ), $alice + array( 'Tus-Resumable' => '1.0.0' ) )['status'];
+	$answer = $cancel( 'files/docs', $cancelled, $alice )['status'];
+	$count  = $files( 'docs' );
+	$late   = $brief( upload_multipart( 'files/docs', $cancelled, $text, $alice ) );
 	ResumableUpload::sweep();
 	$again = $brief( upload_begin( 'files/docs', $expired, $text, $alice ) );
 	chmod( $directory, 0700 );
@@ -701,6 +710,11 @@ foreach ( array( 0500, 0000 ) as $mode ) {
 	update_option( 'sp_test_partial_bytes', '200' );
 	eq( 'they take no room from the next upload, which removes them', array( upload_begin( 'files/docs', $id(), $text, $alice )['status'], array_map( $here, $both ), $records() ), array( 201, array( false, false ), 0 ) );
 	delete_option( 'sp_test_partial_bytes' );
+	eq(
+		'a late whole file is refused both while cleanup is blocked and after it succeeds',
+		array( $late, $brief( upload_multipart( 'files/docs', $cancelled, $text, $alice ) ), $files( 'docs' ) - $count ),
+		array( array( 410, 'upload_cancelled' ), array( 410, 'upload_cancelled' ), 0 )
+	);
 }
 
 $killed = $id();

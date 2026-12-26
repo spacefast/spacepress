@@ -25,7 +25,8 @@ export function entryBylines(row, defaultLocale, authorProfile) {
     const name = profile.displayNames == null ? profile.name : profile.displayNames[locale];
     if (typeof name !== "string" || !name.trim()) continue;
     const id = String(profile.id);
-    const role = row.creditRoles == null ? profile.role : row.creditRoles[id];
+    // A one-time EmDash seed knows the byline slug before WordPress assigns its term ID.
+    const role = row.creditRoles == null ? row.rolesBySlug?.[profile.slug] ?? profile.role : row.creditRoles[id];
     bylines.push({
       byline: {
         id,

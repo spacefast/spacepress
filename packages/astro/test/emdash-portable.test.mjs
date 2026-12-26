@@ -2,9 +2,17 @@
 //   node --test packages/astro/test/emdash-portable.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { titleText } from "../src/emdash/content-fields.js";
 import { resolveBlockRenderer } from "../src/emdash/portable/components/blocks.ts";
 import { buildHtmlBlockFrame, htmlBlockFrameSrc } from "../src/emdash/portable/utils/html-block.ts";
 import { sanitizeContent } from "../src/emdash/portable/utils/sanitize.ts";
+
+test("native titles undo one WordPress character escape before Astro renders text", () => {
+  for (const route of ["/wp/v2/posts", "/wp/v2/pages"]) {
+    assert.equal(titleText({ route }, "Water &amp; sky &amp;amp; &lt;i&gt; &amp;lt;"), "Water & sky &amp; <i> &lt;");
+  }
+  assert.equal(titleText({ route: "/wp/v2/sp_posts" }, "A &amp; B"), "A &amp; B");
+});
 
 test("block renderers come from own properties only", () => {
   const hero = () => "hero";

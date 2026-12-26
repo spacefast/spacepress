@@ -1,5 +1,13 @@
 import { chunks } from "../shared.js";
 
+// WordPress normalizes special characters on a native title save. Astro escapes the text again.
+const titleEntities = { "&amp;": "&", "&lt;": "<", "&gt;": ">" };
+export function titleText(spec, value) {
+  const title = value ?? "";
+  return spec?.route === "/wp/v2/posts" || spec?.route === "/wp/v2/pages"
+    ? title.replace(/&(?:amp|lt|gt);/g, match => titleEntities[match]) : title;
+}
+
 // Read the column descriptions rather than guessing from names in JSON fields. Media in a nested
 // block/repeater can't be expanded by a top-level "with"; batch those attachment IDs across rows.
 export async function shapeContentRows(rows, columns, fetchMedia, mediaValue) {

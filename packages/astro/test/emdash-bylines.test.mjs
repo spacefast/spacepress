@@ -23,6 +23,13 @@ test("older credit terms and native author profiles keep their public fields", (
   assert.ok(!("email" in inferred.byline) && !("userId" in inferred.byline));
 });
 
+test("seeded credits read per-post roles by slug until WordPress sets ID-based roles", () => {
+  const post = { credits: [{ id: 8, slug: "guest", name: "Guest", role: "Essay" }], rolesBySlug: { guest: "Photography" } };
+  assert.equal(entryBylines(post, "en").bylines[0].roleLabel, "Photography");
+  assert.equal(entryBylines({ ...post, creditRoles: { 8: "Editing" } }, "en").bylines[0].roleLabel, "Editing");
+  assert.equal(entryBylines({ ...post, creditRoles: {} }, "en").bylines[0].roleLabel, null);
+});
+
 test("published WordPress credits render through the pinned Astro byline component", { timeout: 300_000 }, async (t) => {
   const work = mkdtempSync(join(tmpdir(), "spacepress-bylines-"));
   t.after(() => rmSync(work, { recursive: true, force: true }));

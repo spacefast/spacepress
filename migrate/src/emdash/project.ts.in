@@ -1,0 +1,19 @@
+import { defineConfig, extend, f, taxonomy } from "spacepress";
+
+export const posts = extend("posts", {
+  fields: {
+    featured_image: f.json().optional(),
+    rolesBySlug: f.json().optional(),
+  },
+  seed: "content/posts/*.json",
+});
+export const pages = extend("pages", {
+  fields: {},
+  // A read rule also routes page queries through the SpacePress REST controller.
+  access: { read: ctx => ["admin", "editor", "author"].includes(ctx.user?.role ?? "") ? true : { status: "published" } },
+  seed: "content/pages/*.json",
+});
+export const category = taxonomy({}, { label: "Categories", hierarchical: true, on: [posts], seed: "content/category/*.json" });
+export const tag = taxonomy({}, { label: "Tags", on: [posts], seed: "content/tag/*.json" });
+export const credits = taxonomy({ isGuest: f.boolean().default(false) }, { label: "Bylines", on: [posts], seed: "content/credits/*.json" });
+export default defineConfig({ name: "emdash", permalinks: PERMALINKS });

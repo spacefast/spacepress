@@ -8,7 +8,7 @@
 import { annotatePreview } from "./edit.js";
 export { getEditMeta } from "./edit.js";
 import { parseHTML } from "linkedom";
-import { shapeContentRows } from "./content-fields.js";
+import { shapeContentRows, titleText } from "./content-fields.js";
 
 import { connect } from "../index.js";
 import { API, and as andAll, chunks, env, fetchRenderedContent, nonEmpty } from "../shared.js";
@@ -127,6 +127,13 @@ export async function resolveMedia(value) {
   return { ...media, ...contentImage(attachment), mimeType: media.mimeType ?? attachment.mimeType ?? attachment.mime };
 }
 
+// Imported files live with WordPress, even when Astro serves the template from another origin.
+function featuredImage(row) {
+  const image = row.featured_image ?? contentImage(row.cover);
+  if (!image?.src?.startsWith("/emdash-media/")) return image;
+  return { ...image, src: backendUrl() + image.src };
+}
+
 function entry(kind, row, html, taxonomies) {
   const slugKey = kind?.slug;
   const { _rev, __html, ...fields } = row;
@@ -137,10 +144,10 @@ function entry(kind, row, html, taxonomies) {
       id: String(row.id),
       slug: slugKey ? row[slugKey] ?? null : null,
       createdAt: new Date(row.createdAt ?? row.publishedAt ?? row.updatedAt),
-      title: row.title ?? "",
+      title: titleText(kind, row.title),
       content: Array.isArray(row.content) ? row.content : kind?.content && Array.isArray(row[kind.content]) ? row[kind.content] : blocksFromHtml(html ?? ""),
       excerpt: row.excerpt ?? "",
-      featured_image: row.featured_image ?? contentImage(row.cover),
+      featured_image: featuredImage(row),
       publishedAt: row.publishedAt ? new Date(row.publishedAt) : null,
       updatedAt: new Date(row.updatedAt ?? row.publishedAt ?? Date.now()),
       seoTitle: row.seoTitle ?? "",
@@ -286,10 +293,11 @@ export async function getEmDashCollection(collection, options = {}) {
 export async function getEntryHeadlines(collection, options = {}) {
   const read = await collect(collection, options, {});
   if (!read) return [];
-  const slugKey = (await kinds())[collection]?.slug;
+  const kind = (await kinds())[collection];
+  const slugKey = kind?.slug;
   return read.found.map((row) => ({
     id: String((slugKey ? row[slugKey] : null) ?? row.id),
-    data: { title: row.title ?? "", publishedAt: row.publishedAt ? new Date(row.publishedAt) : null },
+    data: { title: titleText(kind, row.title), publishedAt: row.publishedAt ? new Date(row.publishedAt) : null },
   }));
 }
 
@@ -468,8 +476,8 @@ export async function search(q, options = {}) {
     return found.rows.map(row => ({
       collection, id: String(row.id), slug: String((slug && row[slug]) || row.id),
       locale: row.locale ?? options.locale ?? getI18nConfig().defaultLocale,
-      title: row[spec.title ?? "title"] ?? "",
-      snippet: highlight(row[spec.title ?? "title"] ?? "", pattern),
+      title: titleText(spec, row[spec.title ?? "title"]),
+      snippet: highlight(titleText(spec, row[spec.title ?? "title"]), pattern),
     }));
   }));
   return { items: matches.flat().slice(0, limit) };

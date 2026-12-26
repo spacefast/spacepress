@@ -912,3 +912,82 @@ fn payload_presentation_metadata_is_preserved_and_unknown_admin_behavior_is_refu
         assert!(!tmp.path().join("refused/spacepress.config.ts").exists());
     }
 }
+
+#[test]
+fn emdash_content_seeds_wordpress_blocks_terms_and_drafts() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("seed.json");
+    let app = dir.path().join("imported");
+    let fixture = repo().join("tests/emdash/official-sites/blog/seed/seed.json");
+    let mut seed: Value = serde_json::from_slice(&std::fs::read(fixture).unwrap()).unwrap();
+    seed["content"]["posts"][1]["status"] = json!("draft");
+    seed["content"]["pages"].as_array_mut().unwrap().push(json!({
+        "id":"unpublished", "slug":"unpublished", "status":"draft", "data":{"title":"Private page"}
+    }));
+    let draft = &seed["content"]["posts"][1]["slug"];
+    let draft = draft.as_str().unwrap().to_owned();
+    std::fs::write(&source, seed.to_string()).unwrap();
+    let run = |dry| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_spacepress-migrate"));
+        cmd.args(["--from", "emdash", "content"])
+            .arg(&source)
+            .arg("--out")
+            .arg(&app);
+        if dry {
+            cmd.arg("--dry-run");
+        }
+        let output = cmd.output().unwrap();
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.success(), report["errors"] == json!([]), "{report}");
+        report
+    };
+    let plan = run(true);
+    assert_eq!(plan["status"], "dry-run", "{plan}");
+    assert!(!app.exists());
+    let result = run(false);
+    assert_eq!(result["status"], "written", "{result}");
+    assert_eq!(plan["entries"], result["entries"]);
+    let built = build_fixture(&app);
+    let read = run_php(
+        &built,
+        r#"
+        $imported = get_page_by_path('building-for-the-long-term', OBJECT, 'post');
+        $draft = get_page_by_path($arg, OBJECT, 'post');
+        $about = get_page_by_path('about');
+        wp_set_current_user(0);
+        $read = static function ($path) {
+            [, , $json] = \SpacePress\Wp\Facade::route(\SpacePress\Wp\Plugin::instance(), 'GET', $path, [], '');
+            return array_column(json_decode($json, true)['data'], 'slug');
+        };
+        echo json_encode([
+            'public_pages' => $read('/pages'),
+            'public_posts' => $read('/posts'),
+            'post' => [$imported->post_title, $imported->post_status],
+            'excerpt' => $imported->post_excerpt,
+            'draft' => [$draft->post_name, $draft->post_status],
+            'page' => [$about->post_title, $about->post_status],
+            'blocks' => array_values(array_filter(array_column(parse_blocks($imported->post_content), 'blockName'))),
+            'category' => wp_get_object_terms($imported->ID, 'sp_category', ['fields' => 'slugs']),
+            'credits' => wp_get_object_terms($imported->ID, 'sp_credits', ['fields' => 'slugs', 'orderby' => 'term_order']),
+        ]);
+    "#,
+        &json!(draft),
+    );
+    let first = &seed["content"]["posts"][0]["data"];
+    assert_eq!(read["post"], json!([first["title"], "publish"]));
+    assert_eq!(read["excerpt"], first["excerpt"]);
+    assert_eq!(read["draft"], json!([draft, "draft"]));
+    assert_eq!(read["page"], json!(["About", "publish"]));
+    let public_pages = read["public_pages"].as_array().unwrap();
+    assert!(public_pages.contains(&json!("about")), "{read}");
+    assert!(!public_pages.contains(&json!("unpublished")));
+    let public_posts = read["public_posts"].as_array().unwrap();
+    assert!(public_posts.contains(&json!("building-for-the-long-term")), "{read}");
+    assert!(!public_posts.contains(&json!(draft)));
+    assert_eq!(read["blocks"][0], "core/paragraph");
+    assert_eq!(read["blocks"][2], "core/heading");
+    assert_eq!(read["category"], json!(["development"]));
+    assert_eq!(read["credits"], json!(["emdash-editorial", "guest-contributor"]));
+    assert_eq!(run(false)["status"], "refused");
+    assert_eq!(std::fs::read_to_string(source).unwrap(), seed.to_string());
+}

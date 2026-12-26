@@ -129,6 +129,11 @@ export interface UploadOptions {
   filename?: string;
   /** Names this upload: 22 to 64 random letters, digits, `-` or `_`. The same call with the same id continues it later, also after a page reload. */
   uploadId?: string;
+  /**
+   * The `f.upload()` input of a mutation this file is for, as `action.field` (`items.photo` below a group or repeater).
+   * The stored file then has a `ref`, which only that input takes, from the same visitor.
+   */
+  for?: string;
   /** Stops the upload; the promise rejects with the signal's reason. */
   signal?: AbortSignal;
   /** Bytes the site has so far. Moves once per part. */
@@ -153,26 +158,117 @@ export declare function uploadRequests(url: string, send?: typeof fetch): Upload
 /** The upload `client.files.<bucket>.upload()` makes, for a client of your own. `fields` are extra text fields (`alt`). */
 export declare function sendFile(send: UploadSend, file: Blob, options?: UploadOptions, fields?: Record<string, string>): Promise<unknown>;
 
+/** `sendFile` as a task, over a `send` of your own. */
+export declare function uploadTask<T = unknown>(send: UploadSend, file: Blob, options?: UploadTaskOptions, fields?: Record<string, string>): UploadTask<T>;
+
+/** Uploads to show together. `begin` starts one: `(file) => client.files.attachments.uploadTask(file)`. */
+export declare function uploadList<T = unknown>(begin?: (file: Blob) => UploadTask<T>): UploadList<T>;
+
+export type UploadPhase = "uploading" | "paused" | "failed" | "cancelling" | "cancelled" | "stored";
+
+/** One upload now. Plain data, and a new object after every change. */
+export interface UploadState<T = UploadedFile> {
+  /** The upload's `uploadId`, which a list's methods take. */
+  readonly uploadId: string;
+  readonly name: string;
+  readonly type: string;
+  /** Bytes the site has. Moves once per part. */
+  readonly loaded: number;
+  readonly total: number;
+  /**
+   * `stored` is the only one that says the site has the file. `cancelling` is a cancelled upload whose last bytes were
+   * already sent: the site is asked whether it stored the file.
+   */
+  readonly phase: UploadPhase;
+  /** The stored file. */
+  readonly file: T | undefined;
+  /** Why it `failed`. On a `cancelled` one, `outcome_unknown`: the site may have stored it and could not be asked. */
+  readonly error: { readonly code?: string; readonly message: string } | undefined;
+}
+
+export type UploadTaskOptions = Omit<UploadOptions, "signal" | "onProgress">;
+
+/** An upload that has begun. `getSnapshot` and `subscribe` fit `useSyncExternalStore`, a Svelte store or a signal. */
+export interface UploadTask<T = UploadedFile> {
+  readonly uploadId: string;
+  getSnapshot(): UploadState<T>;
+  subscribe(listener: () => void): () => void;
+  /** Stops sending. The site keeps the parts for a day. */
+  pause(): void;
+  resume(): void;
+  /** Continues a failed upload from the bytes the site has. */
+  retry(): void;
+  /** Ends the upload. A file that is stored already stays, and the upload is `stored`. */
+  cancel(): Promise<void>;
+  /** The stored file. Rejects when the upload fails or is cancelled; read it again after `retry()`. */
+  readonly result: Promise<T>;
+}
+
+export interface UploadListState<T = UploadedFile> {
+  /** In the order they were started. */
+  readonly files: readonly UploadState<T>[];
+  /** Bytes of them all, without the cancelled ones. */
+  readonly loaded: number;
+  readonly total: number;
+  /** Whether one is still being sent. A paused or failed one is not. */
+  readonly pending: boolean;
+}
+
+/** Steers uploads together. A method that takes an `uploadId` means all of them without one. */
+export interface UploadList<T = UploadedFile> {
+  getSnapshot(): UploadListState<T>;
+  subscribe(listener: () => void): () => void;
+  /** Uploads one file or several, such as `input.files`. Resolves to the stored files; `files` shows each one too. */
+  start(files: Blob | Iterable<Blob> | ArrayLike<Blob> | null | undefined): Promise<T[]>;
+  add(task: UploadTask<T>): void;
+  pause(uploadId?: string): void;
+  resume(uploadId?: string): void;
+  retry(uploadId?: string): void;
+  cancel(uploadId?: string): void;
+  /** Takes uploads off the list, and cancels the ones that are not stored. */
+  remove(uploadId?: string): void;
+  /** Takes the uploads off the list that are over: stored, failed or cancelled. */
+  clear(): void;
+}
+
+/** What `useUpload()` returns. */
+export type Uploads<T = UploadedFile> = UploadListState<T> & Omit<UploadList<T>, "getSnapshot" | "subscribe" | "add">;
+
+/** A stored private file. */
+export interface UploadedFile {
+  id: number;
+  bucket: string;
+  filename: string;
+  mime: string;
+  size: number;
+  sha256?: string | null;
+  ownerId: number | null;
+  createdAt: string;
+  url: string;
+  /** Of a file uploaded with `for`: what that action's input takes. */
+  ref?: string;
+}
+
+/** The second argument of an action: shows the uploads of the files in its input. */
+export interface ActionCallOptions {
+  uploads?: { add(task: UploadTask): void };
+}
+
 export interface MediaClient {
   /** `mime`: a type (`image/png`), or every type of a family (`image/*`). */
   list(query?: { mime?: string; search?: string; limit?: number; offset?: number }): Promise<unknown[]>;
   get(id: number): Promise<unknown>;
-  upload(file: Blob, options?: UploadOptions & { alt?: string; title?: string }): Promise<unknown>;
+  upload(file: Blob, options?: Omit<UploadOptions, "for"> & { alt?: string; title?: string }): Promise<unknown>;
+  uploadTask(file: Blob, options?: Omit<UploadTaskOptions, "for"> & { alt?: string; title?: string }): UploadTask<unknown>;
   delete(id: number): Promise<{ deleted: true; id: number }>;
 }
 
 export interface FileBucketClient {
-  upload(file: Blob, options?: UploadOptions): Promise<{
-    id: number;
-    bucket: string;
-    filename: string;
-    mime: string;
-    size: number;
-    sha256?: string | null;
-    ownerId: number | null;
-    createdAt: string;
-    url: string;
-  }>;
+  upload(file: Blob, options?: UploadOptions): Promise<UploadedFile>;
+  /** The same upload as a task: progress to subscribe to, `pause`, `resume`, `retry` and `cancel`. */
+  uploadTask(file: Blob, options?: UploadTaskOptions): UploadTask;
+  /** A list to start uploads in, and to show and steer them together. */
+  uploads(options?: { for?: string }): UploadList;
   get(id: number): Promise<unknown>;
   url(id: number): string;
   delete(id: number): Promise<{ deleted: true; id: number }>;
@@ -183,7 +279,7 @@ export interface SchemaDescriptor {
   readonly app: string;
   readonly abilities: {
     readonly collections?: Record<string, unknown>;
-    readonly actions: Record<string, { readonly ability: string; readonly readonly?: boolean; readonly destructive?: boolean; readonly idempotent?: boolean }>;
+    readonly actions: Record<string, { readonly ability: string; readonly readonly?: boolean; readonly destructive?: boolean; readonly idempotent?: boolean; readonly files?: Readonly<Record<string, string>> }>;
     readonly globals: Record<string, string>;
   };
   readonly collections: Record<string, {
@@ -297,9 +393,9 @@ export type BoundClient<TApp extends AppDefinition = AppDefinition> = {
       output: infer O;
     }
       ? {} extends I
-        ? (input?: I) => Promise<O>
-        : (input: I) => Promise<O>
-      : (input?: Record<string, unknown>) => Promise<unknown>;
+        ? (input?: I, options?: ActionCallOptions) => Promise<O>
+        : (input: I, options?: ActionCallOptions) => Promise<O>
+      : (input?: Record<string, unknown>, options?: ActionCallOptions) => Promise<unknown>;
   };
   /** @deprecated Scheduled for removal alongside `global()`. */
   readonly globals: {

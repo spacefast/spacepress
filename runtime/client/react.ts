@@ -230,15 +230,15 @@ export function createHooks(React: ReactLike, client?: Pick<Client, "cache">): H
   }
 
   /** A different bucket, action or field must never reuse the previous list. */
-  function useList<T>(make: () => UploadList<T>, target: unknown, purpose?: string): { list: UploadList<T>; uploads: Uploads<T> } {
-    const list = React.useMemo(make, [target, purpose]);
+  function useList<T>(make: () => UploadList<T>, target: unknown, purpose?: string, transport?: unknown): { list: UploadList<T>; uploads: Uploads<T> } {
+    const list = React.useMemo(make, [target, purpose, transport]);
     const { getSnapshot, subscribe, add: _, ...steer } = list;
     return { list, uploads: { ...React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot), ...steer } };
   }
 
-  function useUpload<T, O>(bucket: { uploads(options?: O): UploadList<T> }, options?: O): Uploads<T> {
-    const target = (bucket as { [UPLOADS]?: string })[UPLOADS] ?? bucket;
-    return useList(() => bucket.uploads(options), target, (options as { for?: string } | undefined)?.for).uploads;
+  function useUpload<T, O>(bucket: { uploads(options?: O): UploadList<T>; [UPLOADS]?: { route: string; transport?: unknown } }, options?: O): Uploads<T> {
+    const target = bucket[UPLOADS];
+    return useList(() => bucket.uploads(options), target?.route ?? bucket, (options as { for?: string } | undefined)?.for, target?.transport).uploads;
   }
 
   function useMutation<A extends unknown[], R>(run: (...args: A) => Promise<R>, options: UseMutationOptions<A> = {}): Mutation<A, R> {

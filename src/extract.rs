@@ -1523,6 +1523,17 @@ fn agents(v: &Value, ev: &Evaluator<'_>, span: Span, out: &mut Extracted) -> Res
         if !valid_ident(&name) {
             return Err(Diag::new(agent.span, format!("`{name}` isn't a valid agent name")));
         }
+        if out
+            .schema
+            .collections
+            .values()
+            .any(|kind| kind.key.eq_ignore_ascii_case("agents"))
+        {
+            return Err(
+                Diag::new(agent.span, "a kind named `agents` already owns the /agents/{id} route")
+                    .help("keep the existing kind or rename it before declaring a named agent"),
+            );
+        }
         // WordPress matches REST routes case-insensitively.
         if let Some(other) = out.schema.agents.keys().find(|k| k.eq_ignore_ascii_case(&name)) {
             return Err(Diag::new(

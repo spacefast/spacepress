@@ -343,7 +343,7 @@ pub(crate) fn split(schema: &Schema, functions_php: &str, map: &LineMap, force: 
     index.push_str("];\n");
     files.push(("chunks/index.php".to_string(), index));
 
-    let loader_php = concat!(
+    let mut loader_php = concat!(
         "<?php\n",
         "/**\n",
         " * Backend functions loader (OPcache-safe chunked layout).\n",
@@ -360,6 +360,16 @@ pub(crate) fn split(schema: &Schema, functions_php: &str, map: &LineMap, force: 
         "unset( $__sp_chunk_index, $__sp_chunk_file );\n",
     )
     .to_string();
+
+    if !schema.agents.is_empty() {
+        // Pending approvals bind to the hash of functions.php. Include every handler even when
+        // functions.php is only a loader, without reading all of the chunks on every chat request.
+        let _ = writeln!(
+            loader_php,
+            "// Compiled functions: {}",
+            crate::sha256_hex(functions_php)
+        );
+    }
 
     Some(ChunkedFunctions { loader_php, files })
 }

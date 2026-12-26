@@ -51,6 +51,7 @@ final class Builtins {
 		'field.url'                       => null,
 		'field.richText'                  => null,
 		'field.file'                      => null,
+		'field.upload'                    => null,
 		'field.select'                    => null,
 		'field.group'                     => null,
 		'field.repeater'                  => null,

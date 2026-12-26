@@ -14,10 +14,11 @@
 //
 // SpacePress's own pages (`sp/app/`) never run React; they keep data live with `<Live>` and `useLive`.
 
-import type { Client, PrivateFile, Query, SpacePressError, SpacePressUploadList, SpacePressUploads } from "./index.ts";
+import type { Client, PrivateFile, Query, SpacePressError, uploadList } from "./index.ts";
 
 // Not by name: an app may have a type `ClientCache` of its own, which `index.ts` then exports.
 type ClientCache = Client["cache"];
+type UploadList<T> = ReturnType<typeof uploadList<T>>;
 
 const QUERY_CACHE = Symbol.for("sp/queryCache");
 const QUERY_STATE = Symbol.for("sp/queryState");
@@ -107,6 +108,9 @@ export interface UseMutationOptions<A extends unknown[]> {
   optimistic?: (store: OptimisticStore, ...args: A) => void;
 }
 
+/** What a page shows and steers of its uploads: their state, and `start`, `pause`, `resume`, `retry`, `cancel`, `remove` and `clear`. */
+export type Uploads<T> = ReturnType<UploadList<T>["getSnapshot"]> & Omit<UploadList<T>, "getSnapshot" | "subscribe" | "add">;
+
 export interface Mutation<A extends unknown[], R> {
   /** Runs the write. Resolves with its result; rejects with its error after rolling back. */
   mutate(...args: A): Promise<R>;
@@ -120,7 +124,7 @@ export interface Mutation<A extends unknown[], R> {
    * For an action with `f.upload()` inputs, given itself (`useMutation(client.actions.submitReport)`): the uploads of
    * the files the last call sent. The next `mutate` with the same `File` continues one that failed.
    */
-  uploads: Omit<SpacePressUploads<PrivateFile>, "start">;
+  uploads: Omit<Uploads<PrivateFile>, "start">;
 }
 
 export interface Hooks {
@@ -140,13 +144,13 @@ export interface Hooks {
    * Uploads to show and steer: `useUpload(client.files.photos)`, or `useUpload(client.files.photos, { for:
    * "submitReport.attachment" })` for files an action takes. `start(files)` begins. They go on when the component leaves.
    */
-  useUpload<T, O>(bucket: { uploads(options?: O): SpacePressUploadList<T> }, options?: O): SpacePressUploads<T>;
+  useUpload<T, O>(bucket: { uploads(options?: O): UploadList<T> }, options?: O): Uploads<T>;
 }
 
-const nothing: ReturnType<SpacePressUploadList<PrivateFile>["getSnapshot"]> = { files: [], loaded: 0, total: 0, pending: false };
+const nothing: ReturnType<UploadList<PrivateFile>["getSnapshot"]> = { files: [], loaded: 0, total: 0, pending: false };
 const none = () => {};
 /** What a write that takes no files shows. */
-const noUploads: SpacePressUploadList<PrivateFile> = {
+const noUploads: UploadList<PrivateFile> = {
   getSnapshot: () => nothing,
   subscribe: () => none,
   start: () => Promise.reject(new TypeError("This mutation takes no files")),
@@ -226,18 +230,18 @@ export function createHooks(React: ReactLike, client?: Pick<Client, "cache">): H
   }
 
   /** The first render's list stays: a new bucket object every render is the same bucket. */
-  function useList<T>(make: () => SpacePressUploadList<T>): { list: SpacePressUploadList<T>; uploads: SpacePressUploads<T> } {
+  function useList<T>(make: () => UploadList<T>): { list: UploadList<T>; uploads: Uploads<T> } {
     const [list] = React.useState(make);
     const { getSnapshot, subscribe, add: _, ...steer } = list;
     return { list, uploads: { ...React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot), ...steer } };
   }
 
-  function useUpload<T, O>(bucket: { uploads(options?: O): SpacePressUploadList<T> }, options?: O): SpacePressUploads<T> {
+  function useUpload<T, O>(bucket: { uploads(options?: O): UploadList<T> }, options?: O): Uploads<T> {
     return useList(() => bucket.uploads(options)).uploads;
   }
 
   function useMutation<A extends unknown[], R>(run: (...args: A) => Promise<R>, options: UseMutationOptions<A> = {}): Mutation<A, R> {
-    const { list, uploads } = useList<PrivateFile>(() => (run as unknown as { [UPLOADS]?: () => SpacePressUploadList<PrivateFile> })[UPLOADS]?.() ?? noUploads);
+    const { list, uploads } = useList<PrivateFile>(() => (run as unknown as { [UPLOADS]?: () => UploadList<PrivateFile> })[UPLOADS]?.() ?? noUploads);
     const [state, setState] = React.useState<{ pending: number; error: Error | undefined }>({ pending: 0, error: undefined });
     const latest = React.useRef({ run, options });
     useLatestEffect(() => {

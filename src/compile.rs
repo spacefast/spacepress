@@ -1560,14 +1560,16 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 );
             }
             let actions: std::collections::BTreeSet<String> = self.schema.actions.keys().cloned().collect();
-            let file_buckets: std::collections::BTreeSet<String> = self.schema.files.keys().cloned().collect();
-            let upload_inputs: std::collections::BTreeMap<String, String> = (self.schema.actions.iter())
-                .flat_map(|(name, action)| {
-                    crate::schema::upload_inputs(&action.input)
-                        .into_iter()
-                        .map(move |(path, bucket)| (format!("{name}.{path}"), bucket.to_string()))
-                })
-                .collect();
+            let file_targets = crate::client_component::FileTargets {
+                buckets: self.schema.files.keys().cloned().collect(),
+                inputs: (self.schema.actions.iter())
+                    .flat_map(|(name, action)| {
+                        crate::schema::upload_inputs(&action.input)
+                            .into_iter()
+                            .map(move |(path, bucket)| (format!("{name}.{path}"), bucket.to_string()))
+                    })
+                    .collect(),
+            };
             let program = self.ev_program();
             let assets: Vec<(String, &crate::assets::Asset)> = module
                 .body
@@ -1664,8 +1666,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 module,
                 program,
                 &actions,
-                &file_buckets,
-                &upload_inputs,
+                &file_targets,
                 &assets,
             )?;
             self.client = Some(client::ClientCtx {

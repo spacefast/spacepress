@@ -335,20 +335,30 @@ pub fn imports(module: &Module, program: &crate::loader::Program) -> ClientImpor
     }
 }
 
+/// Where a component's files may go.
+#[derive(Default)]
+pub struct FileTargets {
+    /// The registered `files()` buckets, which `uploadFile(...)` and `useUpload(...)` name.
+    pub buckets: BTreeSet<String>,
+    /// Each `f.upload()` input (`submitReport.attachment`) and its bucket.
+    pub inputs: BTreeMap<String, String>,
+}
+
 /// Analyses one client component: `f` is its function, `module` its module, `actions` the
-/// registered server action names its imports may bind, and `file_buckets` the registered
-/// `files()` bucket names `uploadFile(...)` and `useUpload(...)` may target. `upload_inputs` maps
-/// each `f.upload()` input (`submitReport.attachment`) to its bucket.
+/// registered server action names its imports may bind.
 pub fn analyse(
     namespace: String,
     f: &Func,
     module: &Module,
     program: &crate::loader::Program,
     server_actions: &BTreeSet<String>,
-    file_buckets: &BTreeSet<String>,
-    upload_inputs: &BTreeMap<String, String>,
+    files: &FileTargets,
     assets: &[(String, &crate::assets::Asset)],
 ) -> Result<Analysis> {
+    let FileTargets {
+        buckets: file_buckets,
+        inputs: upload_inputs,
+    } = files;
     let ClientImports {
         hooks,
         api_locals,
@@ -3360,8 +3370,7 @@ mod tests {
             module,
             &program,
             &BTreeSet::new(),
-            &BTreeSet::new(),
-            &BTreeMap::new(),
+            &FileTargets::default(),
             &[],
         )
         .map_err(|d| d.message)?;

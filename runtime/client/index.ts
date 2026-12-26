@@ -21,6 +21,7 @@ import type { SpacePressUploadList, SpacePressUploadOptions, SpacePressUploadSen
 
 export type * from "./types.ts";
 export { SCHEMA };
+export { uploadList };
 
 // ---------------------------------------------------------------------------
 // Types derived from the generated interfaces and the SCHEMA descriptor

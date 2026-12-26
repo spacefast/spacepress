@@ -21,9 +21,9 @@ export interface SpacePressUploadOptions {
    */
   uploadId?: string;
   /**
-   * The `f.file()` input of a mutation this file is for, as `action.field` (`items.file` below a group or
-   * repeater). The site refuses the upload when the visitor may not run the action or the field takes
-   * another bucket, and the stored file has a `ref` that only that field accepts.
+   * The `f.upload()` input of a mutation this file is for, as `action.field` (`items.photo` below a group or
+   * repeater). The site refuses the upload when the visitor may not run the action or the input takes
+   * another bucket. The stored file has a `ref`, which only that input takes, from the same visitor.
    */
   for?: string;
   /** Stops sending and rejects. The site keeps the parts for a day, for the same `uploadId`. */
@@ -483,9 +483,6 @@ export interface SpacePressUploadList<T = unknown> {
 }
 
 export type SpacePressUploadSource = Blob | Iterable<Blob> | ArrayLike<Blob> | null | undefined;
-
-/** What a page shows and steers of a list: `useUpload()` returns it. */
-export type SpacePressUploads<T = unknown> = SpacePressUploadListState<T> & Omit<SpacePressUploadList<T>, "getSnapshot" | "subscribe" | "add">;
 
 /** Uploads to show together. `begin` starts one: `(file) => client.files.attachments.uploadTask(file)`. */
 export function uploadList<T = unknown>(begin: (file: Blob) => SpacePressUploadTask<T> = () => {

@@ -88,8 +88,12 @@ final class FileInput {
 	/** $values in a container like $from: the caller's own is never changed. */
 	private static function like( mixed $from, array $values ): mixed {
 		if ( $from instanceof JsObject || $from instanceof JsArray ) {
-			$copy                                          = clone $from;
-			$copy->{ $from instanceof JsObject ? 'p' : 'a' } = $values;
+			$copy = clone $from;
+			if ( $copy instanceof JsObject ) {
+				$copy->p = $values;
+			} else {
+				$copy->a = $values;
+			}
 			return $copy;
 		}
 
@@ -123,7 +127,7 @@ final class FileInput {
 		$rows = Files::storage()->getMany( array_column( $files, 0 ) );
 		foreach ( $files as [$id, $bucket, $pointer] ) {
 			$row = $rows[ $id ] ?? null;
-			if ( null === $row || $row['bucket'] !== $bucket || (int) $row['ownerId'] !== self::user( $viewer )
+			if ( null === $row || $row['bucket'] !== $bucket || self::user( $viewer ) !== (int) $row['ownerId']
 				|| strtotime( $row['createdAt'] ) + self::TTL < intdiv( Js::now(), 1000 ) ) {
 				throw self::refused( $pointer );
 			}

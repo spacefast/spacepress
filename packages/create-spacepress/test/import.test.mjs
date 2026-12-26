@@ -119,6 +119,50 @@ test('a Start SPA checks plugin-loaded modules, custom startup and server option
 });
 
 for (const [clientRouting, flag] of [[true, '--client-router'], ['native', '--native-router']]) {
+  test(`${flag} carries public Vite settings and a same-app Bun launcher through import and undo`, async (t) => {
+    const launcher = 'bun run --cwd apps/panel vite --host 127.0.0.1 --port 4217 --strictPort';
+    const scripts = { predev: 'bun run --cwd ../.. prepare:panel', dev: 'bun run --cwd ../.. run:panel' };
+    const vite = spa['vite.config.ts'].replace('plugins:', `
+      resolve: { alias: [{ find: /^tools$/, replacement: "tools/client" }], dedupe: ["react"] },
+      define: { "import.meta.env.VITE_PANEL": JSON.stringify("Panel") }, envDir: false, plugins:`);
+    const files = { ...spa, 'vite.config.ts': vite, 'package.json': JSON.stringify({ name: 'panel', scripts, dependencies: { ...start, vite: '8' } }) };
+    const root = await app(t, {
+      'pnpm-workspace.yaml': 'packages: ["apps/*"]',
+      ...Object.fromEntries(Object.entries(files).map(([name, text]) => ['apps/panel/' + name, text])),
+    }, {});
+    const dir = join(root, 'apps/panel');
+    const setup = (command = launcher, more = {}) => writeFile(join(root, 'package.json'), JSON.stringify({
+      private: true, scripts: { 'run:panel': command, 'prepare:panel': 'echo preparing', ...more },
+    }));
+    await setup();
+    const before = await snapshot(root);
+    const state = plan(dir, { clientRouting });
+    assert.deepEqual(state.blocks, []);
+    await apply(state, dir);
+    const after = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8'));
+    assert.equal(after.scripts.dev, 'spacepress dev --port 4217');
+    assert.equal(after.scripts.predev, scripts.predev);
+    assert.equal(await readFile(join(root, 'package.json'), 'utf8'), before['package.json']);
+    const generated = await readFile(join(dir, 'spacepress.vite.ts'), 'utf8');
+    const { default: config } = await import('data:text/javascript,' + encodeURIComponent(generated));
+    assert.equal(config.define['import.meta.env.VITE_PANEL'], '"Panel"');
+    assert.equal(config.envDir, false);
+    assert.deepEqual(config.resolve.dedupe, ['react']);
+    assert.equal('tools'.replace(config.resolve.alias[0].find, config.resolve.alias[0].replacement), 'tools/client');
+    await undo(dir);
+    assert.deepEqual(await snapshot(root), before);
+
+    const blocked = () => reasons(plan(dir, { clientRouting }));
+    await setup(launcher, { 'prepare:panel': 'node access.mjs' });
+    assert.match(blocked(), /prepare:panel/);
+    await setup('turbo run build --filter=editor && ' + launcher);
+    assert.match(blocked(), /workspace preparation/);
+    await setup(launcher.replace('apps/panel', 'apps/other'));
+    assert.match(blocked(), /starts this app/);
+    await setup(launcher, { 'prerun:panel': 'node gate.js' });
+    assert.match(blocked(), /starts this app/);
+  });
+
   test(`${flag} refuses dynamic or ambiguous server options before writing`, async (t) => {
     const post = 'src/routes/_group.posts.$id.tsx';
     const router = 'src/router.tsx';
@@ -215,6 +259,23 @@ for (const [clientRouting, flag] of [[true, '--client-router'], ['native', '--na
     assert.deepEqual((await readdir(dir)).filter((name) => ['sp', BACKUP].includes(name)), []);
   });
 }
+
+test('Start keeps unsupported plugins, private settings and document redirects out of automatic Vite transfer', async (t) => {
+  const dir = await app(t, spa, start);
+  const config = spa['vite.config.ts'].replace('plugins:', 'define: { "import.meta.env.VITE_LABEL": "1" }, plugins:');
+  const check = async (text, reason) => {
+    await writeFile(join(dir, 'vite.config.ts'), text);
+    assert.match(reasons(plan(dir, { clientRouting: true })), reason);
+  };
+  await check(config.replace('VITE_LABEL', 'PRIVATE_LABEL'), /carry define/);
+  await check(config.replace('plugins:', 'envPrefix: "PRIVATE_", plugins:'), /envPrefix/);
+  await check(config.replace('plugins:', 'server: { proxy: {} }, plugins:'), /proxy/);
+  await check(config.replace('[tanstackStart', '[serverPlugin(), tanstackStart'), /carry define/);
+  await check(config.replace('export default {', 'export default (tanstackStart) => ({').replace('] };', '] });'), /carry define/);
+  await check(config.replace('export default', 'const other = [tanstackStart()]; export default').replace(/plugins: .*/, 'plugins: [[]] };'), /carry define/);
+  await writeFile(join(dir, 'spacepress.vite.ts'), 'export default {};');
+  await check(spa['vite.config.ts'].replace('plugins:', 'canonicalDevOrigin: "http://panel.localhost", plugins:'), /canonical dev origin/);
+});
 
 test('a Start SPA refuses unchecked workspace code, later route changes and a different or async router factory', async (t) => {
   const parent = await app(t, { 'pnpm-workspace.yaml': 'packages: [site]\n', 'shared.ts': 'export const label = "demo";' });

@@ -134,8 +134,14 @@ Move middleware, parent guards and custom document behavior into SpacePress
 before importing. Browser guards only control navigation. Space Canvas is
 unavailable in both modes.
 
-Put any required client plugins and aliases in `spacepress.vite.ts`. SpacePress
-loads this file during development and builds, including an import dry run.
+The importer copies simple Vite aliases, deduplication rules, public
+`import.meta.env.VITE_*` defines and supported browser plugins into
+`spacepress.vite.ts`. An existing file takes precedence. Port custom plugins and
+server policies yourself, including redirects that select a host for cookies.
+A Bun script in the nearest pnpm workspace can launch Vite from the same
+app directory. The importer keeps its port and refuses unknown setup commands.
+
+SpacePress loads `spacepress.vite.ts` during development and builds, including an import dry run.
 Only import projects you trust. Browser code can read `VITE_` variables, so
 keep secrets out of those settings. The old Vite config is no longer the entry
 point for builds. In a pnpm workspace, add `--no-install` and install from the

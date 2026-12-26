@@ -5,6 +5,7 @@ import { Edits, declarations, evaluate, isFunction, keyOf, property, unwrap, wal
 import { browserModule } from './client.mjs';
 import { hostRules, startEntry } from './hosting.mjs';
 import { staticHost } from './static-host.mjs';
+import { browserSettings } from './start-vite.mjs';
 import { finishBrowserRoutes, serverPages, startDefault } from './start-browser.mjs';
 import { routeOptions } from './tanstack.mjs';
 import { relativeImport } from './project.mjs';
@@ -192,8 +193,10 @@ function detachStart(plan, file) {
   const edits = new Edits(text);
   const plugin = program.body.find((item) => item.type === 'ImportDeclaration' && item.source.value === '@tanstack/react-start/plugin/vite');
   const start = plugin?.specifiers.length === 1 && plugin.specifiers[0].imported?.name === 'tanstackStart' && plugin.specifiers[0].local.name;
-  let calls = 0;
+  const calls = [];
   const custom = plan.project.has('spacepress.vite.ts');
+  const settings = new Set();
+  let canonical = false;
   walk(program, (node, [parent]) => {
     if (node.type === 'CallExpression' && start && node.callee.name === start) {
       const [options = { type: 'ObjectExpression', properties: [] }] = node.arguments;
@@ -212,19 +215,29 @@ function detachStart(plan, file) {
           group.elements.length === 1 && group.elements[0]?.value === 'component');
       }
       edits.replace(node.start, node.end, '[]');
-      calls++;
+      calls.push(node);
     }
     const key = keyOf(node);
     if (['middleware', 'proxy', 'routeRules', 'redirects', 'rewrites', 'headers', 'handlers', 'base', 'baseURL', 'serverHandlers'].includes(key)) plan.block(file, `move ${key} to SpacePress before importing client routes`);
-    if (!custom && ['define', 'alias', 'resolve', 'envPrefix'].includes(key)) plan.block(file, `carry ${key} over to spacepress.vite.ts before importing`);
+    if (key === 'canonicalDevOrigin') canonical = true;
+    if (!custom && ['define', 'alias', 'resolve', 'envPrefix', 'envDir'].includes(key)) settings.add(key);
   });
-  if (calls !== 1) {
+  if (calls.length !== 1) {
     plan.block(file, 'expected a single tanstackStart plugin with a fixed spa.enabled setting and no custom server or entry options');
     return;
   }
   edits.remove(plugin);
   plan.moved.add(file);
   plan.files.set(file, edits.render());
+  if (canonical) {
+    plan.block(file, 'the workspace may redirect document requests to a canonical dev origin for session cookies. Port that redirect to the WordPress dev host before importing');
+  } else if (settings.size) {
+    const browser = browserSettings(plan.project, file, calls[0], edits);
+    if (browser) {
+      plan.files.set('spacepress.vite.ts', browser);
+      plan.note(file, 'Transferred browser settings to spacepress.vite.ts. Review plugins and public VITE_ values before sharing the build');
+    } else for (const key of settings) plan.block(file, `carry ${key} over to spacepress.vite.ts before importing`);
+  }
   plan.note(file, 'Removed the Start plugin. Only plugins and settings in spacepress.vite.ts run in the browser build. Review prerendered pages and their metadata');
 }
 
@@ -313,7 +326,7 @@ export function clientRouter(plan, native) {
     project.cache.set(plan.clientEntry, project.inspect(plan.clientEntry, entry));
     browserModule(plan, plan.clientEntry);
     finishBrowserRoutes(plan);
-    if (!project.has('spacepress.vite.ts')) plan.files.set('spacepress.vite.ts', 'export default { envPrefix: "VITE_" };\n');
+    if (!project.has('spacepress.vite.ts') && !plan.files.has('spacepress.vite.ts')) plan.files.set('spacepress.vite.ts', 'export default { envPrefix: "VITE_" };\n');
   }
   for (const file of project.files) {
     if (/^(app|nitro)\.config\.\w+$/.test(file)) plan.block(file, 'move this server configuration into SpacePress before importing');

@@ -106,7 +106,62 @@ async function verify(browser, url, converted) {
     if (path === '/about') assert.equal(await page.evaluate(() => window.initialHeading === document.querySelector('h1')), true);
   }
   assert.deepEqual(errors, []);
+  await editDraft(page, url, errors);
+  assert.deepEqual(errors, []);
   await page.close();
+}
+
+// Playwright supplies the same local REST bridge to Start and both conversions.
+// The actual editor session and draft stay in a separate WordPress installation.
+async function editDraft(page, url, errors) {
+  const wp = spawn('php', [join(import.meta.dirname, 'start-draft.php')], { stdio: ['pipe', 'pipe', 'inherit'] });
+  const exited = once(wp, 'exit');
+  const replies = createInterface({ input: wp.stdout })[Symbol.asyncIterator]();
+  const writes = [];
+  const reads = [];
+  try {
+    await page.route(url + '/api/draft', async route => {
+      const request = route.request();
+      if (request.method() === 'PUT') writes.push(request.postDataJSON());
+      else if (request.method() !== 'GET') return route.abort();
+      wp.stdin.write((request.postData() ?? '{}') + '\n');
+      const reply = await replies.next();
+      if (reply.done) return route.abort();
+      const json = JSON.parse(reply.value);
+      if (request.method() === 'GET') reads.push(json);
+      await route.fulfill({ json });
+    });
+    const denied = page.waitForResponse(url + '/api/items/7');
+    await page.goto(url + '/member');
+    assert.equal((await denied).status(), 403);
+    await page.waitForURL(url + '/client');
+    await page.getByRole('heading', { name: 'Browser only', exact: true }).waitFor();
+    assert.deepEqual([reads, writes], [[], []]);
+    assert.equal(await page.locator('iframe').count(), 0);
+    // Chromium may report the intentional 403 as a failed resource.
+    if (errors.length) assert.match(errors.shift(), /^Failed to load resource: .*status of 403/);
+    await page.setExtraHTTPHeaders({ 'x-demo-role': 'reader' });
+    await page.goto(url + '/member');
+    await page.getByRole('heading', { name: 'Reader Lime', exact: true }).waitFor();
+    const frame = page.frameLocator('iframe[title="Edit"]');
+    const field = frame.getByLabel('Subtitle');
+    assert.equal(await field.inputValue(), 'First harvest');
+    assert.deepEqual(reads.at(-1), { status: 'draft', subtitle: 'First harvest' });
+    await field.fill('Second harvest');
+    await frame.getByText('Save draft', { exact: true }).click();
+    await frame.getByText('Draft saved', { exact: true }).waitFor();
+    await page.reload();
+    assert.equal(await field.inputValue(), 'Second harvest');
+    assert.deepEqual(reads.at(-1), { status: 'draft', subtitle: 'Second harvest' });
+    await page.getByText('Leave editor').click();
+    await page.waitForURL(url + '/client');
+    await page.goBack();
+    assert.equal(await field.inputValue(), 'Second harvest');
+    assert.deepEqual(writes, [{ subtitle: 'Second harvest' }]);
+  } finally {
+    wp.stdin.end();
+    assert.equal((await exited)[0], 0);
+  }
 }
 
 test('Start and both browser imports serve the same pages and HTTP handlers', { timeout: 240_000 }, async (t) => {
@@ -132,7 +187,7 @@ test('Start and both browser imports serve the same pages and HTTP handlers', { 
       const { stdout } = await exec(process.execPath, [cli, '--import', flag, '--allow-dirty', '--no-install', '--json', dir], { env });
       const report = JSON.parse(stdout);
       assert.equal(report.status, 'imported');
-      assert.deepEqual(report.pages, ['/about', '/client', '/data', '/items/[id]']);
+      assert.deepEqual(report.pages, ['/about', '/client', '/data', '/items/[id]', '/member']);
       await exec(process.execPath, ['node_modules/typescript/bin/tsc', '--noEmit', '--strict', '--skipLibCheck',
         '--target', 'es2022', '--module', 'esnext', '--moduleResolution', 'bundler', '--allowImportingTsExtensions',
         '--jsx', 'react-jsx', 'src/client.tsx'], { cwd: dir });

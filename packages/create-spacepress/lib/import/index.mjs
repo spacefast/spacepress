@@ -20,7 +20,7 @@ import { outside } from './starts.mjs';
 import { loadersIn } from './pages.mjs';
 import { GOOGLE_SHIM, PAGES_SHIM, STATIC, googleShimSource, pagesShimSource } from './pages-shim.mjs';
 import { noteHostHeaders } from './proxy.mjs';
-import { Project, isCode, isScript, isStyle, manifestAt, relativeImport } from './project.mjs';
+import { Project, isCode, isScript, isStyle, manifestAt, relativeImport, workspaceRoot } from './project.mjs';
 import { ACTIVE_LINKS, finishDocument } from './route.mjs';
 import { references } from './styles.mjs';
 import { clientRouter } from './client-router.mjs';
@@ -336,12 +336,13 @@ function scripts(state, before) {
       if (kept.length) kept.push(last);
       kept.push(now);
     }
-    const next = kept.join('');
+    const next = name === 'dev' && state.workspaceDev ? state.workspaceDev : kept.join('');
     if (next) after[name] = next;
     if (next !== command) changed.push(`${name}: ${next ? `"${command}" → "${next}"` : `"${command}" removed`}`);
   }
   for (const [name, command] of Object.entries({ dev: 'spacepress dev', build: 'spacepress build', check: 'spacepress check' })) {
     if (!after[name]) after[name] = command;
+    else if (name === 'dev' && state.workspaceDevProblem) state.block('package.json', state.workspaceDevProblem);
     else if (name !== 'check' && !Object.values(after).some((text) => text.includes(command))) state.block('package.json', `can't tell how the "${name}" script starts this app. Make it run the framework's own command`);
   }
   // Static pages get their data first. A missing .env file is fine: the host may set the variables.
@@ -655,13 +656,6 @@ function canRunInBrowser(state, file, out) {
       : !SERVER_IMPORT.test(item.source)));
   };
   return safe(file);
-}
-
-function workspaceRoot(root) {
-  for (let dir = root; dir !== dirname(dir); dir = dirname(dir)) {
-    if (existsSync(join(dir, 'pnpm-workspace.yaml'))) return dir;
-    if (existsSync(join(dir, '.git'))) break;
-  }
 }
 
 // Workspace packages resolve to their real source, outside the staging copy.

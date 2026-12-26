@@ -18,6 +18,13 @@ function jsonc(text) {
 
 const isFolder = (path) => { try { return statSync(path).isDirectory(); } catch { return false; } };
 
+export function workspaceRoot(root) {
+  for (let dir = root; dir !== dirname(dir); dir = dirname(dir)) {
+    if (existsSync(join(dir, 'pnpm-workspace.yaml'))) return dir;
+    if (existsSync(join(dir, '.git'))) break;
+  }
+}
+
 /** A package.json, which may start with a byte order mark. */
 export const manifestAt = (dir) => JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8').replace(/^\uFEFF/, ''));
 export class Project {

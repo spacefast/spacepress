@@ -216,6 +216,8 @@ pub struct Column {
     pub show_if: Option<Json>,
     pub ui: Option<FieldUi>,
     pub bucket: Option<String>,
+    /// `f.upload(bucket)` on an action input, as an upload names it: `submitReport.attachment`.
+    pub purpose: Option<String>,
     pub derived: bool,
     pub hidden: bool,
     /// Computed by storage and never written: a term's `count` and `url`.
@@ -272,6 +274,7 @@ impl Column {
             show_if: None,
             ui: None,
             bucket: None,
+            purpose: None,
             derived: false,
             hidden: false,
             read_only: false,
@@ -838,6 +841,21 @@ pub enum Owner {
 pub struct ColPath {
     pub owner: Owner,
     pub path: Vec<String>,
+}
+
+/// The `f.upload()` inputs of an action by path (`items.photo` in a repeater), each with its bucket.
+pub fn upload_inputs(fields: &IndexMap<String, Column>) -> Vec<(&str, &str)> {
+    let mut out = Vec::new();
+    for c in fields.values() {
+        if let (Some(purpose), Some(bucket)) = (&c.purpose, &c.bucket) {
+            out.push((
+                purpose.split_once('.').expect("an action and its field").1,
+                bucket.as_str(),
+            ));
+        }
+        out.extend(c.fields.iter().flat_map(upload_inputs));
+    }
+    out
 }
 
 /// The whole app, keyed by table name.

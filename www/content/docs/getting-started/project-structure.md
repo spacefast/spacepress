@@ -148,7 +148,7 @@ Choose imports for the environment that runs the code.
 | `"spacepress/app"` | Pages and layouts, plus `Link` in React | `Link`, `CollectionLoop`, `FileList`, `Content`, `Html`, `Image`, `Live`, `Comments`, `Pagination`, `Search`, `LoginForm`, `headings`, `apiReference`, `useFormState`, `notFound`, `redirect`, and the `PageProps` / `LayoutProps` / `RouteRequest` types |
 | `"spacepress/commerce"`, `"spacepress/admin"`, `"spacepress/danger"` | Build time | Commerce builders (`store`), admin builders (`adminScreen`), and destructive-migration opt-in (`destructiveMigrations`) |
 | `"react"` | `"use client"` islands | `useState`, `useEffect`, `useRef`, compiled to the WordPress Interactivity API |
-| `"spacepress/react"` | `"use client"` islands and external React apps | `useLive`, `useMutation`, `useMount`, `useEvent`, `sharedState`, `uploadFile` |
+| `"spacepress/react"` | `"use client"` islands and external React apps | `useLive`, `useMutation`, `useMount`, `useEvent`, `sharedState`, `uploadFile`, `useUpload` |
 | `"#sp/api"` | Client components | Typed references for `useLive` and `useMutation`: `api.<kind>.list()`, `api.<name>` |
 | `"spacepress/client"` | Browser, Node, Bun, Deno | `createClient`, `bind`, `SpacePressError`, `watch`, `registerRealtimeTransport` |
 

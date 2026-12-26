@@ -449,6 +449,11 @@ export declare const f: {
   slug(config: { source: string }): ColumnBuilder<"slug", string, true, true>;
   /** A private-file id in the named bucket. */
   file(bucket: FileBucket): ColumnBuilder<"file", number, true, false>;
+  /**
+   * An input of a mutation: a file the visitor uploads to `bucket` for it. The client uploads first and sends a
+   * reference, which only this visitor's file for this input has. The handler gets the stored file's id.
+   */
+  upload(bucket: FileBucket): ColumnBuilder<"file", number, true, false, false, false, ActionFile>;
   /** HTML. On WordPress the `content`-designated richText is the block editor's post_content. */
   richText(): ColumnBuilder<"richText", string, true, false>;
   /** A media id (the built-in `media` collection); `.many()` for a list. */
@@ -2118,6 +2123,8 @@ export interface FileBucket<TName extends string = string> {
   readBase64(id: number): Promise<string>;
 }
 export type AnyFileBucket = FileBucket<string>;
+/** What a caller passes for an `f.upload()` input: a `File` or `Blob`, a file uploaded with `for`, or its `ref`. */
+export type ActionFile = { readonly size: number; readonly type: string } | { readonly ref?: string } | string;
 /** A private file bucket, named by its export: `export const decks = files({ accept, maxBytes })`. */
 export declare function files(options: {
   accept: string[];

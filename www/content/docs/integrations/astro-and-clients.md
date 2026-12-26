@@ -137,7 +137,7 @@ timer or resubscribe on every tab switch.
 
 ## React hooks
 
-**In SpacePress `"use client"` islands**, import `useLive`, `useMutation` and `uploadFile` from `"spacepress/react"` and pass them references from `"#sp/api"` (`sp/_generated/api`). Supported hooks compile to WordPress Interactivity API state. [React library imports](/docs/core/pages-and-islands#react-islands-with-npm-packages) can select a bundled React runtime. See [Pages, Layouts & Interactive Islands](/docs/core/pages-and-islands#use-client-interactive-islands).
+**In SpacePress `"use client"` islands**, import `useLive`, `useMutation`, `uploadFile` and `useUpload` from `"spacepress/react"` and pass them references from `"#sp/api"` (`sp/_generated/api`). Supported hooks compile to WordPress Interactivity API state. [React library imports](/docs/core/pages-and-islands#react-islands-with-npm-packages) can select a bundled React runtime. See [Pages, Layouts & Interactive Islands](/docs/core/pages-and-islands#use-client-interactive-islands).
 
 **In an external React app** (React 18+, or Preact through `preact/compat`), use the generated `client/react`. You pass it your React, so the hooks use the React your app already bundles:
 
@@ -147,7 +147,7 @@ import { createClient } from "./sp/_generated/client";
 import { createHooks } from "./sp/_generated/client/react";
 
 export const client = createClient({ url: "https://example.test/wp-json" });
-export const { useQuery, useMutation } = createHooks(React);
+export const { useQuery, useMutation, useUpload } = createHooks(React);
 ```
 
 Use the hooks inside a component. React stops the subscription on unmount.
@@ -169,6 +169,10 @@ Use `greeting.pending` to disable the submit button and `greeting.error` to
 show failures. Supply an `optimistic` callback as a mutation option to
 update cached data while a request runs. The hooks roll back that change
 if the request fails.
+
+`useUpload(client.files.attachments)` returns the same handle as in [an island](/docs/core/pages-and-islands#upload-a-file-from-an-island).
+For an action with an [`f.upload()` input](/docs/core/actions-jobs-routes#take-a-file-in-a-mutation), pass the action itself,
+`useMutation(client.actions.submitReport)`, so that the handle has its `uploads`.
 
 The `spacepress` npm package also exports `spacepress/client` and `spacepress/react`. If an external app only needs the generated client, copy the complete `sp/_generated/client/` directory into it and refresh that copy each time the schema changes.
 

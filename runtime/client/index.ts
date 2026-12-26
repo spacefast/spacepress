@@ -16,11 +16,12 @@ import { SCHEMA } from "./schema.ts";
 import { createSession, nonceExpired, pageData } from "./session.ts";
 import type { SpacePressSessionData } from "./session.ts";
 import type { Actions, Collections, Globals, Locale, Media, PrivateFile, RevisionDiff, RevisionSummary, Status, User } from "./types.ts";
-import { sendFile } from "./uploads.ts";
-import type { SpacePressUploadOptions, SpacePressUploadSend } from "./uploads.ts";
+import { sendFile, steeredUpload, turnstile, uploadList, uploadOnce, uploadSent, uploadUsed } from "./uploads.ts";
+import type { SpacePressUploadList, SpacePressUploadOptions, SpacePressUploadSend, SpacePressUploadTask, SpacePressUploadTaskOptions } from "./uploads.ts";
 
 export type * from "./types.ts";
 export { SCHEMA };
+export { uploadList };
 
 // ---------------------------------------------------------------------------
 // Types derived from the generated interfaces and the SCHEMA descriptor
@@ -270,29 +271,59 @@ export interface MediaClient {
   get(id: number): Promise<Media>;
   /** Continues after a dropped connection and stores the file once. `opts` can report progress, stop it and name it for later. */
   upload(file: Blob, opts?: { alt?: string; title?: string } & SpacePressUploadOptions): Promise<Media>;
+  /** The same upload as a task: progress to subscribe to, `pause`, `resume`, `retry` and `cancel`. */
+  uploadTask(file: Blob, opts?: { alt?: string; title?: string } & SpacePressUploadTaskOptions): SpacePressUploadTask<Media>;
   /** Editors only. A new `focal` point (0..1 from the top-left) regenerates every `cover` size. */
   update(id: number, patch: { alt?: string | null; focal?: { x: number; y: number } | null }): Promise<Media>;
   delete(id: number): Promise<Media>;
 }
 
-export interface FileBucketClient {
+type ActionAbilities = Descriptor["abilities"]["actions"];
+/** The `f.upload()` inputs of the app's actions that take a file of bucket `B`, as `action.field`. */
+type FileFieldOf<B> = {
+  [A in keyof ActionAbilities & string]: ActionAbilities[A] extends { readonly files: infer F }
+    ? { [P in keyof F & string]: F[P] extends B ? `${A}.${P}` : never }[keyof F & string]
+    : never;
+}[keyof ActionAbilities & string];
+
+export interface FileBucketClient<B extends string = string> {
   /**
    * The bucket's `accept`, `maxBytes` and `create` rule apply. Continues after a dropped connection and
-   * stores the file once. `opts` can report progress, stop it and name it for later.
+   * stores the file once. `opts` can report progress, stop it and name it for later. `for` names the `f.upload()`
+   * input of an action the file is for: the stored file then has the `ref` that input takes, from the same visitor.
    */
-  upload(file: Blob, opts?: SpacePressUploadOptions): Promise<PrivateFile>;
+  upload(file: Blob, opts?: SpacePressUploadOptions & { for?: FileFieldOf<B> }): Promise<PrivateFile>;
+  /**
+   * The same upload as a task: progress to subscribe to, `pause`, `resume`, `retry` and `cancel`. Three run at a
+   * time; the others wait for their turn.
+   */
+  uploadTask(file: Blob, opts?: SpacePressUploadTaskOptions & { for?: FileFieldOf<B> }): SpacePressUploadTask<PrivateFile>;
+  /** A list to start uploads in, and to show and steer them together. */
+  uploads(opts?: { for?: FileFieldOf<B> }): SpacePressUploadList<PrivateFile>;
   /** The row with a fresh `url`: a signed download link valid for 5 minutes. */
   get(id: number): Promise<PrivateFile>;
   delete(id: number): Promise<PrivateFile>;
 }
 
-export type FilesClient = { readonly [B in Descriptor["buckets"][number]]: FileBucketClient };
+export type FilesClient = { readonly [B in Descriptor["buckets"][number]]: FileBucketClient<B> };
 
+export interface ActionCallOptions {
+  /** Shows the uploads of the files in the input: an `uploadList()`. */
+  uploads?: { add(task: SpacePressUploadTask<PrivateFile>): void };
+}
+
+/**
+ * An `f.upload()` input takes a `File` or `Blob`: the client uploads it to the field's bucket first and sends the
+ * action a reference to the stored file. Calling again with the same `File` after a failure continues its upload,
+ * or uses the file that is stored already. It also takes a file uploaded with `for`, or its `ref`.
+ */
 export type ActionsClient = {
   [A in keyof Actions]: {} extends Actions[A]["input"]
-    ? (input?: Actions[A]["input"]) => Promise<Actions[A]["output"]>
-    : (input: Actions[A]["input"]) => Promise<Actions[A]["output"]>;
+    ? (input?: Actions[A]["input"], ...options: CallOptionsOf<A>) => Promise<Actions[A]["output"]>
+    : (input: Actions[A]["input"], ...options: CallOptionsOf<A>) => Promise<Actions[A]["output"]>;
 };
+/** Only an action with `f.upload()` inputs takes a second argument, so any other still fits a callback such as `map`'s. */
+type CallOptionsOf<A> = A extends keyof ActionAbilities ? (ActionAbilities[A] extends { readonly files: unknown } ? [options?: ActionCallOptions] : []) : [];
 
 export type GlobalsClient = {
   [G in keyof Globals]: {
@@ -1101,12 +1132,12 @@ export function createClient(options: ClientOptions = {}): Client {
    * browser-side schema check refuses values the server accepts (a URL with `[]` or `|`), and its
    * GET encoding drops `null`, `[]` and `{}`.
    */
-  async function ability<T>(name: string, input: Json, annotations: Annotations = {}, onRevisions?: (revs: Record<string, number>) => void, signal?: AbortSignal): Promise<T> {
+  async function ability<T>(name: string, input: Json, annotations: Annotations = {}, onRevisions?: (revs: Record<string, number>) => void, signal?: AbortSignal, anonymous = false): Promise<T> {
     const full = `${app}/${name}`;
     const route = `/wp-abilities/v1/abilities/${full}/run`;
     const method = annotations.readonly ? "GET" : annotations.destructive && annotations.idempotent ? "DELETE" : "POST";
-    if (method === "POST") return request<T>("POST", route, { json: { input }, raw: true, onRevisions });
-    return request<T>(method, route, { query: inputQuery(input), raw: true, onRevisions, signal });
+    if (method === "POST") return request<T>("POST", route, { json: { input }, raw: true, onRevisions, anonymous });
+    return request<T>(method, route, { query: inputQuery(input), raw: true, onRevisions, signal, anonymous });
   }
 
   // One refresh at a time across every client on the same storage: refresh tokens rotate, and
@@ -1171,16 +1202,20 @@ export function createClient(options: ClientOptions = {}): Client {
   /** The sid of the guest session this client started ("" when none), and the anonymous sid it replaced. */
   let guestSid = "";
   let guestFromSid = "";
+  /** Whether nobody was signed in there: a guest can also replace another one. */
+  let guestFromNobody = false;
   // Shared only between calls starting from the same session state; an older completion never
   // clears a newer request.
   const guestings = new Map<string, Promise<User>>();
   function startGuest(from: string): Promise<User> {
     const existing = guestings.get(from);
     if (existing) return existing;
+    const nobody = !held();
     const started: Promise<User> = request<Issued>("POST", `${API}/auth/guest`, { json: {}, anonymous: true })
       .then((out) => {
         const user = adopt(out, from);
         guestFromSid = from;
+        guestFromNobody = nobody;
         guestSid = currentSid();
         return user;
       })
@@ -2625,15 +2660,12 @@ export function createClient(options: ClientOptions = {}): Client {
     };
   }
 
-  /** An upload to one of SpacePress's REST routes (abilities carry no files), all of it as the visitor who began it. */
-  const upload = async (route: string, file: Blob, given: SpacePressUploadOptions, fields?: Record<string, string>) => {
-    const opts = { ...given };
+  /** Uploads to one of SpacePress's REST routes (abilities carry no files), all of them as the visitor who began. */
+  const visitorUploads = (route: string) => {
     const from = currentSid();
     /** Someone signed out stays that until the end, also when another write makes them a guest meanwhile. */
     let visitor = !held();
     const anonymous = visitor;
-    // Whose session this is comes before the upload: not knowing it is no dropped connection.
-    if (session && !held() && !hasAuthHeader) await session.ready(true, opts.signal);
     const guest = () => anonymous && currentSid() === guestSid && guestFromSid === from;
     const send: SpacePressUploadSend = async ({ path, method, headers, body, signal }) => {
       if (currentSid() !== from && !guest()) throw authError(409, "session_changed", "Another sign-in or sign-out happened first");
@@ -2655,9 +2687,80 @@ export function createClient(options: ClientOptions = {}): Client {
         return answer();
       }
     };
-    return sendFile(send, file, opts, fields).catch((e: unknown) => {
-      throw e instanceof Error && !(e instanceof SpacePressError) && (e as { code?: unknown }).code === "network" ? networkError(e.message) : e;
+    const run = async (attempt: () => Promise<unknown>, signal?: AbortSignal): Promise<unknown> => {
+      // Whose session this is comes before the upload: not knowing it is no dropped connection.
+      if (session && !held() && !hasAuthHeader) await session.ready(true, signal);
+      return attempt().catch((e: unknown) => {
+        throw e instanceof Error && !(e instanceof SpacePressError) && ["network", "outcome_unknown"].includes((e as { code?: string }).code ?? "")
+          ? new SpacePressError({ type: "about:blank", title: "Network error", status: 0, code: (e as { code?: string }).code as string, detail: e.message })
+          : e;
+      });
+    };
+    return { send, run };
+  };
+  const upload = async (route: string, file: Blob, given: SpacePressUploadOptions, fields?: Record<string, string>) => {
+    const opts = { ...given };
+    const { send, run } = visitorUploads(route);
+    return run(() => sendFile(send, file, opts, fields), opts.signal);
+  };
+  const enter = turnstile(3);
+  const uploadTask = <T>(route: string, file: Blob, given: SpacePressUploadTaskOptions, fields: Record<string, string> = {}): SpacePressUploadTask<T> => {
+    const { send, run } = visitorUploads(route);
+    return steeredUpload<T>(send, file, given, fields, async (attempt, signal) => {
+      const leave = await enter(signal);
+      try {
+        return await run(attempt, signal);
+      } finally {
+        leave();
+      }
     });
+  };
+  const mediaFields = ({ alt, title }: { alt?: string; title?: string }) => ({ ...(alt !== undefined ? { alt } : {}), ...(title !== undefined ? { title } : {}) });
+  const purposeFields = (opts: { for?: string }): Record<string, string> => (opts.for === undefined ? {} : { for: opts.for });
+  const bucketRoute = (bucket: string) => `${API}/files/${seg(bucket)}`;
+
+  /**
+   * `input` as an action gets it: each file in it uploaded, and its reference in its place. `fields` maps the path of
+   * each `f.upload()` input to its bucket. `used` lets the next call upload the same files again.
+   */
+  const withFiles = async (name: string, fields: Readonly<Record<string, string>>, input: Json, options?: ActionCallOptions): Promise<{ input: Json; used: () => void; anonymous: boolean }> => {
+    // Read before anything is awaited: the caller may change its input once the call returns.
+    const copy = JSON.parse(JSON.stringify(input)) as Json;
+    const from = currentSid();
+    let unowned = false;
+    const sent: [Blob, string][] = [];
+    const waits: Promise<void>[] = [];
+    const attach = async (value: unknown, bucket: string, purpose: string): Promise<unknown> => {
+      let file = (typeof value === "string" ? { ref: value } : value) as { ref?: string; ownerId?: number | null };
+      if (value instanceof Blob) {
+        // A guest's earlier upload can be from before they were one.
+        const keys = (from === guestSid && guestFromNobody ? [guestFromSid, from] : [from]).map((sid) => `${clientKey} ${sid} ${purpose}`);
+        const key = keys.find((one) => uploadSent(value, one)) ?? `${clientKey} ${from} ${purpose}`;
+        sent.push([value, key]);
+        const task = uploadOnce(value, key, () => uploadTask<PrivateFile>(bucketRoute(bucket), value, {}, { for: purpose }));
+        options?.uploads?.add(task);
+        file = await task.result;
+      }
+      if (typeof file?.ref !== "string" || !file.ref.trim()) throw authError(422, "invalid_file_ref", `Pass a File, or a file uploaded with { for: "${purpose}" }`);
+      // FileInput signs id.owner.signature. Owner 0 selects the signed-out request even for a bare ref.
+      unowned ||= file.ownerId === null || /^[1-9]\d*\.0\./.test(file.ref);
+      return file.ref;
+    };
+    const walk = (from: unknown, to: unknown, [key, ...rest]: string[], bucket: string, purpose: string, pointer: string): void => {
+      if (Array.isArray(from) && Array.isArray(to)) return from.forEach((item, i) => walk(item, to[i], [key, ...rest], bucket, purpose, `${pointer}/${i}`));
+      if (!isObject(from) || !isObject(to) || from[key] === undefined || from[key] === null) return;
+      const at = `${pointer}/${key}`;
+      const value = from[key];
+      if (rest.length > 0) return walk(value, to[key], rest, bucket, purpose, at);
+      waits.push(attach(value, bucket, purpose).then((ref) => void (to[key] = ref), (e: unknown) => {
+        throw e instanceof SpacePressError ? new SpacePressError({ type: e.type, title: e.title, status: e.status, code: e.code, detail: e.detail, pointer: at }) : e;
+      }));
+    };
+    for (const [path, bucket] of Object.entries(fields)) walk(input, copy, path.split("."), bucket, `${name}.${path}`, "");
+    await Promise.all(waits);
+    // Another write made this visitor a guest since: the files are still the signed-out visitor's, so the action is too.
+    const anonymous = unowned && guestFromNobody && guestSid !== "" && currentSid() === guestSid && [guestSid, guestFromSid].includes(from);
+    return { input: copy, anonymous, used: () => sent.forEach(([file, key]) => uploadUsed(file, key)) };
   };
 
   const client: Json = {
@@ -2675,8 +2778,8 @@ export function createClient(options: ClientOptions = {}): Client {
         return family === undefined && mime !== "" ? rows.filter((row) => row.mime === mime) : rows;
       },
       get: (id: number) => request("GET", `${API}/media/${seg(id)}`),
-      upload: (file: Blob, opts: { alt?: string; title?: string } & SpacePressUploadOptions = {}) =>
-        upload(`${API}/media`, file, opts, { ...(opts.alt !== undefined ? { alt: opts.alt } : {}), ...(opts.title !== undefined ? { title: opts.title } : {}) }),
+      upload: (file: Blob, opts: { alt?: string; title?: string } & SpacePressUploadOptions = {}) => upload(`${API}/media`, file, opts, mediaFields(opts)),
+      uploadTask: (file: Blob, opts: { alt?: string; title?: string } & SpacePressUploadTaskOptions = {}) => uploadTask(`${API}/media`, file, opts, mediaFields(opts)),
       update: (id: number, patch: unknown) => request("PATCH", `${API}/media/${seg(id)}`, { json: patch }),
       delete: (id: number) => request("DELETE", `${API}/media/${seg(id)}`),
     },
@@ -2684,20 +2787,44 @@ export function createClient(options: ClientOptions = {}): Client {
       SCHEMA.buckets.map((bucket: string) => [
         bucket,
         {
-          upload: (file: Blob, opts: SpacePressUploadOptions = {}) => upload(`${API}/files/${seg(bucket)}`, file, opts),
-          get: (id: number) => request("GET", `${API}/files/${seg(bucket)}/${seg(id)}`),
-          delete: (id: number) => request("DELETE", `${API}/files/${seg(bucket)}/${seg(id)}`),
+          upload: (file: Blob, opts: SpacePressUploadOptions & { for?: string } = {}) => upload(bucketRoute(bucket), file, opts, purposeFields(opts)),
+          uploadTask: (file: Blob, opts: SpacePressUploadTaskOptions & { for?: string } = {}) => uploadTask(bucketRoute(bucket), file, opts, purposeFields(opts)),
+          // A list closes over this client. Only equivalent destinations and transports may
+          // share it across renders. Keep clients with their own credentials isolated.
+          [UPLOADS]: {
+            route: JSON.stringify([root, api, bucket, options.url === undefined, session !== null]),
+            transport: options.headers || options.auth || options.nonce !== undefined ? clientKey : options.fetch,
+          },
+          uploads: (opts: { for?: string } = {}) => uploadList((file) => uploadTask(bucketRoute(bucket), file, {}, purposeFields(opts))),
+          get: (id: number) => request("GET", `${bucketRoute(bucket)}/${seg(id)}`),
+          delete: (id: number) => request("DELETE", `${bucketRoute(bucket)}/${seg(id)}`),
         },
       ]),
     ),
     actions: Object.fromEntries(
       // An action may write any kind: every subscribed read is asked for once it returns.
       SCHEMA.actions.map((name: string) => {
-        const meta: { ability: string } & Annotations = (SCHEMA.abilities.actions as Record<string, { ability: string } & Annotations>)[name];
-        const run = (input?: unknown) => wrote((onRevisions) => ability(meta.ability, isObject(input) ? input : {}, meta, onRevisions));
+        type Meta = { ability: string; files?: Readonly<Record<string, string>> } & Annotations;
+        const meta: Meta = (SCHEMA.abilities.actions as Record<string, Meta>)[name];
+        const { files } = meta;
+        const send = (input: Json, anonymous = false) => wrote((onRevisions) => ability(meta.ability, input, meta, onRevisions, undefined, anonymous));
+        const run = async (input?: unknown, options?: ActionCallOptions) => {
+          const given = isObject(input) ? input : {};
+          if (files === undefined) return send(given);
+          const ready = await withFiles(name, files, given, options);
+          try {
+            const result = await send(ready.input, ready.anonymous);
+            ready.used();
+            return result;
+          } catch (e) {
+            // The stored file is gone or too old: the next call sends it again.
+            if (e instanceof SpacePressError && e.code === "invalid_file_ref") ready.used();
+            throw e;
+          }
+        };
         // A query action is also a read, which `useLive(api.<name>(input))` subscribes to.
         const read = (input?: unknown) => abilityQuery("action", name, isObject(input) ? input : {}, meta.ability, meta);
-        return [name, meta.readonly ? Object.assign(run, { [READ]: read }) : run];
+        return [name, Object.assign(run, meta.readonly ? { [READ]: read } : {}, files !== undefined ? { [UPLOADS]: () => uploadList() } : {})];
       }),
     ),
     globals: Object.fromEntries(
@@ -2728,6 +2855,8 @@ const QUERY_STATE = Symbol.for("sp/queryState");
 const CACHE_STATE = Symbol.for("sp/cacheState");
 /** On a function that asks at once (a query action, a global's `get`): the same read, not sent yet. A hook calls it on every render. */
 const READ = Symbol.for("sp/read");
+/** On an action with `f.upload()` inputs: makes the list that shows their uploads, which a hook passes with each call. On a bucket: its upload destination and transport. */
+const UPLOADS = Symbol.for("sp/uploads");
 
 /**
  * @internal SpacePress's own `<Live>` regions only; not part of the client's API. One region of one of

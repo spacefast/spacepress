@@ -1756,6 +1756,134 @@ export default defineConfig({ name: "access-grants" });
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// `f.upload(bucket)` and `useUpload(api.<bucket>)`: what they compile to, and where they are refused.
+#[test]
+fn action_files_and_steered_uploads() {
+    let project = |server: &str, component: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |path: &str, text: &str| {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write(
+            "spacepress.config.ts",
+            "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"demo\" });\n",
+        );
+        write(
+            "sp/server.ts",
+            &format!(
+                "import {{ f, files, mutation, query, table }} from \"spacepress\";\nexport const scans = files({{ accept: [\"image/*\"], maxBytes: 1000 }});\nexport const notes = files({{ accept: [\"text/plain\"], maxBytes: 1000 }});\nexport const rename = mutation({{ input: {{ title: f.text() }} }}, async (_ctx, {{ title }}) => title);\n{server}\n"
+            ),
+        );
+        write(
+            "sp/components/Send.tsx",
+            &format!(
+                "\"use client\";\nimport {{ useMutation, useUpload }} from \"spacepress/react\";\nimport {{ api }} from \"#sp/api\";\nexport function Send() {{\n{component}\n}}\n"
+            ),
+        );
+        write(
+            "sp/app/page.tsx",
+            "import { Send } from \"../components/Send\";\nexport default function Home() { return <Send />; }\n",
+        );
+        dir
+    };
+    let build = |server: &str, component: &str| {
+        let dir = project(server, component);
+        let out = first().arg("build").arg(dir.path()).output().unwrap();
+        (
+            dir,
+            out.status.success(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let plain = "return <b>none</b>;";
+    let submit = "export const submit = mutation({ access: \"anyone\", input: { scan: f.upload(scans), more: f.repeater({ note: f.upload(notes) }).optional() } }, async (_ctx, { scan }) => scan + 1);";
+
+    let (dir, ok, stderr) = build(
+        submit,
+        "const send = useMutation(api.submit);\nconst photos = useUpload(api.scans, { for: \"submit.scan\" });\nreturn <p><button onClick={() => photos.pause()}>{photos.loaded}</button><i>{send.uploads.pending ? 1 : 0}</i></p>;",
+    );
+    assert!(ok, "{stderr}");
+    let app = dir.path().join("sp/dist/wp-content/plugins/spacepress-app-demo");
+    let schema = std::fs::read_to_string(app.join("sp/app/schema.php")).unwrap();
+    assert!(
+        schema.contains("'for' => 'submit.scan'") && schema.contains("'for' => 'submit.more.note'"),
+        "{schema}"
+    );
+    let read = |file: &str| std::fs::read_to_string(dir.path().join("sp/_generated").join(file)).unwrap();
+    let types = read("client/types.ts");
+    assert!(
+        types.contains("SubmitInput { scan: Blob | { readonly ref?: string } | string;"),
+        "{types}"
+    );
+    assert!(read("client/schema.ts").contains("\"more.note\": \"notes\""));
+    assert!(read("openapi.json").contains("f.upload()"));
+
+    std::fs::write(
+        dir.path().join("sp/app/page.tsx"),
+        r#"import { submit } from "../server";
+export default function Home() {
+  return <form action={submit}><input name="scan" type="file" multiple /></form>;
+}
+"#,
+    )
+    .unwrap();
+    let stderr = check_fails(dir.path());
+    assert!(stderr.contains("`scan` takes one file"), "{stderr}");
+
+    for (server, component, message) in [
+        (
+            "export const find = query({ input: { scan: f.upload(scans) } }, async (_ctx, { scan }) => scan);",
+            plain,
+            "upload() can't be an input of a query()",
+        ),
+        (
+            "export const rows = table({ scan: f.upload(scans) });",
+            plain,
+            "upload() is for the input of a mutation()",
+        ),
+        (
+            submit,
+            "const photos = useUpload(api.scan);\nreturn <b>{photos.loaded}</b>;",
+            "unknown file bucket `scan`",
+        ),
+        (
+            submit,
+            "const photos = useUpload(api.notes, { for: \"submit.scan\" });\nreturn <b>{photos.loaded}</b>;",
+            "`submit.scan` isn't an `f.upload(notes)` input of an action",
+        ),
+        (
+            submit,
+            "const send = useMutation(api.submit);\nreturn <button onClick={() => send.uploads.start(null)}>x</button>;",
+            "uploads have no `.start()` here",
+        ),
+        (
+            submit,
+            "const send = useMutation(api.submit);\nreturn <button onClick={() => send[\"uploads\"][\"start\"](null)}>x</button>;",
+            "uploads have no `.start()` here",
+        ),
+        (
+            submit,
+            "const photos = useUpload(api.scans);\nreturn <button onClick={() => photos[\"clear\"](1)}>x</button>;",
+            "`.clear()` takes no argument",
+        ),
+        (
+            submit,
+            "const photos = useUpload(api.scans);\nreturn <button onClick={() => photos[\"pause\"]}>x</button>;",
+            "`.pause` of uploads can only be called",
+        ),
+        (
+            submit,
+            "const send = useMutation(api.rename);\nreturn <button onClick={() => send.uploads.pause()}>x</button>;",
+            "this action takes no files",
+        ),
+    ] {
+        let (_dir, ok, stderr) = build(server, component);
+        assert!(!ok && stderr.contains(message), "{message:?} in:\n{stderr}");
+    }
+}
+
 /// `"use client"` islands can upload browser File/Blob objects to a registered `files()` bucket
 /// via `uploadFile("bucket", file, opts?)`, reusing `@spacepress/client` and validating bucket names.
 #[test]

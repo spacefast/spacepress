@@ -125,8 +125,22 @@ const saved = await client.files.attachments.upload(file, {
 - Continuing after a reload needs HTTPS, where the browser can check that the file is the same.
 - An older site gets the whole file in one request.
 
+`client.files.<bucket>.uploadTask(file)` is the same upload to show and steer: `subscribe(listener)`,
+`getSnapshot()` with `phase`, `loaded`, `total`, `file` and `error`, `pause()`, `resume()`, `retry()`, `cancel()`
+and the promise `result`. `cancel()` never deletes a stored file. `client.files.<bucket>.uploads()` is a list of
+them, which `useUpload(client.files.<bucket>)` in `./react` shows.
+
+An action whose input has `f.upload(bucket)` takes the `File` itself. The client uploads it first. If the action
+fails, the same call with the same `File` uploads nothing again. Pass `{ uploads: list }` as the second argument to show
+the uploads.
+
+```ts
+const uploads = uploadList();
+await client.actions.submitReport({ title: "Leak", scan: file }, { uploads });
+```
+
 A client of your own for the same REST API can use the uploads alone:
-`sendFile(uploadRequests(url, fetch), file, options)`, where `url` is the bucket's REST route
+`sendFile(uploadRequests(url, fetch), file, options)`, or `uploadTask` with the same arguments, where `url` is the bucket's REST route
 (`https://example.test/wp-json/spacepress/v1/files/attachments`).
 
 ## Live updates

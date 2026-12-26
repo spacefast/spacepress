@@ -1,7 +1,7 @@
 // spacepress/react (and @spacepress/client/react): React hooks for SpacePress sites.
 //
 // In `spacepress build`, `"use client"` components that import `useLive`, `useMutation`, `useMount`,
-// `useEvent`, `sharedState`, and `uploadFile` here alongside `useState`, `useEffect`, and `useRef`
+// `useEvent`, `sharedState`, `uploadFile`, and `useUpload` here alongside `useState`, `useEffect`, and `useRef`
 // from `"react"` compile directly to WordPress Interactivity API stores with zero React shipped.
 //
 // In tests, Storybook, or external React frontends (Next.js, Vite, Astro islands), this module
@@ -11,6 +11,7 @@ let boundClient = null;
 const QUERY_STATE = Symbol.for("sp/queryState");
 const CACHE_STATE = Symbol.for("sp/cacheState");
 const READ = Symbol.for("sp/read");
+const UPLOADS = Symbol.for("sp/uploads");
 
 function readCachedState(target, client) {
   if (!target || typeof target !== "object") return undefined;
@@ -117,19 +118,49 @@ function makeOptimisticStore(updates, client) {
 
 function resolveAction(ref, scope) {
   if (ref && ref.__sp === "action") {
-    return async (input) => {
+    return async (...call) => {
       const client = scope ?? boundClient;
       if (!client?.actions?.[ref.name]) {
         throw new Error(
           `useMutation(api.${ref.name}) requires a bound SpacePress client (call setClient(createClient()) in external React apps).`,
         );
       }
-      return client.actions[ref.name](input);
+      return client.actions[ref.name](...call);
     };
   }
   if (typeof ref === "function") return ref;
   throw new TypeError("useMutation() expects an action reference from #sp/api (api.<name>) or a function.");
 }
+
+const nothing = { files: [], loaded: 0, total: 0, pending: false };
+const none = () => {};
+/** What a mutation that takes no files shows. */
+const noUploads = {
+  getSnapshot: () => nothing,
+  subscribe: () => none,
+  start: () => Promise.reject(new TypeError("This mutation takes no files")),
+  add: none, pause: none, resume: none, retry: none, cancel: none, remove: none, clear: none,
+};
+
+/** The list that shows the uploads of an action's files. */
+function mutationUploads(target) {
+  const action = target?.__sp === "action" ? boundClient?.actions?.[target.name] : target;
+  return action?.[UPLOADS]?.() ?? noUploads;
+}
+
+/** Resolve the bucket before choosing its list, from `api.<bucket>`, its name or `client.files.<bucket>`. */
+function uploadBucket(bucket, client = boundClient) {
+  const name = typeof bucket === "string" ? bucket : bucket?.bucket;
+  const files = typeof bucket?.uploads === "function" ? bucket : client?.files?.[name];
+  if (!files?.uploads) {
+    throw new Error(
+      `useUpload("${name ?? ""}") requires a bound SpacePress client (call setClient(createClient()) in external React apps).`,
+    );
+  }
+  return files;
+}
+
+const withUploads = (list, args) => (list !== noUploads && args.length === 1 ? [...args, { uploads: list }] : args);
 
 /** A query's state from a cached snapshot, or `loading` when nothing is cached yet. */
 function cachedQueryState(cached, loading) {
@@ -154,7 +185,7 @@ async function runOptimistic(optimistic, run, args, client = boundClient) {
 }
 
 /**
- * Create React `useQuery`, `useLive`, and `useMutation` hooks bound to the caller's React
+ * Create React `useQuery`, `useLive`, `useAction`, `useMutation`, and `useUpload` hooks bound to the caller's React
  * (React 18+ or Preact via `preact/compat`). Pass a client to scope every reference to
  * that instance. Without one the hooks continue to use setClient().
  */
@@ -197,23 +228,39 @@ export function createHooks(React, scope) {
     return React.useSyncExternalStore(store.subscribe, store.snapshot, store.server);
   }
 
-  function useMutationHook(target, options = {}, client = scope) {
+  /** A different bucket, action or field must never reuse the previous list. */
+  function useList(make, target, purpose, transport) {
+    const list = React.useMemo(make, [target, purpose, transport]);
+    const { getSnapshot, subscribe, add: _, ...steer } = list;
+    return { list, uploads: { ...React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot), ...steer } };
+  }
+
+  function useUploadHook(bucket, options) {
+    const files = uploadBucket(bucket, scope);
+    const target = files[UPLOADS];
+    return useList(() => files.uploads(options), target?.route ?? files, options?.for, target?.transport).uploads;
+  }
+
+  function useMutationHook(target, options = {}, client = scope ?? boundClient) {
     const run = resolveAction(target, client);
     const actionName = target?.__sp === "action" ? target.name : undefined;
+    const action = actionName === undefined ? target : client?.actions?.[actionName];
+    const { list, uploads } = useList(() => mutationUploads(action), action?.[UPLOADS]);
     // A view can change Spaces or actions while a write is pending. Keep callbacks and
     // results with the binding that started the write, even when switching back.
     const binding = React.useMemo(() => Symbol(), [client, actionName]);
     const [state, setState] = React.useState({ binding, pending: 0, error: undefined });
-    const latest = React.useRef({ binding, run, options, client });
+    const latest = React.useRef({ binding, run, options, client, list });
     useLatestEffect(() => {
-      latest.current = { binding, run, options, client };
+      latest.current = { binding, run, options, client, list };
     });
     const mutate = React.useCallback(async (...args) => {
       const current = latest.current;
       if (current.binding !== binding) throw new Error("The SpacePress client or action changed. Run the action again.");
       setState((s) => ({ binding, pending: s.binding === binding ? s.pending + 1 : 1, error: undefined }));
       try {
-        const result = await runOptimistic(current.options.optimistic, current.run, args, current.client);
+        current.list.clear();
+        const result = await runOptimistic(current.options.optimistic, (...given) => current.run(...withUploads(current.list, given)), args, current.client);
         setState((s) => s.binding === binding ? { ...s, pending: s.pending - 1 } : s);
         return result;
       } catch (e) {
@@ -224,8 +271,12 @@ export function createHooks(React, scope) {
         throw e;
       }
     }, [binding]);
-    const reset = React.useCallback(() => setState((s) => s.binding === binding ? { ...s, error: undefined } : s), [binding]);
-    return { mutate, pending: state.binding === binding && state.pending > 0, error: state.binding === binding ? state.error : undefined, reset };
+    const reset = React.useCallback(() => {
+      if (latest.current.binding !== binding) return;
+      latest.current.list.clear();
+      setState((s) => s.binding === binding ? { ...s, error: undefined } : s);
+    }, [binding]);
+    return { mutate, pending: state.binding === binding && state.pending > 0, error: state.binding === binding ? state.error : undefined, reset, uploads };
   }
 
   function useAction(ref, options) {
@@ -239,7 +290,7 @@ export function createHooks(React, scope) {
     return { run: mutate, ...state };
   }
 
-  return { useQuery, useLive: useQuery, useMutation: useMutationHook, useAction };
+  return { useQuery, useLive: useQuery, useMutation: useMutationHook, useAction, useUpload: useUploadHook };
 }
 
 /**
@@ -309,11 +360,13 @@ export function useLive(queryOrFn, argsOrOptions, maybeOptions) {
  */
 export function useMutation(action, options = {}) {
   const run = resolveAction(action);
+  const list = mutationUploads(action);
   return {
-    mutate: (...args) => runOptimistic(options?.optimistic, run, args),
+    mutate: (...args) => runOptimistic(options?.optimistic, (...given) => run(...withUploads(list, given)), args),
     pending: false,
     error: undefined,
-    reset() {},
+    reset: list.clear,
+    uploads: steerable(list),
   };
 }
 
@@ -329,4 +382,18 @@ export async function uploadFile(bucket, file, options) {
     );
   }
   return client.files[name].upload(file, options);
+}
+
+/** A list as the hooks return it, read when asked. */
+function steerable({ getSnapshot, subscribe: _, add: __, ...steer }) {
+  const state = Object.fromEntries(Object.keys(nothing).map((key) => [key, { enumerable: true, get: () => getSnapshot()[key] }]));
+  return Object.defineProperties(steer, state);
+}
+
+/**
+ * Uploads to a `files()` bucket to show and steer: `const photos = useUpload(api.photos)`, then
+ * `photos.start(files)`. Compiles to reactive Interactivity API state in `"use client"` components.
+ */
+export function useUpload(bucket, options) {
+  return steerable(uploadBucket(bucket).uploads(options));
 }

@@ -28,6 +28,13 @@ final class BucketTarget implements UploadTarget {
 		if ( isset( $spec['key'] ) ) {
 			Files::key( $spec['key'] );
 		}
+		$this->allow_purpose( $spec, $viewer );
+	}
+
+	private function allow_purpose( array $spec, Viewer $viewer ): void {
+		if ( isset( $spec['for'] ) ) {
+			FileInput::allow( $spec['for'], $this->bucket_name, $viewer );
+		}
 	}
 
 	public function room( int $bytes ): void {
@@ -43,6 +50,7 @@ final class BucketTarget implements UploadTarget {
 	}
 
 	public function store( string $path, int $size, string $sha256, array $spec, Viewer $viewer ): int {
+		$this->allow_purpose( $spec, $viewer );
 		$response = Files::finalizeUpload(
 			$this->bucket_name,
 			static fn (): array => array(
@@ -59,9 +67,9 @@ final class BucketTarget implements UploadTarget {
 		return (int) $response->data['id'];
 	}
 
-	public function stored( int $id ): ?array {
+	public function stored( int $id, array $spec ): ?array {
 		$row = Files::storage()->getMany( array( $id ) )[ $id ] ?? null;
 
-		return null === $row ? null : Files::present( $row );
+		return null === $row ? null : Files::present( $row ) + ( isset( $spec['for'] ) ? array( 'ref' => FileInput::reference( $row, $spec['for'] ) ) : array() );
 	}
 }

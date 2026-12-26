@@ -2729,8 +2729,7 @@ export function createClient(options: ClientOptions = {}): Client {
     const sent: [Blob, string][] = [];
     const waits: Promise<void>[] = [];
     const attach = async (value: unknown, bucket: string, purpose: string): Promise<unknown> => {
-      if (typeof value === "string") return value;
-      let file = value as { ref?: string; ownerId?: number | null };
+      let file = (typeof value === "string" ? { ref: value } : value) as { ref?: string; ownerId?: number | null };
       if (value instanceof Blob) {
         // A guest's earlier upload can be from before they were one.
         const keys = (from === guestSid && guestFromNobody ? [guestFromSid, from] : [from]).map((sid) => `${clientKey} ${sid} ${purpose}`);
@@ -2741,7 +2740,8 @@ export function createClient(options: ClientOptions = {}): Client {
         file = await task.result;
       }
       if (typeof file?.ref !== "string") throw authError(422, "invalid_file_ref", `Pass a File, or a file uploaded with { for: "${purpose}" }`);
-      unowned ||= file.ownerId === null;
+      // FileInput signs id.owner.signature. Owner 0 selects the signed-out request even for a bare ref.
+      unowned ||= file.ownerId === null || /^[1-9]\d*\.0\./.test(file.ref);
       return file.ref;
     };
     const walk = (from: unknown, to: unknown, [key, ...rest]: string[], bucket: string, purpose: string, pointer: string): void => {

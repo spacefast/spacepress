@@ -235,32 +235,33 @@ export function createHooks(React) {
     return React.useSyncExternalStore(store.subscribe, store.snapshot, store.server);
   }
 
-  /** One list for as long as `key` stays. */
-  function useList(make, key = "") {
-    const [held, hold] = React.useState(() => ({ key, list: make() }));
-    let { list } = held;
-    if (held.key !== key) hold({ key, list: (list = make()) });
+  /** A different bucket, action or field must never reuse the previous list. */
+  function useList(make, target, purpose) {
+    const list = React.useMemo(make, [target, purpose]);
     const { getSnapshot, subscribe, add: _, ...steer } = list;
     return { list, uploads: { ...React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot), ...steer } };
   }
 
   function useUploadHook(bucket, options) {
-    return useList(() => bucketUploads(bucket, options), `${typeof bucket === "string" ? bucket : bucket?.bucket ?? bucket?.[UPLOADS]} ${options?.for}`).uploads;
+    const target = typeof bucket?.uploads === "function" ? bucket[UPLOADS] ?? bucket : bucket?.bucket ?? bucket;
+    return useList(() => bucketUploads(bucket, options), target, options?.for).uploads;
   }
 
   function useMutationHook(target, options = {}) {
     const run = resolveAction(target);
-    const { list, uploads } = useList(() => mutationUploads(target));
+    const action = target?.__sp === "action" ? boundClient?.actions?.[target.name] : target;
+    const { list, uploads } = useList(() => mutationUploads(action), action?.[UPLOADS]);
     const [state, setState] = React.useState({ pending: 0, error: undefined });
-    const latest = React.useRef({ run, options });
+    const latest = React.useRef({ run, options, list });
     useLatestEffect(() => {
-      latest.current = { run, options };
+      latest.current = { run, options, list };
     });
     const mutate = React.useCallback(async (...args) => {
       setState((s) => ({ pending: s.pending + 1, error: undefined }));
       try {
+        const { run, options, list } = latest.current;
         list.clear();
-        const result = await runOptimistic(latest.current.options.optimistic, (...given) => latest.current.run(...withUploads(list, given)), args);
+        const result = await runOptimistic(options.optimistic, (...given) => run(...withUploads(list, given)), args);
         setState((s) => ({ ...s, pending: s.pending - 1 }));
         return result;
       } catch (e) {
@@ -272,7 +273,7 @@ export function createHooks(React) {
       }
     }, []);
     const reset = React.useCallback(() => {
-      list.clear();
+      latest.current.list.clear();
       setState((s) => ({ ...s, error: undefined }));
     }, []);
     return { mutate, pending: state.pending > 0, error: state.error, reset, uploads };

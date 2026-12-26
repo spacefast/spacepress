@@ -158,7 +158,6 @@ async function attemptFile(send, file, options, fields, trace) {
             ...more
         });
     let part = Math.min(WHOLE, limit);
-    let address;
     let misses = 0;
     let refusedSize = 0;
     let reached = 0;
@@ -178,7 +177,7 @@ async function attemptFile(send, file, options, fields, trace) {
                 const headers = {
                     ...TUS,
                     "upload-length": String(total),
-                    ...metadata(address !== undefined ? {
+                    ...metadata(trace.address !== undefined ? {
                         same: "1"
                     } : {})
                 };
@@ -190,7 +189,7 @@ async function attemptFile(send, file, options, fields, trace) {
                         signal: limited
                     }));
                 if (typeof state?.id !== "string") throw unusable("The site did not say where the upload is");
-                address = state.id;
+                trace.address = state.id;
                 if (typeof state.offset === "number" && state.offset > reached) {
                     reached = state.offset;
                     failures = 0;
@@ -206,7 +205,7 @@ async function attemptFile(send, file, options, fields, trace) {
                 if (!patch) headers["x-http-method-override"] = "PATCH";
                 if (offset + bytes.byteLength === total) trace.last = true;
                 state = await timed(signal, (limited)=>send({
-                        path: `/tus/${address}`,
+                        path: `/tus/${trace.address}`,
                         method: patch ? "PATCH" : "POST",
                         headers,
                         body: bytes,
@@ -306,9 +305,9 @@ export function steeredUpload(send, file, given, fields, around) {
         filename: given.filename,
         uploadId
     };
+    const restored = given.uploadId !== undefined;
     const trace = {
-        task: true,
-        begun: given.uploadId !== undefined
+        task: true
     };
     const changes = listeners();
     let state = {
@@ -376,7 +375,7 @@ export function steeredUpload(send, file, given, fields, around) {
     let cancelled;
     const end = async ()=>{
         halt();
-        const uncertain = trace.whole || trace.last;
+        const uncertain = restored || trace.whole || trace.last;
         set({
             phase: uncertain ? "cancelling" : "cancelled",
             error: undefined
@@ -3102,8 +3101,9 @@ export function createClient(SCHEMA, options = {}) {
         const sent = [];
         const waits = [];
         const attach = async (value, bucket, purpose)=>{
-            if (typeof value === "string") return value;
-            let file = value;
+            let file = typeof value === "string" ? {
+                ref: value
+            } : value;
             if (value instanceof Blob) {
                 const keys = (from === guestSid && guestFromNobody ? [
                     guestFromSid,
@@ -3123,7 +3123,7 @@ export function createClient(SCHEMA, options = {}) {
                 file = await task.result;
             }
             if (typeof file?.ref !== "string") throw authError(422, "invalid_file_ref", `Pass a File, or a file uploaded with { for: "${purpose}" }`);
-            unowned ||= file.ownerId === null;
+            unowned ||= file.ownerId === null || /^[1-9]\d*\.0\./.test(file.ref);
             return file.ref;
         };
         const walk = (from, to, [key, ...rest], bucket, purpose, pointer)=>{

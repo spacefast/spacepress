@@ -70,6 +70,15 @@ pub const HOOKS: &[&str] = &[
 /// What `useUpload()` returns besides its state. Those of a mutation's `uploads` are the same without `start`.
 const UPLOAD_METHODS: &[&str] = &["start", "pause", "resume", "retry", "cancel", "remove", "clear"];
 
+/// A property named by a dot or a string literal in brackets.
+fn named_property(expr: &Expr) -> Option<(&Expr, &str)> {
+    match &expr.kind {
+        ExprKind::Member { obj, prop, .. } => Some((obj, prop)),
+        ExprKind::Index { obj, index, .. } if let ExprKind::Str(prop) = &index.kind => Some((obj, prop)),
+        _ => None,
+    }
+}
+
 fn is_live_read(op: &str) -> bool {
     matches!(op, "list" | "get" | "count" | "paginate")
 }
@@ -1366,8 +1375,8 @@ impl Analysis {
 
     /// The field whose uploads `e` is, and whether they are a mutation's: `photos` or `save.uploads`.
     fn uploads_of<'e>(&self, e: &'e Expr, scope: &Scope) -> Option<(&'e str, bool)> {
-        let (root, of_mutation) = match &e.kind {
-            ExprKind::Member { obj, prop, .. } if prop == "uploads" => (&**obj, true),
+        let (root, of_mutation) = match named_property(e) {
+            Some((obj, "uploads")) => (obj, true),
             _ => (e, false),
         };
         let ExprKind::Ident(name) = &root.kind else { return None };
@@ -1522,8 +1531,8 @@ impl Analysis {
                         self.bindings.get(n),
                         Some(Binding::Action | Binding::ServerAction(_) | Binding::UploadFile)
                     ),
-                    ExprKind::Call { callee, .. } if matches!(&callee.kind, ExprKind::Member { obj, .. } if self.uploads_of(obj, &Scope::default()).is_some()) => {
-                        true
+                    ExprKind::Call { callee, .. } => {
+                        named_property(callee).is_some_and(|(obj, _)| self.uploads_of(obj, &Scope::default()).is_some())
                     }
                     ExprKind::Member { obj, prop, .. } if matches!(prop.as_str(), "mutate" | "reset") => {
                         matches!(&obj.kind, ExprKind::Ident(n) if matches!(self.bindings.get(n), Some(Binding::Mutation(_))))
@@ -2342,8 +2351,9 @@ impl Analysis {
             }
             ExprKind::Cond(c, t, f) => format!("({} ? {} : {})", js(c)?, js(t)?, js(f)?),
             ExprKind::Sequence(xs) => format!("({})", xs.iter().map(js).collect::<Result<Vec<_>>>()?.join(", ")),
-            ExprKind::Member { obj, prop, .. }
-                if UPLOAD_METHODS.contains(&prop.as_str()) && self.uploads_of(obj, scope).is_some() =>
+            _ if let Some((obj, prop)) = named_property(e)
+                && UPLOAD_METHODS.contains(&prop)
+                && self.uploads_of(obj, scope).is_some() =>
             {
                 return Err(refuse(
                     e.span,
@@ -2351,9 +2361,8 @@ impl Analysis {
                     format!("write `() => photos.{prop}(…)`"),
                 ));
             }
-            ExprKind::Member { obj, prop, .. }
-                if prop == "uploads"
-                    && matches!(&obj.kind, ExprKind::Ident(n) if !scope.locals.contains(n)
+            _ if let Some((obj, "uploads")) = named_property(e)
+                && matches!(&obj.kind, ExprKind::Ident(n) if !scope.locals.contains(n)
                         && self.mutations.iter().any(|m| m.field == *n && !m.takes_files)) =>
             {
                 return Err(refuse(
@@ -2492,9 +2501,17 @@ impl Analysis {
                         Some(Binding::Action) => format!("{}({})", scope.scoped(format!("actions.{n}")), argv()?),
                         _ => format!("{}{}({})", js(callee)?, if *optional { "?." } else { "" }, argv()?),
                     },
-                    ExprKind::Member { obj, prop, .. } if self.uploads_of(obj, scope).is_some() => {
-                        let (field, of_mutation) = self.uploads_of(obj, scope).expect("checked");
-                        if !UPLOAD_METHODS.contains(&prop.as_str()) || (of_mutation && prop == "start") {
+                    ExprKind::Member { obj, .. } | ExprKind::Index { obj, .. }
+                        if let Some((field, of_mutation)) = self.uploads_of(obj, scope) =>
+                    {
+                        let Some((_, prop)) = named_property(callee) else {
+                            return Err(refuse(
+                                callee.span,
+                                "an upload method needs a fixed name",
+                                "use a dot or a string literal, such as `photos.pause()`",
+                            ));
+                        };
+                        if !UPLOAD_METHODS.contains(&prop) || (of_mutation && prop == "start") {
                             return Err(refuse(
                                 e.span,
                                 format!("uploads have no `.{prop}()` here"),
@@ -2513,7 +2530,7 @@ impl Analysis {
                             _ => {
                                 return Err(refuse(
                                     e.span,
-                                    match prop.as_str() {
+                                    match prop {
                                         "start" => "`.start()` takes a file or a list of files".to_string(),
                                         "clear" => "`.clear()` takes no argument".to_string(),
                                         _ => format!("`.{prop}()` takes an `uploadId`, or nothing for all"),

@@ -229,25 +229,25 @@ export function createHooks(React: ReactLike, client?: Pick<Client, "cache">): H
     return React.useSyncExternalStore(store.subscribe, store.snapshot, store.server);
   }
 
-  /** One list for as long as `key` stays. */
-  function useList<T>(make: () => UploadList<T>, key = ""): { list: UploadList<T>; uploads: Uploads<T> } {
-    const [held, hold] = React.useState(() => ({ key, list: make() }));
-    let { list } = held;
-    if (held.key !== key) hold({ key, list: (list = make()) });
+  /** A different bucket, action or field must never reuse the previous list. */
+  function useList<T>(make: () => UploadList<T>, target: unknown, purpose?: string): { list: UploadList<T>; uploads: Uploads<T> } {
+    const list = React.useMemo(make, [target, purpose]);
     const { getSnapshot, subscribe, add: _, ...steer } = list;
     return { list, uploads: { ...React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot), ...steer } };
   }
 
   function useUpload<T, O>(bucket: { uploads(options?: O): UploadList<T> }, options?: O): Uploads<T> {
-    return useList(() => bucket.uploads(options), `${(bucket as { [UPLOADS]?: string })[UPLOADS]} ${(options as { for?: string } | undefined)?.for}`).uploads;
+    const target = (bucket as { [UPLOADS]?: string })[UPLOADS] ?? bucket;
+    return useList(() => bucket.uploads(options), target, (options as { for?: string } | undefined)?.for).uploads;
   }
 
   function useMutation<A extends unknown[], R>(run: (...args: A) => Promise<R>, options: UseMutationOptions<A> = {}): Mutation<A, R> {
-    const { list, uploads } = useList<PrivateFile>(() => (run as unknown as { [UPLOADS]?: () => UploadList<PrivateFile> })[UPLOADS]?.() ?? noUploads);
+    const make = (run as { [UPLOADS]?: () => UploadList<PrivateFile> })[UPLOADS];
+    const { list, uploads } = useList(() => make?.() ?? noUploads, make);
     const [state, setState] = React.useState<{ pending: number; error: Error | undefined }>({ pending: 0, error: undefined });
-    const latest = React.useRef({ run, options });
+    const latest = React.useRef({ run, options, list });
     useLatestEffect(() => {
-      latest.current = { run, options };
+      latest.current = { run, options, list };
     });
     const mutate = React.useCallback(async (...args: A): Promise<R> => {
       const updates: { settle(): void; rollback(): void }[] = [];
@@ -280,9 +280,10 @@ export function createHooks(React: ReactLike, client?: Pick<Client, "cache">): H
       }) as OptimisticStore;
       setState((s) => ({ pending: s.pending + 1, error: undefined }));
       try {
-        latest.current.options.optimistic?.(store, ...args);
+        const { run, options, list } = latest.current;
+        options.optimistic?.(store, ...args);
         list.clear();
-        const result = await (latest.current.run as (...args: unknown[]) => Promise<R>)(...args, ...(list !== noUploads && args.length === 1 ? [{ uploads: list }] : []));
+        const result = await (run as (...args: unknown[]) => Promise<R>)(...args, ...(list !== noUploads && args.length === 1 ? [{ uploads: list }] : []));
         for (const update of updates) update.settle();
         setState((s) => ({ ...s, pending: s.pending - 1 }));
         return result;
@@ -294,7 +295,7 @@ export function createHooks(React: ReactLike, client?: Pick<Client, "cache">): H
       }
     }, []);
     const reset = React.useCallback(() => {
-      list.clear();
+      latest.current.list.clear();
       setState((s) => ({ ...s, error: undefined }));
     }, []);
     return { mutate, pending: state.pending > 0, error: state.error, reset, uploads };

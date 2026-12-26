@@ -465,7 +465,7 @@ function uploadSite(options: { chunkBytes?: unknown; older?: boolean; whole?: bo
       const id = address(meta.uploadId);
       let upload = uploads.get(id);
       if (upload && upload.owner !== owner) return refuse(409, "session_changed");
-      if (!upload?.file && (upload?.digest !== meta.digest || upload?.size !== size)) upload = undefined;
+      if (!upload?.file && ((!meta.digest && !meta.same) || upload?.digest !== meta.digest || upload?.size !== size)) upload = undefined;
       upload ??= { parts: Buffer.alloc(0), size, digest: meta.digest, filename: meta.filename, owner, for: meta.for };
       uploads.set(id, upload);
       return Response.json({ data: { id, offset: upload.parts.length, size, file: upload.file ? answer(upload.file.id, meta.for) : null } }, { status: 201 });
@@ -481,7 +481,7 @@ function uploadSite(options: { chunkBytes?: unknown; older?: boolean; whole?: bo
     if (owner === null && address(headers.get("idempotency-key") ?? "") !== path.slice("/tus/".length)) return refuse(403, "forbidden");
     const bytes = Buffer.from(body as ArrayBuffer);
     if (Number(headers.get("upload-offset")) !== upload.parts.length) return refuse(409, "upload_offset_mismatch");
-    assert.equal(headers.get("upload-checksum"), `sha256 ${createHash("sha256").update(bytes).digest("base64")}`);
+    assert.equal(headers.get("upload-checksum"), crypto.subtle ? `sha256 ${createHash("sha256").update(bytes).digest("base64")}` : null);
     upload.parts = Buffer.concat([upload.parts, bytes]);
     if (upload.parts.length < upload.size) return new Response(null, { status: 204 });
     upload.file = store(upload.parts, upload.filename);
@@ -657,6 +657,39 @@ test("an upload task pauses, resumes from the bytes the site has, and keeps each
   assert.ok(bytesSent(site) <= 4 * MIB, "at most the part that was on its way was sent again");
 });
 
+test("without a digest only the same task continues from its earlier parts", async () => {
+  const saved = Object.getOwnPropertyDescriptor(globalThis, "crypto")!;
+  const random = crypto.getRandomValues.bind(crypto);
+  Object.defineProperty(globalThis, "crypto", { configurable: true, value: { getRandomValues: random } });
+  try {
+    for (const restore of [false, true]) {
+      const site = uploadSite({ chunkBytes: MIB });
+      const bucket = mod.createClient({ url, fetch: site.fetch }).files.decks;
+      const bytes = Buffer.alloc(MIB + 3, 1);
+      const task = bucket.uploadTask(new Blob([bytes]));
+      const stop = task.subscribe(() => {
+        if (task.getSnapshot().loaded === MIB) {
+          stop();
+          task.pause();
+        }
+      });
+      await reaches(task, "paused");
+      site.sent.length = 0;
+      if (restore) {
+        bytes[0] = 2;
+        await bucket.uploadTask(new Blob([bytes]), { uploadId: task.uploadId }).result;
+      } else {
+        task.resume();
+        await task.result;
+      }
+      assert.equal(bytesSent(site), restore ? bytes.length : 3);
+      assert.deepEqual(site.files[0].bytes, bytes);
+    }
+  } finally {
+    Object.defineProperty(globalThis, "crypto", saved);
+  }
+});
+
 test("a listener that pauses or cancels while an upload resumes is obeyed, and nothing more is sent", async () => {
   for (const act of ["cancel", "pause", "pause and resume"]) {
     const site = uploadSite({ chunkBytes: MIB });
@@ -714,6 +747,21 @@ test("a stopped attempt that still gets the file stops the next one, and no late
   task.retry();
   await task.cancel();
   assert.equal(task.getSnapshot().phase, "stored");
+});
+
+test("cancelling a restored task before it starts returns the stored file to every waiter", async () => {
+  const site = uploadSite();
+  const bucket = mod.createClient({ url, fetch: site.fetch }).files.decks;
+  const file = new File(["report"], "report.txt");
+  const uploadId = crypto.randomUUID();
+  const stored = await bucket.upload(file, { uploadId });
+  const task = bucket.uploadTask(file, { uploadId });
+  const first = task.result;
+  const ended = task.cancel();
+  assert.equal(task.getSnapshot().phase, "cancelling");
+  await ended;
+  assert.deepEqual([await first, await task.result, task.getSnapshot().file, task.getSnapshot().phase], [stored, stored, stored, "stored"]);
+  assert.equal(site.files.length, 1);
 });
 
 test("a cancelled upload leaves no parts, and one that was stored in the meantime is stored", async () => {
@@ -839,7 +887,8 @@ test("an action goes as the signed-out visitor whose files it takes, when anothe
       if (String(input).includes("/submit-report/run")) return seenAs.push(as) === 1 ? refusedWith(500, "down") : json(200, { ok: true });
       const answer = await site.fetch(input, init);
       await held;
-      return Response.json({ data: { ...(await answer.json()).data, ownerId: null } }, { status: answer.status });
+      const { id } = (await answer.json()).data;
+      return Response.json({ data: { id, ownerId: null, ref: `${id}.0.${"a".repeat(64)}` } }, { status: answer.status });
     },
   });
   const attachment = new File(["x"], "x.txt");
@@ -850,9 +899,12 @@ test("an action goes as the signed-out visitor whose files it takes, when anothe
   assert.equal(await sent, "down");
   await client.actions.submitReport({ attachment });
   assert.equal(site.files.length, 2, "the retry uses the file from before the guest");
-  await client.actions.submitReport({ attachment: await early });
+  const stored = await early;
+  await client.actions.submitReport({ attachment: stored });
+  await client.actions.submitReport({ attachment: stored.ref });
+  await client.actions.submitReport({ attachment: `3.9.${"b".repeat(64)}` });
   await client.actions.submitReport({ title: "no file" });
-  assert.deepEqual(seenAs, [null, null, null, "Bearer za_1"]);
+  assert.deepEqual(seenAs, [null, null, null, null, "Bearer za_1", "Bearer za_1"]);
 });
 
 test("a failed upload continues with retry, and three of a list run at a time", async () => {
@@ -988,12 +1040,22 @@ test("the hooks show the uploads of a bucket and of an action's files", async ()
     const two = renderer();
     const actions = createHooks(two.React);
     const submit = () => two.render(() => actions.useMutation(client.actions.submitReport));
+    // Both callbacks stay callable when the selected action starts taking a file.
+    const first = two.render(() => actions.useMutation(async () => "plain"));
+    submit();
     const input = { attachment: new File(["the report"], "r.txt") };
-    await submit().mutate(input).catch(() => {});
+    await first.mutate(input).catch(() => {});
     assert.deepEqual([submit().uploads.files.map((f: any) => `${f.name} ${f.phase}`), submit().error.code, submit().pending], [["r.txt stored"], "down", false]);
     assert.deepEqual([await submit().mutate(input), submit().error, site.files.length], [{ ok: true }, undefined, 4]);
-    submit().reset();
+    first.reset();
     assert.deepEqual(submit().uploads.files, []);
+    const other = reportSite(() => json(200, {}));
+    const adapter = { uploads: client.files.decks.uploads };
+    const next = { uploads: other.client.files.decks.uploads };
+    one.render(() => hooks.useUpload(adapter));
+    await one.render(() => hooks.useUpload(next)).start(new File(["x"], "next.txt"));
+    assert.deepEqual(other.site.files.map((file) => file.filename), ["next.txt"]);
+    assert.equal(one.render(() => hooks.useUpload(next)).files.length, 1);
   }
 });
 

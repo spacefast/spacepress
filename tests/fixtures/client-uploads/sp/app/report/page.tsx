@@ -11,7 +11,7 @@ export default function ReportPage() {
         {state.result && <p role="status">Report {state.result.id} has file {state.result.attachment ?? "none"}</p>}
         {state.error && <p role="alert">{state.error.message}</p>}
         <input name="title" />
-        <input name="attachment" type="file" />
+        <input name="attachment" type="file" multiple={false} />
         <button>Send</button>
       </form>
       <Report title="From an island" />

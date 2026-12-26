@@ -436,8 +436,9 @@ final class ResumableUpload {
 				db()->transaction(
 					static function () use ( $old, $where ): void {
 						// Again under the row's lock: its upload may have continued meanwhile.
-						if ( self::run( "SELECT `id` FROM {uploads} WHERE `id` = ? AND $where FOR UPDATE", array( $old['id'], self::now() ) ) !== array() ) {
-							self::forget( $old['id'] );
+						$row = self::run( "SELECT `spec` FROM {uploads} WHERE `id` = ? AND $where FOR UPDATE", array( $old['id'], self::now() ) )[0] ?? null;
+						if ( null !== $row ) {
+							self::forget( $old['id'], (string) $row['spec'] );
 						}
 					}
 				);
@@ -447,22 +448,30 @@ final class ResumableUpload {
 		}
 	}
 
-	/** Its row goes last: while bytes could not be removed, it is all that knows of them. It stays expired, behind the others, for the next sweep. */
-	private static function forget( string $id ): void {
-		if ( self::unlink( $id ) ) {
-			self::run( 'DELETE FROM {uploads} WHERE `id` = ?', array( $id ) );
-		} else {
+	/** Retry failed cleanup behind the other expired uploads. Keep a recent cancellation even after its bytes are gone. */
+	private static function forget( string $id, string $spec ): void {
+		if ( ! self::unlink( $id ) ) {
 			self::run( 'UPDATE {uploads} SET `expiresAt` = ? WHERE `id` = ?', array( self::now() - 1, $id ) );
+			return;
+		}
+		$until = (int) ( json_decode( $spec, true )['cancelled'] ?? 0 );
+		if ( $until > self::now() ) {
+			self::run( 'UPDATE {uploads} SET `received` = 0, `expiresAt` = ? WHERE `id` = ?', array( $until, $id ) );
+		} else {
+			self::run( 'DELETE FROM {uploads} WHERE `id` = ?', array( $id ) );
 		}
 	}
 
-	/** Its bytes go at once. The row stays for an hour without them, so that a whole file still on its way is not stored. */
+	/** Refuse a whole file still on its way for an hour. If parts remain, make them eligible for the next sweep immediately. */
 	private static function cancel( array $row ): void {
-		if ( self::unlink( $row['id'] ) ) {
-			self::save( $row['id'], array( 'cancelled' => true ) + $row['spec'], $row['size'], 0, null );
-		} else {
-			self::forget( $row['id'] );
-		}
+		$gone  = self::unlink( $row['id'] );
+		$now   = self::now();
+		$until = $now + self::EMPTY_TTL;
+		$spec  = array( 'cancelled' => $until ) + $row['spec'];
+		self::run(
+			'UPDATE {uploads} SET `spec` = ?, `received` = ?, `digest` = NULL, `expiresAt` = ? WHERE `id` = ?',
+			array( self::encode( $spec ), $gone ? 0 : $row['received'], $gone ? $until : $now - 1, $row['id'] )
+		);
 	}
 
 	/** Whether an unfinished upload can continue: it has not expired, and its bytes are still here. */

@@ -8914,6 +8914,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         // value of an edit form; a `value` the page sets wins); `checked` checks the box or option
         // again when its value was sent (over a `defaultChecked`); `none` only marks the field. One text box can't hold a list's values, so a list field's
         // boxes are refilled only when they are checkboxes.
+        let multiple = attr("multiple").is_some_and(|v| !matches!(v.kind, ExprKind::Bool(false)));
         let (mode, option) = match kind.as_deref() {
             Some("submit") => return Ok(None),
             Some("checkbox" | "radio") if set(&["checked"]) => ("none", None),
@@ -8923,9 +8924,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 Some(None) => ("none", None),
             },
             Some("password" | "hidden" | "file") | None => ("none", None),
-            Some("select") if attr("multiple").is_some_and(|v| !matches!(v.kind, ExprKind::Bool(false))) => {
-                ("none", None)
-            }
+            Some("select") if multiple => ("none", None),
             _ if *list || name.ends_with("[]") || set(&["value"]) => ("none", None),
             _ => ("value", None),
         };
@@ -8933,7 +8932,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         if kind.as_deref() == Some("file")
             && let (Some(purpose), Some(bucket)) = (&input.purpose, &input.bucket)
         {
-            if set(&["multiple"]) {
+            if multiple {
                 return err_help(
                     name_expr.span,
                     format!("`{field}` takes one file"),

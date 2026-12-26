@@ -96,6 +96,8 @@ interface UploadTrace {
   whole?: boolean;
   /** Parts of the file may be there. */
   begun?: boolean;
+  /** Only this task has handled this very Blob at that address. A retained uploadId alone cannot say so. */
+  address?: string;
   /** The last part was sent, and no answer said what became of it. */
   last?: boolean;
 }
@@ -198,8 +200,6 @@ async function attemptFile(send: SpacePressUploadSend, file: Blob, options: Spac
   const digest = await digestOf(file, signal);
   const metadata = (more: Record<string, string>) => uploadMetadata({ filename, uploadId: id, ...(digest === undefined ? {} : { digest }), ...fields, ...more });
   let part = Math.min(WHOLE, limit);
-  /** The upload's address, which the site gives when it begins. The `uploadId` itself never goes into a URL. */
-  let address: string | undefined;
   /** Parts lost in a row, and the last size lost twice in a row that has not got through since. */
   let misses = 0;
   let refusedSize = 0;
@@ -219,12 +219,12 @@ async function attemptFile(send: SpacePressUploadSend, file: Blob, options: Spac
     try {
       let state: { id?: unknown; offset?: unknown; file?: unknown } | null | undefined;
       if (offset === undefined || bytes === undefined) {
-        // Begins the upload, or says where it stands. `same`: this call sent the earlier parts, from this very file.
-        const headers = { ...TUS, "upload-length": String(total), ...metadata(address !== undefined ? { same: "1" } : {}) };
+        // Begins the upload, or says where it stands. `same` also covers a previous attempt by this task.
+        const headers = { ...TUS, "upload-length": String(total), ...metadata(trace.address !== undefined ? { same: "1" } : {}) };
         trace.begun = true;
         state = (await timed(signal, (limited) => send({ path: "/tus", method: "POST", headers, signal: limited }))) as typeof state;
         if (typeof state?.id !== "string") throw unusable("The site did not say where the upload is");
-        address = state.id;
+        trace.address = state.id;
         if (typeof state.offset === "number" && state.offset > reached) {
           reached = state.offset;
           failures = 0;
@@ -235,7 +235,7 @@ async function attemptFile(send: SpacePressUploadSend, file: Blob, options: Spac
         if (!patch) headers["x-http-method-override"] = "PATCH";
         if (offset + bytes.byteLength === total) trace.last = true;
         state = (await timed(signal, (limited) =>
-          send({ path: `/tus/${address}`, method: patch ? "PATCH" : "POST", headers, body: bytes, signal: limited }))) as typeof state;
+          send({ path: `/tus/${trace.address}`, method: patch ? "PATCH" : "POST", headers, body: bytes, signal: limited }))) as typeof state;
         through = true;
         misses = 0;
         if (bytes.byteLength >= refusedSize) refusedSize = 0;
@@ -323,7 +323,7 @@ export interface SpacePressUploadState<T = unknown> extends SpacePressUploadProg
   readonly type: string;
   /**
    * `stored` is the only one that says the site has the file; `loaded` can reach `total` just before.
-   * `cancelling` is a cancelled upload whose last bytes were already sent: the site is asked whether it stored the file.
+   * `cancelling` means the last bytes may have arrived, possibly before a reload. The site is asked whether it stored the file.
    */
   readonly phase: SpacePressUploadPhase;
   /** The stored file. */
@@ -367,8 +367,9 @@ export function uploadTask<T = unknown>(send: SpacePressUploadSend, file: Blob, 
 export function steeredUpload<T>(send: SpacePressUploadSend, file: Blob, given: SpacePressUploadTaskOptions, fields: Record<string, string>, around: (attempt: () => Promise<unknown>, signal: AbortSignal) => Promise<unknown>): SpacePressUploadTask<T> {
   const uploadId = given.uploadId ?? randomId();
   const options = { filename: given.filename, uploadId };
-  // Under an id the caller kept, an earlier page may have sent parts.
-  const trace: UploadTrace = { task: true, begun: given.uploadId !== undefined };
+  // An earlier page may already have sent the entire file under an id the caller kept.
+  const restored = given.uploadId !== undefined;
+  const trace: UploadTrace = { task: true };
   const changes = listeners();
   let state: SpacePressUploadState<T> = { uploadId, name: nameOf(file, given.filename), type: file.type, phase: "uploading", loaded: 0, total: file.size, file: undefined, error: undefined };
   const set = (next: Partial<SpacePressUploadState<T>>) => {
@@ -408,7 +409,7 @@ export function steeredUpload<T>(send: SpacePressUploadSend, file: Blob, given: 
   let cancelled: Promise<void> | undefined;
   const end = async () => {
     halt();
-    const uncertain = trace.whole || trace.last;
+    const uncertain = restored || trace.whole || trace.last;
     set({ phase: uncertain ? "cancelling" : "cancelled", error: undefined });
     if (!uncertain && !trace.begun) return;
     try {

@@ -8,27 +8,36 @@ import { useEffect, useRef, useState } from "react";
 export const islandRuntime = "react";
 
 type Conversation = {
+  running?: boolean;
   messages: { role: "user" | "assistant"; content: string }[];
-  pending: { id: string; tool: string; input: { orderId: number } } | null;
+  pending: { id: string; tool: string; input: { orderId: number; flagged?: boolean } } | null;
 };
 type Turn = { message: string } | { approvalId: string; decision: "approve" | "deny" };
 
 async function conversation(turn?: Turn, signal?: AbortSignal): Promise<Conversation> {
   const script = document.getElementById("wp-script-module-data-@spacepress/client");
-  const { root, nonce, user } = JSON.parse(script?.textContent || "{}");
-  if (!root || !nonce || !user) throw new Error("Sign in again to continue.");
-  const response = await fetch(root + "spacepress/v1/agents/support", {
-    method: turn ? "POST" : "GET",
-    credentials: "same-origin",
-    mode: "same-origin",
-    cache: "no-store",
-    headers: { "X-WP-Nonce": nonce, "X-SpacePress-User": String(user), "Content-Type": "application/json" },
-    body: JSON.stringify(turn),
-    signal,
-  });
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.message || result.detail || "Couldn’t load the conversation.");
-  return result;
+  const { root, api, nonce, user } = JSON.parse(script?.textContent || "{}");
+  if (!root || !api || !nonce || !user) throw new Error("Sign in again to continue.");
+  const deadline = Date.now() + 120_000;
+  while (true) {
+    const response = await fetch(root + api.slice(1) + "/agents/support", {
+      method: turn ? "POST" : "GET",
+      credentials: "same-origin",
+      mode: "same-origin",
+      cache: "no-store",
+      headers: { "X-WP-Nonce": nonce, "X-SpacePress-User": String(user), "Content-Type": "application/json" },
+      body: JSON.stringify(turn),
+      signal,
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.message || result.detail || "Couldn’t load the conversation.");
+    if (!result.data.running) return result.data;
+    if (Date.now() >= deadline) throw new Error("Still working. Reload the conversation to check progress.");
+    // A disconnected browser can resume with GET. Never resend the message or decision.
+    turn = undefined;
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    signal?.throwIfAborted();
+  }
 }
 
 function history({ messages }: Conversation): UIMessage[] {
@@ -87,6 +96,7 @@ export function Chat() {
   }, [messages, pending, isLoading]);
 
   const waiting = isLoading || busy;
+  const removing = pending?.input.flagged === false;
   return (
     <section aria-label="Order conversation">
       <div ref={log} role="log" aria-label="Messages">
@@ -112,15 +122,16 @@ export function Chat() {
         </div>
       ) : pending ? (
         <div className="review">
-          {pending.tool === "flagOrder" && Number.isInteger(pending.input.orderId) ? (
+          {pending.tool === "flagOrder" && pending.input.orderId === 7
+            && (pending.input.flagged === undefined || typeof pending.input.flagged === "boolean") ? (
             <>
-              <h2>Flag order #{pending.input.orderId} for follow-up?</h2>
+              <h2>{removing ? "Remove the follow-up flag from order #7?" : "Flag order #7 for follow-up?"}</h2>
               <button type="button" className="primary" disabled={waiting}
-                onClick={() => void load({ approvalId: pending.id, decision: "approve" })}>Flag order</button>
+                onClick={() => void load({ approvalId: pending.id, decision: "approve" })}>{removing ? "Remove flag" : "Flag order"}</button>
             </>
           ) : <p>This action isn’t supported here.</p>}
           <button type="button" disabled={waiting}
-            onClick={() => void load({ approvalId: pending.id, decision: "deny" })}>Don’t flag</button>
+            onClick={() => void load({ approvalId: pending.id, decision: "deny" })}>Keep unchanged</button>
         </div>
       ) : (
         <form onSubmit={(event) => {

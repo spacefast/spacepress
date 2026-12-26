@@ -1197,6 +1197,19 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
             let _ = writeln!(out, "        {} => [{}],", php_str(class), php_strs(fields));
         }
     }
+    if !schema.agents.is_empty() {
+        out.push_str("    ],\n    'agents' => [\n");
+        for (name, agent) in &schema.agents {
+            let _ = writeln!(
+                out,
+                "        {} => ['instructions' => {}, 'tools' => [{}], 'access' => 'authenticated', 'maxSteps' => {}],",
+                php_str(name),
+                php_str(&agent.instructions),
+                php_strs(&agent.tools),
+                agent.max_steps,
+            );
+        }
+    }
     if !schema.wp_hooks.is_empty() {
         out.push_str("    ],\n    'wpHooks' => [\n");
         for h in &schema.wp_hooks {

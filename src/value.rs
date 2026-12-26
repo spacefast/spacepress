@@ -137,6 +137,8 @@ pub enum Value {
     Store(Rc<ActionVal>),
     Action(Rc<ActionVal>),
     Job(Rc<ActionVal>),
+    /// `agent({ ... })`, registered under its export name.
+    Agent(Rc<ActionVal>),
     /// `definePlugin({ name, hooks, actions, jobs })`, registered in `defineConfig({ use })`.
     Plugin(Rc<ActionVal>),
     /// `adminScreen({ ... })`: a SpacePress Admin screen, registered by its export (docs/admin-screens.md).
@@ -341,6 +343,8 @@ pub enum Builtin {
     AdminDashboard,
     /// `item(path)` from "spacepress": the `{item.<path>}` placeholder of a screen action's input.
     Item,
+    /// `agent(options)` from "spacepress/agents".
+    Agent,
     /// `job(options, handler)`.
     Job,
     /// `query(options, handler)`.
@@ -840,6 +844,7 @@ impl Value {
             Value::ColRef(r) => format!("column {}.{}", r.collection.table(), r.column),
             Value::Action(_) => "an action".into(),
             Value::Job(_) => "a job".into(),
+            Value::Agent(_) => "an agent".into(),
             Value::Plugin(_) => "a plugin".into(),
             Value::Screen(_) => "an admin screen".into(),
             Value::Widget(_) => "an admin widget".into(),

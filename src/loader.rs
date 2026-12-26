@@ -35,6 +35,8 @@ pub(crate) fn email_module(root: &Path, path: &Path) -> bool {
 pub const SERVER_MODULE: &str = "spacepress/server";
 /// Page and layout helpers for `<dir>/app/` and components (`Link`, `Content`, `headings`, `apiReference`, ...).
 pub const APP_MODULE: &str = "spacepress/app";
+/// Application agents declared by their named exports.
+pub const AGENTS_MODULE: &str = "spacepress/agents";
 /// Commerce schema builders (`store`, `product`, `productCategory`, `productTag`, `order`).
 pub const COMMERCE_MODULE: &str = "spacepress/commerce";
 /// Admin UI builders (`adminScreen`, `adminWidget`, `adminDashboard`, `item`).
@@ -180,6 +182,7 @@ pub fn builtin_module(spec: &str) -> bool {
         || spec == APP_MODULE
         || spec == COMMERCE_MODULE
         || spec == ADMIN_MODULE
+        || spec == AGENTS_MODULE
         || spec == DANGER_MODULE
         || spec == STYLES_MODULE
         || is_ui_module(spec)
@@ -2201,7 +2204,11 @@ fn load_module(
                 continue;
             }
             if !type_only
-                && (spec == SP_MODULE || spec == COMMERCE_MODULE || spec == ADMIN_MODULE || spec == DANGER_MODULE)
+                && (spec == SP_MODULE
+                    || spec == COMMERCE_MODULE
+                    || spec == ADMIN_MODULE
+                    || spec == AGENTS_MODULE
+                    || spec == DANGER_MODULE)
             {
                 diagnostics.push(
                     Diag::new(
@@ -3136,7 +3143,7 @@ fn is_react_island_program(
                 if is_server_module(spec)
                     || matches!(
                         spec,
-                        SP_MODULE | COMMERCE_MODULE | ADMIN_MODULE | DANGER_MODULE | STYLES_MODULE
+                        SP_MODULE | COMMERCE_MODULE | ADMIN_MODULE | AGENTS_MODULE | DANGER_MODULE | STYLES_MODULE
                     )
                     || legacy_specifier_diag(spec).is_some()
                 {

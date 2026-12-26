@@ -1328,6 +1328,17 @@ impl<'p> Evaluator<'p> {
         if source == crate::loader::COMMERCE_MODULE {
             return commerce_export(name, span);
         }
+        if source == crate::loader::AGENTS_MODULE {
+            return match name {
+                "agent" => Ok(Value::Builtin(Builtin::Agent)),
+                "Agent" | "AgentOptions" => Ok(Value::Undef),
+                _ => err_help(
+                    span,
+                    format!("\"spacepress/agents\" has no export named `{name}`"),
+                    "import `{ agent }` from \"spacepress/agents\"",
+                ),
+            };
+        }
         if source == crate::loader::ADMIN_MODULE {
             return admin_export(name, span);
         }
@@ -3477,6 +3488,7 @@ impl<'p> Evaluator<'p> {
             Builtin::Query => Some("query"),
             Builtin::Mutation => Some("mutation"),
             Builtin::Cron => Some("cron"),
+            Builtin::Agent => Some("agent"),
             Builtin::AdminScreen => Some("adminScreen"),
             Builtin::AdminWidget => Some("adminWidget"),
             Builtin::AdminDashboard => Some("adminDashboard"),
@@ -3645,6 +3657,19 @@ impl<'p> Evaluator<'p> {
                 "declare `location: ref(locations)` on the referencing kind; `with: { location: true }` loads the row, and the target gets the reverse list named after the referencing kind",
             ),
             Builtin::DefineConfig | Builtin::DefineStyle => Ok(arg(0)),
+            Builtin::Agent => {
+                let config = arg(0);
+                if !matches!(config, Value::Object(_)) {
+                    return err_help(
+                        span,
+                        "agent() needs an options object",
+                        "write `agent({ instructions, tools: [findOrder], access: \"authenticated\" })`",
+                    );
+                }
+                let value = Value::Agent(Rc::new(ActionVal::object(config, span)));
+                self.built.push(value.clone());
+                Ok(value)
+            }
             Builtin::AdminScreen => match arg(0) {
                 config @ Value::Object(_) => {
                     let value = Value::Screen(Rc::new(ActionVal::object(config, span)));

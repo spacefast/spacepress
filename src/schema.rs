@@ -758,6 +758,14 @@ pub struct Action {
     pub typed_input: bool,
 }
 
+/// A signed-in agent. Its tools are the registered names of app actions.
+#[derive(Debug, Clone)]
+pub struct Agent {
+    pub instructions: String,
+    pub tools: Vec<String>,
+    pub max_steps: u8,
+}
+
 /// `rateLimit: "10/min"`: `count` calls per `window` seconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RateLimit {
@@ -840,6 +848,7 @@ pub struct Schema {
     pub globals: IndexMap<String, Global>,
     pub actions: IndexMap<String, Action>,
     pub jobs: IndexMap<String, Job>,
+    pub agents: IndexMap<String, Agent>,
     /// `adminScreen()` exports by screen id (the export name in kebab case): each one the
     /// declaration `sp_admin_register_screen()` takes (`crate::admin_screen`).
     pub screens: IndexMap<String, Json>,
@@ -977,6 +986,7 @@ impl Default for Schema {
             globals: IndexMap::new(),
             actions: IndexMap::new(),
             jobs: IndexMap::new(),
+            agents: IndexMap::new(),
             screens: IndexMap::new(),
             widgets: IndexMap::new(),
             dashboards: IndexMap::new(),

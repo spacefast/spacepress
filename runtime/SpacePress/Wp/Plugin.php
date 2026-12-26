@@ -94,6 +94,9 @@ final class Plugin {
 		CoreAccess::register();
 		Coediting::register();
 		AgentScope::register();
+		if ( ! empty( $schema->raw()['agents'] ) ) {
+			Agents\Conversation::register( $this );
+		}
 		$this->register_editor_save();
 		if ( ( $this->schema->auth()['collection'] ?? null ) !== null ) {
 			ProfileForm::register();

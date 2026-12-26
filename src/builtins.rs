@@ -307,7 +307,7 @@ pub const CONTRACTS: &[(&str, &[&str], Contract)] = &[
     ("wp", &["action", "filter"], overload("hook: string, optionsOrHandler, handler?: function", arity(2, 3), None, None)),
     ("field", &["text", "slug", "media"], overload("options?: object", arity(0, 1), None, None)),
     ("field", &["integer", "number", "boolean", "date", "timestamp", "json", "email", "url", "richText"], overload("no arguments", arity(0, 0), None, None)),
-    ("field", &["file"], overload("bucket: FileBucket", arity(1, 1), None, None)),
+    ("field", &["file", "upload"], overload("bucket: FileBucket", arity(1, 1), None, None)),
     ("field", &["select"], overload("options: string[]", arity(1, 1), None, None)),
     ("field", &["group", "repeater", "blocks"], overload("fields: object", arity(1, 1), None, None)),
     ("field", &["attestation"], overload("options: object", arity(1, 1), None, None)),

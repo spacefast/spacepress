@@ -86,6 +86,10 @@ fn value_ts_with(c: &Column, mode: impl Into<Mode>, json_type: &dyn Fn(&Column) 
     let insert = mode.into();
     let enum_union = |e: &Vec<String>| e.iter().map(|v| lit(v)).collect::<Vec<_>>().join(" | ");
     match c.ty {
+        // The client uploads a file before it runs the action, and sends a stored one's reference.
+        ColType::File if c.purpose.is_some() && insert == Mode::Insert => {
+            "Blob | { readonly ref?: string } | string".into()
+        }
         ColType::Integer | ColType::Real | ColType::Media | ColType::File => "number".into(),
         ColType::Boolean => "boolean".into(),
         ColType::Text => match &c.enum_values {
@@ -489,7 +493,7 @@ fn types_ts(schema: &Schema, results: &HashMap<String, Ty>) -> (String, Vec<Stri
         None => s.push_str("export interface User { id: number; name: string; role: Role }\n"),
     }
     s.push_str("export interface Media { id: number; url: string; mime: string; size: number; width: number | null; height: number | null; alt: string | null; filename: string; createdAt: string; sizes: Record<string, { url: string; width: number; height: number }>; focal: { x: number; y: number } | null; author: number | null; caption: string }\n");
-    s.push_str("export interface PrivateFile { id: number; bucket: string; filename: string; mime: string; size: number; sha256?: string | null; ownerId: number | null; createdAt: string; url: string }\n");
+    s.push_str("export interface PrivateFile { id: number; bucket: string; filename: string; mime: string; size: number; sha256?: string | null; ownerId: number | null; createdAt: string; url: string; ref?: string }\n");
     s.push_str(
         "export interface RevisionSummary { id: number; version: number; op: \"create\" | \"update\" | \"delete\" | \"restore\" | \"purge\"; at: string; user: { id: number; name: string } | null; schemaMigration: string | null; changed: string[] | null }\n",
     );
@@ -872,6 +876,14 @@ fn descriptor(schema: &Schema) -> serde_json::Value {
             }
             if a.idempotent || a.readonly {
                 entry["idempotent"] = true.into();
+            }
+            let files = crate::schema::upload_inputs(&a.input);
+            if !files.is_empty() {
+                entry["files"] = files
+                    .into_iter()
+                    .map(|(path, bucket)| (path.to_string(), bucket.into()))
+                    .collect::<serde_json::Map<_, _>>()
+                    .into();
             }
             (name.clone(), entry)
         })

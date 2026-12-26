@@ -32,11 +32,16 @@ final class FileRoutes {
 			App::allow( $method, array( 'POST' ) );
 			[$tmp, $filename] = Files::uploaded( $files );
 			$key              = is_string( $form['key'] ?? null ) && '' !== $form['key'] ? $form['key'] : null;
+			$for              = is_string( $form['for'] ?? null ) ? $form['for'] : null;
 			$upload_id        = ResumableUpload::key( $headers );
 			if ( null !== $upload_id ) {
-				$spec = array( 'filename' => $filename ) + ( null === $key ? array() : array( 'key' => $key ) );
+				$spec = array( 'filename' => $filename ) + ( null === $key ? array() : array( 'key' => $key ) ) + ( null === $for ? array() : array( 'for' => $for ) );
 
 				return array( 201, ResumableUpload::once( new BucketTarget( $bucket ), $upload_id, $tmp, $spec, $viewer ) );
+			}
+
+			if ( null !== $for ) {
+				throw new HttpError( 400, 'invalid_input', 'Send an upload id as Idempotency-Key with a file for an action' );
 			}
 
 			return array( 201, Files::upload( $bucket, $tmp, $filename, $viewer, key: $key ) );

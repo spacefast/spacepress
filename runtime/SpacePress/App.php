@@ -108,19 +108,24 @@ final class App {
 		if ( isset( $action['rateLimit'] ) ) {
 			RateLimit::check( $name, $action['rateLimit'], $viewer?->user );
 		}
+		// The kind API runs as the caller; a signed action's caller is the system (§6.1).
+		$visitor = ( $action['signature'] ?? null ) !== null ? null : $viewer;
+		$fields  = $action['input'] ?? array();
+		$files   = array();
+		if ( null !== $visitor ) {
+			$input = Media\FileInput::read( $fields, $input, $visitor, $files );
+		}
 		$ctx   = $this->db->hookCtx();
-		$input = Schema::validateInput( $action['input'] ?? array(), $input, '', $ctx['user'] );
+		$input = Schema::validateInput( $fields, $input, '', $ctx['user'] );
+		$check = static fn () => array() === $files ? null : Media\FileInput::check( $files, $visitor );
 		$slot  = $action['handler'];
 		$fn    = $slot;
 		if ( is_string( $slot ) ) {
 			self::ensureFunction( $slot );
 			$fn    = '\\SpacePressApp\\' . $slot;
-			$input = Seam::toJs( $input, $action['input'] ?? array() );
+			$input = Seam::toJs( $input, $fields );
 			$ctx   = Seam::ctx( $ctx );
 		}
-
-		// The kind API runs as the caller; a signed action's caller is the system (§6.1).
-		$visitor = ( $action['signature'] ?? null ) !== null ? null : $viewer;
 
 		return Extensions::execute(
 			'action:' . $name,
@@ -128,7 +133,11 @@ final class App {
 			$rawBody, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			$headers,
 			$viewer,
-			static fn (): Response => Response::json( JsBinary::refuseWire( Seam::asVisitor( $visitor, static fn (): mixed => Timers::run( static fn (): mixed => $fn( $ctx, $input ) ) ), 'action ' . $name ) )
+			static function () use ( $check, $visitor, $fn, $ctx, $input, $name ): Response {
+				$check();
+
+				return Response::json( JsBinary::refuseWire( Seam::asVisitor( $visitor, static fn (): mixed => Timers::run( static fn (): mixed => $fn( $ctx, $input ) ) ), 'action ' . $name ) );
+			}
 		);
 	}
 

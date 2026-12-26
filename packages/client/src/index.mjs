@@ -54,7 +54,7 @@ const refusal = (e)=>{
     const status = statusOf(e);
     return status >= 400 && status < 500 && status !== 408 && codeOf(e) !== "upload_offset_mismatch";
 };
-const unknownOutcome = ()=>Object.assign(new Error("The connection dropped, and this site can't say whether it stored the file"), {
+const unknownOutcome = ()=>Object.assign(new Error("The connection dropped, and this site can't say whether it stored the file. Choose the file again to send it again."), {
         status: 0,
         code: "outcome_unknown"
     });
@@ -140,9 +140,13 @@ async function attemptFile(send, file, options, given, trace) {
         }
     }
     if (limit <= 0) {
-        if (lost !== undefined) throw lost;
-        progress(0);
-        return stored(await whole());
+        try {
+            if (lost !== undefined) throw lost;
+            progress(0);
+            return stored(await whole());
+        } catch (e) {
+            throw trace.task && trace.whole && !signal?.aborted ? unknownOutcome() : e;
+        }
     }
     const digest = await digestOf(file, signal);
     const metadata = (more)=>uploadMetadata({
@@ -307,6 +311,7 @@ export function steeredUpload(send, file, given, fields, around) {
         uploadId
     };
     const trace = {
+        task: true,
         begun: given.uploadId !== undefined
     };
     const changes = listeners();

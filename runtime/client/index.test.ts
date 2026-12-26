@@ -761,6 +761,19 @@ test("a cancelled upload leaves no parts, and one that was stored in the meantim
   });
 });
 
+test("on a site without parts, a task whose answer was lost says so at once and never sends the file twice", async () => {
+  await online(async () => {
+    for (const size of [5, 2 * MIB]) {
+      const site = uploadSite({ older: true, fault: ({ path }, when) => (path === "" && when === "out" ? dropped() : undefined) });
+      const task = mod.createClient({ url, fetch: site.fetch }).files.decks.uploadTask(new Blob([pattern(size)]));
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        assert.deepEqual([(await task.result.catch((e: any) => e)).code, site.files.length], ["outcome_unknown", 1], `${size} bytes, attempt ${attempt}`);
+        task.retry();
+      }
+    }
+  });
+});
+
 test("a failed upload continues with retry, and three of a list run at a time", async () => {
   let refuse = true;
   const site = uploadSite({ chunkBytes: MIB, fault: ({ path }, when) => (when === "in" && refuse && path.startsWith("/tus/") && site.parts().length > 1 ? json(422, { status: 422, code: "quota", detail: "No room" }) : undefined) });

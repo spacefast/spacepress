@@ -103,7 +103,7 @@ final class FileInput {
 	private static function id( mixed $reference, array $field, Viewer $viewer, string $pointer ): int {
 		if ( ! is_string( $reference ) || 1 !== preg_match( '/\A([1-9]\d{0,17})\.(\d{1,18})\.([a-f0-9]{64})\z/', $reference, $m ) ) {
 			// What a form posts for a chosen file when no script sent it first is the file's name.
-			throw new HttpError( 422, 'invalid_file_ref', 'The file was not uploaded. Uploading from a form needs JavaScript.', $pointer );
+			throw new HttpError( 422, 'invalid_file_ref', 'The file was not uploaded. Reload the page and send it again. Uploading from a form needs JavaScript.', $pointer );
 		}
 		[, $id, $owner, $signature] = $m;
 		if ( self::user( $viewer ) !== (int) $owner || ! Files::signer()->verify( self::message( $field['bucket'], (int) $id, (int) $owner, $field['for'] ), $signature ) ) {

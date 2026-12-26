@@ -1,7 +1,7 @@
 // An explicit route and source folder opt in to Space Canvas. Keep request data in
 // the layout. Only authored JSX text becomes part of the editable Page.
 import { posix } from 'node:path';
-import { Edits, parseModule, property, tagName, walk } from './ast.mjs';
+import { Edits, keyOf, parseModule, property, tagName, unwrap, walk } from './ast.mjs';
 import { claimRoute } from './claim.mjs';
 import { place } from './client.mjs';
 import { relativeImport, slug } from './project.mjs';
@@ -67,6 +67,20 @@ function lift(state, file, keys) {
   return fields;
 }
 
+// A Next.js title template applies only below its own folder. Keep a static page
+// beside its layout when its only other exports fit in the Page front matter.
+function pageMetadata(ast) {
+  const statement = ast.body.find((item) => item.type === 'ExportNamedDeclaration' && item.declaration?.declarations?.length === 1 && item.declaration.declarations[0].id.name === 'metadata');
+  const fixed = unwrap(statement?.declaration.declarations[0].init);
+  const from = ast.body.flatMap((item) => item.declarations ?? []).find((item) => item.id.name === 'metadataOf')?.init?.body;
+  const object = fixed ?? from;
+  const field = (key) => {
+    const value = object?.type === 'ObjectExpression' && property(object, key)?.value;
+    return value?.type === 'StringLiteral' ? value.value : undefined;
+  };
+  return { statement, fixed, title: field('title'), description: field('description') };
+}
+
 // A layout in a route group affects just this page, never its descendants.
 // Refuse other shapes instead of moving a guard, a sibling or a dynamic route.
 function page(state, route, folder, lifted, keys) {
@@ -95,37 +109,43 @@ function page(state, route, folder, lifted, keys) {
   if (!fields.length) return state.block(route, `no editable JSX text in ${folder} imported by this component`);
   const name = words(route) || 'Home';
   const block = `${/^[A-Z]/.test(name) ? name : 'Page' + name}Content`;
-  const group = posix.join(posix.dirname(output), '(canvas)');
-  if ([...state.files.keys()].some((path) => path.startsWith(group + '/'))) {
+  const prop = tag.attributes[0];
+  const { statement, fixed, title, description } = pageMetadata(ast);
+  const direct = state.framework === 'Next.js' && fixed?.type === 'ObjectExpression' && title &&
+    fixed.properties.every((item) => ['title', 'description'].includes(keyOf(item)) && item.value?.type === 'StringLiteral') &&
+    body.length === 1 && (prop.value?.expression ?? prop.value)?.value === '{}' &&
+    ast.body.every((item) => item === link || item === statement || item.declaration === fn || item.importKind === 'type');
+  const group = posix.join(posix.dirname(output), direct ? '' : '(canvas)');
+  if (!direct && [...state.files.keys()].some((path) => path.startsWith(group + '/'))) {
     return state.block(route, 'the (canvas) group already serves another route. Rename that group first');
   }
-  const layout = group + '/layout.tsx';
   const md = group + '/page.md';
   const file = `sp/components/${block}.tsx`;
-  const data = 'sp/components/CanvasData.tsx';
-  for (const path of [layout, md, file]) claimRoute(state, path, source);
-  const edits = new Edits(text);
-  for (const item of ast.body) {
-    if (item === link) {
-      edits.replace(item.start, item.end, `import { CanvasData } from "${relativeImport(layout, data)}";\nimport type { LayoutProps as CanvasLayout } from "spacepress/app";`);
-    } else if (item.source?.value.startsWith('.')) {
-      edits.replace(item.source.start, item.source.end, JSON.stringify('../' + item.source.value));
-    }
-  }
-  edits.replace(fn.start, fn.body.start, `${fn.async ? 'async ' : ''}function Layout({ children }: CanvasLayout) `);
-  const prop = tag.attributes[0];
-  edits.replace(element.start, element.end, `<CanvasData ${text.slice(prop.start, prop.end)}>{children}</CanvasData>`);
+  for (const path of [md, file]) claimRoute(state, path, source);
   state.files.delete(output);
   state.origins.delete(output);
-  state.files.set(layout, edits.render());
-  state.origins.set(layout, source);
   state.origins.set(md, source);
-  const metadata = ast.body.flatMap((item) => item.declarations ?? []).find((item) => item.id.name === 'metadataOf')?.init?.body;
-  const fixed = metadata?.type === 'ObjectExpression' && property(metadata, 'title')?.value;
-  const title = fixed?.type === 'StringLiteral' ? fixed.value : name;
-  state.files.set(md, `---\ntitle: ${JSON.stringify(title)}\n---\n\n<${block} ${fields.map(({ key, value }) => `${key}="${escape(value)}"`).join(' ')} />\n`);
+  const excerpt = description ? `description: ${JSON.stringify(description)}\n` : '';
+  state.files.set(md, `---\ntitle: ${JSON.stringify(title || name)}\n${excerpt}---\n\n<${block} ${fields.map(({ key, value }) => `${key}="${escape(value)}"`).join(' ')} />\n`);
   const runtime = `export const islandRuntime = "react";\n${state.moves ? 'export const islandRouter = true;\n' : ''}`;
-  state.files.set(data, `"use client";
+  if (!direct) {
+    const layout = group + '/layout.tsx';
+    const data = 'sp/components/CanvasData.tsx';
+    claimRoute(state, layout, source);
+    state.canvasFiles.add(data);
+    const edits = new Edits(text);
+    for (const item of ast.body) {
+      if (item === link) {
+        edits.replace(item.start, item.end, `import { CanvasData } from "${relativeImport(layout, data)}";\nimport type { LayoutProps as CanvasLayout } from "spacepress/app";`);
+      } else if (item.source?.value.startsWith('.')) {
+        edits.replace(item.source.start, item.source.end, JSON.stringify('../' + item.source.value));
+      }
+    }
+    edits.replace(fn.start, fn.body.start, `${fn.async ? 'async ' : ''}function Layout({ children }: CanvasLayout) `);
+    edits.replace(element.start, element.end, `<CanvasData ${text.slice(prop.start, prop.end)}>{children}</CanvasData>`);
+    state.files.set(layout, edits.render());
+    state.origins.set(layout, source);
+    state.files.set(data, `"use client";
 import type { ReactNode } from "spacepress/app";
 import type { ReactNode as Rendered } from "react";
 import { CanvasInput } from "${relativeImport(data, context)}";
@@ -134,6 +154,7 @@ export function CanvasData({ json, children }: { json: string; children?: ReactN
   return <CanvasInput.Provider value={json}>{children as Rendered}</CanvasInput.Provider>;
 }
 `);
+  }
   state.files.set(file, `"use client";
 import { useContext } from "react";
 import { CanvasCopy, CanvasInput } from "${relativeImport(file, context)}";
@@ -149,7 +170,6 @@ ${fields.map(({ key }) => `    ${key}: <span>{copy.${key}}</span>,`).join('\n')}
 }
 `);
   state.canvasFiles.add(file);
-  state.canvasFiles.add(data);
   state.canvas.push({ route, file: md, fields: fields.map(({ key }) => key) });
 }
 

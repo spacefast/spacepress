@@ -80,6 +80,10 @@ test('an imported Next.js app serves its pages, islands, metadata and API routes
   assert.equal(await page.textContent('em'), 'from the server');
   await page.click('#like');
   assert.equal(await page.textContent('#like'), 'Likes 4');
+  assert.equal(await page.getAttribute('#search-link', 'href'), '/search-notes?q=birch+%26+beech#q');
+  await page.click('#search-link');
+  assert.equal(await page.textContent('#q'), 'You searched for birch & beech');
+  assert.equal(new URL(page.url()).hash, '#q');
 
   // Without JavaScript the server's own markup is all there.
   const html = await (await fetch(`${url}/`)).text();
@@ -90,9 +94,20 @@ test('an imported Next.js app serves its pages, islands, metadata and API routes
   assert.equal((await fetch(`${url}/blog/nope`)).status, 404);
   await open('/blog/nope');
   assert.match(await page.textContent('#missing'), /No page here/);
-  await open('/about');
+  const about = await (await fetch(`${url}/about`)).text();
+  const year = about.match(/id="published"[^>]*>(\d{4})</)?.[1];
+  assert.ok(year);
+  // Change only the browser's year. WordPress reads native performance entries.
+  await page.addInitScript(() => { Date.prototype.getFullYear = () => 2001; });
+  await open('/about?q=owl?nest');
   await page.waitForFunction(() => document.querySelector('#about')?.textContent === 'Ready in the browser');
+  assert.equal(await page.textContent('#published'), year);
+  assert.equal(await page.textContent('#local'), '2001');
   assert.equal(await page.textContent('nav a.font-bold'), 'About');
+  assert.equal(await page.getAttribute('#again', 'href'), '/search-notes?q=owl%3Fnest#q');
+  await page.click('#again');
+  assert.equal(await page.textContent('#q'), 'You searched for owl?nest');
+  assert.equal(new URL(page.url()).hash, '#q');
   await open('/search-notes?q=owls');
   assert.equal(await page.textContent('#q'), 'You searched for owls');
   await open('/search-notes');

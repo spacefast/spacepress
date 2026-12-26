@@ -23,7 +23,8 @@ export const usePathname = () => trimmed(useAddress().split("?")[0]);
 export function useSearchParams() {
   // The query is the visitor's own. As on a static page of Next.js, the Suspense boundary around this shows its fallback.
   if (drawing()) throw new Error("it reads the address's query outside of a Suspense boundary");
-  const search = useAddress().split("?")[1] ?? "";
+  const url = useAddress();
+  const search = url.includes("?") ? url.slice(url.indexOf("?") + 1) : "";
   return useMemo(() => new URLSearchParams(search), [search]);
 }
 type Move = { replace?: boolean; scroll?: boolean };
@@ -94,7 +95,7 @@ export function useParams<T = Record<string, string | string[]>>(): T {
   return useMemo(() => paramsOf(path), [path]) as T;
 }
 
-export type Address = string | { pathname?: string; query?: Record<string, unknown>; hash?: string };
+export type Address = string | { pathname?: string; query?: Record<string, unknown>; search?: string; hash?: string };
 /** `{ pathname: "/users/[id]", query: { id: 7 } }` is /users/7. What the path doesn't use is the search. */
 export function address(href: Address): string {
   if (typeof href === "string") return href;
@@ -108,8 +109,11 @@ export function address(href: Address): string {
     used.add(name);
     return parts.length ? (all.startsWith("/") ? "/" : "") + parts.join("/") : "";
   }) || (href.pathname ? "/" : "");
-  const search = new URLSearchParams(Object.entries(query).filter(([key, value]) => value != null && !used.has(key)).flatMap(([key, value]) => [value].flat().map((one) => [key, String(one)]))).toString();
-  return path + (search ? "?" + search : "") + (href.hash ?? "");
+  const search = href.search || new URLSearchParams(Object.entries(query).filter(([key]) => !used.has(key)).flatMap(([key, value]) => [value].flat().map((one) => [key, String(one ?? "")]))).toString();
+  const hash = href.hash ?? "";
+  return path.replace(/\?/g, "%3F").replace(/#/g, "%23") +
+    (search && !search.startsWith("?") ? "?" : "") + search.replace("#", "%23") +
+    (hash && !hash.startsWith("#") ? "#" : "") + hash;
 }
 /** Leaves every click to the browser that isn't a plain one on a link of this site. */
 export function follow(event: MouseEvent<HTMLAnchorElement>, move: Move, page?: string) {

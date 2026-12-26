@@ -1,13 +1,13 @@
 // Browser code keeps running as React. Its framework imports point at one small file the project owns.
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, posix } from 'node:path';
-import { Edits, evaluate, line, source, unwrap, walk } from './ast.mjs';
+import { Edits, attribute, evaluate, line, source, unwrap, walk } from './ast.mjs';
 import { bundleFont } from './fonts.mjs';
 import { GOOGLE, GOOGLE_SHIM, PAGES, PAGES_SHIM } from './pages-shim.mjs';
 import { isCode, isImage, isScript, isStyle, manifestAt, relativeImport } from './project.mjs';
 import { styledJsx } from './styled.mjs';
 import { convertStyle, usesTailwind3 } from './styles.mjs';
-import { hosts, isType, liveNames, uses } from './scope.mjs';
+import { declared, hosts, isType, liveNames, uses } from './scope.mjs';
 import { HOSTS, hosted } from './serverjs.mjs';
 
 export const SHIM = 'src/spacepress/browser.tsx';
@@ -97,6 +97,33 @@ const isMember = (node) => /^(Optional)?MemberExpression$/.test(node?.type ?? ''
 /** The name a member is read by, or undefined when it is worked out. */
 const named = ({ computed, property }) => computed ? unwrap(property).type === 'StringLiteral' ? unwrap(property).value : undefined : property.name;
 
+// React leaves a suppressed year alone on hydration, even across New Year in
+// another time zone. A nested island draws again, so read that year before the
+// island replaces its HTML. With no drawing the component still uses its clock.
+function serverYears({ program, text }, edits, dropped) {
+  if (!text.includes('suppressHydrationWarning') || !text.includes('getFullYear') || declared(program).has('document')) return;
+  const dates = hosts(program, /^Date$/);
+  let year;
+  walk(program, (element) => {
+    if (dropped.has(element)) return false;
+    if (element.type !== 'JSXElement' || !/^[a-z]/.test(element.openingElement.name.name ?? '')) return;
+    const warning = attribute(element, 'suppressHydrationWarning');
+    if (!warning || (warning.value && warning.value.expression?.value !== true) || attribute(element, 'data-sp-year')) return;
+    const children = element.children.filter((child) => child.type !== 'JSXText' || child.value.trim());
+    const call = children.length === 1 && children[0].expression;
+    if (call?.type !== 'CallExpression' || call.arguments.length || call.callee.computed || call.callee.property?.name !== 'getFullYear') return;
+    const date = call.callee.object;
+    if (date.type !== 'NewExpression' || date.arguments.length || !dates.has(date.callee)) return;
+    if (!year) {
+      year = 'serverYear';
+      while (text.includes(year)) year += '_';
+      edits.insert(program.body[0].start, `const ${year} = typeof document === "undefined" ? undefined : document.querySelector("[data-sp-ssr='1'] [data-sp-year]")?.textContent?.match(/^[0-9]{4}$/)?.[0];\n`);
+    }
+    edits.insert(warning.end, ' data-sp-year=""');
+    edits.insert(call.start, year + ' ?? ');
+  });
+}
+
 /** Rewrites one browser module and queues the modules it imports. */
 export function browserModule(plan, file, { prepare } = {}) {
   if (plan.browser.has(file)) return;
@@ -110,6 +137,7 @@ export function browserModule(plan, file, { prepare } = {}) {
   prepare?.(edits, module, dropped);
   // A page's loader stays out whichever file asks for the page first.
   if (!prepare) plan.withoutLoaders?.(file, edits, module, dropped);
+  if (plan.framework === 'Next.js') serverYears(module, edits, dropped);
   const at = (node) => `${file}:${line(module.text, node.start)}`;
   const used = liveNames(module.program, dropped);
   const mentions = new Set(uses(module.program).found.filter((use) => use.type && !dropped.has(use.part) && !dropped.has(use.statement)).map((use) => use.name));

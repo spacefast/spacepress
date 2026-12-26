@@ -3,6 +3,7 @@
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, posix } from 'node:path';
+import { format as formatUrl } from 'node:url';
 import { Edits, LOADS, attribute, effects, evaluate, isFunction, keyOf, line, parseModule, property, shake, source, tagName, unwrap, walk } from './ast.mjs';
 import { asset, claim, claimRoute } from './claim.mjs';
 import { FRAMEWORK, browserModule, place, renamed } from './client.mjs';
@@ -29,6 +30,20 @@ const IMAGE_DATA = '\ntype StaticImageData = { src: string; width: number; heigh
 const IMAGE_PROPS = '\ntype ImageProps = { src: string; alt: string; width?: number; height?: number; sizes?: string; priority?: boolean; loading?: "lazy" | "eager"; className?: string };';
 const IMAGE = new Set(['src', 'alt', 'width', 'height', 'sizes', 'priority', 'loading', 'decoding', 'className', 'id', 'style', 'key']);
 const LINK = new Set(['href', 'className', 'id', 'title', 'rel', 'target', 'aria-current', 'aria-label', 'key']);
+/** Next.js formats the path and fragment like Node, but encodes query values as URLSearchParams. */
+function nextHref(url) {
+  if (!url || Object.keys(url).some((key) => !['pathname', 'query', 'hash', 'search'].includes(key))) return;
+  const { pathname = '', query = {}, hash = '', search = '' } = url;
+  if (![pathname, hash, search].every((part) => typeof part === 'string') || !query || typeof query !== 'object' || Array.isArray(query)) return;
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    for (const part of Array.isArray(value) ? value : [value]) {
+      if (part != null && !['string', 'number', 'boolean'].includes(typeof part)) return;
+      params.append(key, part == null ? '' : String(part));
+    }
+  }
+  return formatUrl({ pathname, search: search || params.toString(), hash });
+}
 const FILL = 'position: "absolute", inset: 0, width: "100%", height: "100%"';
 /** `getImageProps()` for server code. */
 const IMAGE_HELPER = 'sp/components/image-props.ts';
@@ -634,7 +649,7 @@ export function serverModule(plan, file, out = serverPath(file), prepare, part) 
   function link(element, router) {
     const attributes = element.openingElement.attributes;
     const get = (name) => attribute(element, name);
-    let href;
+    let href, address;
     if (router) {
       const to = get('to') ?? get('href');
       const path = to && literal(to.value);
@@ -653,21 +668,33 @@ export function serverModule(plan, file, out = serverPath(file), prepare, part) 
     } else {
       const item = get('href');
       const expression = unwrap(item?.value?.expression);
-      if (!item || expression?.type === 'ObjectExpression') { block(element, 'write this link\'s href as a string'); return; }
-      href = item.value.type === 'StringLiteral' ? edits.render(item.value.start, item.value.end) : `{${value(item.value)}}`;
+      if (!item?.value) { block(element, 'write this link\'s href as a string'); return; }
+      const url = known(expression);
+      if (expression?.type === 'ObjectExpression' || (url && typeof url === 'object')) {
+        address = nextHref(url);
+        if (!address) { block(element, 'write this link\'s href as a string or a fixed object with pathname, query, search and hash'); return; }
+        href = `{${JSON.stringify(address)}}`;
+      } else href = item.value.type === 'StringLiteral' ? edits.render(item.value.start, item.value.end) : `{${value(item.value)}}`;
     }
     const ignored = new Set(['href', 'to', 'params', 'prefetch', 'replace', 'scroll', 'shallow', 'passHref', 'legacyBehavior', 'preload', 'resetScroll', 'activeProps', 'inactiveProps', 'activeOptions', 'hash']);
     const rest = attributes.filter((item) => !ignored.has(item.name?.name));
     const active = unwrap(get('activeProps')?.value?.expression);
     const activeClass = active && known(active)?.className;
     if (get('activeProps') && !activeClass) block(element, 'only a fixed className is supported in activeProps');
-    const plain = activeClass || rest.some((item) => !LINK.has(item.name?.name));
+    const fixed = /^["']/.test(href) ? (router ? JSON.parse(href) : get('href').value.value) : undefined;
+    const target = address ?? fixed;
+    const asset = !router && target?.startsWith('/') && project.has('public' + target.split(/[?#]/)[0]);
+    const plain = activeClass || asset || rest.some((item) => !LINK.has(item.name?.name));
     const extra = activeClass ? ` data-active-class=${JSON.stringify(activeClass)}${known(property(unwrap(get('activeOptions')?.value?.expression), 'exact')?.value) ? ' data-active-exact=""' : ''}` : '';
     if (activeClass) plan.activeLinks = true;
     if (!plain) app.add('Link');
     // The generated route map types `href`. A URL built at runtime can't be checked against it.
-    const fixed = /^"/.test(href);
-    const typed = plain ? href : fixed && plan.serves(JSON.parse(href)) ? href : fixed ? `{${href} as "/"}` : `{${/^\{`[^`]*`\}$/.test(href) ? href.slice(1, -1) : `(${href.slice(1, -1)})`} as "/"}`;
+    let typed = href;
+    if (!plain && !address && !(fixed !== undefined && plan.serves(fixed))) {
+      const expression = href.slice(1, -1);
+      const value = fixed !== undefined ? JSON.stringify(fixed) : /^`[^`]*`$/.test(expression) ? expression : `(${expression})`;
+      typed = `{${value} as "/"}`;
+    }
     const tag = plain ? 'a' : 'Link';
     const opening = element.openingElement;
     edits.replace(opening.start, opening.end, () => `<${tag} href=${typed}${extra}${rest.map((item) => ` ${edits.render(item.start, item.end)}`).join('')}${opening.selfClosing ? ' /' : ''}>`);

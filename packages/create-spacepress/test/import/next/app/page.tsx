@@ -16,6 +16,7 @@ export default async function Home() {
         <ul>{posts.map((post) => <li key={post.slug}><Link href={`/blog/${post.slug}`} prefetch={false}>{post.title}</Link></li>)}</ul>
       </Suspense>
       <Like start={3}><em>from the server</em></Like>
+      <Link id="search-link" href={{ pathname: "/search-notes", query: { q: "birch & beech" }, hash: "q" }}>Search notes</Link>
     </section>
   );
 }

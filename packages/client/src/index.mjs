@@ -107,7 +107,7 @@ async function attemptFile(send, file, options, fields, trace) {
                 signal: limited
             });
         } catch (e) {
-            if (refusal(e)) trace.whole = sentBefore;
+            if (refusal(e)) trace.whole = sentBefore && codeOf(e) !== "upload_deleted";
             throw e;
         }
     };
@@ -231,6 +231,7 @@ async function attemptFile(send, file, options, fields, trace) {
         } catch (e) {
             if (signal?.aborted) throw signal.reason;
             if (bytes !== undefined && refusal(e)) trace.last = false;
+            if (codeOf(e) === "upload_deleted") trace.last = trace.whole = false;
             offset = undefined;
             if (codeOf(e) === "too_many_uploads" && reached === 0 && !through) {
                 if (sentWhole) throw e;
@@ -387,10 +388,10 @@ export function steeredUpload(send, file, given, fields, around) {
             else if (state.phase === "cancelling") set({
                 phase: "cancelled"
             });
-        } catch  {
+        } catch (e) {
             if (state.phase === "cancelling") set({
                 phase: "cancelled",
-                error: unknownOutcome()
+                error: codeOf(e) === "upload_deleted" ? undefined : unknownOutcome()
             });
         }
     };
@@ -548,6 +549,7 @@ export function uploadOnce(file, purpose, begin) {
     tasks.set(purpose, task);
     return task;
 }
+export const uploadSent = (file, purpose)=>sentFor.get(file)?.has(purpose) ?? false;
 export function uploadUsed(file, purpose) {
     sentFor.get(file)?.delete(purpose);
 }
@@ -1438,16 +1440,19 @@ export function createClient(SCHEMA, options = {}) {
     }
     let guestSid = "";
     let guestFromSid = "";
+    let guestFromNobody = false;
     const guestings = new Map();
     function startGuest(from) {
         const existing = guestings.get(from);
         if (existing) return existing;
+        const nobody = !held();
         const started = request("POST", `${API}/auth/guest`, {
             json: {},
             anonymous: true
         }).then((out)=>{
             const user = adopt(out, from);
             guestFromSid = from;
+            guestFromNobody = nobody;
             guestSid = currentSid();
             return user;
         }).finally(()=>{
@@ -3093,7 +3098,6 @@ export function createClient(SCHEMA, options = {}) {
     const withFiles = async (name, fields, input, options)=>{
         const copy = JSON.parse(JSON.stringify(input));
         const from = currentSid();
-        const owner = `${clientKey} ${from}`;
         let unowned = false;
         const sent = [];
         const waits = [];
@@ -3101,7 +3105,13 @@ export function createClient(SCHEMA, options = {}) {
             if (typeof value === "string") return value;
             let file = value;
             if (value instanceof Blob) {
-                const key = `${owner} ${purpose}`;
+                const keys = (from === guestSid && guestFromNobody ? [
+                    guestFromSid,
+                    from
+                ] : [
+                    from
+                ]).map((sid)=>`${clientKey} ${sid} ${purpose}`);
+                const key = keys.find((one)=>uploadSent(value, one)) ?? `${clientKey} ${from} ${purpose}`;
                 sent.push([
                     value,
                     key
@@ -3111,9 +3121,9 @@ export function createClient(SCHEMA, options = {}) {
                     }));
                 options?.uploads?.add(task);
                 file = await task.result;
-                unowned ||= file.ownerId === null;
             }
             if (typeof file?.ref !== "string") throw authError(422, "invalid_file_ref", `Pass a File, or a file uploaded with { for: "${purpose}" }`);
+            unowned ||= file.ownerId === null;
             return file.ref;
         };
         const walk = (from, to, [key, ...rest], bucket, purpose, pointer)=>{
@@ -3138,7 +3148,10 @@ export function createClient(SCHEMA, options = {}) {
         };
         for (const [path, bucket] of Object.entries(fields))walk(input, copy, path.split("."), bucket, `${name}.${path}`, "");
         await Promise.all(waits);
-        const anonymous = unowned && from !== currentSid() && currentSid() === guestSid && guestFromSid === from;
+        const anonymous = unowned && guestFromNobody && guestSid !== "" && currentSid() === guestSid && [
+            guestSid,
+            guestFromSid
+        ].includes(from);
         return {
             input: copy,
             anonymous,
@@ -3171,6 +3184,7 @@ export function createClient(SCHEMA, options = {}) {
                 {
                     upload: (file, opts = {})=>upload(bucketRoute(bucket), file, opts, purposeFields(opts)),
                     uploadTask: (file, opts = {})=>uploadTask(bucketRoute(bucket), file, opts, purposeFields(opts)),
+                    [UPLOADS]: bucket,
                     uploads: (opts = {})=>uploadList((file)=>uploadTask(bucketRoute(bucket), file, {}, purposeFields(opts))),
                     get: (id)=>request("GET", `${bucketRoute(bucket)}/${seg(id)}`),
                     delete: (id)=>request("DELETE", `${bucketRoute(bucket)}/${seg(id)}`)

@@ -229,20 +229,21 @@ export function createHooks(React: ReactLike, client?: Pick<Client, "cache">): H
     return React.useSyncExternalStore(store.subscribe, store.snapshot, store.server);
   }
 
-  /** One list for as long as `deps` stay. */
-  function useList<T>(make: () => UploadList<T>, deps: readonly unknown[]): { list: UploadList<T>; uploads: Uploads<T> } {
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    const list = React.useMemo(make, deps);
+  /** One list for as long as `key` stays. */
+  function useList<T>(make: () => UploadList<T>, key = ""): { list: UploadList<T>; uploads: Uploads<T> } {
+    const [held, hold] = React.useState(() => ({ key, list: make() }));
+    let { list } = held;
+    if (held.key !== key) hold({ key, list: (list = make()) });
     const { getSnapshot, subscribe, add: _, ...steer } = list;
     return { list, uploads: { ...React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot), ...steer } };
   }
 
   function useUpload<T, O>(bucket: { uploads(options?: O): UploadList<T> }, options?: O): Uploads<T> {
-    return useList(() => bucket.uploads(options), [bucket, (options as { for?: string } | undefined)?.for]).uploads;
+    return useList(() => bucket.uploads(options), `${(bucket as { [UPLOADS]?: string })[UPLOADS]} ${(options as { for?: string } | undefined)?.for}`).uploads;
   }
 
   function useMutation<A extends unknown[], R>(run: (...args: A) => Promise<R>, options: UseMutationOptions<A> = {}): Mutation<A, R> {
-    const { list, uploads } = useList<PrivateFile>(() => (run as unknown as { [UPLOADS]?: () => UploadList<PrivateFile> })[UPLOADS]?.() ?? noUploads, []);
+    const { list, uploads } = useList<PrivateFile>(() => (run as unknown as { [UPLOADS]?: () => UploadList<PrivateFile> })[UPLOADS]?.() ?? noUploads);
     const [state, setState] = React.useState<{ pending: number; error: Error | undefined }>({ pending: 0, error: undefined });
     const latest = React.useRef({ run, options });
     useLatestEffect(() => {

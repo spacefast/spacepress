@@ -154,7 +154,7 @@ async function attemptFile(send: SpacePressUploadSend, file: Blob, options: Spac
       return await send({ path: "", method: "POST", headers: { "idempotency-key": id }, body: form, signal: limited });
     } catch (e) {
       // A refusal is about this request, not about an earlier one whose answer was lost.
-      if (refusal(e)) trace.whole = sentBefore;
+      if (refusal(e)) trace.whole = sentBefore && codeOf(e) !== "upload_deleted";
       throw e;
     }
   };
@@ -255,6 +255,8 @@ async function attemptFile(send: SpacePressUploadSend, file: Blob, options: Spac
       if (signal?.aborted) throw signal.reason;
       // Only what refused the part itself says that it isn't stored.
       if (bytes !== undefined && refusal(e)) trace.last = false;
+      // It was stored, and someone deleted it: nothing is uncertain any more.
+      if (codeOf(e) === "upload_deleted") trace.last = trace.whole = false;
       offset = undefined;
       if (codeOf(e) === "too_many_uploads" && reached === 0 && !through) {
         // No room for parts, and none sent: as one request, unless the server can't take that much at once.
@@ -413,9 +415,9 @@ export function steeredUpload<T>(send: SpacePressUploadSend, file: Blob, given: 
       const kept = await forgetFile(send, file, options, fields);
       if (kept !== undefined) stored(kept);
       else if (state.phase === "cancelling") set({ phase: "cancelled" });
-    } catch {
+    } catch (e) {
       // Parts nobody removes expire on the site. Only a file that may be stored is worth telling.
-      if (state.phase === "cancelling") set({ phase: "cancelled", error: unknownOutcome() });
+      if (state.phase === "cancelling") set({ phase: "cancelled", error: codeOf(e) === "upload_deleted" ? undefined : unknownOutcome() });
     }
   };
   run();
@@ -587,6 +589,9 @@ export function uploadOnce<T>(file: Blob, purpose: string, begin: () => SpacePre
   tasks.set(purpose, task);
   return task;
 }
+
+/** @internal Whether {@link uploadOnce} has an upload of `file` for `purpose`. */
+export const uploadSent = (file: Blob, purpose: string): boolean => sentFor.get(file)?.has(purpose) ?? false;
 
 /** @internal An action took the file, or can't use the stored one any more: the next call uploads it again. */
 export function uploadUsed(file: Blob, purpose: string): void {

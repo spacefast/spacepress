@@ -120,13 +120,16 @@ if (new URL(window.location.href).searchParams.has(MARKER)) {
 }
 
 // The browser's own submit, when the router can't load: nothing has been sent. False when the browser refused it, such as
-// for a required field emptied since: it then sends no submit event. The pressed button
+// for a required field emptied since (it then sends no submit event), or the page's own listener did. The pressed button
 // is enabled for the moment the browser reads it; the submit event this fires is let through.
 const native = new WeakSet();
 const nativeSubmit = (form, submitter, refs = []) => {
   // Its uploaded files are in the post as their references.
   const attach = ({ formData }) => { for (const [name, ref] of refs) formData.set(name, ref); };
+  let prevented = false;
+  const last = (event) => { prevented = event.defaultPrevented; };
   form.addEventListener("formdata", attach);
+  window.addEventListener("submit", last);
   native.add(form);
   const pressed = submitter?.isConnected && submitter.form === form ? submitter : null;
   const wasDisabled = pressed?.disabled;
@@ -139,9 +142,10 @@ const nativeSubmit = (form, submitter, refs = []) => {
     return true;
   } finally {
     form.removeEventListener("formdata", attach);
+    window.removeEventListener("submit", last);
     if (pressed) pressed.disabled = wasDisabled;
   }
-  return !native.delete(form);
+  return !native.delete(form) && !prevented;
 };
 
 // A failure after the post may have reached the server: said in the form, in a live region, and
@@ -174,12 +178,12 @@ const refuse = (input) => {
     refused.delete(input);
     input.removeAttribute("aria-invalid");
     input.removeEventListener("change", accept);
-    form.removeEventListener("reset", accept);
+    form?.removeEventListener("reset", accept);
   };
   refused.set(input, accept);
   input.setAttribute("aria-invalid", "true");
   input.addEventListener("change", accept);
-  form.addEventListener("reset", accept);
+  form?.addEventListener("reset", accept);
 };
 
 /** Uploads the files of `inputs`. Resolves to each one's reference by field name, once every file is stored, or to null after a reset. */
@@ -546,6 +550,7 @@ store("sp/router", {
       // Where the visitor is now: a navigation while the post is in flight wins over its answer.
       const from = pagePath(window.location.href);
       const navigations = forms.navigations;
+      const left = pops;
       const files = inputs.map((input) => [input, input.files[0], input.getAttribute("data-sp-client")]);
       let refs;
       if (files.length > 0) {
@@ -557,7 +562,7 @@ store("sp/router", {
           return;
         }
         // Cancelled, or the visitor left the page: the form is not sent.
-        if (refs === null || forms.navigations !== navigations || pagePath(window.location.href) !== from || !form.isConnected) {
+        if (refs === null || forms.navigations !== navigations || pops !== left || !form.isConnected) {
           done();
           return;
         }

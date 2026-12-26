@@ -8,7 +8,7 @@
 import { annotatePreview } from "./edit.js";
 export { getEditMeta } from "./edit.js";
 import { parseHTML } from "linkedom";
-import { shapeContentRows, titleText } from "./content-fields.js";
+import { featuredImage, shapeContentRows, titleText } from "./content-fields.js";
 
 import { connect } from "../index.js";
 import { API, and as andAll, chunks, env, fetchRenderedContent, nonEmpty } from "../shared.js";
@@ -127,13 +127,6 @@ export async function resolveMedia(value) {
   return { ...media, ...contentImage(attachment), mimeType: media.mimeType ?? attachment.mimeType ?? attachment.mime };
 }
 
-// Imported files live with WordPress, even when Astro serves the template from another origin.
-function featuredImage(row) {
-  const image = row.featured_image ?? contentImage(row.cover);
-  if (!image?.src?.startsWith("/emdash-media/")) return image;
-  return { ...image, src: backendUrl() + image.src };
-}
-
 function entry(kind, row, html, taxonomies) {
   const slugKey = kind?.slug;
   const { _rev, __html, ...fields } = row;
@@ -147,7 +140,7 @@ function entry(kind, row, html, taxonomies) {
       title: titleText(kind, row.title),
       content: Array.isArray(row.content) ? row.content : kind?.content && Array.isArray(row[kind.content]) ? row[kind.content] : blocksFromHtml(html ?? ""),
       excerpt: row.excerpt ?? "",
-      featured_image: featuredImage(row),
+      featured_image: featuredImage(row.featured_image ?? contentImage(row.cover), backendUrl()),
       publishedAt: row.publishedAt ? new Date(row.publishedAt) : null,
       updatedAt: new Date(row.updatedAt ?? row.publishedAt ?? Date.now()),
       seoTitle: row.seoTitle ?? "",

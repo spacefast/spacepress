@@ -8,6 +8,15 @@ export function titleText(spec, value) {
     ? title.replace(/&(?:amp|lt|gt);/g, match => titleEntities[match]) : title;
 }
 
+// Only copied images live with WordPress. Keep uncopied file metadata for editors only.
+export function featuredImage(image, backend) {
+  if (typeof image?.src === "string" && image.src.startsWith("/emdash-media/")) {
+    return { ...image, id: image.src, alt: image.alt ?? "", src: backend + image.src };
+  }
+  if (!image?.src && (image?.file || (typeof image?.url === "string" && image.url.startsWith("/_emdash/api/media/file/")))) return null;
+  return image;
+}
+
 // Read the column descriptions rather than guessing from names in JSON fields. Media in a nested
 // block/repeater can't be expanded by a top-level "with"; batch those attachment IDs across rows.
 export async function shapeContentRows(rows, columns, fetchMedia, mediaValue) {

@@ -2,7 +2,7 @@
 //   node --test packages/astro/test/emdash-portable.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { titleText } from "../src/emdash/content-fields.js";
+import { featuredImage, titleText } from "../src/emdash/content-fields.js";
 import { resolveBlockRenderer } from "../src/emdash/portable/components/blocks.ts";
 import { buildHtmlBlockFrame, htmlBlockFrameSrc } from "../src/emdash/portable/utils/html-block.ts";
 import { sanitizeContent } from "../src/emdash/portable/utils/sanitize.ts";
@@ -12,6 +12,16 @@ test("native titles undo one WordPress character escape before Astro renders tex
     assert.equal(titleText({ route }, "Water &amp; sky &amp;amp; &lt;i&gt; &amp;lt;"), "Water & sky &amp; <i> &lt;");
   }
   assert.equal(titleText({ route: "/wp/v2/sp_posts" }, "A &amp; B"), "A &amp; B");
+});
+
+test("Astro requests copied images from WordPress and hides uncopied local files", () => {
+  const backend = "https://journal.example";
+  const image = { src: "/emdash-media/a.png", alt: "Canal", url: "/_emdash/api/media/file/a.png" };
+  assert.deepEqual(featuredImage(image, backend), { ...image, id: image.src, src: backend + image.src });
+  assert.equal(featuredImage({ url: image.url }, backend), null);
+  assert.equal(featuredImage({ file: "draft.png" }, backend), null);
+  const external = { src: "https://photos.example/a.png" };
+  assert.deepEqual(featuredImage(external, backend), external);
 });
 
 test("block renderers come from own properties only", () => {

@@ -43,6 +43,8 @@ The generated `spacepress.config.ts` extends WordPress posts and pages. For exam
 
 Omit `--media-dir` to keep only metadata for local images. To copy files, supply the directory containing the relative `$media.file` paths or the storage keys after `/_emdash/api/media/file/`. The importer copies referenced PNG, JPEG, GIF and WebP files from published posts. A file used only by drafts stays private. Add that image before publishing its draft. External HTTP(S) URLs keep pointing at the source. Static copies do not create WordPress Media Library attachments.
 
+If Astro and WordPress use different hosts, set `SP_URL` to the public WordPress address when rendering the EmDash template. The Astro adapter resolves copied images there. Local files that were left behind stay out of the rendered template.
+
 Check the imported addresses and links before switching traffic. For example, the blog uses `/pages/about` and the starter uses `/about`. The importer refuses known WordPress slug conflicts. Existing destination records may still force WordPress to rename a slug. EmDash exports omit publication dates, so list order may change.
 
 ## What needs a manual port

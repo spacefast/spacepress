@@ -144,6 +144,11 @@ class Boundary extends Component {
 function Failed() { return <h1>Unable to load this page</h1>; }
 function Missing() { return <h1>Page not found</h1>; }
 
+function PendingScreen({ router, match, children }) {
+  useLayoutEffect(() => { router.pendingShown(match); }, [router, match]);
+  return children;
+}
+
 export const Outlet = memo(function RouteOutlet() {
   const router = useRouter();
   const matches = useMatches();
@@ -170,7 +175,7 @@ export const Outlet = memo(function RouteOutlet() {
   } else if (match.status === 'notFound' && !match.globalNotFound) {
     content = <NotFound data={match.error?.data} />;
   } else if (match.status === 'pending') {
-    content = fallback;
+    content = Waiting && <PendingScreen router={router} match={match}>{fallback}</PendingScreen>;
   }
   const deps = match.status === 'success' ? route.remountDeps?.({ ...match, deps: match.loaderDeps }) : undefined;
   const key = match.routeId + (deps === undefined ? '' : JSON.stringify(deps));

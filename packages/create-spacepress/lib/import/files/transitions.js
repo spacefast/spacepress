@@ -162,7 +162,15 @@ export function createRouter(options) {
   const current = () => urls.parseLocation(history.location.href, history.location.state);
   const listeners = new Set(), events = new Map(), offsets = new Map();
   let state = { location: current(), matches: [], isLoading: true, status: 'pending', showPending: true };
-  let active, unsubscribe;
+  let active, unsubscribe, pending;
+  // Only a mounted fallback starts the minimum. A fast loader or a router
+  // used without React must never wait for a screen nobody saw.
+  function pendingShown(match) {
+    if (match.abortController !== active || pending?.id === match.id) return;
+    const route = urls.routesById[match.routeId].options;
+    const minimum = route.pendingMinMs ?? options.defaultPendingMinMs ?? 0;
+    pending = { id: match.id, until: Date.now() + minimum };
+  }
   function publish(patch) {
     state = { ...state, ...patch };
     // A cold visit has no previous page. Ancestors that are already mounted
@@ -191,6 +199,7 @@ export function createRouter(options) {
 
   async function resolve(location, action, move = {}) {
     active?.abort();
+    pending = undefined;
     const abortController = active = new AbortController();
     const { signal } = abortController;
     const { resolvedLocation: fromLocation, matches: previous } = state;
@@ -337,6 +346,14 @@ export function createRouter(options) {
       fail(error);
     } finally { clearTimeout(timer); }
     if (signal.aborted) return;
+    const remaining = pending?.until - Date.now();
+    if (remaining > 0) {
+      await new Promise((done) => {
+        const timeout = setTimeout(done, remaining);
+        signal.addEventListener('abort', () => { clearTimeout(timeout); done(); }, { once: true });
+      });
+      if (signal.aborted) return;
+    }
     for (const old of previous) if (matches[old.index]?.id !== old.id) urls.routesById[old.routeId].options.onLeave?.(old);
     publish({ matches, location, resolvedLocation: location, pendingMatches: undefined,
       status: 'idle', isLoading: false, showPending: false });
@@ -354,7 +371,7 @@ export function createRouter(options) {
   }
 
   return {
-    ...urls, history, options, routeTree: options.routeTree, buildLocation, navigate,
+    ...urls, history, options, pendingShown, routeTree: options.routeTree, buildLocation, navigate,
     get state() { return state; },
     get latestLocation() { return state.location; },
     load() { start(); return resolve(current()); },

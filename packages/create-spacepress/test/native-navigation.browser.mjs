@@ -98,7 +98,7 @@ const fixture = (bindings) => `
     },
   }));
   const slow = createRoute({
-    path: 'slow', getParentRoute: () => root, pendingMs: 0,
+    path: 'slow', getParentRoute: () => root, pendingMs: 100,
     loader: () => new Promise(resolve => { window.complete = resolve; }),
     pendingComponent: () => <h1>Loading {root.useRouteContext().site}</h1>,
     component: () => <h1>Slow page</h1>,
@@ -120,6 +120,7 @@ const fixture = (bindings) => `
   }
   const router = createRouter({
     routeTree: root._addFileChildren({ home, plant, slow, pick })._addFileTypes(),
+    defaultPendingMinMs: 300,
     defaultNotFoundComponent: () => <h1>Unknown URL</h1>,
     context: { site: 'garden' },
   });
@@ -178,18 +179,33 @@ test('native navigation keeps the layout and resolves links, blockers, lazy page
   await heading('Empty screen');
   await page.click('#detail');
   await heading('GARDEN red rose 2');
+  await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
   await page.click('#slow');
+  await page.clock.runFor(100);
   await heading('Loading garden');
   assert.equal(await page.innerText('#slow'), 'Waiting');
   await page.evaluate(() => window.complete());
+  await page.clock.runFor(299);
+  assert.equal(await page.innerText('h1'), 'Loading garden');
+  await page.clock.runFor(1);
   await heading('Slow page');
   assert.equal(await page.innerText('#slow'), 'Slow');
+  await page.click('#detail');
+  await heading('GARDEN red rose 2');
+  await page.click('#slow');
+  await page.clock.runFor(100);
+  await heading('Loading garden');
+  await page.evaluate(() => window.complete());
   await page.click('#missing');
   await heading('Unknown URL');
+  await page.clock.runFor(300);
+  assert.equal(await page.innerText('h1'), 'Unknown URL');
   assert.equal(await page.title(), 'Garden');
   assert.equal(await robots(), 'noindex');
   await page.click('#pick');
   await heading('rose ?choice=rose');
+  await page.clock.resume();
   await page.goto('https://garden.example/slow');
   await heading('Loading garden');
   await page.evaluate(() => window.complete());

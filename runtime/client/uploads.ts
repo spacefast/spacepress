@@ -305,8 +305,12 @@ async function forgetFile(send: SpacePressUploadSend, file: Blob, options: Space
   if (state?.file) return state.file;
   if (typeof state?.id !== "string") throw unusable("The site did not say where the upload is");
   // The last part can have arrived in between: then the site answers the file here.
-  const ended = await timed(undefined, (signal) => send({ path: `/tus/${state.id}`, method: "DELETE", headers: { ...TUS, "idempotency-key": uploadId }, signal }));
-  return (ended as { file?: unknown } | null | undefined)?.file ?? undefined;
+  const ended = await timed(undefined, (signal) => send({ path: `/tus/${state.id}`, method: "DELETE", headers: { ...TUS, "idempotency-key": uploadId, prefer: "return=representation" }, signal }));
+  const receipt = ended as { file?: unknown; cancelled?: boolean } | null | undefined;
+  if (receipt?.file) return receipt.file;
+  // A legacy worker answers 204 even when the file has already been stored.
+  if (receipt?.cancelled !== true) throw unknownOutcome();
+  return undefined;
 }
 
 // ---------------------------------------------------------------------------

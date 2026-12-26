@@ -290,11 +290,15 @@ async function forgetFile(send, file, options, fields) {
             method: "DELETE",
             headers: {
                 ...TUS,
-                "idempotency-key": uploadId
+                "idempotency-key": uploadId,
+                prefer: "return=representation"
             },
             signal
         }));
-    return ended?.file ?? undefined;
+    const receipt = ended;
+    if (receipt?.file) return receipt.file;
+    if (receipt?.cancelled !== true) throw unknownOutcome();
+    return undefined;
 }
 export function uploadTask(send, file, options = {}, fields = {}) {
     return steeredUpload(send, file, options, fields, (attempt)=>attempt());

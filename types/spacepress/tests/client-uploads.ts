@@ -59,5 +59,8 @@ import type { BoundClient } from "@spacepress/client";
 declare const bound: BoundClient<{ actions: { rename: { input: { title: string }; output: string }; submit: { input: { scan: Blob }; output: number } } }>;
 void [{ title: "x" }].map(bound.actions.rename);
 void bound.actions.submit({ scan: file }, { uploads: list });
+createHooks(React, bound).useAction(api.submit).uploads.retry();
+// @ts-expect-error a scoped write without files has no upload list
+void createHooks(React, bound).useAction(api.rename).uploads;
 const forwarded = (options: UploadOptions) => bucket.upload(file, options);
 void forwarded;

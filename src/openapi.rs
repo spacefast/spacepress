@@ -1201,7 +1201,7 @@ impl Builder<'_> {
                 "Where the upload stands.",
                 json!({
                     "type": "object", "required": ["id", "offset", "size"],
-                    "properties": { "id": { "type": "string" }, "offset": integer(), "size": integer(), "file": { "description": "The stored file, for a request that carries the upload's secret; null while it is unfinished.", "anyOf": [file, { "type": "null" }] } }
+                    "properties": { "id": { "type": "string" }, "offset": integer(), "size": integer(), "cancelled": { "type": "boolean" }, "file": { "description": "The stored file, for a request that carries the upload's secret; null while it is unfinished.", "anyOf": [file, { "type": "null" }] } }
                 }),
             )
         };
@@ -1272,7 +1272,7 @@ impl Builder<'_> {
                 "Removes the parts of an unfinished upload. A stored file stays, and is answered to a request with its `uploadId`. An upload begun with an account needs that account; one begun signed out needs its `uploadId`.",
             )
             .rule(&Access::anyone())
-            .params([version, upload, secret])
+            .params([version, upload, secret, header("Prefer", false, "Send `return=representation` for `cancelled: true` when the upload was stopped. An older site may answer 204 even for a stored file.")])
             .ok(200, state())
             .no_content("Ended.")
             .errors(&[403, 404, 409, 412]),

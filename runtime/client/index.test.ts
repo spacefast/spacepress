@@ -764,6 +764,21 @@ test("cancelling a restored task before it starts returns the stored file to eve
   assert.equal(site.files.length, 1);
 });
 
+test("an empty cancellation reply cannot confirm what happened to the last bytes", async () => {
+  for (const receipt of [undefined, { cancelled: true }, { file: { id: 8 } }]) {
+    const task = mod.uploadTask(async ({ path, method, headers, signal }: import("./uploads.ts").SpacePressUploadRequest) => {
+      if (path === "") return new Promise((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason)));
+      if (method === "POST") return { id: "started", offset: 0 };
+      assert.equal(method, "DELETE");
+      assert.equal(headers?.prefer, "return=representation");
+      return receipt;
+    }, new Blob(["report"]), { uploadId: crypto.randomUUID() });
+    await task.cancel();
+    const result = await task.result.catch((error: Error & { code: string }) => error.code);
+    assert.deepEqual(result, receipt?.file ?? (receipt?.cancelled ? "upload_cancelled" : "outcome_unknown"));
+  }
+});
+
 test("a cancelled upload leaves no parts, and one that was stored in the meantime is stored", async () => {
   const site = uploadSite({ chunkBytes: MIB });
   const client = mod.createClient({ url, fetch: site.fetch });
@@ -1056,6 +1071,28 @@ test("the hooks show the uploads of a bucket and of an action's files", async ()
     await one.render(() => hooks.useUpload(next)).start(new File(["x"], "next.txt"));
     assert.deepEqual(other.site.files.map((file) => file.filename), ["next.txt"]);
     assert.equal(one.render(() => hooks.useUpload(next)).files.length, 1);
+  }
+});
+
+test("a scoped action and bucket use that client's uploads even when a different client is the default", async (t) => {
+  const generated = await import("./react.ts");
+  const packaged = await import("../../packages/client/src/react.mjs");
+  const other = reportSite(() => json(200, {}));
+  packaged.setClient(other.client);
+  t.after(() => packaged.setClient(null));
+  for (const hooks of [generated, packaged]) {
+    const { client, site, inputs } = reportSite(() => json(200, { ok: true }));
+    const component = renderer();
+    const actions = hooks.createHooks(component.React, client);
+    const submit = () => component.render(() => actions.useAction({ __sp: "action", name: "submitReport", kind: "mutation" }));
+    await submit().run({ attachment: new File(["report"], "report.txt") });
+    assert.deepEqual(inputs, [{ attachment: "1 for submitReport.attachment" }]);
+    assert.deepEqual(submit().uploads.files.map((file: { name: string }) => file.name), ["report.txt"]);
+    const bucket = renderer();
+    const clips = hooks.createHooks(bucket.React, client).useUpload(hooks === packaged ? "decks" : client.files.decks);
+    await clips.start(new File(["clip"], "clip.txt"));
+    assert.deepEqual(site.files.map((file) => file.filename), ["report.txt", "clip.txt"]);
+    assert.deepEqual(other.site.files, []);
   }
 });
 

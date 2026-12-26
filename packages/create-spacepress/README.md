@@ -32,19 +32,32 @@ npx create-spacepress@latest --import
 
 It converts the app in place, compiles the result before writing it, and lists what to check. An app it can't convert is left as it was, with the file and reason for each problem. Every file it replaces or removes is copied to `.spacepress-import-backup/`, and `--undo-import` puts them back. The last step runs your package manager's normal install, package scripts included. `--no-install` skips it. Options: `--dry-run`, `--no-install`, `--allow-dirty`, `--json`. `--dry-run` changes nothing in your project, but like an import it runs the app's own Sass and MDX packages, so use it on code you trust.
 
-### Keep browser navigation in a TanStack Start SPA
+### Import a TanStack Start SPA
 
-For an app with `spa.enabled: true`, run the app's route generator first, then run
-`npx create-spacepress@latest --import --client-router`. Each destination in
-`FileRoutesByTo` becomes a SpacePress page. WordPress handles direct visits and
-redirects. TanStack Router still runs nested layouts, guards and loaders in React
-in the browser. The import takes a snapshot of the generated tree. When adding
-a URL, update both the browser tree and the corresponding SpacePress page.
+With `spa.enabled: true`, run the app's route generator first. Choose one command.
 
-Use this mode when content can wait for JavaScript. Move document-only markup,
+- `npx create-spacepress@latest --import --native-router` replaces Start and
+  TanStack Router. SpacePress generates a React navigation module for nested
+  layouts, links, search parameters, guards, loaders, errors and browser history.
+  The importer checks the browser build for remaining Start and Router packages.
+  Check separately built assets such as embedded apps independently.
+- `npx create-spacepress@latest --import --client-router` removes Start and
+  keeps TanStack Router for browser navigation. Use this for applications that
+  rely on router plugins, automatic route splitting or advanced router options.
+
+Both commands create a SpacePress page for each destination in `FileRoutesByTo`.
+WordPress handles direct visits and redirects. The browser tree is a snapshot.
+When adding a URL, update both the tree and its corresponding SpacePress page.
+Try `--dry-run` before applying the import and exercise navigation in a browser.
+The native module supports a subset of TanStack Router's API. With an explicit
+`["component"]` split group, a view imported on its own and used only as the
+route component loads before navigation completes. Other imports keep their original
+loading behavior. Link preloading and the router cache are unavailable.
+
+Use these modes when content can wait for JavaScript. Move document-only markup,
 initial metadata and scripts into SpacePress layouts. Protect private data at the
 API. Browser guards only control navigation. Move server handlers and middleware
-into SpacePress before importing. Space Canvas is unavailable in this mode.
+into SpacePress before importing. Space Canvas is unavailable in both modes.
 
 Put any required client plugins and aliases in `spacepress.vite.ts`. SpacePress
 loads this file during development and builds, including an import dry run.

@@ -26,6 +26,7 @@ import { clientRouter } from './client-router.mjs';
 import { isTanStack, planTanStack } from './tanstack.mjs';
 
 const exec = promisify(execFile);
+const routerPackage = /^@tanstack\/(?:history|(?:react-)?(?:router|start)(?:-.+)?)$/;
 const FRAMEWORK_PACKAGES = /^(next|@next\/(?!eslint-plugin-next).*|@tanstack\/(react-router|react-start|react-router-devtools|react-devtools|router-.*|start-.*|react-router-ssr-query|devtools-vite)|nitro|vinxi|vite|@vitejs\/.*|vite-tsconfig-paths|babel-plugin-react-compiler|server-only|geist|tailwindcss|@tailwindcss\/(postcss|vite)|postcss|autoprefixer)$/;
 
 /** `still` holds the pages whose getStaticProps only runs before the build, and why PHP can't run it. */
@@ -55,10 +56,11 @@ function planOnce(root, {
     block: (at, reason) => blocks.set(`${at} ${reason}`, { at, reason }), note: (at, reason) => notes.set(`${at} ${reason}`, { at, reason }),
     serves: (path) => state.routes.some((route) => route.path === path.replace(/[?#].*$/, '')),
   };
-  if (clientRouting && canvas.length) throw new ImportError('--canvas requires individual React pages, not --client-router');
-  if (clientRouting && (isNext(project) || !isTanStack(project))) throw new ImportError('--client-router requires a TanStack Start project');
+  const routerFlag = clientRouting === 'native' ? '--native-router' : '--client-router';
+  if (clientRouting && canvas.length) throw new ImportError(`--canvas requires individual React pages, not ${routerFlag}`);
+  if (clientRouting && (isNext(project) || !isTanStack(project))) throw new ImportError(`${routerFlag} requires a TanStack Start project`);
   if (isNext(project)) { state.framework = 'Next.js'; planNext(state); }
-  else if (isTanStack(project)) { state.framework = 'TanStack Start'; if (clientRouting) clientRouter(state); else planTanStack(state); }
+  else if (isTanStack(project)) { state.framework = 'TanStack Start'; if (clientRouting) clientRouter(state, clientRouting === 'native'); else planTanStack(state); }
   else throw new ImportError(`${project.root} isn't a Next.js or TanStack Start app: package.json lists neither next nor @tanstack/react-start.`);
   // Files the browser build loads by a name worked out while the code runs are browser code like any other.
   for (const file of named) {
@@ -136,6 +138,15 @@ function output(state, canvas) {
   for (const file of project.links) state.block(file, 'this is a symbolic link, which the import can\'t follow. Put the file or folder itself in the project');
   customServers(state);
   const manifest = structuredClone(project.manifest);
+  if (state.navigation) {
+    for (const key of ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']) {
+      for (const [name, version] of Object.entries(manifest[key] ?? {})) {
+        const alias = /^npm:(@tanstack\/[^@]+)(?:@|$)/.exec(version)?.[1];
+        if (alias && routerPackage.test(alias)) state.block('package.json', `remove the alias ${name} for ${alias} before importing with --native-router`);
+        if (routerPackage.test(name)) delete manifest[key][name];
+      }
+    }
+  }
   const used = state.clientEntry ? new Set(Object.keys({ ...manifest.dependencies, ...manifest.devDependencies }).filter((name) => !/^@tanstack\/(react-start|start-)/.test(name))) : packagesInUse(state);
   // A browser file keeps the panel it imports.
   for (const file of state.browser.keys()) if (project.module(file).imports.some((item) => item.source === '@tanstack/react-devtools')) used.add('@tanstack/react-devtools');
@@ -414,7 +425,7 @@ async function bundles(bin, stage, state) {
  * `follow` lists files that browser code names by a pattern, such as `./views/${name}.tsx`: they are checked next.
  */
 export function strangers(state, stage, loaded) {
-  if (loaded === undefined) return state.clientEntry || state.islands.size ? { at: 'browser build', reason: 'this SpacePress compiler doesn\'t say which files it bundled, so the import can\'t check them. Use the compiler of this version' } : undefined;
+  if (loaded === undefined || (state.navigation && !loaded.trim())) return state.clientEntry || state.islands.size ? { at: 'browser build', reason: 'this SpacePress compiler doesn\'t say which files it bundled, so the import can\'t check them. Use the compiler of this version' } : undefined;
   const known = new Set([
     ...[...state.browser.keys()].map((file) => place(state, file)),
     // What the import wrote for the browser itself.
@@ -434,6 +445,13 @@ export function strangers(state, stage, loaded) {
   const workspace = state.clientEntry && workspaceRoot(state.project.root);
   for (const id of new Set(loaded.split('\n').filter(Boolean))) {
     const file = relative(stage, id).split(sep).join('/');
+    if (state.navigation) {
+      // Workspace packages may have their own dependencies. Check actual resolved
+      // packages, excluding the peer names pnpm includes in directory names.
+      for (const [, dep] of file.matchAll(/(?:^|\/)node_modules\/(@tanstack\/[^/]+)(?=\/|$)/g)) {
+        if (routerPackage.test(dep)) return { at: dep, reason: 'the browser bundle still loads this package. Remove that dependency or use --client-router' };
+      }
+    }
     if (/(^|\/)node_modules\//.test(file) || !(isCode(file) || file.endsWith('.json')) || known.has(file)) continue;
     if (file.startsWith('../') || isAbsolute(file)) {
       if (state.clientEntry && isCode(file)) {
@@ -650,6 +668,7 @@ const run = (command, args, cwd) => new Promise((done, fail) => { const child = 
 export const usage = `Import a Next.js or TanStack Start app:
   npx create-spacepress@latest --import [directory]
 
+  --native-router Replace Start and TanStack Router with SpacePress pages and navigation
   --client-router Keep TanStack Router in a Start SPA and build a SpacePress page for each URL
   --canvas=/route:folder
                   Edit JSX text in a React page with Space Canvas. Repeat per page
@@ -666,7 +685,9 @@ Put the app back as it was before the import:
 export async function importApp(args, version) {
   const flags = new Set(args.filter((arg) => arg.startsWith('-')));
   const canvas = [...flags].filter((flag) => flag.startsWith('--canvas=')).map((flag) => flag.slice('--canvas='.length));
-  const unknown = [...flags].find((flag) => !flag.startsWith('--canvas=') && !['--client-router', '--dry-run', '--no-install', '--allow-dirty', '--json', '--undo-import'].includes(flag));
+  if (flags.has('--client-router') && flags.has('--native-router')) throw new Error('Choose either --client-router or --native-router.');
+  const clientRouting = flags.has('--native-router') ? 'native' : flags.has('--client-router');
+  const unknown = [...flags].find((flag) => !flag.startsWith('--canvas=') && !['--native-router', '--client-router', '--dry-run', '--no-install', '--allow-dirty', '--json', '--undo-import'].includes(flag));
   const directories = args.filter((arg) => !arg.startsWith('-'));
   if (unknown || directories.length > 1) throw new Error(usage);
   const root = resolve(directories[0] ?? '.');
@@ -683,7 +704,7 @@ export async function importApp(args, version) {
     if (status.trim()) throw new Error('Commit or stash your changes first, so the import is the only thing in `git diff`. Or pass --allow-dirty. Nothing was changed.');
   }
   if (!existsSync(join(root, 'node_modules'))) throw new Error('Install this app\'s dependencies first. The importer compiles against them. Nothing was changed.');
-  const workspace = flags.has('--client-router') && workspaceRoot(root);
+  const workspace = clientRouting && workspaceRoot(root);
   if (workspace && workspace !== root && !flags.has('--dry-run') && !flags.has('--no-install')) {
     throw new Error('Use --no-install inside a pnpm workspace. The shared lockfile is outside the import backup. Run pnpm install from the workspace after reviewing the import.');
   }
@@ -702,7 +723,7 @@ export async function importApp(args, version) {
   try {
     say('Reading the app and compiling it with SpacePress...\n');
     let state;
-    try { state = await check(root, await compiler(scratch, version), scratch, version, canvas, flags.has('--client-router'), temporary); } catch (error) {
+    try { state = await check(root, await compiler(scratch, version), scratch, version, canvas, clientRouting, temporary); } catch (error) {
       if (!(error instanceof TypeError || error instanceof RangeError)) throw error;
       throw new Error(`The importer failed on code it didn't expect: ${error.message}. Nothing was changed. Please report this with ${error.stack.split('\n')[1]?.trim()}`);
     }

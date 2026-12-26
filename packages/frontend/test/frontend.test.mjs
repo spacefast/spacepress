@@ -36,6 +36,21 @@ test('a Vite app can opt into browser plugins and VITE_ settings without loading
   await assert.rejects(buildFrontend({ root, entries: { main: 'browser/index.ts' } }), /only the VITE_/);
 });
 
+test('a linked React component shares the Vite app’s mapped navigation module', async (t) => {
+  const root = await fixture(t);
+  const shared = await fixture(t);
+  const old = process.env.SP_FRONTEND_REACT_APP;
+  t.after(() => { if (old === undefined) delete process.env.SP_FRONTEND_REACT_APP; else process.env.SP_FRONTEND_REACT_APP = old; });
+  process.env.SP_FRONTEND_REACT_APP = 'vite';
+  await writeFile(path.join(root, 'tsconfig.json'), JSON.stringify({ compilerOptions: { paths: { '@tanstack/react-router': ['./src/navigation'] } } }));
+  await writeFile(path.join(root, 'src/navigation.jsx'), 'export const context = {};');
+  await writeFile(path.join(shared, 'src/widget.ts'), 'export { context } from "@tanstack/react-router";');
+  await writeFile(path.join(root, 'browser/index.ts'), `import { context } from "../src/navigation"; import { context as linked } from ${JSON.stringify(path.join(shared, 'src/widget.ts'))}; globalThis.shared = linked === context;`);
+  const { main } = await buildFrontend({ root, entries: { main: 'browser/index.ts' } });
+  const result = execFileSync(process.execPath, ['--input-type=module', '-e', 'await import(process.argv[1]); console.log(globalThis.shared);', path.join(root, 'public', main.scripts[0])]);
+  assert.equal(result.toString().trim(), 'true');
+});
+
 test('old Solid entries cannot silently rebuild as React', async (t) => {
   const root = await fixture(t);
   const frameworks = { solid: ['browser/*.tsx'] };

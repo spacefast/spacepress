@@ -116,6 +116,11 @@ export function browserModule(plan, file, { prepare } = {}) {
   // An import nothing runs is a type, whether or not it says so.
   const runs = (specifier) => specifier.importKind !== 'type' && used.has(specifier.local.name);
   const live = (item) => !item.typeOnly && !dropped.has(item.node) && (item.node?.type !== 'ImportDeclaration' || !item.node.specifiers.length || item.node.specifiers.some(runs));
+  if (plan.navigation) for (const node of module.program.body) {
+    if (node.type === 'TSModuleDeclaration' && node.id.value === '@tanstack/react-router') {
+      edits.replace(node.id.start, node.id.end, JSON.stringify(relativeImport(here, plan.navigation)));
+    }
+  }
   const serverOnly = module.imports.find((item) => !item.target && live(item) && SERVER_IMPORT.test(item.source));
   if (serverOnly) plan.block(at(serverOnly.dynamic ?? serverOnly.node), `browser code reaches this file, which uses ${serverOnly.source}`);
   if (module.action) plan.block(at(module.program), 'browser code calls this "use server" module. Move each function into a mutation() in sp/server.ts and call it with useMutation(api.<name>)');
@@ -134,7 +139,10 @@ export function browserModule(plan, file, { prepare } = {}) {
     }
     const beyond = live(item) && project.outside(file, item.source);
     if (beyond) { plan.block(at(node), `${item.source} is ${beyond}, outside this app's folder, so the import can't check what it would send to visitors. Install it as a package, or move it into the app`); continue; }
-    if (plan.clientEntry && item.source === '@tanstack/react-router') continue;
+    if (plan.clientEntry && item.source === '@tanstack/react-router') {
+      if (plan.navigation) edits.replace(node.start, node.end, JSON.stringify(relativeImport(here, plan.navigation)));
+      continue;
+    }
     if (!FRAMEWORK.test(item.source)) { if (live(item) && item.source !== 'next') needsNext(plan, item.source, (reason) => plan.block(at(node), reason)); continue; }
     const spec = item.source.replace(/\.js$/, '');
     if (/^(next\/font\/(google|local)|geist\/font.*)$/.test(spec) && item.node?.type === 'ImportDeclaration') {

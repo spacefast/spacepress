@@ -77,6 +77,10 @@ export function projectNames(root, appDir) {
   const imageObjects = from === 'next';
   const app = path.resolve(root, appDir);
   const projectFile = projectFiles(root);
+  // A workspace component must share the app's navigation context. Resolve only
+  // this explicit mapping across the workspace boundary, leaving other aliases local.
+  const navigation = from === 'vite' && settings(root)?.options.paths?.['@tanstack/react-router']
+    ? projectFile('@tanstack/react-router') : undefined;
   const own = (importer) => {
     const file = importer?.split('?')[0];
     return app !== root && file && path.isAbsolute(file) && inside(root, file) && !inside(app, file) && !/[\\/](node_modules|\.sp|spacepress-islands|spacepress-assets)[\\/]/.test(file);
@@ -85,6 +89,7 @@ export function projectNames(root, appDir) {
     name: 'spacepress:project-names',
     enforce: 'pre',
     async resolveId(id, importer) {
+      if (navigation && id === '@tanstack/react-router') return navigation;
       if (id.startsWith('\0') || !own(importer)) return null;
       const [name, query] = id.split(/\?(.*)/s);
       let file = projectFile(name, path.dirname(importer.split('?')[0]));

@@ -8,6 +8,7 @@ import { hostRules, startEntry } from './hosting.mjs';
 import { staticHost } from './static-host.mjs';
 import { routeOptions } from './tanstack.mjs';
 import { relativeImport } from './project.mjs';
+import { uses } from './scope.mjs';
 
 const rootId = 'spacepress-app';
 const routerImport = (file, router) => `import { getRouter } from ${JSON.stringify(relativeImport(file, router))};`;
@@ -70,6 +71,25 @@ function clientOptions(node, scope, seen = new Set()) {
       : keyOf(prop) && !['server', 'headers', 'middleware'].includes(keyOf(prop)));
 }
 
+// Honor an explicit component split when the view is a standalone import.
+// Keep shared bindings eager. Moving them could change loaders or initialization.
+function splitComponent(project, file, options) {
+  const view = property(options, 'component');
+  const component = view?.value;
+  if (component?.type !== 'Identifier' || options.properties.some((item) =>
+    item.type === 'SpreadElement' || ['loadComponent', 'codeSplitGroupings'].includes(keyOf(item)))) return;
+  const { text, program, imports } = project.module(file);
+  const binding = imports.find(({ node, target, typeOnly }) => target && !typeOnly &&
+    node?.type === 'ImportDeclaration' && node.specifiers.length === 1 && node.specifiers[0].local.name === component.name);
+  if (!binding || binding.names[0] === '*' || binding.node.attributes?.length) return;
+  const references = uses(program).found.filter(({ name }) => name === component.name);
+  if (references.length !== 1 || references[0].node !== component) return;
+  const edits = new Edits(text);
+  edits.remove(binding.node);
+  edits.replace(view.start, view.end, `loadComponent: () => import(${JSON.stringify(binding.source)}).then(module => module[${JSON.stringify(binding.names[0])}])`);
+  project.cache.set(file, project.inspect(file, edits.render()));
+}
+
 // FileRoutesByTo is the router generator's list of destinations. Unlike filenames
 // it accounts for pathless groups, index/layout pairs, escaped segments and ignored files.
 function pages(plan, tree) {
@@ -90,7 +110,7 @@ function pages(plan, tree) {
     });
     if (!route || !clientOptions(route.options, plan.project.scope(item.target))) {
       plan.block(item.target, 'client routing requires readable route options without server handlers or response headers');
-    }
+    } else if (plan.splitComponents) splitComponent(plan.project, item.target, route.options);
   }
   const destinations = new Set(routes.map(keyOf));
   for (const item of routes) {
@@ -141,6 +161,12 @@ function detachStart(plan, file) {
           options.properties.some((item) => !['router', 'pages', 'prerender', 'spa', 'sitemap'].includes(keyOf(item)))) return;
       const router = property(options, 'router')?.value;
       if (router && (router.type !== 'ObjectExpression' || router.properties.some((item) => !['routesDirectory', 'generatedRouteTree', 'routeFileIgnorePattern', 'codeSplittingOptions'].includes(keyOf(item))))) return;
+      const splitting = router && property(router, 'codeSplittingOptions')?.value;
+      const groups = splitting?.type === 'ObjectExpression' && property(splitting, 'defaultBehavior')?.value;
+      if (plan.navigation && groups?.type === 'ArrayExpression') {
+        plan.splitComponents = groups.elements.some((group) => group?.type === 'ArrayExpression' &&
+          group.elements.length === 1 && group.elements[0]?.value === 'component');
+      }
       edits.replace(node.start, node.end, '[]');
       calls++;
     }
@@ -188,7 +214,7 @@ function routerFactory(program, imports, tree) {
     options.properties.every((item) => keyOf(item) && !['basepath', 'rewrite', 'trailingSlash'].includes(keyOf(item)));
 }
 
-export function clientRouter(plan) {
+export function clientRouter(plan, native) {
   const { project } = plan;
   const router = project.files.find((file) => /^(src|app)\/router\.tsx?$/.test(file));
   if (!router) { plan.block('src/router.tsx', 'expected a router that exports getRouter'); return; }
@@ -200,6 +226,15 @@ export function clientRouter(plan) {
   if (!tree || !local) { plan.block(router, 'import routeTree from the generated router tree'); return; }
   if (!routerFactory(program, imports, local)) {
     plan.block(router, 'export a synchronous getRouter returning createRouter with the generated routeTree and no basepath, URL rewrites or trailing slash changes');
+  }
+  if (native) {
+    plan.navigation = 'src/spacepress/navigation.jsx';
+    for (const file of [plan.navigation, 'src/spacepress/navigation.d.ts', 'src/spacepress/urls.js', 'src/spacepress/transitions.js']) plan.stands.add(file);
+    // Shared workspace components are outside the edited project. Give their
+    // imports the very same provider and hooks as the app's local source.
+    if (project.settings) plan.names.set('@tanstack/react-router', 'src/spacepress/navigation');
+    else plan.note(router, 'Path aliases come from a shared config. Map @tanstack/react-router to src/spacepress/navigation there if workspace components use it');
+    if (project.aliases.some(({ pattern }) => pattern === '@tanstack/react-router')) plan.block(project.settings?.file ?? 'tsconfig.json', 'remove the existing React Router path mapping before importing');
   }
   plan.clientEntry = `${dir}/client.tsx`;
   plan.trailingSlash = false;
@@ -233,5 +268,7 @@ export function clientRouter(plan) {
     if (/^((src|app)\/)?server\/(middleware|routes|api|plugins)\//.test(file)) plan.block(file, 'move server handlers into SpacePress routes first');
   }
   hostRules(plan, hostFiles);
-  plan.note(router, 'SpacePress serves each URL. TanStack Router runs the layouts, data loaders and navigation in the browser. Move document-only content into sp/app/layout.tsx');
+  plan.note(router, native
+    ? 'SpacePress serves each URL. The generated navigation module runs the layouts, guards and loaders in React. Check the browser flows and move document markup into sp/app/layout.tsx'
+    : 'SpacePress serves each URL. TanStack Router runs the layouts, data loaders and navigation in the browser. Move document-only content into sp/app/layout.tsx');
 }

@@ -64,6 +64,36 @@ test('a Start SPA keeps browser guards and maps generated destinations to native
   assert.equal(await readFile(join(dir, 'public/_redirects'), 'utf8'), '/old /posts/1 301\n');
 });
 
+test('native navigation replaces router packages, resolves shared imports and can be undone', async (t) => {
+  const dependencies = { ...start, '@tanstack/router-core': '1', '@tanstack/history': '1', '@tanstack/react-query': '5' };
+  const dir = await app(t, spa, dependencies);
+  const state = plan(dir, { clientRouting: 'native' });
+  assert.deepEqual(state.blocks, []);
+  assert.deepEqual(state.routes.map(({ path }) => path), ['/', '/posts/[id]']);
+  await apply(state, dir);
+  const read = async (file) => JSON.parse(await readFile(join(dir, file), 'utf8'));
+  const manifest = await read('package.json');
+  assert.deepEqual(manifest.dependencies, { react: start.react, 'react-dom': start['react-dom'], '@tanstack/react-query': '5' });
+  const paths = (await read('jsconfig.json')).compilerOptions.paths;
+  assert.deepEqual(paths['@tanstack/react-router'], ['./src/spacepress/navigation']);
+  for (const ext of ['jsx', 'd.ts']) await lstat(join(dir, paths['@tanstack/react-router'][0] + '.' + ext));
+  const graph = (id) => strangers(state, dir, join(dir, 'node_modules', id));
+  assert.equal(graph('.pnpm/p@1_@tanstack+react-router@1/node_modules/@tanstack/react-query/index.js'), undefined);
+  assert.equal(graph('@tanstack/react-query/node_modules/@tanstack/router-core/index.js').at, '@tanstack/router-core');
+  assert.equal(strangers(state, dir, '  ').at, 'browser build');
+  await undo(dir);
+  assert.deepEqual((await read('package.json')).dependencies, dependencies);
+  await assert.rejects(lstat(join(dir, 'src/spacepress/navigation.jsx')), { code: 'ENOENT' });
+});
+
+test('native navigation refuses ambiguous flags, aliased routers and server code', async (t) => {
+  const dir = await app(t, { ...spa, 'src/start.ts': 'export const start = () => true;' }, { ...start, custom: 'npm:@tanstack/react-router@1' });
+  await assert.rejects(exec(process.execPath, [command, '--import', '--client-router', '--native-router', dir]), /Choose either/);
+  const refused = reasons(plan(dir, { clientRouting: 'native' }));
+  assert.match(refused, /handles every request/);
+  assert.match(refused, /alias custom/);
+});
+
 test('a Start SPA checks plugin-loaded modules, custom startup and server options before writing', async (t) => {
   const dir = await app(t, {
     ...spa,

@@ -24,6 +24,47 @@ $bucket = static fn ( array $accept, int $max, string $create, array $more = arr
 	),
 ) + $more;
 
+/** An action with `f.upload()` inputs, as the compiler writes them. */
+$action = static function ( string $role ): array {
+	$action_name = array(
+		'authenticated' => 'submit',
+		'anyone'        => 'report',
+		'editor'        => 'editors',
+	)[ $role ];
+	$bucket_name = 'anyone' === $role ? 'open' : 'docs';
+	$upload      = static fn ( string $path ): array => array(
+		'type'   => 'file',
+		'bucket' => $bucket_name,
+		'for'    => "$action_name.$path",
+	);
+
+	return array(
+		'input'      => array(
+			'title'      => array( 'type' => 'text' ),
+			'attachment' => $upload( 'attachment' ),
+			'second'     => $upload( 'second' ),
+			'items'      => array(
+				'type'   => 'repeater',
+				'fields' => array( 'photo' => $upload( 'items.photo' ) ),
+			),
+		),
+		'handler'    => 'action__echo',
+		'access'     => array( 'role' => $role ),
+		'idempotent' => true,
+	);
+};
+$functions = <<<'PHP'
+<?php
+namespace SpacePressApp;
+
+function action__echo( $ctx, \SpacePress\JsObject $input ) {
+	if ( 'fail' === ( $input->p['title'] ?? null ) ) {
+		throw new \SpacePress\HttpError( 503, 'down', 'Try again' );
+	}
+	return $input;
+}
+PHP;
+
 $settings_mu = <<<'PHP'
 <?php
 add_filter( 'sp_uploads_partial_bytes', static fn ( $bytes ) => (int) get_option( 'sp_test_partial_bytes', $bytes ) );
@@ -74,7 +115,25 @@ $wp = wpSite(
 				'open'  => $bucket( array( 'text/plain' ), 100_000, 'anyone' ),
 			),
 			'collections' => array(),
+			'actions'     => array(
+				'submit'  => $action( 'authenticated' ),
+				'report'  => $action( 'anyone' ),
+				'editors' => $action( 'editor' ),
+				// A file id, as before `f.upload()`.
+				'pick'    => array(
+					'input'   => array(
+						'file' => array(
+							'type'    => 'file',
+							'bucket'  => 'open',
+							'notNull' => true,
+						),
+					),
+					'handler' => 'action__echo',
+					'access'  => array( 'role' => 'anyone' ),
+				),
+			),
 		),
+		'functions' => $functions,
 		'users'     => array(
 			'alice' => 'author',
 			'bob'   => 'author',
@@ -321,6 +380,105 @@ eq( 'an account proves whose upload it is without the secret', upload_send( 'PAT
 eq( 'nor does it begin the upload', array( $brief( upload_begin( 'files/open', basename( upload_url( 'files/open', $guest ) ), $text, array() ) ), upload_begin( 'files/open', $guest, $text, array() )['data']['file']['id'] ), array( array( 201, '0' ), $guests['data']['file']['id'] ) );
 eq( 'an address belongs to its bucket', $brief( upload_send( 'GET', 'files/docs/tus/' . basename( upload_url( 'files/open', $guest ) ) ) ), array( 404, 'upload_not_found' ) );
 
+// ================================================================ cancelling
+
+$ended = $id();
+upload_begin( 'files/docs', $ended, $text, $alice );
+upload_part( 'files/docs', $ended, 0, substr( $text, 0, 16 ), $alice );
+$count  = $files( 'docs' );
+$cancel = static fn ( string $route, string $upload, array $as ): array => upload_send( 'DELETE', upload_url( $route, $upload ), $as + array( 'Tus-Resumable' => '1.0.0', 'Idempotency-Key' => $upload ) );
+eq(
+	'a whole file that arrives after its upload was cancelled is not stored',
+	array( $cancel( 'files/docs', $ended, $alice )['status'], $brief( upload_part( 'files/docs', $ended, 16, substr( $text, 16 ), $alice ) ), $brief( upload_multipart( 'files/docs', $ended, $text, $alice ) ), $files( 'docs' ) - $count ),
+	array( 204, array( 404, 'upload_not_found' ), array( 410, 'upload_cancelled' ), 0 )
+);
+eq( 'its visitor can begin it again', upload_begin( 'files/docs', $ended, $text, $alice )['data']['offset'], 0 );
+$kept = upload_part( 'files/docs', $ended, 0, $text, $alice )['data']['file'];
+$gone = $cancel( 'files/docs', $ended, $alice );
+eq( 'cancelling a stored upload keeps the file, and answers it', array( $gone['status'], $gone['data']['file']['id'], Files::readBytes( 'docs', $kept['id'] ) ), array( 200, $kept['id'], $text ) );
+eq( 'another account learns nothing by cancelling', $brief( $cancel( 'files/docs', $ended, $bob ) ), array( 409, 'session_changed' ) );
+
+// ================================================================ files for an action
+
+/** Uploads $bytes for an action's input, in parts or whole, and returns the answer. */
+function upload_for( string $route, string $purpose, string $bytes, array $as, bool $whole = false, ?string $id = null ): array {
+	$id ??= bin2hex( random_bytes( 16 ) );
+	if ( $whole ) {
+		return upload_send( 'POST', $route, $as + array( 'Idempotency-Key' => $id ), array( 'for' => $purpose, 'file' => new \CURLStringFile( $bytes, 'notes.txt', 'text/plain' ) ) );
+	}
+	$begun = upload_begin( $route, $id, $bytes, $as, array( 'for' => $purpose ) );
+	if ( 201 !== $begun['status'] || isset( $begun['data']['file'] ) ) {
+		return $begun;
+	}
+
+	return upload_part( $route, $id, 0, $bytes, $as );
+}
+$run      = static fn ( string $name, array $input, array $as, array $more = array() ): array => upload_send( 'POST', "actions/$name", $as + $more + array( 'Content-Type' => 'application/json' ), (string) json_encode( $input ) );
+$ref      = static fn ( array $answer ): string => ( $answer['data']['file'] ?? $answer['data'] )['ref'];
+$file_id  = static fn ( array $answer ): int => ( $answer['data']['file'] ?? $answer['data'] )['id'];
+$stale    = array( 422, 'invalid_file_ref' );
+$attached = upload_for( 'files/docs', 'submit.attachment', $text, $alice );
+$whole    = upload_for( 'files/docs', 'submit.items.photo', $text, $alice, true );
+$ran      = $run( 'submit', array( 'attachment' => $ref( $attached ), 'items' => array( array( 'photo' => $ref( $whole ) ), array( 'photo' => null ) ) ), $alice );
+eq( 'an action gets the ids of the files uploaded for it', array( $ran['status'], $ran['data']['attachment'] ?? null, $ran['data']['items'] ?? null ), array( 200, $file_id( $attached ), array( array( 'photo' => $file_id( $whole ) ), array( 'photo' => null ) ) ) );
+check( 'an upload for nothing has no reference', ! isset( $kept['ref'] ), $kept );
+eq( 'another account cannot use the reference, and nobody signed out can', array( $brief( $run( 'submit', array( 'attachment' => $ref( $attached ) ), $bob ) ), $brief( $run( 'submit', array( 'attachment' => $ref( $attached ) ), array() ) ) ), array( $stale, array( 401, 'unauthenticated' ) ) );
+eq( 'nor can another input, or another action', array( $brief( $run( 'submit', array( 'second' => $ref( $attached ) ), $alice ) ), $brief( $run( 'report', array( 'attachment' => $ref( $attached ) ), $alice ) ) ), array( $stale, $stale ) );
+$forged = array( (string) $file_id( $attached ), $file_id( $attached ), $kept['id'], 'notes.txt', substr( $ref( $attached ), 0, -1 ) . ( str_ends_with( $ref( $attached ), '0' ) ? '1' : '0' ), preg_replace( '/\A\d+/', (string) $kept['id'], $ref( $attached ) ) );
+eq( 'a file id or a changed reference is refused, also for the file\'s own owner', array_map( static fn ( $value ): array => $brief( $run( 'submit', array( 'attachment' => $value ), $alice ) ), $forged ), array_fill( 0, count( $forged ), $stale ) );
+
+$first_guest  = upload_for( 'files/open', 'report.attachment', 'from one visitor', array() );
+$second_guest = upload_for( 'files/open', 'report.attachment', 'from another one', array(), true );
+eq( 'a signed-out visitor attaches the file they uploaded', $run( 'report', array( 'attachment' => $ref( $first_guest ) ), array() )['data']['attachment'] ?? null, $file_id( $first_guest ) );
+$swapped = preg_replace( '/\A\d+/', (string) $file_id( $second_guest ), $ref( $first_guest ) );
+eq( 'but not another visitor\'s, by id or in their own reference', array( $brief( $run( 'report', array( 'attachment' => $file_id( $second_guest ) ), array() ) ), $brief( $run( 'report', array( 'attachment' => $swapped ), array() ) ) ), array( $stale, $stale ) );
+eq( 'and an account cannot take over a signed-out visitor\'s reference', $brief( $run( 'report', array( 'attachment' => $ref( $first_guest ) ), $alice ) ), $stale );
+eq( 'an f.file() input takes a file id as before', $run( 'pick', array( 'file' => $file_id( $second_guest ) ), array() )['data']['file'] ?? null, $file_id( $second_guest ) );
+
+$count = $files( 'docs' );
+eq(
+	'an upload for an action the visitor may not run, an unknown input or another bucket is refused before any byte',
+	array(
+		$brief( upload_for( 'files/docs', 'editors.attachment', $text, $alice ) ),
+		$brief( upload_for( 'files/docs', 'editors.attachment', $text, $alice, true ) ),
+		$brief( upload_for( 'files/docs', 'submit.nothing', $text, $alice ) ),
+		$brief( upload_for( 'files/docs', 'nothing.attachment', $text, $alice ) ),
+		$brief( upload_for( 'files/open', 'submit.attachment', $text, $alice ) ),
+		$brief( upload_for( 'files/open', 'pick.file', $text, $alice ) ),
+		$brief( upload_send( 'POST', 'files/docs', $alice, array( 'for' => 'submit.attachment', 'file' => new \CURLStringFile( $text, 'notes.txt', 'text/plain' ) ) ) ),
+		$files( 'docs' ) - $count,
+	),
+	array( array( 403, 'forbidden' ), array( 403, 'forbidden' ), array( 422, 'invalid_input' ), array( 422, 'invalid_input' ), array( 422, 'invalid_input' ), array( 422, 'invalid_input' ), array( 400, 'invalid_input' ), 0 )
+);
+
+// The answer to the upload was lost, or the action failed: the same upload answers the same reference.
+$again = $id();
+$one   = upload_for( 'files/docs', 'submit.attachment', $text, $alice, true, $again );
+$two   = upload_for( 'files/docs', 'submit.attachment', $text, $alice, false, $again );
+eq( 'a repeated upload has the same reference, and is stored once', array( $ref( $two ), $files( 'docs' ) - $count ), array( $ref( $one ), 1 ) );
+eq( 'a finished upload gives no reference for another input', $brief( upload_for( 'files/docs', 'submit.second', $text, $alice, false, $again ) ), array( 409, 'idempotency_mismatch' ) );
+$input = array( 'attachment' => $ref( $one ) );
+eq( 'an action that failed runs with the same reference later', array( $brief( $run( 'submit', $input + array( 'title' => 'fail' ), $alice ) ), $run( 'submit', $input, $alice )['data']['attachment'] ?? null ), array( array( 503, 'down' ), $file_id( $one ) ) );
+$keyed = array( 'Idempotency-Key' => 'submit-once' );
+$done  = $run( 'submit', $input, $alice, $keyed );
+$wp->call( 'DELETE', '/files/docs/' . $file_id( $one ), as: 'admin' );
+eq( 'a recorded answer is repeated after the file was deleted, and a new call is refused', array( $run( 'submit', $input, $alice, $keyed )['data'], $brief( $run( 'submit', $input, $alice ) ) ), array( $done['data'], $stale ) );
+$aged = upload_for( 'files/docs', 'submit.attachment', $text, $alice );
+$wp->exec( 'UPDATE {prefix}sp__files SET createdAt = ? WHERE id = ?', array( '2020-01-01T00:00:00.000Z', $file_id( $aged ) ) );
+eq( 'an old reference is refused', $brief( $run( 'submit', array( 'attachment' => $ref( $aged ) ), $alice ) ), $stale );
+$moved = upload_for( 'files/docs', 'submit.attachment', $text, $alice );
+$wp->exec( 'UPDATE {prefix}sp__files SET ownerId = ? WHERE id = ?', array( $wp->userId( 'bob' ), $file_id( $moved ) ) );
+eq( 'so is one whose file now belongs to someone else', $brief( $run( 'submit', array( 'attachment' => $ref( $moved ) ), $alice ) ), $stale );
+$form = upload_send( 'POST', 'actions/report', array( 'Content-Type' => 'application/x-www-form-urlencoded' ), http_build_query( array( '_sp_return' => '/', 'attachment' => $ref( $first_guest ) ) ) );
+// A rejected form redirects too. Read the result the returning page receives from the flash.
+parse_str( (string) parse_url( $form['headers']['location'], PHP_URL_QUERY ), $query );
+[$cookie, $value]   = explode( '=', explode( ';', $form['headers']['set-cookie'] )[0], 2 );
+$_GET['_flash']     = $query['_flash'];
+$_COOKIE[ $cookie ] = $value;
+$state              = \SpacePress\Render\Forms::state( 'report' )->p;
+unset( $_GET['_flash'], $_COOKIE[ $cookie ] );
+eq( 'a form passes the stored file id to its action', array( $form['status'], $state['error'], $state['result']->p['attachment'] ?? null ), array( 303, null, $file_id( $first_guest ) ) );
+
 // ================================================================ rules, at the start and at the commit
 
 eq( 'a role the bucket refuses cannot begin', $brief( upload_begin( 'files/docs', $id(), $text, $basic( 'sub' ) ) ), array( 403, 'forbidden' ) );
@@ -520,6 +678,7 @@ $age( $away, 86_500 );
 $proof = get_option( \SpacePress\Wp\WpFiles::OK );
 update_option( \SpacePress\Wp\WpFiles::OK, '0' );
 ResumableUpload::sweep();
+eq( 'without it the site says that it takes only whole files', upload_send( 'GET', 'files/docs/tus' )['data'], array( 'chunkBytes' => 0 ) );
 update_option( \SpacePress\Wp\WpFiles::OK, $proof );
 $kept = $here( $away );
 ResumableUpload::sweep();
@@ -537,7 +696,9 @@ foreach ( array( 0500, 0000 ) as $mode ) {
 	$age( $expired, 86_500 );
 	$directory = \SpacePress\Wp\WpFiles::parts_root() . '/.uploads';
 	chmod( $directory, $mode );
-	$answer = upload_send( 'DELETE', upload_url( 'files/docs', $cancelled ), $alice + array( 'Tus-Resumable' => '1.0.0' ) )['status'];
+	$answer = $cancel( 'files/docs', $cancelled, $alice )['status'];
+	$count  = $files( 'docs' );
+	$late   = $brief( upload_multipart( 'files/docs', $cancelled, $text, $alice ) );
 	ResumableUpload::sweep();
 	$again = $brief( upload_begin( 'files/docs', $expired, $text, $alice ) );
 	chmod( $directory, 0700 );
@@ -549,6 +710,11 @@ foreach ( array( 0500, 0000 ) as $mode ) {
 	update_option( 'sp_test_partial_bytes', '200' );
 	eq( 'they take no room from the next upload, which removes them', array( upload_begin( 'files/docs', $id(), $text, $alice )['status'], array_map( $here, $both ), $records() ), array( 201, array( false, false ), 0 ) );
 	delete_option( 'sp_test_partial_bytes' );
+	eq(
+		'a late whole file is refused both while cleanup is blocked and after it succeeds',
+		array( $late, $brief( upload_multipart( 'files/docs', $cancelled, $text, $alice ) ), $files( 'docs' ) - $count ),
+		array( array( 410, 'upload_cancelled' ), array( 410, 'upload_cancelled' ), 0 )
+	);
 }
 
 $killed = $id();

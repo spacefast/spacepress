@@ -160,6 +160,9 @@ fn column(c: &Column, ctx: Ctx, indent: usize) -> String {
     if let Some(b) = &c.bucket {
         parts.push(format!("'bucket' => {}", php_str(b)));
     }
+    if let Some(purpose) = &c.purpose {
+        parts.push(format!("'for' => {}", php_str(purpose)));
+    }
     if let Some(col) = &c.storage_name
         && col != &c.name
     {

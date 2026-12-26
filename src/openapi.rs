@@ -1214,7 +1214,7 @@ impl Builder<'_> {
                 tag,
                 format!("{id}.uploadLimits"),
                 "Read the part size",
-                "The largest part this site takes. 404 means it takes only whole files.",
+                "The largest part this site takes. 0 means it takes only whole files, each stored once for its `Idempotency-Key`. 404 is an older site that takes whole files.",
             )
             .unauthenticated()
             .ok(
@@ -1231,7 +1231,7 @@ impl Builder<'_> {
             .params([
                 version.clone(),
                 header("Upload-Length", true, "The file's size in bytes."),
-                header("Upload-Metadata", false, "Comma-separated `name base64(value)` pairs: `filename`; `uploadId`, a secret of 22 to 64 random characters, required for someone signed out; `digest`, the lowercase SHA-256 of the file's 1 MiB blocks' SHA-256 digests, without which an upload cannot continue; `key` for a bucket; `alt` and `title` for media."),
+                header("Upload-Metadata", false, "Comma-separated `name base64(value)` pairs: `filename`; `uploadId`, a secret of 22 to 64 random characters, required for someone signed out; `digest`, the lowercase SHA-256 of the file's 1 MiB blocks' SHA-256 digests, without which an upload cannot continue; `key` for a bucket; `for`, the `f.upload()` input of an action the file is for, as `action.field`; `alt` and `title` for media."),
             ])
             .ok(201, state())
             .errors(&[400, 404, 409, 410, 412, 413, 422, 429, 503]));
@@ -1268,12 +1268,13 @@ impl Builder<'_> {
             Op::new(
                 tag,
                 format!("{id}.cancelUpload"),
-                "Forget an unfinished upload",
-                "Removes the parts of an unfinished upload. A stored file stays. An upload begun with an account needs that account; one begun signed out needs its `uploadId`.",
+                "End an unfinished upload",
+                "Removes the parts of an unfinished upload. A stored file stays, and is answered to a request with its `uploadId`. An upload begun with an account needs that account; one begun signed out needs its `uploadId`.",
             )
             .rule(&Access::anyone())
             .params([version, upload, secret])
-            .ok(204, json!({ "description": "Forgotten." }))
+            .ok(200, state())
+            .no_content("Ended.")
             .errors(&[403, 404, 409, 412]),
         );
     }
@@ -1305,7 +1306,10 @@ impl Builder<'_> {
             )
             .rule(create)
             .params([upload_key()])
-            .body(upload("The file, as the multipart field `file`.", json!({})))
+            .body(upload(
+                "The file, as the multipart field `file`.",
+                json!({ "for": { "type": "string", "description": "The `f.upload()` input of an action this file is for, as `action.field`. Needs `Idempotency-Key`." } }),
+            ))
             .ok(201, envelope("The stored file, with a signed link.", file.clone()))
             .errors(&[413, 503]),
         );
@@ -2018,6 +2022,7 @@ pub fn document(schema: &Schema) -> Value {
             "id": { "type": "integer" }, "bucket": { "type": "string" }, "filename": { "type": "string" }, "mime": { "type": "string" },
             "size": { "type": "integer" }, "sha256": { "type": ["string", "null"] }, "ownerId": { "type": ["integer", "null"] }, "createdAt": { "type": "string", "format": "date-time" },
             "url": { "type": "string", "description": "A signed link to the file's bytes, valid for a short time." },
+            "ref": { "type": "string", "description": "Of a file uploaded with `for`: what that action input takes, from the same visitor, for seven days." },
         }, "required": ["id", "bucket", "filename", "mime", "size", "ownerId", "createdAt", "url"] }));
     }
 

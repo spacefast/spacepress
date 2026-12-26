@@ -113,6 +113,11 @@ final class Navigation {
 				'failed'    => __( 'Something went wrong sending this form. Reload the page to see whether it went through.' ),
 				// And when another form on the page was sent after it, whose answer is the one shown.
 				'overtaken' => __( 'Another form on this page was sent after this one, and its result is the one shown.' ),
+				// When a file of the form could not be uploaded: the form itself was not sent.
+				'upload'    => __( 'The file could not be uploaded. Send the form again to continue.' ),
+				'choose'    => __( "The connection dropped, and the site can't say whether it has the file. Choose the file again, then send the form." ),
+				'attach'    => __( "Your file was saved, but this form couldn't attach it. Keep your answers and contact the site owner before trying again." ),
+				'uploading' => __( 'Uploading' ),
 				// An island's `sp:navigate` shows an address in place only when its query has no other name.
 				'search'    => $search,
 			)

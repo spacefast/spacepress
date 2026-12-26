@@ -104,7 +104,7 @@ Fields are required by default. Use `.optional()` for a nullable field or
 
 - **Scalars:** `f.text({ multiline? })`, `f.integer()`, `f.number()`, `f.boolean()`, `f.date()`, `f.timestamp()`, `f.json<T>()`
 - **Semantic:** `f.email()`, `f.url()`, `f.slug({ source })`, `f.richText()`, `f.select([...])` (`.many()` for multi-select)
-- **Relations & Media:** `f.ref(kind)` (`.many()`, `.onDelete("cascade" | "restrict" | "setNull")`, `.reverse("name")`), `f.terms(taxonomy)`, `f.media({ accept })`, `f.file(bucket)`
+- **Relations & Media:** `f.ref(kind)` (`.many()`, `.onDelete("cascade" | "restrict" | "setNull")`, `.reverse("name")`), `f.terms(taxonomy)`, `f.media({ accept })`, `f.file(bucket)`. A mutation's input can also use [`f.upload(bucket)`](/docs/core/actions-jobs-routes#take-a-file-in-a-mutation)
 - **Structured:** `f.group(fields)`, `f.repeater(fields)`, `f.blocks(layouts)`
 
 Use `f.number()` for a finite number, including fractions. Store a calendar date in `f.date()` as `YYYY-MM-DD` and an instant in `f.timestamp()` as a UTC ISO string. In compiled handlers, `Date.now()` gives epoch milliseconds. Use `new Date().toISOString().slice(0, 10)` for today in UTC. For calendar arithmetic, use UTC methods such as `getUTCDate()` and `setUTCDate()`.

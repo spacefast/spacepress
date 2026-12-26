@@ -1729,6 +1729,18 @@ fn typed_action(name: &str, a: &Rc<ActionVal>, ev: &mut Evaluator<'_>, out: &mut
         Some(value) => action_fields(value, at("input"), &owner, ev, out)?,
         None => IndexMap::new(),
     };
+    if (query || signature.is_some()) && !crate::schema::upload_inputs(&input).is_empty() {
+        return Err(Diag::new(
+            ev.key_span(&a.config, "input").unwrap_or(a.span),
+            format!(
+                "upload() can't be an input of a {}",
+                if query { "query()" } else { "signed mutation()" }
+            ),
+        )
+        .help(
+            "a visitor uploads a file for a mutation() they may run; use `f.file(bucket)` for the id of a stored file",
+        ));
+    }
     out.action_values.insert(Rc::as_ptr(a) as usize, name.to_string());
     out.roots.push(Root {
         closure: handler.clone(),
@@ -3465,6 +3477,13 @@ fn column(
         return Err(Diag::new(b.span, format!("unknown file bucket {bucket:?}"))
             .help("export your bucket by name with files()"));
     }
+    // A page's typed `search` has an action without a name.
+    if b.upload && !matches!(owner, Owner::Action(action) if !action.is_empty()) {
+        return Err(
+            Diag::new(b.span, format!("upload() is for the input of a mutation() (`{name}`)"))
+                .help("a stored file's id is `f.file(bucket)`"),
+        );
+    }
     if b.bucket.is_some() && matches!(owner, Owner::Global(_)) {
         return Err(Diag::new(b.span, "file() columns belong to collections, not globals")
             .help("keep the file id on a collection row, or use media() for a public asset"));
@@ -3819,6 +3838,10 @@ fn column(
         show_if,
         ui,
         bucket: b.bucket.as_ref().and_then(|r| r.name.get().cloned()),
+        purpose: match owner {
+            Owner::Action(action) if b.upload => Some(format!("{action}.{}", path.join("."))),
+            _ => None,
+        },
         derived: false,
         hidden: false,
         ts_type: b.ts_type.clone(),

@@ -445,6 +445,8 @@ pub struct ColBuilder {
     pub localized: bool,
     /// `file(decks)`: the exported bucket.
     pub bucket: Option<Rc<FileBucketVal>>,
+    /// `upload(decks)`: an action input that takes the reference an upload answered, not a file id.
+    pub upload: bool,
     /// `.was("old")`: the stored name this field had before a rename.
     pub was: Option<String>,
     /// `.column("physical_name")`: decouples the TypeScript field name from the physical SQL column name.

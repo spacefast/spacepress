@@ -6,7 +6,7 @@ import {
   home_url, sanitize_text_field, wp, wp_insert_post,
 } from "spacepress/server/wp";
 import Reservation from "../emails/reservation";
-import { events } from "./schema";
+import { events, handouts } from "./schema";
 
 // WordPress hooks exported directly via wp.filter() / wp.action().
 export const excerptMore = wp.filter("excerpt_more", () => " … keep reading on the journal.");
@@ -94,6 +94,14 @@ export const cancelSeats = mutation({ access: "authenticated", input: reservatio
 export const upcoming = query({ access: "editor" }, async ({ db }) => {
   const rows = await db.events.list({ where: { status: "published" }, orderBy: { startsOn: "asc" } });
   return { rows };
+});
+
+// Upload the PDF before the mutation. Only a file uploaded for this field can become the workshop's handout.
+export const attachHandout = mutation({
+  access: "editor", input: { id: events.id, handout: f.upload(handouts) },
+}, async ({ db }, { id, handout }) => {
+  const event = await db.events.update(id, { handout });
+  return { id: event.id };
 });
 
 export const closeRegistration = mutation({ access: "editor", input: workshop }, async ({ db }, { id }) => {

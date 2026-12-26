@@ -5,7 +5,7 @@ Typed browser, Node, Bun, and Deno client SDK and React hooks for [SpacePress](h
 The `spacepress` npm package re-exports this internal workspace package as `spacepress/client` and `spacepress/react`, and `spacepress build` / `spacepress generate` emit the zero-dependency client runtime directly into `sp/_generated/client/`.
 
 - **`spacepress/client` / `@spacepress/client`** — `bind(SCHEMA)`, `createClient(SCHEMA, options?)`, `SpacePressError`, `watch`, `pageRead`, `registerRealtimeTransport`, and WordPress Abilities execution.
-- **`spacepress/react` / `@spacepress/client/react`** — `useLive`, `useMutation`, `createHooks(React)`, `useMount`, `useEvent`, `sharedState`, and `uploadFile`.
+- **`spacepress/react` / `@spacepress/client/react`** — `useLive`, `useMutation`, `createHooks(React)`, `useMount`, `useEvent`, `sharedState`, `uploadFile`, and `useUpload`.
 
 Use `createHooks(React, client)` to scope generated references to one Space in an external
 React frontend. Its `useQuery(api.outstanding({}))` and `useAction(api.checkProof)` hooks

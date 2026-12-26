@@ -14170,6 +14170,10 @@ fn uploads_continue_in_the_browser() {
         serde_json::json!([["clips"], ["clips"], ["clips"]]),
         "{seen}"
     );
+    let unsigned = serde_json::json!({
+        "stored": true, "kept": ["Keep this title", "unsigned.txt"], "error": ["true", true], "sent": 0, "valid": true
+    });
+    assert_eq!(seen["unsigned"], serde_json::json!([unsigned, unsigned]), "{seen}");
     assert_eq!(
         seen["siblings"],
         serde_json::json!({ "legend.txt": "failed", "sibling.txt": "cancelled" }),

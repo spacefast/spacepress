@@ -3122,7 +3122,7 @@ export function createClient(SCHEMA, options = {}) {
                 options?.uploads?.add(task);
                 file = await task.result;
             }
-            if (typeof file?.ref !== "string") throw authError(422, "invalid_file_ref", `Pass a File, or a file uploaded with { for: "${purpose}" }`);
+            if (typeof file?.ref !== "string" || !file.ref.trim()) throw authError(422, "invalid_file_ref", `Pass a File, or a file uploaded with { for: "${purpose}" }`);
             unowned ||= file.ownerId === null || /^[1-9]\d*\.0\./.test(file.ref);
             return file.ref;
         };

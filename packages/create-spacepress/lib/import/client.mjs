@@ -106,7 +106,10 @@ function serverYears(plan, here, { program, text }, edits, dropped) {
   let year;
   walk(program, (element) => {
     if (dropped.has(element)) return false;
-    if (element.type !== 'JSXElement' || !/^[a-z]/.test(element.openingElement.name.name ?? '')) return;
+    if (element.type !== 'JSXElement') return;
+    const tag = element.openingElement.name.name ?? '';
+    // A component child would be stringified as [object Object] by text-only hosts.
+    if (!/^[a-z]/.test(tag) || /^(title|textarea|style|script|option)$/.test(tag)) return;
     const warning = attribute(element, 'suppressHydrationWarning');
     if (!warning || (warning.value && warning.value.expression?.value !== true) || attribute(element, 'data-sp-year')) return;
     const children = element.children.filter((child) => child.type !== 'JSXText' || child.value.trim());

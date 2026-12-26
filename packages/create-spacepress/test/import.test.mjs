@@ -2515,6 +2515,11 @@ test('only an explicitly suppressed current year keeps its server text when Reac
         <span suppressHydrationWarning={false}>{new Date().getFullYear()}</span>
         <span suppressHydrationWarning>{new Date(ServerYear).getFullYear()}</span>
         <span suppressHydrationWarning>Since {new Date().getFullYear()}</span>
+        <title suppressHydrationWarning>{new Date().getFullYear()}</title>
+        <textarea suppressHydrationWarning>{new Date().getFullYear()}</textarea>
+        <style suppressHydrationWarning>{new Date().getFullYear()}</style>
+        <script suppressHydrationWarning>{new Date().getFullYear()}</script>
+        <option suppressHydrationWarning>{new Date().getFullYear()}</option>
         <Local Date={Date} />
       </>; }`,
   }));

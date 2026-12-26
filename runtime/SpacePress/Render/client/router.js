@@ -156,30 +156,48 @@ const chosenFiles = (form) => [...form.elements].filter((el) => el.type === "fil
 const pageClient = Symbol.for("sp/pageClient");
 const formUpload = (input) => `form ${input.getAttribute("data-sp-for")}`;
 
-/** Uploads the files of `inputs`. Resolves to each one's reference by field name, once every file is stored. */
+// The fields this script marked as refused. The server's own mark stays: the router would not set it again.
+const refused = new WeakSet();
+
+/** Uploads the files of `inputs`. Resolves to each one's reference by field name, once every file is stored, or to null after a reset. */
 const uploadFiles = async (form, inputs) => {
   const config = getConfig("sp/router") ?? {};
   const files = inputs.map((input) => [input, input.files[0]]);
-  const { createClient, uploadList, uploadOnce } = await import(inputs[0].getAttribute("data-sp-client"));
-  const client = (globalThis[pageClient] ??= createClient());
-  const list = uploadList();
-  const bar = document.createElement("progress");
-  bar.setAttribute("data-sp-form-progress", "");
-  bar.setAttribute("aria-label", config.uploading || "Uploading");
-  form.append(bar);
-  const stop = list.subscribe(() => {
-    const state = list.getSnapshot();
-    if (state.total > 0) {
-      bar.max = state.total;
-      bar.value = state.loaded;
-    }
-    form.dispatchEvent(new CustomEvent("sp:upload", { bubbles: true, detail: state }));
-  });
-  const cancel = () => list.cancel();
+  // Heard from the start, also while the client loads and when the site had stored a file by then: the visitor no
+  // longer sends this form.
+  let reset = false;
+  let list = null;
+  const cancel = () => {
+    reset = true;
+    list?.cancel();
+  };
   form.addEventListener("reset", cancel);
+  const bar = document.createElement("progress");
   let failed = null;
+  let stop = () => {};
   try {
-    return new Map(await Promise.all(files.map(async ([input, file]) => {
+    const { createClient, uploadList, uploadOnce } = await import(inputs[0].getAttribute("data-sp-client"));
+    if (reset) return null;
+    const shared = (globalThis[pageClient] ??= createClient());
+    // The client of a page opened before a deploy doesn't know a new bucket. The form's own module does.
+    const takes = (input) => typeof shared.files?.[input.getAttribute("data-sp-upload")]?.uploadTask === "function";
+    const client = inputs.every(takes) ? shared : createClient();
+    for (const input of inputs) if (refused.delete(input)) input.removeAttribute("aria-invalid");
+    bar.setAttribute("data-sp-form-progress", "");
+    bar.setAttribute("aria-label", config.uploading || "Uploading");
+    form.append(bar);
+    list = uploadList();
+    stop = list.subscribe(() => {
+      const state = list.getSnapshot();
+      if (state.total > 0) {
+        bar.max = state.total;
+        bar.value = state.loaded;
+      }
+      form.dispatchEvent(new CustomEvent("sp:upload", { bubbles: true, detail: state }));
+    });
+    const refs = new Map(await Promise.all(files.map(async ([input, file]) => {
+      // A listener of `sp:upload` can reset the form as soon as the first file starts.
+      if (reset) return [];
       const purpose = input.getAttribute("data-sp-for");
       const task = uploadOnce(file, formUpload(input), () => client.files[input.getAttribute("data-sp-upload")].uploadTask(file, { for: purpose }));
       list.add(task);
@@ -190,10 +208,15 @@ const uploadFiles = async (form, inputs) => {
         throw error;
       }
     })));
+    return reset ? null : refs;
   } catch (error) {
-    if (error?.code === "upload_cancelled") return null;
+    if (reset || error?.code === "upload_cancelled") return null;
+    if (failed && !failed.hasAttribute("aria-invalid")) {
+      failed.setAttribute("aria-invalid", "true");
+      refused.add(failed);
+    }
+    if (error?.code === "outcome_unknown") throw new Error(config.choose || "The connection dropped, and the site can't say whether it has the file. Choose the file again, then send the form.", { cause: error });
     // The site's own words when it refused the file; else what to do about a connection that failed.
-    failed?.setAttribute("aria-invalid", "true");
     throw new Error((error?.status >= 400 && error.status < 500 && error.message) || config.upload || "The file could not be uploaded. Send the form again to continue.", { cause: error });
   } finally {
     stop();
@@ -393,6 +416,9 @@ store("sp/router", {
       }
       if (!url) {
         nativeSubmit(form, submitter, refs);
+        // This page stays when the post opens elsewhere, and can come back from the browser's cache.
+        if (["", "_self"].includes(attr(submitter, "formtarget") ?? attr(form, "target") ?? "")) window.addEventListener("pageshow", done, { once: true });
+        else done();
         return;
       }
       const ticket = begin();

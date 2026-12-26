@@ -83,6 +83,7 @@ final class Navigation {
 				'overtaken' => __( 'Another form on this page was sent after this one, and its result is the one shown.' ),
 				// When a file of the form could not be uploaded: the form itself was not sent.
 				'upload'    => __( 'The file could not be uploaded. Send the form again to continue.' ),
+				'choose'    => __( "The connection dropped, and the site can't say whether it has the file. Choose the file again, then send the form." ),
 				'uploading' => __( 'Uploading' ),
 			)
 		);

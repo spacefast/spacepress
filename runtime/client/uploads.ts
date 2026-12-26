@@ -96,6 +96,8 @@ function passing(e: unknown): boolean {
 
 /** What earlier attempts at one upload may have left on the site. A task keeps it from one attempt to the next. */
 interface UploadTrace {
+  /** A task made it: a file whose outcome no one can tell is an error of its own there, not the last one `send` gave. */
+  task?: boolean;
   /** The whole file was sent in one request, and no answer said that it was not stored. */
   whole?: boolean;
   /** Parts of the file may be there. */
@@ -110,7 +112,7 @@ const refusal = (e: unknown): boolean => {
   return status >= 400 && status < 500 && status !== 408 && codeOf(e) !== "upload_offset_mismatch";
 };
 
-const unknownOutcome = () => Object.assign(new Error("The connection dropped, and this site can't say whether it stored the file"), { status: 0, code: "outcome_unknown" });
+const unknownOutcome = () => Object.assign(new Error("The connection dropped, and this site can't say whether it stored the file. Choose the file again to send it again."), { status: 0, code: "outcome_unknown" });
 
 /** What a request says about the file: `Upload-Metadata`. */
 const uploadMetadata = (entries: Record<string, string>) => ({
@@ -186,9 +188,13 @@ async function attemptFile(send: SpacePressUploadSend, file: Blob, options: Spac
     }
   }
   if (limit <= 0) {
-    if (lost !== undefined) throw lost;
-    progress(0);
-    return stored(await whole());
+    try {
+      if (lost !== undefined) throw lost;
+      progress(0);
+      return stored(await whole());
+    } catch (e) {
+      throw trace.task && trace.whole && !signal?.aborted ? unknownOutcome() : e;
+    }
   }
 
   const digest = await digestOf(file, signal);
@@ -361,7 +367,7 @@ export function steeredUpload<T>(send: SpacePressUploadSend, file: Blob, given: 
   const uploadId = given.uploadId ?? randomId();
   const options = { filename: given.filename, for: given.for, uploadId };
   // Under an id the caller kept, an earlier page may have sent parts.
-  const trace: UploadTrace = { begun: given.uploadId !== undefined };
+  const trace: UploadTrace = { task: true, begun: given.uploadId !== undefined };
   const changes = listeners();
   let state: SpacePressUploadState<T> = { uploadId, name: nameOf(file, given.filename), type: file.type, phase: "uploading", loaded: 0, total: file.size, file: undefined, error: undefined };
   const set = (next: Partial<SpacePressUploadState<T>>) => {

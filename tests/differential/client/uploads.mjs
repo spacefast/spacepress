@@ -87,6 +87,114 @@ try {
     await form.locator("[data-sp-form-error]").waitFor();
     out.formRefused = { said: await form.locator("[data-sp-form-error]").textContent(), runs: sent.runs.length - runs, busy: await form.getAttribute("aria-busy") };
 
+    // Accepted now: the mark this page put on the field goes before the form is sent.
+    const marked = await form.locator('[name="attachment"]').getAttribute("aria-invalid");
+    await page.evaluate(() => {
+      const send = window.fetch;
+      window.fetch = (url, init) => {
+        if (/actions\/submitReport$/.test(String(url))) window.markAtPost = document.querySelector('form.posted [name="attachment"]').getAttribute("aria-invalid");
+        return send(url, init);
+      };
+    });
+    await form.locator('[name="attachment"]').setInputFiles(text("accepted.txt", 10));
+    await form.getByRole("button", { name: "Send" }).click();
+    await form.getByRole("status").waitFor();
+    out.mark = [marked, await page.evaluate(() => window.markAtPost)];
+
+    // Reset while the answer of a stored file is on its way: the form is not sent.
+    const answer = Promise.withResolvers();
+    const arrived = Promise.withResolvers();
+    const small = /\/files\/clips$/;
+    await page.route(small, async (route) => {
+      await route.fetch();
+      arrived.resolve();
+      await answer.promise;
+      await route.abort().catch(() => {});
+    });
+    const sentBefore = sent.runs.length;
+    await form.locator('[name="title"]').fill("Never sent");
+    await form.locator('[name="attachment"]').setInputFiles(text("reset.txt", 10));
+    await form.getByRole("button", { name: "Send" }).click();
+    await arrived.promise;
+    await form.evaluate((f) => f.reset());
+    await page.waitForFunction(() => !document.querySelector("form.posted").hasAttribute("aria-busy"));
+    await page.waitForTimeout(200);
+    out.reset = { runs: sent.runs.length - sentBefore, error: await form.locator("[data-sp-form-error]").count() };
+    answer.resolve();
+    await page.unroute(small);
+
+    // Reset while the client still loads, then by a listener as the first of two files starts.
+    const early = [];
+    const loading = Promise.withResolvers();
+    const asked = Promise.withResolvers();
+    const other = await visitor.newPage();
+    const posts = [];
+    other.on("request", (r) => { if (r.method() !== "GET" && /submitReport$|\/files\/clips/.test(r.url())) posts.push(r.url().split("/").at(-1)); });
+    await other.route("**/spacepress-client.js*", async (route) => { asked.resolve(); await loading.promise; await route.continue(); });
+    await other.goto(new URL("report/", url).href);
+    const second = other.locator("form.posted");
+    await second.locator('[name="title"]').fill("Never sent");
+    await second.locator('[name="attachment"]').setInputFiles(text("early.txt", 10));
+    await second.getByRole("button", { name: "Send" }).click();
+    await asked.promise;
+    await second.evaluate((f) => f.reset());
+    loading.resolve();
+    await other.waitForFunction(() => !document.querySelector("form.posted").hasAttribute("aria-busy"));
+    await other.waitForTimeout(200);
+    early.push(posts.length);
+    await second.evaluate((f) => {
+      const twin = f.querySelector('[name="attachment"]').cloneNode();
+      twin.name = "again";
+      f.append(twin);
+      f.addEventListener("sp:upload", () => f.reset(), { once: true });
+    });
+    await second.locator('[name="attachment"]').setInputFiles(text("a.txt", 2 * MIB));
+    await second.locator('[name="again"]').setInputFiles(text("b.txt", 2 * MIB));
+    await other.evaluate(() => {
+      window.names = [];
+      document.addEventListener("sp:upload", (e) => window.names.push(...e.detail.files.map((f) => f.name)));
+    });
+    await second.getByRole("button", { name: "Send" }).click();
+    await other.waitForFunction(() => !document.querySelector("form.posted").hasAttribute("aria-busy"));
+    await other.waitForTimeout(200);
+    early.push(await other.evaluate(() => [...new Set(window.names)]), posts.filter((name) => name === "submitReport").length);
+    out.early = early;
+    await other.close();
+
+    // A site without the parts route, and a lost answer: only another choice of the file can send it again.
+    await page.route(/\/clips\/tus$/, (route) => route.fulfill({ status: 404, contentType: "application/json", body: '{"code":"not_found","detail":"No such route"}' }));
+    await page.route(small, async (route) => { await route.fetch(); await route.abort(); });
+    await form.locator('[name="title"]').fill("Lost");
+    await form.locator('[name="attachment"]').setInputFiles(text("unknown.txt", 10));
+    await form.getByRole("button", { name: "Send" }).click();
+    await form.locator("[data-sp-form-error]").waitFor();
+    out.unknown = await form.locator("[data-sp-form-error]").textContent();
+    await page.unroute(small);
+    await page.unroute(/\/clips\/tus$/);
+
+    // The page's client is from before the bucket was added.
+    await page.evaluate(() => { globalThis[Symbol.for("sp/pageClient")] = { files: {} }; });
+    await form.locator('[name="attachment"]').setInputFiles(text("older.txt", 10));
+    await form.getByRole("button", { name: "Send" }).click();
+    await form.getByRole("status").waitFor();
+    out.olderClient = await form.locator("[data-sp-form-error]").count();
+    await page.evaluate(() => { delete globalThis[Symbol.for("sp/pageClient")]; });
+
+    // A form that answers in another tab can be sent again.
+    await form.evaluate((f) => f.setAttribute("target", "_blank"));
+    out.tabs = [];
+    for (let i = 0; i < 2; i++) {
+      await form.locator('[name="title"]').fill(`Tab ${i}`);
+      await form.locator('[name="attachment"]').setInputFiles(text("tab.txt", 10));
+      const opened = visitor.waitForEvent("page");
+      await form.getByRole("button", { name: "Send" }).click();
+      const tab = await opened;
+      await tab.locator('form.posted [role="status"]').waitFor();
+      out.tabs.push([/has file \d+$/.test(await tab.locator('form.posted [role="status"]').textContent()), await form.getAttribute("aria-busy")]);
+      await tab.close();
+    }
+    await form.evaluate((f) => f.removeAttribute("target"));
+
     // An island's action with the files themselves. It fails once after they are stored.
     const report = page.locator("form.report");
     const had = await count();

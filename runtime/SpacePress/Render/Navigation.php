@@ -37,16 +37,20 @@ final class Navigation {
 
 	/**
 	 * Open the region containing the page and its React layouts. A `<Link>` navigation swaps this
-	 * region and keeps the first page's `<html>`, so the region carries what this page's `<html>` says
-	 * of its language and direction, as data the router module copies there (client/router.js).
+	 * region and keeps the first document, so carry the language, direction and description
+	 * with the region for client/router.js to apply to the document.
 	 *
 	 * @param ?string $language the attributes this page's `<html>` has
+	 * @param ?string $description the app's description, or an empty string when the page has none
 	 */
-	public static function region( string $class = 'wp-site-blocks', ?string $language = null ): string { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.classFound -- Preserve the existing PHP parameter name.
+	public static function region( string $class = 'wp-site-blocks', ?string $language = null, ?string $description = null ): string { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.classFound -- Preserve the existing PHP parameter name.
 		$data = '';
 		foreach ( null === $language ? array() : array( 'lang', 'dir' ) as $name ) {
 			$value = preg_match( '/(?:^|\s)' . $name . '=(["\'])(.*?)\1/', $language, $m ) === 1 ? $m[2] : '';
 			$data .= ' data-sp-' . $name . '="' . esc_attr( html_entity_decode( $value, ENT_QUOTES ) ) . '"';
+		}
+		if ( null !== $description ) {
+			$data .= ' data-sp-description="' . esc_attr( $description ) . '"';
 		}
 		// The scripts of the React islands on this page, for a page shown without loading a new document. A
 		// page with no link of its own can be reached by one, so this doesn't ask whether it has any.

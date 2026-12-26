@@ -3306,8 +3306,9 @@ final class AppRouter {
 			remove_action( 'wp_head', $this->headScripts, 2 ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Matches the headTags property.
 			( $this->headScripts )(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Matches the headTags property.
 		}
-		if ( is_string( $head['description'] ?? null ) && '' !== $head['description'] ) {
-			echo '<meta name="description" content="' . esc_attr( $head['description'] ) . "\">\n";
+		$description = is_string( $head['description'] ?? null ) ? $head['description'] : '';
+		if ( '' !== $description ) {
+			echo '<meta data-sp-description name="description" content="' . esc_attr( $description ) . "\">\n";
 		}
 		if ( is_string( $head['canonical'] ?? null ) && '' !== $head['canonical'] ) {
 			echo '<link rel="canonical" href="' . esc_url( self::absolute( self::href( $head['canonical'] ) ) ) . "\">\n";
@@ -3334,7 +3335,7 @@ final class AppRouter {
 		wp_head();
 		echo "</head>\n<body class=\"" . esc_attr( implode( ' ', get_body_class( $body_class ) ) ) . "\" data-sp-template=\"document\">\n";
 		wp_body_open();
-		echo Navigation::region( language: $attributes ) . $body . Navigation::END . "\n" . Navigation::ready();
+		echo Navigation::region( language: $attributes, description: $description ) . $body . Navigation::END . "\n" . Navigation::ready();
 		wp_footer();
 		echo "</body>\n</html>\n";
 		// Code blocks are kept between requests only from a page everyone may see.

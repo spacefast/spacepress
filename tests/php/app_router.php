@@ -378,7 +378,7 @@ $out       = array(
 		'downloads' => substr_count( explode( '</head>', $downloads['body'] )[0], '.sp-file-list > ul {' ),
 		'home'      => substr_count( explode( '</head>', $home['body'] )[0], '.sp-file-list > ul {' ),
 	),
-	'home description'    => str_contains( $home['body'], '<meta name="description" content="Notes.">' ),
+	'home description'    => str_contains( $home['body'], '<meta data-sp-description name="description" content="Notes.">' ),
 	'home cache'          => $home['headers']['cache-control'] ?? null,
 	'router module'       => str_contains( $home['body'], 'sp/Render/client/router.js' ),
 	'note'                => page( fetch( "$url/notes/hello/" ) ),

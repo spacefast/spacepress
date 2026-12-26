@@ -4,6 +4,8 @@ import { Later } from "../../../components/Later";
 
 export const search = { from: f.text().optional() };
 
+export const metadata = { description: 'About "us"' };
+
 export default function About() {
   return (
     <div>

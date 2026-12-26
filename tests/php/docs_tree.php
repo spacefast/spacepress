@@ -332,7 +332,7 @@ foreach ( array( 'big', 'big-gz', 'over', 'over-gz', 'deep' ) as $page ) {
 	$out['pages'][ $page ] = array(
 		'status'      => $r['status'],
 		'title'       => html_entity_decode( $title[1] ?? '', ENT_QUOTES ),
-		'description' => (bool) preg_match( '#<meta name="description" content="A large docs page.">#', $body ),
+		'description' => (bool) preg_match( '#<meta data-sp-description name="description" content="A large docs page.">#', $body ),
 		'h2'          => $count( './/h2' ),
 		'h3'          => $count( './h3' ),
 		'tables'      => $count( './/table' ),

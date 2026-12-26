@@ -7006,6 +7006,7 @@ fn react_islands_survive_navigation() {
     assert_eq!(
         seen,
         serde_json::json!({
+            "descriptions": [["Plugin", "Home & garden"], ["Plugin"], ["Plugin", "About \"us\""], ["Plugin", "Home & garden"]],
             "kept": "total 1", "pushed": "#label", "document": "first document", "api": { "hello": "file" },
             "alone": "kept", "items": ["two", "three", "four"], "colors": ["rgb(1, 2, 3)", "rgb(1, 2, 3)"], "drawn": ["kept", 1], "slow": "/words/", "gets": [204, 200],
             "start": [

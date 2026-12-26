@@ -47,7 +47,7 @@ function fetch( string $url, array $headers = array() ): array {
 function page( array $r ): array {
 	preg_match( '#<title>(.*?)</title>#s', $r['body'], $t );
 	preg_match( '#data-wp-router-region="sp/main">(.*)</div><!-- /sp/main -->#s', $r['body'], $m );
-	preg_match( '#<meta name="description" content="(.*?)">#', $r['body'], $d );
+	preg_match( '#<meta data-sp-description name="description" content="(.*?)">#', $r['body'], $d );
 	preg_match( '#<link rel="canonical" href="(.*?)">#', $r['body'], $c );
 	return array(
 		'status'      => $r['status'],

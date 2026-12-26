@@ -61,12 +61,26 @@ if (page) {
         continue;
       }
       const value = page.getAttribute(`data-sp-${name}`);
-      // A page cached by an earlier build says nothing of its language: keep the one shown.
+      // A page cached by an earlier build may omit this field. Keep the one shown.
       if (value === null) continue;
+      if (name === "description") {
+        // A plugin can add a description of its own, even before the app's tag.
+        const tag = document.head.querySelector("meta[data-sp-description]");
+        if (!value) tag?.remove();
+        else if (tag) tag.content = value;
+        else {
+          const meta = document.createElement("meta");
+          meta.name = "description";
+          meta.content = value;
+          meta.dataset.spDescription = "";
+          document.head.append(meta);
+        }
+        continue;
+      }
       if (value) document.documentElement.setAttribute(name, value);
       else document.documentElement.removeAttribute(name);
     }
-  }).observe(page, { attributes: true, attributeFilter: ["data-sp-lang", "data-sp-dir", "data-sp-islands"] });
+  }).observe(page, { attributes: true, attributeFilter: ["data-sp-lang", "data-sp-dir", "data-sp-description", "data-sp-islands"] });
 }
 
 const routerLink = (ref) =>

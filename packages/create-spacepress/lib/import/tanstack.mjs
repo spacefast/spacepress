@@ -89,7 +89,7 @@ export function planTanStack(plan) {
   plan.current = undefined;
 }
 
-function routeOptions(program) {
+export function routeOptions(program) {
   for (const statement of program.body) {
     const item = (statement.declaration ?? statement).declarations?.[0];
     if (item?.id.name !== 'Route') continue;

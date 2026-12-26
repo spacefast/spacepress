@@ -101,6 +101,7 @@ const named = ({ computed, property }) => computed ? unwrap(property).type === '
 export function browserModule(plan, file, { prepare } = {}) {
   if (plan.browser.has(file)) return;
   const { project } = plan;
+  if (plan.clientEntry && /\.server\.[cm]?[jt]sx?$/.test(file)) plan.block(file, 'a server module cannot run in the browser');
   const module = project.browserModule(file);
   plan.browser.set(file, null);
   const here = place(plan, file);
@@ -133,6 +134,7 @@ export function browserModule(plan, file, { prepare } = {}) {
     }
     const beyond = live(item) && project.outside(file, item.source);
     if (beyond) { plan.block(at(node), `${item.source} is ${beyond}, outside this app's folder, so the import can't check what it would send to visitors. Install it as a package, or move it into the app`); continue; }
+    if (plan.clientEntry && item.source === '@tanstack/react-router') continue;
     if (!FRAMEWORK.test(item.source)) { if (live(item) && item.source !== 'next') needsNext(plan, item.source, (reason) => plan.block(at(node), reason)); continue; }
     const spec = item.source.replace(/\.js$/, '');
     if (/^(next\/font\/(google|local)|geist\/font.*)$/.test(spec) && item.node?.type === 'ImportDeclaration') {
@@ -247,7 +249,7 @@ export function browserModule(plan, file, { prepare } = {}) {
     const read = isEnv(node.object) ? named(node) : undefined;
     const vite = read !== undefined && !isProcess(unwrap(node.object).object);
     // Vite's own: MODE, DEV, PROD, SSR and BASE_URL. It leaves out what isn't public.
-    if (vite && !read.startsWith('VITE_')) return false;
+    if (vite && (plan.clientEntry || !read.startsWith('VITE_'))) return false;
     const variable = vite ? undefined : read;
     const name = (vite ? /^VITE_(\w+)$/ : /^NEXT_PUBLIC_(\w+)$/).exec(read ?? '')?.[1];
     if (name && HOSTS.test(`NEXT_PUBLIC_${name}`)) plan.block(at(node), hosted(read));

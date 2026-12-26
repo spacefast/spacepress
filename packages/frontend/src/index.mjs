@@ -11,6 +11,26 @@ import { commonjsPackages, loadedFiles, projectAlias, projectNames, reactApp, re
 import { reactFields } from './react-fields.mjs';
 import { build, createFilter, createServer, normalizePath, transformWithOxc } from 'vite';
 
+// A Start SPA can keep client-only plugins and aliases separate from its former
+// server config. Never load vite.config itself, which could start a second server.
+function browserConfig(root) {
+  const file = path.join(root, 'spacepress.vite.ts');
+  if (reactApp() === 'vite' && existsSync(file)) return { configFile: file, envPrefix: 'VITE_' };
+  return { configFile: false, envPrefix: 'PUBLIC_' };
+}
+
+function browserEnv(root) {
+  if (!browserConfig(root).configFile) return;
+  return {
+    name: 'spacepress:browser-env',
+    configResolved(config) {
+      if ([config.envPrefix].flat().some((prefix) => prefix !== 'VITE_')) {
+        throw new Error('spacepress.vite.ts must use only the VITE_ environment prefix');
+      }
+    },
+  };
+}
+
 const assetDirectory = 'spacepress-assets';
 const styleDirectory = 'spacepress-styles';
 const islandDirectory = 'spacepress-islands';
@@ -494,10 +514,9 @@ export async function serveFrontend({ root, dir, host, port = 0, site, reach, en
     vite = await createServer({
       root,
       base: `${devBase}/`,
-      configFile: false,
+      ...browserConfig(root),
       publicDir: false,
       appType: 'custom',
-      envPrefix: 'PUBLIC_',
       css: cssModules(root),
       oxc: reactTypes(),
       resolve: frontendResolve(root),
@@ -507,7 +526,7 @@ export async function serveFrontend({ root, dir, host, port = 0, site, reach, en
         // build still refuses a page that uses one.
         rolldownOptions: { shimMissingExports: true },
       },
-      plugins: [tailwind(), projectNames(root, await resolveAppDir(root, dir)), react({ exclude: [resourceQuery, /\/node_modules\//, ...patterns(root, frameworks.preact)] }), reactJsx(),
+      plugins: [browserEnv(root), tailwind(), projectNames(root, await resolveAppDir(root, dir)), react({ exclude: [resourceQuery, /\/node_modules\//, ...patterns(root, frameworks.preact)] }), reactJsx(),
         ...await frameworkPlugins(root, frameworks), {
           name: 'spacepress:dev-launchers',
           resolveId(id) { if (modules.has(id)) return `\0${id}`; },
@@ -1616,12 +1635,11 @@ async function viteBuild({ root, output, inputs, plugins, appDir, shared, groups
   const loaded = process.env.SP_FRONTEND_LOADED && loadedFiles(process.env.SP_FRONTEND_LOADED);
   await build({
     root,
-    configFile: false,
+    ...browserConfig(root),
     logLevel,
     base: './',
     publicDir: false,
-    envPrefix: 'PUBLIC_',
-    plugins: [tailwind(), ...plugins, reactJsx(), browserOnly(), loaded?.plugin],
+    plugins: [browserEnv(root), tailwind(), ...plugins, reactJsx(), browserOnly(), loaded?.plugin],
     // Vite builds a worker on its own, without the plugins above.
     worker: { plugins: () => [projectNames(root, appDir), reactJsx(), loaded?.plugin] },
     oxc: { jsx: { runtime: 'automatic' }, ...reactTypes() },

@@ -32,6 +32,27 @@ npx create-spacepress@latest --import
 
 It converts the app in place, compiles the result before writing it, and lists what to check. An app it can't convert is left as it was, with the file and reason for each problem. Every file it replaces or removes is copied to `.spacepress-import-backup/`, and `--undo-import` puts them back. The last step runs your package manager's normal install, package scripts included. `--no-install` skips it. Options: `--dry-run`, `--no-install`, `--allow-dirty`, `--json`. `--dry-run` changes nothing in your project, but like an import it runs the app's own Sass and MDX packages, so use it on code you trust.
 
+### Keep browser navigation in a TanStack Start SPA
+
+For an app with `spa.enabled: true`, run the app's route generator first, then run
+`npx create-spacepress@latest --import --client-router`. Each destination in
+`FileRoutesByTo` becomes a SpacePress page. WordPress handles direct visits and
+redirects. TanStack Router still runs nested layouts, guards and loaders in React
+in the browser. The import takes a snapshot of the generated tree. When adding
+a URL, update both the browser tree and the corresponding SpacePress page.
+
+Use this mode when content can wait for JavaScript. Move document-only markup,
+initial metadata and scripts into SpacePress layouts. Protect private data at the
+API. Browser guards only control navigation. Move server handlers and middleware
+into SpacePress before importing. Space Canvas is unavailable in this mode.
+
+Put any required client plugins and aliases in `spacepress.vite.ts`. SpacePress
+loads this file during development and builds, including an import dry run.
+Only import projects you trust. Browser code can read `VITE_` variables, so
+keep secrets out of those settings. The old Vite config is no longer the entry
+point for builds. In a pnpm workspace, add `--no-install` and install from the
+workspace root after review. Undo covers the app, excluding shared lockfiles.
+
 ### Edit imported copy in Space Canvas
 
 Choose a fixed route and the React file or folder containing its public copy. Use one `--canvas` option per route.

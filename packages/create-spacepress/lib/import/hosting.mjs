@@ -11,7 +11,7 @@ import { nextFolders, startScripts } from './starts.mjs';
 const VERCEL = new Set(['$schema', 'framework', 'buildCommand', 'devCommand', 'installCommand', 'ignoreCommand', 'outputDirectory', 'regions', 'functions', 'git', 'github', 'public', 'fluid', 'build', 'env']);
 
 /** Host config stays in the project, but its rules stop applying. */
-export function hostRules(plan) {
+export function hostRules(plan, handled = new Set()) {
   const { project } = plan;
   startScripts(plan);
   if (project.has('vercel.json')) {
@@ -31,7 +31,7 @@ export function hostRules(plan) {
       if (/^(\.\/)?\.open-next\/worker\.js$/.test(main ?? '') && project.dependency('@opennextjs/cloudflare')) { plan.note(file, 'no longer used: it starts the worker OpenNext makes to run Next.js on Cloudflare. WordPress serves the site'); continue; }
       if (main && !main.startsWith('@tanstack/')) plan.block(file, `it starts ${main}, which handles every request. Move what that does into the app, then remove it`);
     }
-    if (/^vercel\.[cm]?[jt]s$/.test(file) || /^(public\/)?_(headers|redirects)$/.test(file) || (/^netlify\.toml$/.test(file) && /^\s*\[\[?(headers|redirects|edge_functions)/m.test(project.read(file)))) plan.block(file, 'these host rules won\'t apply to a WordPress site. Move them into pages, route.ts files or your new host\'s rules, then remove them');
+    if (/^vercel\.[cm]?[jt]s$/.test(file) || (!handled.has(file) && /^(public\/)?_(headers|redirects)$/.test(file)) || (/^netlify\.toml$/.test(file) && /^\s*\[\[?(headers|redirects|edge_functions)/m.test(project.read(file)))) plan.block(file, 'these host rules won\'t apply to a WordPress site. Move them into pages, route.ts files or your new host\'s rules, then remove them');
   }
 }
 

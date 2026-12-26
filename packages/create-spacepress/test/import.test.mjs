@@ -28,6 +28,96 @@ const start = { '@tanstack/react-start': '1.0.0', '@tanstack/react-router': '1.0
 const root = 'import { createRootRoute, HeadContent, Outlet, Scripts } from "@tanstack/react-router"; export const Route = createRootRoute({ component: Root }); function Root() { return <html><head><HeadContent /></head><body><Outlet /><Scripts /></body></html>; }';
 const reasons = (state) => state.blocks.map(({ at, reason }) => `${at} ${reason}`).join('\n');
 
+const spa = {
+  'vite.config.ts': 'import { tanstackStart } from "@tanstack/react-start/plugin/vite"; export default { plugins: [tanstackStart({ spa: { enabled: true } })] };',
+  'src/router.tsx': 'import { createRouter } from "@tanstack/react-router"; import { routeTree } from "./routeTree.gen"; export function getRouter() { return createRouter({ routeTree }); }',
+  'src/routes/__root.tsx': 'import { createRootRoute, Outlet } from "@tanstack/react-router"; export const Route = createRootRoute({ component: Outlet });',
+  'src/routes/_group.posts.$id.tsx': 'import { createFileRoute } from "@tanstack/react-router"; export const Route = createFileRoute("/_group/posts/$id")({ beforeLoad: ({context}) => context, loader: ({params}) => params.id });',
+  'src/routeTree.gen.ts': `import { Route as root } from "./routes/__root";
+    import { Route as post } from "./routes/_group.posts.$id";
+    export interface FileRoutesByTo { "/": typeof root; "/posts/$id": typeof post }
+    export const routeTree = root.addChildren([post]);`,
+};
+
+test('a Start SPA keeps browser guards and maps generated destinations to native pages, including after undo', async (t) => {
+  const dir = await app(t, { ...spa, 'public/_redirects': '/old /posts/1 301\n' }, start);
+  const state = plan(dir, { clientRouting: true });
+  assert.deepEqual(state.blocks, []);
+  assert.deepEqual(state.routes.map(({ file }) => file), ['sp/app/page.tsx', 'sp/app/posts/[id]/page.tsx']);
+  assert.deepEqual(state.requests.redirects, [{ source: '/old', destination: '/posts/1', statusCode: 301 }]);
+  assert.equal(state.browser.has('src/routes/_group.posts.$id.tsx'), true);
+  assert.equal(state.browser.has(state.clientEntry), true);
+  assert.equal(state.shim, undefined);
+  await apply(state, dir);
+  const manifest = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8'));
+  assert.equal(manifest.dependencies['@tanstack/react-start'], undefined);
+  assert.equal(manifest.dependencies['@tanstack/react-router'], start['@tanstack/react-router']);
+  await lstat(join(dir, 'src/spacepress-routes.ts'));
+  if (process.env.SP_BIN) {
+    const { stdout } = await exec(process.env.SP_BIN, ['check', dir, '--json']);
+    const { routePlan } = JSON.parse(stdout);
+    assert.deepEqual(routePlan.filter((route) => route.type === 'page' && !route.special).map((route) => route.pattern).sort(), ['/', '/posts/:id']);
+    assert.equal(routePlan.find((route) => route.file === 'sp/app/not-found.tsx')?.special, 'not-found');
+  }
+  await undo(dir);
+  assert.deepEqual(JSON.parse(await readFile(join(dir, 'package.json'), 'utf8')).dependencies, start);
+  assert.equal(await readFile(join(dir, 'public/_redirects'), 'utf8'), '/old /posts/1 301\n');
+});
+
+test('a Start SPA checks plugin-loaded modules, custom startup and server options before writing', async (t) => {
+  const dir = await app(t, {
+    ...spa,
+    'src/client.tsx': 'import { StartClient } from "@tanstack/react-start/client"; import { hydrateRoot } from "react-dom/client"; import "./startup"; const tree = <StartClient />; hydrateRoot(document, tree);',
+    'src/startup.ts': 'document.title = "Starting";',
+    'src/plugin.ts': 'import { readFile } from "node:fs/promises"; export const data = readFile("file");',
+  }, start);
+  const state = plan(dir, { clientRouting: true });
+  assert.deepEqual(state.blocks, []);
+  assert.equal(state.browser.has('src/startup.ts'), true);
+  const { follow } = strangers(state, dir, join(dir, 'src/plugin.ts'));
+  assert.deepEqual(follow, ['src/plugin.ts']);
+  assert.match(reasons(plan(dir, { clientRouting: true, named: new Set(follow) })), /node:fs/);
+  await writeFile(join(dir, 'src/routes/__root.tsx'), 'import { createRootRoute } from "@tanstack/react-router"; const options = { server: {} }; export const Route = createRootRoute({ ...options });');
+  await writeFile(join(dir, 'src/start.ts'), 'export const start = () => true;');
+  await writeFile(join(dir, 'vite.config.ts'), spa['vite.config.ts'].replace('true', 'false'));
+  const refused = reasons(plan(dir, { clientRouting: true }));
+  assert.match(refused, /server handlers/);
+  assert.match(refused, /handles every request/);
+  assert.match(refused, /spa.enabled/);
+  assert.throws(() => plan(dir, { clientRouting: true, canvas: ['/:src'] }), /--canvas/);
+});
+
+test('a Start SPA refuses unchecked workspace code, later route changes and a different or async router factory', async (t) => {
+  const parent = await app(t, { 'pnpm-workspace.yaml': 'packages: [site]\n', 'shared.ts': 'export const label = "demo";' });
+  const dir = join(parent, 'site');
+  await mkdir(join(dir, "node_modules"), { recursive: true });
+  for (const [file, text] of Object.entries({ ...spa, 'package.json': JSON.stringify({ dependencies: start }) })) {
+    await mkdir(dirname(join(dir, file)), { recursive: true });
+    await writeFile(join(dir, file), text);
+  }
+  await assert.rejects(exec(process.execPath, [command, '--import', '--client-router', '--allow-dirty', dir]), /shared lockfile/);
+  const state = plan(dir, { clientRouting: true });
+  assert.deepEqual(state.blocks, []);
+  const stage = join(parent, 'stage');
+  assert.equal(strangers(state, stage, join(parent, 'shared.ts')), undefined);
+  assert.match(strangers(state, stage, join(parent, 'private.server.ts')).reason, /server module/);
+  await writeFile(join(parent, 'shared.ts'), '"use server"; export const label = "demo";');
+  assert.match(strangers(state, stage, join(parent, 'shared.ts')).reason, /server code/);
+  await writeFile(join(dir, 'src/routes/__root.tsx'), spa['src/routes/__root.tsx'] + ' Route.update({server:{handlers:{ GET() {} }}});');
+  assert.match(reasons(plan(dir, { clientRouting: true })), /route constructor/);
+  for (const replacement of ['export async function getRouter', 'export function getRouter() { return other(); } function unused']) {
+    await writeFile(join(dir, 'src/router.tsx'), spa['src/router.tsx'].replace('export function getRouter', replacement));
+    assert.match(reasons(plan(dir, { clientRouting: true })), /synchronous getRouter/);
+  }
+});
+
+test('a Start splat owns its base address only when the router has no separate page there', async (t) => {
+  const dir = await app(t, { ...spa, 'src/routeTree.gen.ts': spa['src/routeTree.gen.ts'].replace('"/posts/$id"', '"/$": typeof root; "/docs/$"') }, start);
+  const state = plan(dir, { clientRouting: true });
+  assert.deepEqual(state.blocks, []);
+  assert.deepEqual(state.routes.map(({ path }) => path), ['/', '/[..._splat]', '/docs/[[..._splat]]']);
+});
+
 const withCanvas = (root, ...selections) => plan(root, { canvas: selections });
 
 test('Space Canvas owns only the requested page and its scoped browser copy, and undo restores the app', async (t) => {

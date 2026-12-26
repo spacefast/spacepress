@@ -4,7 +4,7 @@
 // as the app's build does.
 import { execFile, spawn } from 'node:child_process';
 import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
-import { existsSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
@@ -22,6 +22,7 @@ import { noteHostHeaders } from './proxy.mjs';
 import { Project, isCode, isScript, isStyle, manifestAt, relativeImport } from './project.mjs';
 import { ACTIVE_LINKS, finishDocument } from './route.mjs';
 import { references } from './styles.mjs';
+import { clientRouter } from './client-router.mjs';
 import { isTanStack, planTanStack } from './tanstack.mjs';
 
 const exec = promisify(execFile);
@@ -43,7 +44,7 @@ export function plan(root, options = {}) {
 }
 function planOnce(root, {
   forced = new Set(), version, unchecked = new Set(), react = new Set(), still,
-  named = new Set(), loose = new Set(), canvas = [],
+  named = new Set(), loose = new Set(), canvas = [], clientRouting = false,
 }) {
   const project = new Project(root);
   const blocks = new Map();
@@ -54,8 +55,10 @@ function planOnce(root, {
     block: (at, reason) => blocks.set(`${at} ${reason}`, { at, reason }), note: (at, reason) => notes.set(`${at} ${reason}`, { at, reason }),
     serves: (path) => state.routes.some((route) => route.path === path.replace(/[?#].*$/, '')),
   };
+  if (clientRouting && canvas.length) throw new ImportError('--canvas requires individual React pages, not --client-router');
+  if (clientRouting && (isNext(project) || !isTanStack(project))) throw new ImportError('--client-router requires a TanStack Start project');
   if (isNext(project)) { state.framework = 'Next.js'; planNext(state); }
-  else if (isTanStack(project)) { state.framework = 'TanStack Start'; planTanStack(state); }
+  else if (isTanStack(project)) { state.framework = 'TanStack Start'; if (clientRouting) clientRouter(state); else planTanStack(state); }
   else throw new ImportError(`${project.root} isn't a Next.js or TanStack Start app: package.json lists neither next nor @tanstack/react-start.`);
   // Files the browser build loads by a name worked out while the code runs are browser code like any other.
   for (const file of named) {
@@ -63,7 +66,7 @@ function planOnce(root, {
     if (place(state, file) !== file) state.block(file, 'browser code works out this file\'s name while it runs, and the import has to rename it. Import it by its own name');
   }
   const major = Number(/\d+/.exec(project.dependency('react') ?? '')?.[0]);
-  if (state.islands.size && major && major < 18) state.block('package.json', `browser components need React 18 or later, and this app uses ${major}. Upgrade react and react-dom first`);
+  if ((state.clientEntry || state.islands.size) && major && major < 18) state.block('package.json', `browser components need React 18 or later, and this app uses ${major}. Upgrade react and react-dom first`);
   lasting(state);
   noteHostHeaders(state);
   finishDocument(state);
@@ -108,7 +111,7 @@ function changing(routes) {
 
 function output(state, canvas) {
   const { project, files } = state;
-  for (const [file, text] of state.browser) if (text !== null) files.set(place(state, file), text);
+  for (const [file, text] of state.browser) if (text !== null && (!state.clientEntry || place(state, file) !== file || !project.has(file) || project.read(file) !== text)) files.set(place(state, file), text);
   if (state.shim) files.set(SHIM, `${state.unchecked.has(SHIM) ? '// @ts-nocheck\n' : ''}${shimSource.replace('const ROUTES: string[] = [];', () => `const ROUTES: string[] = ${JSON.stringify(changing(state.routes))};`)}`);
   for (const file of state.stands) if (file !== SHIM) files.set(file, `${state.unchecked.has(file) ? '// @ts-nocheck\n' : ''}${standSource(file)}`);
   if (state.names.size) files.set(...project.withNames(state.names));
@@ -117,10 +120,10 @@ function output(state, canvas) {
   if (state.googleShim) files.set(GOOGLE_SHIM, `${state.unchecked.has(GOOGLE_SHIM) ? '// @ts-nocheck\n' : ''}${googleShimSource}`);
   if (state.pagesShim) files.set(PAGES_SHIM, `${state.unchecked.has(PAGES_SHIM) ? '// @ts-nocheck\n' : ''}${pagesShimSource}`);
   const name = (project.manifest.name ?? basename(project.root)).replace(/^@[^/]+\//, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'site';
-  const options = { name, ...(state.tailwind ? { browser: true } : {}), ...(state.fonts.size ? { style: { fonts: { bundle: [...state.fonts.values()] } } } : {}), ...(state.islands.size ? { reactApp: state.framework === 'Next.js' ? 'next' : 'vite' } : {}) };
+  const options = { name, ...(state.clientEntry ? { browser: { main: state.clientEntry }, reactApp: 'vite' } : state.tailwind ? { browser: true } : {}), ...(state.fonts.size ? { style: { fonts: { bundle: [...state.fonts.values()] } } } : {}), ...(state.islands.size ? { reactApp: state.framework === 'Next.js' ? 'next' : 'vite' } : {}) };
   files.set('spacepress.config.ts', `import { defineConfig } from "spacepress";\n\nexport default defineConfig(${configSource(options, state)});\n`);
   if (state.tailwind) files.set('browser/index.ts', '// Turns on the browser build, which compiles Tailwind. Import browser code from pages instead.\nexport {};\n');
-  const react = state.islands.size > 0;
+  const react = Boolean(state.clientEntry || state.islands.size);
   if (state.moves) for (const { file } of state.islands.values()) files.set(file, files.get(file).replace('export const islandRuntime = "react";\n', 'export const islandRuntime = "react";\n/** Its links show the next page without loading a new document. */\nexport const islandRouter = true;\n'));
   for (const { file } of state.islands.values()) if (state.unchecked.has(file) && !files.get(file).startsWith('// @ts-nocheck')) files.set(file, `// @ts-nocheck\n${files.get(file)}`);
   files.set('sp/tsconfig.json', `${JSON.stringify({ compilerOptions: { target: 'ES2022', module: 'ESNext', moduleResolution: 'bundler', strict: true, noEmit: true, allowImportingTsExtensions: true, jsx: 'react-jsx', jsxImportSource: 'spacepress', rootDirs: ['..', './_generated/types/'], types: ['node'], ...(react ? {} : { paths: { react: ['../node_modules/spacepress/types/react-shim.d.ts'] } }) }, include: ['../spacepress.config.ts', '.'], exclude: ['dist'] }, null, 2)}\n`);
@@ -128,12 +131,12 @@ function output(state, canvas) {
   if (react) for (const dep of ['@types/react', '@types/react-dom']) if (!project.dependency(dep)) state.typesFor = true;
   for (const file of [...files.keys(), ...state.copies.keys()]) if (existsSync(join(project.root, file)) && !sources.has(file)) state.block(file, 'the import needs to write this file, and it already exists. Rename yours first');
   follow(state);
-  state.remove = removable(state);
+  state.remove = state.clientEntry ? [...state.moved].filter((file) => !files.has(file)) : removable(state);
   for (const file of new Set([...files.keys(), ...state.copies.keys(), ...state.copies.values(), ...state.remove])) if (leaves(project.root, file)) state.block(file, 'this path is outside the project, or behind a symbolic link. Put the file itself in the project');
   for (const file of project.links) state.block(file, 'this is a symbolic link, which the import can\'t follow. Put the file or folder itself in the project');
   customServers(state);
   const manifest = structuredClone(project.manifest);
-  const used = packagesInUse(state);
+  const used = state.clientEntry ? new Set(Object.keys({ ...manifest.dependencies, ...manifest.devDependencies }).filter((name) => !/^@tanstack\/(react-start|start-)/.test(name))) : packagesInUse(state);
   // A browser file keeps the panel it imports.
   for (const file of state.browser.keys()) if (project.module(file).imports.some((item) => item.source === '@tanstack/react-devtools')) used.add('@tanstack/react-devtools');
   // Tailwind's plugins load it from beside them.
@@ -168,6 +171,8 @@ function follow(state) {
   state.edited = new Set();
   for (const file of project.files) {
     if (!isScript(file) || browser.has(file) || state.moved.has(file) || files.has(file)) continue;
+    // In a client-routed app only the generated tree changes its import path.
+    if (state.routeTree && !project.read(file).includes(basename(state.routeTree, '.ts'))) continue;
     let module;
     try { module = project.module(file); } catch { continue; }
     const edits = new Edits(module.text);
@@ -180,7 +185,7 @@ function follow(state) {
     if (!edits.list.length) continue;
     files.set(file, edits.render());
     state.edited.add(file);
-    state.note(file, 'its imports now point at the moved pages. Mocks of Next.js in it no longer apply');
+    if (!state.clientEntry) state.note(file, 'its imports now point at the moved pages. Mocks of Next.js in it no longer apply');
   }
 }
 
@@ -401,7 +406,7 @@ async function bundles(bin, stage, state) {
  * `follow` lists files that browser code names by a pattern, such as `./views/${name}.tsx`: they are checked next.
  */
 export function strangers(state, stage, loaded) {
-  if (loaded === undefined) return state.islands.size ? { at: 'browser build', reason: 'this SpacePress compiler doesn\'t say which files it bundled, so the import can\'t check them. Use the compiler of this version' } : undefined;
+  if (loaded === undefined) return state.clientEntry || state.islands.size ? { at: 'browser build', reason: 'this SpacePress compiler doesn\'t say which files it bundled, so the import can\'t check them. Use the compiler of this version' } : undefined;
   const known = new Set([
     ...[...state.browser.keys()].map((file) => place(state, file)),
     // What the import wrote for the browser itself.
@@ -418,12 +423,23 @@ export function strangers(state, stage, loaded) {
   for (const [to, from] of state.copies) if (known.has(from) && !isCode(from)) known.add(to);
   const follow = [];
   let stranger;
+  const workspace = state.clientEntry && workspaceRoot(state.project.root);
   for (const id of new Set(loaded.split('\n').filter(Boolean))) {
     const file = relative(stage, id).split(sep).join('/');
-    if (file.startsWith('../') || isAbsolute(file) || /(^|\/)node_modules\//.test(file) || !(isCode(file) || file.endsWith('.json')) || known.has(file)) continue;
+    if (/(^|\/)node_modules\//.test(file) || !(isCode(file) || file.endsWith('.json')) || known.has(file)) continue;
+    if (file.startsWith('../') || isAbsolute(file)) {
+      if (state.clientEntry && isCode(file)) {
+        const issue = workspaceIssue(workspace, id, file);
+        if (issue) return issue;
+      }
+      continue;
+    }
     // The build's own entry files, one for each island.
     if (/^(public|sp\/_generated|\.sp)\//.test(file) && !state.project.has(file)) continue;
-    if (named.has(file)) follow.push(file); else stranger ??= file;
+    // A Vite plugin can resolve another app module, for instance a browser shim.
+    // Send it through the same browser checks and rebuild with any edits.
+    if (named.has(file) || (state.clientEntry && state.project.has(file) && isCode(file))) follow.push(file);
+    else stranger ??= file;
   }
   // The files `follow` lists may be what names the others. Once they are checked, a real stranger is still one.
   return follow.length ? { at: follow[0], reason: 'browser code works out this file\'s name while it runs, and the import can\'t check it. Import it by its own name', follow } : stranger && { at: stranger, reason: 'the browser build reads this file, and the import never checked it. It could hold server code. Import it by a relative path with its extension' };
@@ -461,7 +477,7 @@ function importers(state, file) {
 /** What the compiler refused, at the file it came from. */
 const reported = (state, problems) => problems.map(({ file, line, message, help }) => ({ at: state.origins.get(file) ?? file ?? 'project', reason: `${message}${help ? ` (${help})` : ''}${file ? ` [${file}:${line}]` : ''}` }));
 /** Compiles the plan in a copy. Components PHP can't run become browser components, then it tries again. */
-async function check(root, bin, scratch, version, canvas) {
+async function check(root, bin, scratch, version, canvas, clientRouting, temporary) {
   const forced = new Set();
   const unchecked = new Set();
   const react = new Set();
@@ -471,7 +487,7 @@ async function check(root, bin, scratch, version, canvas) {
   const loose = new Set();
   let refused;
   for (let round = 0; ; round++) {
-    const state = plan(root, { forced, version, unchecked, react, still, named, loose, canvas });
+    const state = plan(root, { forced, version, unchecked, react, still, named, loose, canvas, clientRouting });
     if (state.blocks.length) {
       // Only when moving files to the browser would solve every problem. Any other one must be seen.
       const solvable = state.blocks.every(({ at, reason }) => state.browserFixes.has(`${at} ${reason}`));
@@ -485,8 +501,9 @@ async function check(root, bin, scratch, version, canvas) {
       continue;
     }
     refused = undefined;
-    const stage = join(scratch, `app-${round}`);
-    await mkdir(stage);
+    // Workspace aliases and plugins can resolve packages relative to the app.
+    const stage = state.clientEntry ? await temporary(dirname(root)) : join(scratch, `app-${round}`);
+    if (!state.clientEntry) await mkdir(stage);
     const removed = new Set(state.remove);
     await Promise.all(state.project.files.filter((file) => !removed.has(file) && !/(^|\/)\.env(\.|$)/.test(file)).map(async (file) => { await mkdir(dirname(join(stage, file)), { recursive: true }); await copyFile(join(root, file), join(stage, file)); }));
     await write(state, stage);
@@ -521,7 +538,7 @@ async function check(root, bin, scratch, version, canvas) {
         .map(({ pattern, file, editing }) => ({ pattern, file, owner: editing }));
     }
     state.stage = stage;
-    if (!problems.length && (state.islands.size || state.tailwind)) {
+    if (!problems.length && (state.clientEntry || state.islands.size || state.tailwind)) {
       const failed = await loaders(state, stage) ?? await bundles(bin, stage, state);
       const more = (failed?.follow ?? []).filter((file) => !named.has(file));
       if (more.length) { for (const file of more) named.add(file); continue; }
@@ -588,6 +605,35 @@ function canRunInBrowser(state, file, out) {
   return safe(file);
 }
 
+function workspaceRoot(root) {
+  for (let dir = root; dir !== dirname(dir); dir = dirname(dir)) {
+    if (existsSync(join(dir, 'pnpm-workspace.yaml'))) return dir;
+    if (existsSync(join(dir, '.git'))) break;
+  }
+}
+
+// Workspace packages resolve to their real source, outside the staging copy.
+// The bundle lists their transitive imports too. Check each local source file
+// and fail closed for code outside the workspace or a virtual module.
+function workspaceIssue(workspace, id, file) {
+  const refuse = (reason) => ({ at: file, reason });
+  if (!workspace || !id.startsWith(workspace + sep) || !isCode(file)) return refuse('the browser build reached a file outside this app that the import cannot check');
+  if (/\.server\.[cm]?[jt]sx?$/.test(file)) return refuse('a server module cannot run in the browser');
+  let program;
+  try {
+    const path = realpathSync(id);
+    if (!path.startsWith(workspace + sep)) return refuse('the browser module resolves outside the workspace');
+    program = parseModule(readFileSync(path, 'utf8'), file);
+  } catch { return refuse('the import cannot read this browser module in the workspace'); }
+  let server = false;
+  walk(program, (node) => {
+    if (node.type === 'Directive' && node.value.value === 'use server') server = true;
+    const source = node.type === 'CallExpression' && (node.callee.type === 'Import' || node.callee.name === 'require') ? node.arguments[0] : node.source;
+    if (node.importKind !== 'type' && node.exportKind !== 'type' && SERVER_IMPORT.test(source?.value ?? '')) server = true;
+  });
+  if (server) return refuse('this workspace module uses server code in the browser build');
+}
+
 function packageManager(root) {
   return [['pnpm-lock.yaml', 'pnpm'], ['yarn.lock', 'yarn'], ['bun.lock', 'bun'], ['bun.lockb', 'bun']].find(([file]) => existsSync(join(root, file)))?.[1] ?? 'npm';
 }
@@ -596,6 +642,7 @@ const run = (command, args, cwd) => new Promise((done, fail) => { const child = 
 export const usage = `Import a Next.js or TanStack Start app:
   npx create-spacepress@latest --import [directory]
 
+  --client-router Keep TanStack Router in a Start SPA and build a SpacePress page for each URL
   --canvas=/route:folder
                   Edit JSX text in a React page with Space Canvas. Repeat per page
   --dry-run       Report what would change and write nothing. It still runs the
@@ -611,7 +658,7 @@ Put the app back as it was before the import:
 export async function importApp(args, version) {
   const flags = new Set(args.filter((arg) => arg.startsWith('-')));
   const canvas = [...flags].filter((flag) => flag.startsWith('--canvas=')).map((flag) => flag.slice('--canvas='.length));
-  const unknown = [...flags].find((flag) => !flag.startsWith('--canvas=') && !['--dry-run', '--no-install', '--allow-dirty', '--json', '--undo-import'].includes(flag));
+  const unknown = [...flags].find((flag) => !flag.startsWith('--canvas=') && !['--client-router', '--dry-run', '--no-install', '--allow-dirty', '--json', '--undo-import'].includes(flag));
   const directories = args.filter((arg) => !arg.startsWith('-'));
   if (unknown || directories.length > 1) throw new Error(usage);
   const root = resolve(directories[0] ?? '.');
@@ -628,16 +675,26 @@ export async function importApp(args, version) {
     if (status.trim()) throw new Error('Commit or stash your changes first, so the import is the only thing in `git diff`. Or pass --allow-dirty. Nothing was changed.');
   }
   if (!existsSync(join(root, 'node_modules'))) throw new Error('Install this app\'s dependencies first. The importer compiles against them. Nothing was changed.');
-  const scratch = await mkdtemp(join(tmpdir(), 'spacepress-import-'));
+  const workspace = flags.has('--client-router') && workspaceRoot(root);
+  if (workspace && workspace !== root && !flags.has('--dry-run') && !flags.has('--no-install')) {
+    throw new Error('Use --no-install inside a pnpm workspace. The shared lockfile is outside the import backup. Run pnpm install from the workspace after reviewing the import.');
+  }
+  const copies = [];
+  const temporary = async (parent) => {
+    const dir = await mkdtemp(join(parent, '.spacepress-import-'));
+    copies.push(dir);
+    return dir;
+  };
+  const scratch = await temporary(tmpdir());
   // Ctrl+C before anything is written: only this copy has to go.
-  const quit = () => { rmSync(scratch, { recursive: true, force: true }); process.exit(130); };
+  const quit = () => { for (const dir of copies) rmSync(dir, { recursive: true, force: true }); process.exit(130); };
   const STOPS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
   for (const name of STOPS) process.on(name, quit);
   const settle = () => { for (const name of STOPS) process.off(name, quit); };
   try {
     say('Reading the app and compiling it with SpacePress...\n');
     let state;
-    try { state = await check(root, await compiler(scratch, version), scratch, version, canvas); } catch (error) {
+    try { state = await check(root, await compiler(scratch, version), scratch, version, canvas, flags.has('--client-router'), temporary); } catch (error) {
       if (!(error instanceof TypeError || error instanceof RangeError)) throw error;
       throw new Error(`The importer failed on code it didn't expect: ${error.message}. Nothing was changed. Please report this with ${error.stack.split('\n')[1]?.trim()}`);
     }
@@ -653,7 +710,7 @@ export async function importApp(args, version) {
     if (!flags.has('--dry-run')) {
       settle();
       report.backup = (await apply(state, root)) ? BACKUP : undefined;
-      report.next = `${packageManager(root)} run dev`;
+      report.next = `${workspace ? 'pnpm' : packageManager(root)} run dev`;
     }
     if (flags.has('--json')) process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
     const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
@@ -671,5 +728,5 @@ export async function importApp(args, version) {
       say(`\nInstalled. Read the report above, then run ${report.next}.\n`);
     }
     return 0;
-  } finally { settle(); await rm(scratch, { recursive: true, force: true }); }
+  } finally { settle(); await Promise.all(copies.map((dir) => rm(dir, { recursive: true, force: true }))); }
 }

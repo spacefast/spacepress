@@ -912,3 +912,370 @@ fn payload_presentation_metadata_is_preserved_and_unknown_admin_behavior_is_refu
         assert!(!tmp.path().join("refused/spacepress.config.ts").exists());
     }
 }
+
+#[test]
+fn emdash_replays_leave_wordpress_revisions_and_edits_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("seed.json");
+    let project = dir.path().join("project");
+    let seed = json!({
+        "version": "1",
+        "collections": [{"slug":"posts"}, {"slug":"pages"}],
+        "content": {
+            "posts": [{"id":"p","slug":"canals","data":{
+                "title":"  Bridges & boats <today>  ", "excerpt":"A & B"
+            }}, {"id":"p2","slug":"empty","data":{"title":"Empty","excerpt":""}}],
+            "pages": [{"id":"a","slug":"about","data":{"title":"About &amp; more"}}]
+        }
+    });
+    std::fs::write(&source, seed.to_string()).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spacepress-migrate"))
+        .args(["--from", "emdash", "content"])
+        .arg(&source)
+        .arg("--out")
+        .arg(&project)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+    let result = run_php(
+        &build_fixture(&project),
+        r#"
+        $plugin = \SpacePress\Wp\Plugin::instance();
+        $replay = static fn() => \SpacePress\Sync\Seed::run($plugin, $plugin->dir . '/sp/app/seed');
+        $post = get_page_by_path('canals', OBJECT, 'post');
+        $page = get_page_by_path('about');
+        $revision = static fn() => get_post_meta($post->ID, '_sp_rev_seq', true);
+        wp_set_current_user(0);
+        $before = $revision();
+        $first = $replay();
+        $second = $replay();
+        $after = $revision();
+        wp_set_current_user(1);
+        wp_update_post(['ID' => $post->ID, 'post_title' => 'Local title', 'post_content' => 'Local copy.'], true);
+        $edited = $replay();
+        $current = get_page_by_path('canals', OBJECT, 'post');
+        echo json_encode([
+            'titles' => [$post->post_title, $page->post_title],
+            'excerpt' => $post->post_excerpt,
+            'replays' => [$first, $second],
+            'revision' => [$before, $after],
+            'edited' => [$edited['posts']['skipped_existing'], $current->ID === $post->ID, $current->post_title, $current->post_content]
+        ]);
+        "#,
+        &Value::Null,
+    );
+    for receipt in result["replays"].as_array().unwrap() {
+        assert_eq!(receipt["posts"]["unchanged"], 2, "{result}");
+        assert_eq!(receipt["pages"]["unchanged"], 1, "{result}");
+    }
+    assert_eq!(result["revision"], json!(["1", "1"]));
+    assert_eq!(
+        result["titles"],
+        json!(["Bridges &amp; boats &lt;today&gt;", "About &amp;amp; more"])
+    );
+    assert_eq!(result["excerpt"], "A &amp; B");
+    assert_eq!(result["edited"], json!([1, true, "Local title", "Local copy."]));
+}
+
+#[test]
+fn emdash_content_seeds_wordpress_blocks_terms_and_drafts() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("seed.json");
+    let app = dir.path().join("imported");
+    let fixture = repo().join("tests/emdash/official-sites/blog/seed/seed.json");
+    let mut seed: Value = serde_json::from_slice(&std::fs::read(fixture).unwrap()).unwrap();
+    seed["content"]["posts"][1]["status"] = json!("draft");
+    seed["content"]["pages"].as_array_mut().unwrap().push(json!({
+        "id":"unpublished", "slug":"unpublished", "status":"draft", "data":{"title":"Private page"}
+    }));
+    let draft = &seed["content"]["posts"][1]["slug"];
+    let draft = draft.as_str().unwrap().to_owned();
+    std::fs::write(&source, seed.to_string()).unwrap();
+    let run = |dry| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_spacepress-migrate"));
+        cmd.args(["--from", "emdash", "content"])
+            .arg(&source)
+            .arg("--out")
+            .arg(&app);
+        if dry {
+            cmd.arg("--dry-run");
+        }
+        let output = cmd.output().unwrap();
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.success(), report["errors"] == json!([]), "{report}");
+        report
+    };
+    let plan = run(true);
+    assert_eq!(plan["status"], "dry-run", "{plan}");
+    assert!(!app.exists());
+    let result = run(false);
+    assert_eq!(result["status"], "written", "{result}");
+    assert_eq!(plan["entries"], result["entries"]);
+    let built = build_fixture(&app);
+    let read = run_php(
+        &built,
+        r#"
+        $imported = get_page_by_path('building-for-the-long-term', OBJECT, 'post');
+        $draft = get_page_by_path($arg, OBJECT, 'post');
+        $about = get_page_by_path('about');
+        wp_set_current_user(0);
+        $read = static function ($path) {
+            [, , $json] = \SpacePress\Wp\Facade::route(\SpacePress\Wp\Plugin::instance(), 'GET', $path, [], '');
+            return array_column(json_decode($json, true)['data'], 'slug');
+        };
+        $data = static function ($path) {
+            [, , $json] = \SpacePress\Wp\Facade::route(\SpacePress\Wp\Plugin::instance(), 'GET', $path, [], '');
+            return json_decode($json, true)['data'];
+        };
+        echo json_encode([
+            'settings' => $data('/settings'),
+            'theme' => $data('/emdash_theme')[0],
+            'public_pages' => $read('/pages'),
+            'public_posts' => $read('/posts'),
+            'post' => [$imported->post_title, $imported->post_status],
+            'excerpt' => $imported->post_excerpt,
+            'draft' => [$draft->post_name, $draft->post_status],
+            'page' => [$about->post_title, $about->post_status],
+            'blocks' => array_values(array_filter(array_column(parse_blocks($imported->post_content), 'blockName'))),
+            'category' => wp_get_object_terms($imported->ID, 'sp_category', ['fields' => 'slugs']),
+            'credits' => wp_get_object_terms($imported->ID, 'sp_credits', ['fields' => 'slugs', 'orderby' => 'term_order']),
+        ]);
+    "#,
+        &json!(draft),
+    );
+    assert_eq!(read["settings"]["title"], seed["settings"]["title"], "{read}");
+    assert_eq!(read["theme"]["menus"], seed["menus"]);
+    assert_eq!(read["theme"]["widgetAreas"], seed["widgetAreas"]);
+    let first = &seed["content"]["posts"][0]["data"];
+    assert_eq!(read["post"], json!([first["title"], "publish"]));
+    assert_eq!(read["excerpt"], first["excerpt"]);
+    assert_eq!(read["draft"], json!([draft, "draft"]));
+    assert_eq!(read["page"], json!(["About", "publish"]));
+    let public_pages = read["public_pages"].as_array().unwrap();
+    assert!(public_pages.contains(&json!("about")), "{read}");
+    assert!(!public_pages.contains(&json!("unpublished")));
+    let public_posts = read["public_posts"].as_array().unwrap();
+    assert!(public_posts.contains(&json!("building-for-the-long-term")), "{read}");
+    assert!(!public_posts.contains(&json!(draft)));
+    assert_eq!(read["blocks"][0], "core/paragraph");
+    assert_eq!(read["blocks"][2], "core/heading");
+    assert_eq!(read["category"], json!(["development"]));
+    assert_eq!(read["credits"], json!(["emdash-editorial", "guest-contributor"]));
+    assert_eq!(run(false)["status"], "refused");
+    assert_eq!(std::fs::read_to_string(source).unwrap(), seed.to_string());
+}
+
+#[test]
+fn emdash_section_sites_serve_nested_content_and_withhold_draft_projects() {
+    for name in ["portfolio", "marketing"] {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("seed.json");
+        let project = dir.path().join("project");
+        let fixture = repo().join(format!("tests/emdash/official-sites/{name}/seed/seed.json"));
+        let mut seed: Value = serde_json::from_slice(&std::fs::read(fixture).unwrap()).unwrap();
+        if name == "portfolio" {
+            seed["content"]["projects"][1]["status"] = json!("draft");
+        }
+        std::fs::write(&source, seed.to_string()).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_spacepress-migrate"))
+            .args(["--from", "emdash", "content"])
+            .arg(&source)
+            .arg("--out")
+            .arg(&project)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        let result = run_php(
+            &build_fixture(&project),
+            r#"
+            wp_set_current_user(0);
+            $read = static function ($path) {
+                [, , $json] = \SpacePress\Wp\Facade::route(\SpacePress\Wp\Plugin::instance(), 'GET', $path, [], '');
+                return array_column(json_decode($json, true)['data'], null, 'slug');
+            };
+            $importedPages = $read('/pages');
+            if ($arg === 'portfolio') {
+                $projects = $read('/projects');
+                $plugin = \SpacePress\Wp\Plugin::instance();
+                $replay = \SpacePress\Sync\Seed::run($plugin, $plugin->dir . '/sp/app/seed');
+                echo json_encode([
+                    'replay' => $replay,
+                    'home' => $importedPages['home']['layout'],
+                    'blocks' => array_values(array_filter(array_column(parse_blocks($importedPages['about']['content']), 'blockName'))),
+                    'gallery' => $projects['north-bakehouse']['gallery'],
+                    'tags' => wp_get_object_terms($projects['north-bakehouse']['id'], 'sp_tag', ['fields' => 'slugs']),
+                    'published' => array_keys($projects),
+                    'draft' => get_page_by_path('lowland-coffee', OBJECT, 'sp_projects')->post_status
+                ]);
+            } else {
+                echo json_encode([
+                    'hero' => $importedPages['home']['emdashContent'][0],
+                    'plans' => $importedPages['pricing']['emdashContent'][1]['plans']
+                ]);
+            }
+        "#,
+            &json!(name),
+        );
+        if name == "portfolio" {
+            assert_eq!(result["home"][0]["layout"], "portfolio_statement");
+            assert_eq!(result["blocks"][1], "core/image");
+            for kind in ["pages", "projects"] {
+                let count = seed["content"][kind].as_array().unwrap().len();
+                assert_eq!(result["replay"][kind]["unchanged"], count, "{kind}");
+            }
+            assert_eq!(
+                result["gallery"][0]["image"]["$media"]["src"],
+                seed["content"]["projects"][0]["data"]["gallery"][0]["image"]["$media"]["url"]
+            );
+            assert_eq!(result["tags"], json!(["identity", "packaging"]));
+            assert_eq!(result["draft"], "draft");
+            let public = result["published"].as_array().unwrap();
+            assert_eq!(public.len(), 5);
+            assert!(!public.contains(&json!("lowland-coffee")));
+        } else {
+            assert_eq!(result["hero"]["layout"], "marketing_hero");
+            assert_eq!(
+                result["hero"]["headline"],
+                seed["content"]["pages"][0]["data"]["content"][0]["headline"]
+            );
+            assert_eq!(
+                result["plans"][0]["name"],
+                seed["content"]["pages"][1]["data"]["content"][1]["plans"][0]["name"]
+            );
+        }
+    }
+}
+
+#[test]
+fn emdash_theme_preserves_upstream_pages_but_does_not_run_or_copy_project_configuration() {
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = dir.path().join("adapter.tgz");
+    let archive = std::process::Command::new("tar")
+        .args(["-czf"])
+        .arg(&adapter)
+        .arg("-C")
+        .arg(repo().join("packages/astro"))
+        .args(["package.json", "src"])
+        .status()
+        .unwrap();
+    assert!(archive.success());
+    let run = |source: &Path, template: &str, output: &Path, dry| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_spacepress-migrate"));
+        cmd.args(["--from", "emdash", "theme"])
+            .arg(source)
+            .args(["--template", template, "--adapter"])
+            .arg(&adapter)
+            .arg("--out")
+            .arg(output);
+        if dry {
+            cmd.arg("--dry-run");
+        }
+        let result = cmd.output().unwrap();
+        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(result.status.success(), report["errors"] == json!([]));
+        report
+    };
+    for name in ["blank", "starter", "blog", "marketing", "portfolio"] {
+        let source = repo().join("tests/emdash/official-sites").join(name);
+        let output = dir.path().join(name);
+        let dry = run(&source, name, &output, true);
+        assert_eq!(dry["status"], "dry-run");
+        assert!(
+            dry["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| { e["outcome"] == "review" && e["reason"].as_str().unwrap().contains("read-only") })
+        );
+        assert!(!output.exists());
+        assert_eq!(run(&source, name, &output, false)["status"], "written");
+        let page = "src/pages/index.astro";
+        assert_eq!(
+            std::fs::read(output.join(page)).unwrap(),
+            std::fs::read(source.join(page)).unwrap()
+        );
+        assert!(!output.join("seed").exists());
+        assert_eq!(run(&source, name, &output, false)["status"], "refused");
+    }
+    let source = dir.path().join("custom");
+    std::fs::create_dir_all(source.join("src/pages")).unwrap();
+    std::fs::write(source.join("src/pages/index.astro"), "<main>Hello</main>").unwrap();
+    std::fs::write(source.join(".env"), "PRIVATE=local-test").unwrap();
+    std::fs::write(source.join("astro.config.mjs"), "throw Error()").unwrap();
+    std::fs::write(
+        source.join("src/middleware.ts"),
+        "export const onRequest = () => new Response()",
+    )
+    .unwrap();
+    let output = dir.path().join("refused");
+    assert_eq!(
+        run(&source, "starter", &output, false)["errors"][0]["pointer"],
+        "/src/middleware.ts"
+    );
+    assert!(!output.exists());
+}
+
+#[test]
+fn emdash_frontend_sends_wordpress_links_to_astro() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("imported");
+    let run = |options: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_spacepress-migrate"))
+            .args(["--from", "emdash", "content"])
+            .arg(repo().join("tests/emdash/official-sites/blog/seed/seed.json"))
+            .arg("--out")
+            .arg(&app)
+            .args(options)
+            .output()
+            .unwrap()
+    };
+    for options in [
+        &["--frontend"][..],
+        &["--frontend", "--dry-run"],
+        &["--frontend", "https://one.example", "--frontend", "https://two.example"],
+    ] {
+        assert_eq!(run(options).status.code(), Some(2));
+    }
+    let refused = run(&["--frontend", "https://blog.example/path"]);
+    assert_eq!(refused.status.code(), Some(1));
+    let failure: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(failure["errors"][0]["pointer"], "/frontend");
+    let plan = run(&["--dry-run", "--frontend", "https://blog.example/"]);
+    assert!(plan.status.success(), "{}", String::from_utf8_lossy(&plan.stdout));
+    assert!(!app.exists());
+    let saved = run(&["--frontend", "https://blog.example"]);
+    assert!(saved.status.success(), "{}", String::from_utf8_lossy(&saved.stdout));
+    let plan: Value = serde_json::from_slice(&plan.stdout).unwrap();
+    let saved: Value = serde_json::from_slice(&saved.stdout).unwrap();
+    assert_eq!(plan["entries"], saved["entries"]);
+    let links = run_php(
+        &build_fixture(&app),
+        r#"
+        $post = get_page_by_path('building-for-the-long-term', OBJECT, 'post');
+        $page = get_page_by_path('about');
+        $links = [
+            get_permalink($post),
+            get_permalink($page),
+            get_preview_post_link($post),
+            get_preview_post_link($page, ['mode' => 'compact']),
+            get_preview_post_link($page, [], 'http://blog.example.other/own/'),
+        ];
+        update_option('page_on_front', $page->ID);
+        update_option('show_on_front', 'page');
+        $links[] = get_permalink($page);
+        echo json_encode($links);
+        "#,
+        &Value::Null,
+    );
+    assert_eq!(
+        links,
+        json!([
+            "https://blog.example/posts/building-for-the-long-term/",
+            "https://blog.example/pages/about/",
+            "https://blog.example/posts/building-for-the-long-term/?preview=true",
+            "https://blog.example/pages/about/?mode=compact&preview=true",
+            "http://blog.example.other/own/?preview=true",
+            "https://blog.example/"
+        ])
+    );
+}

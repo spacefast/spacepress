@@ -61,6 +61,19 @@ final class KindUrls {
 			add_filter( 'post_type_link', array( $self, 'link' ), 100, 2 );
 			// WordPress's own posts (`wp.posts.extend({}, { url })`): core builds their links with `post_link`.
 			add_filter( 'post_link', array( $self, 'link' ), 100, 2 );
+			if ( isset( $self->by_type['page'] ) ) {
+				// Core passes an ID for pages. Leave the front page at / and let
+				// RoutePages and ContentPages apply their explicit routes at 10.
+				add_filter(
+					'page_link',
+					static function ( string $url, int $id ) use ( $self ): string {
+						$page = get_post( $id );
+						return $page instanceof \WP_Post && home_url( '/' ) !== $url ? $self->link( $url, $page ) : $url;
+					},
+					9,
+					2
+				);
+			}
 			add_action( 'template_redirect', array( $self, 'oldSlug' ), 0 );
 			add_filter( 'request', array( $self, 'request' ) );
 			add_filter( 'term_link', array( $self, 'termLink' ), 10, 3 );
@@ -75,7 +88,18 @@ final class KindUrls {
 			foreach ( array( 'post_link', 'page_link', 'post_type_link', 'term_link', 'attachment_link' ) as $filter ) {
 				add_filter( $filter, static fn ( string $url ): string => self::rebase( $url, $frontend ), PHP_INT_MAX );
 			}
-			add_filter( 'preview_post_link', static fn ( string $url ): string => self::rebase( $url, $frontend ), PHP_INT_MAX );
+			add_filter(
+				'preview_post_link',
+				static function ( string $url ) use ( $frontend ): string {
+					// Core applies the admin request's scheme to the already rebased
+					// permalink. Restore the configured scheme on that front end only.
+					$base = set_url_scheme( $frontend ) . '/';
+					return str_starts_with( $url, $base )
+						? $frontend . '/' . substr( $url, strlen( $base ) )
+						: self::rebase( $url, $frontend );
+				},
+				PHP_INT_MAX
+			);
 		}
 	}
 
@@ -330,16 +354,12 @@ final class KindUrls {
 	 * @return ?list<string>
 	 */
 	private static function segments(): ?array {
-		$path = (string) wp_parse_url( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), PHP_URL_PATH );
-		$home = AppRouter::homePath();
-		if ( '' !== $home ) {
-			if ( $path !== $home && ! str_starts_with( $path, $home . '/' ) ) {
-				return null;
-			}
-			$path = substr( $path, strlen( $home ) );
+		$here = Address::here();
+		if ( null === $here ) {
+			return null;
 		}
 		$out = array();
-		foreach ( explode( '/', trim( $path, '/' ) ) as $raw ) {
+		foreach ( explode( '/', trim( $here->path, '/' ) ) as $raw ) {
 			if ( '' === $raw ) {
 				continue;
 			}
@@ -1106,8 +1126,7 @@ final class KindUrls {
 			return;
 		}
 		$want     = $this->path( $kind, $post );
-		$raw_path = strtok( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), '?' );
-		$have     = MarkdownTwins::relative( '/' . trim( is_string( $raw_path ) ? $raw_path : '/', '/' ) );
+		$have = '/' . trim( Address::here()?->path ?? '/', '/' );
 		if ( null !== $want && rawurldecode( $have ) !== rawurldecode( $want ) ) {
 			$this->move( $kind, $post, (string) $this->build( $kind, $post ) );
 		}
@@ -1151,7 +1170,7 @@ final class KindUrls {
 		if ( is_admin() || is_feed() || is_robots() || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) || is_preview() ) {
 			return;
 		}
-		$uri = MarkdownTwins::relative( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ) );
+		$uri = MarkdownTwins::relative( Address::here()?->uri() ?? '/' );
 		nocache_headers();
 		wp_redirect( rtrim( $frontend, '/' ) . '/' . ltrim( $uri, '/' ), 308 );
 		exit;

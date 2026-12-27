@@ -1,10 +1,21 @@
 ---
-import { pageFragments } from './client.js';
+import frameScript from './edit-frame.js?raw';
+import { backendUrl, pageFragments } from './client.js';
 import { requestContext } from "./context.js";
 import type { PublicPageContext } from 'emdash/page';
 interface Props { page: PublicPageContext }
-const editorUrl = requestContext.getStore()?.editorUrl;
+const { editorUrl, frame } = requestContext.getStore() ?? {};
 const fragments = await pageFragments(Astro.props.page);
 ---
 <Fragment set:html={fragments.bodyEnd} />
 {editorUrl && <a href={editorUrl} rel="noreferrer">Edit in WordPress</a>}
+{frame && <script is:inline data-backend={new URL(backendUrl()).origin} set:html={frameScript} />}
+{frame && <style is:inline>
+  [data-emdash-ref] { cursor: pointer; }
+  [data-emdash-ref]:hover:not(:has([data-emdash-ref]:hover)), [data-emdash-ref]:focus-visible, [data-sp-selected] {
+    outline: 2px solid #1971ff !important;
+    outline-offset: 3px;
+    box-shadow: 0 0 0 4px white;
+  }
+  [data-emdash-ref][contenteditable] { cursor: text; }
+</style>}

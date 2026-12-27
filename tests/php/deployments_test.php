@@ -375,6 +375,29 @@ $write_builds = static function ( string $root, string $assets, string $seed, bo
 	return $builds;
 };
 $gc_builds = $write_builds( $gc_root, $gc_assets, '', true );
+// A build whose rules run before its files closes earlier builds' copies of them, and a rollback opens them again.
+$hidden_build = $gc_builds[2]['app'];
+$hidden_top   = 'plugins/spacepress-app-example/public';
+foreach ( array( 'plan.pdf' => 'paper', 'deep/data.json' => '{}', 'logo.svg' => '<svg/>', 'own.pdf' => 'the build\'s' ) as $file => $text ) {
+	foreach ( array( $gc_root, $gc_assets ) as $where ) {
+		wp_mkdir_p( dirname( "$where/app/$hidden_build/$hidden_top/$file" ) );
+		file_put_contents( "$where/app/$hidden_build/$hidden_top/$file", $text );
+	}
+}
+// Files that aren't what the build has: someone else's.
+file_put_contents( "$gc_assets/app/$hidden_build/$hidden_top/own.pdf", 'another text' );
+file_put_contents( "$gc_assets/app/$hidden_build/$hidden_top/new.pdf", 'only here' );
+$mirrored = static function () use ( $gc_assets, $hidden_build, $hidden_top ): array {
+	$files = array();
+	foreach ( array( 'plan.pdf', 'deep/data.json', 'logo.svg', 'own.pdf', 'new.pdf' ) as $file ) {
+		$files[ $file ] = is_file( "$gc_assets/app/$hidden_build/$hidden_top/$file" );
+	}
+	return array_keys( array_filter( $files ) );
+};
+eq( 'Trees::hide() takes its own copies of files only', array( \SpacePressPlugin\Trees::hide( $gc_root, $gc_assets, 'example', array( 'svg', 'css' ) ), $mirrored() ), array( 2, array( 'logo.svg', 'own.pdf', 'new.pdf' ) ) );
+eq( 'and finds nothing the second time', \SpacePressPlugin\Trees::hide( $gc_root, $gc_assets, 'example', array( 'svg', 'css' ) ), 0 );
+\SpacePressPlugin\Trees::mirror( $gc_root, $gc_assets, 'app', $hidden_build );
+eq( 'Trees::mirror() puts them back for a rollback', array( $mirrored(), file_get_contents( "$gc_assets/app/$hidden_build/$hidden_top/own.pdf" ) ), array( array( 'plan.pdf', 'deep/data.json', 'logo.svg', 'own.pdf', 'new.pdf' ), 'another text' ) );
 $legacy_manifest = json_encode(
 	array(
 		'format'   => \SpacePressPlugin\Legacy::BUILD_FORMAT,
@@ -716,4 +739,55 @@ eq( 'a plugin at its pinned version is ready', $scf_state( $scf['version'] ), ar
 eq( 'a plugin at the runtime minimum runs, wants an update and is not blamed for a failed mount', $scf_state( $scf['minimum'] ), array( false, true, true ) );
 eq( 'a plugin older than the runtime minimum is named as the cause', $scf_state( '6.9.6' ), array( false, false, false ) );
 eq( 'an inactive plugin is named as the cause', $scf_state( $scf['version'], false ), array( false, false, false ) );
+
+// The receipt of a build says which of the editors' changes its code has. A deploy goes on from the live
+// build's list, also when the store had the build already. A rollback leaves the build the list it had.
+file_put_contents( "$root/app/$app/manifest.json", json_encode( array( 'format' => 'spacepress.hosted.v1' ) ) );
+$seal();
+$later                = $build;
+$manifest['baseline'] = $build;
+$seal();
+$edit = static fn ( string $save ): array => array( 'save' => $save, 'sourceHash' => str_repeat( 'd', 64 ), 'overrides' => array( 'title' => 'Edited' ) );
+$old  = '11111111-1111-4111-8111-111111111111';
+$new  = '22222222-2222-4222-8222-222222222222';
+$name = \SpacePress\Wp\Runtime::plugin()->schema->name();
+update_option( "sp_{$name}_tsx_" . hash( 'sha256', 'file:old' ), $edit( $old ), true );
+update_option( "sp_{$name}_tsx_" . hash( 'sha256', 'file:new' ), $edit( $new ), true );
+file_put_contents( "$root/ready/$build.json", json_encode( array( 'migrations' => array(), 'seed' => null, 'editsInCode' => array( $old ) ) ) );
+file_put_contents( "$root/ready/$later.json", json_encode( array( 'migrations' => array(), 'seed' => null, 'editsInCode' => array( $old, $new ) ) ) );
+$listed = static fn ( string $id ): mixed => json_decode( (string) file_get_contents( "$root/ready/$id.json" ), true )['editsInCode'] ?? null;
+$set    = static fn ( string $class, string $property, mixed $value ) => ( new ReflectionProperty( $class, $property ) )->setValue( null, $value );
+$deploy = static function ( string $id, array $manifest ) use ( $root, $set ): void {
+	$set( \SpacePress\Loader\Loader::class, 'loaded', array( 'root' => $root, 'build' => $id, 'manifest' => $manifest, 'inspect' => false ) );
+	$set( \SpacePress\Wp\Runtime::class, 'managed', true );
+	$set( \SpacePressPlugin\Mount::class, 'mounted', array( 'build' => $id, 'mode' => 'activate', 'deployment' => 'lists' ) );
+	update_option( \SpacePressPlugin\Site::PENDING, array( 'lists' => array( 'build' => $id, 'expires' => time() + 60 ) ), false );
+	$request = new WP_REST_Request( 'POST' );
+	$request->set_param( 'id', 'lists' );
+	\SpacePressPlugin\Receiver::activate( $request );
+};
+delete_option( \SpacePressPlugin\Site::HISTORY );
+update_option( \SpacePressPlugin\Site::LIVE, $later );
+\SpacePressPlugin\Receiver::rollback( $build );
+eq( 'a rollback leaves a build its list', array( \SpacePressPlugin\Site::live(), $listed( $build ) ), array( $build, array( $old ) ) );
+\SpacePressPlugin\Receiver::rollback( $later );
+$deploy( $build, $manifest );
+eq( 'a deploy of a stored build goes on from the live build\'s list', array( \SpacePressPlugin\Site::live(), $listed( $build ) ), array( $build, array( $old, $new ) ) );
+// A version whose receipt was cut off still serves its pages. It counts as one without a list.
+$set( \SpacePress\Wp\EditableTsx::class, 'in_code', null );
+file_put_contents( "$root/ready/$build.json", '{"editsInCode":["' );
+eq( 'a receipt that cannot be read breaks no page', ( new ReflectionMethod( \SpacePress\Wp\EditableTsx::class, 'in_code' ) )->invoke( null ), null );
+// The next build would start without the list, and edits that its code has replaced would come back.
+$cut                  = $build;
+$manifest['baseline'] = $cut;
+$seal();
+try {
+	$deploy( $build, $manifest );
+	check( 'a deploy stops at a receipt that cannot be read', false );
+} catch ( \SpacePressPlugin\Refusal $refusal ) {
+	eq( 'a deploy stops at a receipt that cannot be read', array( $refusal->problem, $refusal->status, \SpacePressPlugin\Site::live(), $listed( $build ) ), array( 'sp_receipt', 503, $cut, null ) );
+}
+\SpacePressPlugin\Receiver::rollback( $later );
+$deploy( $build, $manifest );
+eq( 'after a rollback the same deploy goes on from that build\'s list', array( \SpacePressPlugin\Site::live(), $listed( $build ) ), array( $build, array( $old, $new ) ) );
 finish( 'deployments' );

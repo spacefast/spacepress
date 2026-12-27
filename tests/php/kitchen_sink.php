@@ -422,24 +422,29 @@ $pdf     = tempnam( $site->dir, 'kspdf' );
 file_put_contents( $pdf, "%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n" );
 [$status, $handout] = $site->call(
 	'POST',
-	'/files/handouts',
+	'/files/handouts/attachment',
 	as: 'host',
-	files: $file( $pdf, 'bread-basics.pdf' )
+	files: $file( $pdf, 'bread-basics.pdf' ),
+	form: array( 'for' => 'attachHandout.handout' ),
+	headers: array( 'Idempotency-Key' => bin2hex( random_bytes( 16 ) ) )
 );
 eq( 'an editor uploads a handout to the private bucket', array( $status, $handout['filename'] ?? null ), array( 201, 'bread-basics.pdf' ) );
+$workshop_page = '/events/bread-basics/';
+eq( 'only staff get the attachment form', array( form( $workshop, 'Attach handout' ), form( visit( $workshop_page, as: 'cook' )[1], 'Attach handout' ) ), array( null, null ) );
+[$status, $updated] = submit( $workshop_page, 'Attach handout', array( 'handout' => $handout['ref'] ), 'host' );
+eq( 'the workshop form saves the PDF and offers to replace it', array( $status, notices( $updated ), form( $updated, 'Replace handout' )['fields']['id'] ?? null ), array( 200, array( 'Handout attached.' ), (string) $eventId ) );
 [$status] = $site->call(
 	'PATCH',
 	"/events/$eventId",
 	array(
 		'poster'  => $poster['id'],
 		'gallery' => array( $shot['id'] ),
-		'handout' => $handout['id'],
 		'format'  => 'demo',
 		'demoUrl' => 'https://example.com/demo',
 	),
 	as: 'host'
 );
-eq( 'the workshop takes a poster, a gallery, a handout and a demo link', $status, 200 );
+eq( 'the workshop takes a poster, a gallery and a demo link', $status, 200 );
 [, $withFiles] = visit( '/events/bread-basics/', as: 'cook' );
 check( 'the poster renders at the card size the config declares', str_contains( $withFiles, '<img class="workshop_poster" src="' . ( $poster['sizes']['card']['url'] ?? 'no card size' ) . '" alt="A loaf"' ), $poster['sizes'] ?? $poster );
 check( 'the gallery renders its picture', str_contains( $withFiles, '<ul class="workshop_gallery"><li><img src="' . ( $shot['sizes']['card']['url'] ?? 'no card size' ) . '"' ) );

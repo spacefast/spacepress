@@ -27,6 +27,12 @@ after a failed initialization.
 `vendor.spacepress.json`, and `manifest.json`. On an update, pass the previous
 compiled tree as `previous-output`. Its snapshot supplies the migration baseline.
 
+Publish only the files of `public/` that the capture puts beside the bundle (`publicFiles`), and only those go into
+`<assets>`. When the app has `sp/app/proxy.ts`, a redirect or a `beforeFiles` rewrite, the other files are inside
+`app.spacepress.json`, which says `guarded: true`. Visitors may get them only from the app, so keep the bundle private
+and send requests for the paths in `pagePaths` to WordPress. `compile-sources` refuses such an app when one of these
+files lies in `<assets>`, and when the capture was made before SpacePress had these rules.
+
 Before capturing a project with React islands, [generate the browser bundle](/docs/core/pages-and-islands#publish-a-react-island-from-source) and include its manifest, scripts and styles in the same upload. Serve browser assets for the selected build through the loader. On WP Cloud, the optional [public nginx mirror](/docs/operations/deploy-wp-cloud#serve-prebuilt-pages-with-nginx) is separate from the private prebuild directory described below.
 
 ## Manifest
@@ -67,7 +73,8 @@ The app API is `/wp-json/spacepress/v1`; actions are `POST /wp-json/spacepress/v
 | Call | When |
 |---|---|
 | `SpacePress\Loader\Loader::load($root, $build, $options)` | before WordPress initializes, with the build the host selected for this request. `preview: true` marks a preview binding, one that runs on a database of its own and seeds it again for each version: the seed's writes queue no webhook deliveries and no `mail.send` mail (`mail.send` checks the message and resolves to `{ id: "" }`); after the seed a preview sends webhooks and mail like any site. Off by default, which is production |
-| `SpacePress\Loader\Loader::initialize($root, $build)` | once per build per site, before the host exposes it: storage upgrades, migrations, identity maintenance, the content seed |
+| `SpacePress\Loader\Loader::initialize($root, $build, $options)` | once per build per site, before the host exposes it: storage upgrades, migrations, identity maintenance, the content seed. A host that can put an earlier version back passes `editsInCode`: the list of that name in the receipt (`ready/<build>.json`) of the live version, or of the version that the new one restores, and `[]` when that has none. The new receipt then says which of the editors' changes this version has in its code, so a version that fails or is rolled back takes its answer along. Without the option, the site's database says it for every version at once |
+| `SpacePress\Loader\Loader::restore($root, $build, $options)` | for a build that was initialized before and goes live again, twice: with `phase: 'close'` before the switch, which only takes from visitors the `page.md` pages the build keeps from them (don't switch while a returned step has `closes`), and without options right after it, for the other pages, titles and texts. The site's own edits stay. If the switch fails after `close`, restore the build that stays live |
 | `SpacePress\Loader\Loader::inspect($root, $build)` | after mounting with load(..., ['inspect' => true]) and WordPress init, without initialization: returns steps and refusals; a steps entry with id commerce-shipping means the build's declared shipping policy does not match the site's recorded source and current shipping rows |
 | `SpacePress\Loader\Loader::sealed($root, $build)` | a sealed build's plugin allow-list, or null; with `Loader::allowedPlugins` and `Loader::keepUnlisted` in the host's own early code, before WordPress reads its active plugins |
 | `SpacePress\Loader\Store::gc($root, $keep)` | after the host deletes a version: keeps exactly the builds it still serves |

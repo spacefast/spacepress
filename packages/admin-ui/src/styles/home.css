@@ -7,58 +7,75 @@
   padding: var(--sp-admin-padding, clamp(16px, 4vw, 40px));
   container-type: inline-size;
 }
+/* The dashboard already supplies the gutters for both Home and its widgets. */
+.spacepress-admin-page__content.has-padding > .sp-home {
+  --sp-admin-padding: 0;
+  --sp-admin-width: 100%;
+}
 .sp-home .sp-home-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 12px;
-  margin-bottom: 32px;
+  margin-bottom: 20px;
 }
 .sp-home :is(h1, h2, h3) {
-  font: 600 26px/1.2 var(--sp-font-sans);
-  letter-spacing: -0.035em;
+  font: 500 15px/1.4 var(--sp-font-sans);
+  letter-spacing: normal;
   color: inherit;
   margin: 0;
   padding: 0;
+  overflow-wrap: anywhere;
 }
-.sp-home-section :is(h2,h3) {
+.sp-home-header h1 {
+  font: 400 30px/1.2 var(--sp-font-sans);
+}
+.sp-home-header h2 {
+  color: var(--sp-muted-fg);
+  font-size: 14px;
+}
+.sp-home-section :is(h2, h3) {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 17px;
-  letter-spacing: -0.02em;
   margin-bottom: 12px;
 }
 :is(.sp-home, .sp-home-actions) svg { fill: currentColor; flex-shrink: 0; }
 :is(.sp-home, .sp-home-actions) .sp-home-link {
+  box-sizing: border-box;
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+  padding: 10px 12px;
+  border-radius: var(--sp-radius-md);
+  overflow-wrap: anywhere;
   text-decoration: none;
   color: inherit;
   font: 500 14px/1.4 var(--sp-font-sans);
 }
-/* Only the static PHP home uses a plain link or summary before WPDS boots. */
+/* Keep the static PHP link and disclosure usable before React boots. */
 :where(#spacepress-admin-app > .sp-home) .sp-home-new {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   text-decoration: none;
-  background: var(--wpds-color-background-interactive-brand-strong);
-  color: var(--wpds-color-foreground-interactive-brand-strong);
+  background: var(--sp-primary);
+  color: var(--sp-primary-fg);
   border-radius: var(--sp-button-radius);
   min-height: var(--sp-button-height);
   padding: 0 16px;
-  font: var(--wpds-typography-font-weight-emphasis) 13px/1.4 var(--sp-font-sans);
+  font: 500 13px/1.4 var(--sp-font-sans);
 }
 :where(#spacepress-admin-app > .sp-home) .sp-home-new:is(:hover, :focus) {
-  background: var(--wpds-color-background-interactive-brand-strong-active);
+  background: var(--sp-primary-hover);
 }
 .sp-home-sections {
   display: grid;
   align-items: start;
-  gap: 28px;
+  gap: 20px;
   grid-template-columns: minmax(0, 1fr);
 }
 @container (min-width: 39rem) {
@@ -66,21 +83,25 @@
 }
 .sp-home-section ul, .sp-home-actions ul {
   margin: 0;
-  padding: 6px;
   list-style: none;
-  border-radius: var(--sp-radius);
 }
-.sp-home-section ul { background: var(--sp-card); }
+.sp-home-section ul {
+  padding: 0;
+  overflow: hidden;
+  border-radius: calc(var(--sp-radius) + 6px);
+  background: var(--sp-card);
+}
 .sp-home-section li, .sp-home-actions li { margin: 0; }
-:is(.sp-home, .sp-home-actions) .sp-home-link {
-  padding: 12px;
-  border-radius: var(--sp-radius);
-  justify-content: space-between;
-  overflow-wrap: anywhere;
+.sp-home-section li + li { border-top: 1px solid var(--sp-border); }
+.sp-home .sp-home-section .sp-home-link {
+  min-height: 56px;
+  padding: 12px 20px;
+  border-radius: 0;
 }
 :is(.sp-home, .sp-home-actions) .sp-home-link svg { color: var(--sp-muted-fg); }
 :is(.sp-home, .sp-home-actions) .sp-home-link:hover { background: var(--sp-muted); }
 :is(.sp-home, .sp-home-actions) :is(a, summary):focus-visible { outline: 2px solid var(--sp-ring); outline-offset: 2px; }
+.sp-home .sp-home-section .sp-home-link:focus-visible { outline-offset: -3px; }
 
 @container (min-width: 39rem) {
   .sp-home-section:has(li:nth-child(7)) {
@@ -101,6 +122,8 @@
   background: transparent;
 }
 .sp-home-actions ul {
+  padding: 6px;
+  border-radius: var(--sp-radius);
   max-height: min(60vh, 26rem);
   overflow: auto;
 }

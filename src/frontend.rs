@@ -20,9 +20,18 @@ const PACKAGE: &[(&str, &str)] = &[
         include_str!("../packages/frontend/package-lock.json"),
     ),
     ("src/index.mjs", include_str!("../packages/frontend/src/index.mjs")),
+    ("src/draw.mjs", include_str!("../packages/frontend/src/draw.mjs")),
+    (
+        "src/draw-child.mjs",
+        include_str!("../packages/frontend/src/draw-child.mjs"),
+    ),
     (
         "src/react-fields.mjs",
         include_str!("../packages/frontend/src/react-fields.mjs"),
+    ),
+    (
+        "src/project-names.mjs",
+        include_str!("../packages/frontend/src/project-names.mjs"),
     ),
     ("src/index.d.ts", include_str!("../packages/frontend/src/index.d.ts")),
     ("app.mjs", include_str!("../types/spacepress/stubs/app.mjs")),
@@ -558,6 +567,17 @@ fn node_eval(dir: &Path, script: &str) -> Command {
     node
 }
 
+/// [`node_eval`] for a build of `project`, which learns here whether its React code came from another framework.
+fn project_node(project: &Path, script: &str) -> Result<Command> {
+    let app = crate::layout::ReactApp::from_fs(&crate::loader::Disk, &project.join(crate::layout::CONFIG))?;
+    let mut node = node_eval(project, script);
+    node.env(
+        crate::layout::ReactApp::ENV,
+        app.map_or("", crate::layout::ReactApp::name),
+    );
+    Ok(node)
+}
+
 /// Runs `node` with `input` on its standard input. Answers its exit status and whether `input` was
 /// fully sent: a script that fails early closes its input, so its status is the better report.
 fn run_with_stdin(
@@ -611,6 +631,8 @@ impl Drop for FrontendLock {
 pub(crate) struct Prepared {
     _lock: FrontendLock,
     pub islands: Vec<crate::loader::ReactIslandInput>,
+    /// `FrontendInputs::shared`, for the islands' own build.
+    pub shared: serde_json::Value,
 }
 
 pub(crate) fn prepare_build(project: &Path) -> std::result::Result<Option<Prepared>, Vec<Diag>> {
@@ -625,7 +647,7 @@ fn prepare(project: &Path, defer_islands: bool) -> std::result::Result<Option<Pr
     let disk = crate::loader::Disk;
     let root = crate::project_root::ProjectRoot::new(&disk, project).map_err(|e| vec![error(e.to_string())])?;
     let scoped = root.scoped(&disk);
-    let (layout, mut browser) =
+    let (layout, mut browser, _) =
         crate::layout::config_options(&scoped, &project.join(crate::layout::CONFIG)).map_err(one)?;
     let configured = browser.on();
     let enabled = configured || crate::loader::package_names_frontend(&scoped, project).map_err(one)?;
@@ -635,6 +657,7 @@ fn prepare(project: &Path, defer_islands: bool) -> std::result::Result<Option<Pr
         islands: react_islands,
         imports,
         styles,
+        shared,
     } = crate::loader::frontend_inputs(project)?;
     crate::loader::merge_browser_entries(&mut browser, &imports).map_err(one)?;
     // The last import can disappear without its source file being deleted. Rebuild the
@@ -654,11 +677,15 @@ fn prepare(project: &Path, defer_islands: bool) -> std::result::Result<Option<Pr
         react_islands
     } else {
         if !react_islands.is_empty() || stale_islands {
-            react_islands_with(project, layout.root(), &react_islands, &module).map_err(one)?;
+            react_islands_with(project, layout.root(), &react_islands, &shared, &module).map_err(one)?;
         }
         Vec::new()
     };
-    let prepared = Prepared { _lock: guard, islands };
+    let prepared = Prepared {
+        _lock: guard,
+        islands,
+        shared,
+    };
     // Dev serves the entries it found at startup. A page edit can change that set while
     // the server is running, so refresh its launchers before the compiler reads metadata.
     let discovered = !imports.is_empty();
@@ -686,7 +713,7 @@ fn prepare(project: &Path, defer_islands: bool) -> std::result::Result<Option<Pr
         &serde_json::json!({ "styles": styles, "dir": layout.root(), "module": module.url().map_err(one)? }),
     )
     .expect("paths are strings");
-    let mut node = node_eval(
+    let mut node = project_node(
         project,
         r#"
 import { readFileSync } from 'node:fs';
@@ -694,7 +721,8 @@ const payload = JSON.parse(readFileSync(0, 'utf8'));
 const { buildStyles } = await import(payload.module);
 await buildStyles({ root: process.cwd(), styles: payload.styles, dir: payload.dir });
 "#,
-    );
+    )
+    .map_err(one)?;
     node.stdout(Stdio::inherit());
     let (status, write) = run_with_stdin(node, &input, "the frontend build").map_err(one)?;
     if !status.success() {
@@ -720,31 +748,36 @@ pub(crate) fn build_react_islands(
     project: &Path,
     dir: &str,
     islands: &[crate::loader::ReactIslandInput],
+    shared: &serde_json::Value,
 ) -> Result<()> {
-    react_islands_with(project, dir, islands, &Module::default())
+    react_islands_with(project, dir, islands, shared, &Module::default())
 }
 
 fn react_islands_with(
     project: &Path,
     dir: &str,
     islands: &[crate::loader::ReactIslandInput],
+    shared: &serde_json::Value,
     module: &Module,
 ) -> Result<()> {
     let input = serde_json::to_vec(&serde_json::json!({
         "dir": dir,
         "islands": islands,
+        "styles": shared["styles"],
+        "pages": shared["pages"],
+        "sitemaps": shared["sitemaps"],
         "module": module.url()?,
     }))
     .expect("react island inputs are JSON");
-    let node = node_eval(
+    let node = project_node(
         project,
         r#"
 import { readFileSync } from 'node:fs';
 const payload = JSON.parse(readFileSync(0, 'utf8'));
 const { buildReactIslands } = await import(payload.module);
-await buildReactIslands({ root: process.cwd(), dir: payload.dir, islands: payload.islands, logLevel: 'warn' });
+await buildReactIslands({ root: process.cwd(), dir: payload.dir, islands: payload.islands, styles: payload.styles, pages: payload.pages, sitemaps: payload.sitemaps ?? [], logLevel: 'warn' });
 "#,
-    );
+    )?;
     let (status, write) = run_with_stdin(node, &input, "the React islands build")?;
     if !status.success() {
         return Err(error(format!("React islands build failed ({status})")).help(
@@ -769,7 +802,7 @@ fn build_entries(
         .iter()
         .map(|(name, file)| (name.clone(), file.clone().into()))
         .collect();
-    let status = node_eval(
+    let status = project_node(
         project,
         r#"
 const { buildFrontend } = await import(process.env.SP_FRONTEND_MODULE);
@@ -778,7 +811,7 @@ await buildFrontend({
   ...JSON.parse(process.env.SP_FRONTEND_OPTIONS),
 });
 "#,
-    )
+    )?
     .env("SP_FRONTEND_MODULE", module.url()?)
     .env("SP_FRONTEND_DIR", dir)
     .env(
@@ -808,13 +841,13 @@ fn rebuild_entries(project: &Path, dir: &str, module: &Module) -> Result<()> {
     if std::env::var_os(DEV_SERVES_ENTRIES).is_some() || !project.join(".sp/frontend-dev.json").is_file() {
         return Ok(());
     }
-    let status = node_eval(
+    let status = project_node(
         project,
         r#"
 const { rebuildFrontend } = await import(process.env.SP_FRONTEND_MODULE);
 await rebuildFrontend({ root: process.cwd(), dir: process.env.SP_FRONTEND_DIR });
 "#,
-    )
+    )?
     .env("SP_FRONTEND_MODULE", module.url()?)
     .env("SP_FRONTEND_DIR", dir)
     .stdin(Stdio::null())

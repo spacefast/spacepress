@@ -22,6 +22,15 @@ export function receivers() {
   ];
 }
 
+// A bound function keeps its first receiver, through a method call, `call` and a second `bind`.
+export function boundReceivers() {
+  const greet = function (greeting, end) { return `${greeting}, ${this.name}${end}`; };
+  const ada = greet.bind({ name: "Ada" });
+  const box = { value: 1, read() { return this.value; } };
+  const read = box.read.bind(box);
+  return [ada("Hi", "!"), ada.call({ name: "Bo" }, "Hey", "."), greet.bind({ name: "Cy" }, "Yo").bind({ name: "Di" }, "?")(), { name: "Ed", ada }.ada("Oh", ""), [1].map(read), read()];
+}
+
 export function detached() {
   const box = { value: 1, read() { return this === undefined ? "undefined this" : this.value; } };
   const read = box.read;

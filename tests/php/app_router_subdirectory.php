@@ -135,7 +135,7 @@ echo json_encode(
 		'paged'            => ( static function () use ( $url, $get ): array {
 			preg_match( '#<a[^>]*href="([^"]*)"[^>]*rel="next"|<a[^>]*rel="next"[^>]*href="([^"]*)"#', wpGet( "$url/paged/" )['body'], $m );
 			$next = html_entity_decode( ( $m[1] ?? '' ) . ( $m[2] ?? '' ) );
-			return array( $next, $get( str_replace( $url, '', $next ) )[0] );
+			return array( $next, $get( substr( $next, strlen( '/blog' ) ) )[0] );
 		} )(),
 		'links'            => $links,
 		'auth links'       => $authLinks,

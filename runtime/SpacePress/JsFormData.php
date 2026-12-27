@@ -117,6 +117,7 @@ final class JsFormData implements \JsonSerializable, \Stringable {
 	 * @return array{0: string, 1: string} [boundary, body]
 	 */
 	public function encode( ?int $max_bytes = null ): array {
+		Js::vary( 'a random value' );
 		$boundary    = '----SpacePressFormBoundary' . bin2hex( random_bytes( 16 ) );
 		$closing     = "--{$boundary}--\r\n";
 		$closing_len = strlen( $closing );

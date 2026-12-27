@@ -28,6 +28,9 @@ use oxc_span::SourceType;
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
+const PROXY: &str = "tests/fixtures/proxy uses them; tests/app_router.rs asks the site";
+const REQUEST_RULES: &str = "tests/fixtures/request-rules uses them; tests/app_router.rs asks the site";
+
 /// The modules an app imports from, with the file that declares each.
 const MODULES: &[(&str, &str)] = &[
     ("spacepress", "index.d.ts"),
@@ -82,6 +85,28 @@ const NOT_USED: &[(&str, &str)] = &[
         "defineConfig.browser",
         "it bundles browser entries with Vite; tests/fixtures/react-islands uses it",
     ),
+    // Rules that run before every page; the example's own addresses don't need any.
+    // What a proxy passes on, and the cookies a page reads.
+    ("spacepress/server::headers", PROXY),
+    ("spacepress/server::cookies", PROXY),
+    ("defineConfig.headers", REQUEST_RULES),
+    ("defineConfig.redirects", REQUEST_RULES),
+    ("defineConfig.rewrites", REQUEST_RULES),
+    ("defineConfig.trailingSlash", REQUEST_RULES),
+    (
+        "defineConfig.wordpressUrls",
+        "the example has feeds and Markdown copies; tests/app_router.rs turns them off",
+    ),
+    // The import writes it for code of a Next.js app that reads a variable or the time when a file loads.
+    (
+        "spacepress/app::perRequest",
+        "the example reads such values where it uses them; tests/compiler_contracts.rs covers it",
+    ),
+    // `reactApp` is for an app imported from Next.js or Vite.
+    (
+        "defineConfig.reactApp",
+        "the example wasn't imported from another framework; tests/import_split_and_dir.rs covers it",
+    ),
     // The example defines its own routes in sp/app/; `permalinks` is for headless sites without sp/app/.
     ("defineConfig.permalinks", "the app defines routes in sp/app/"),
     // Public agent skills need a public skill kind with a slug; tests/sync.rs builds one and checks
@@ -89,6 +114,10 @@ const NOT_USED: &[(&str, &str)] = &[
     (
         "defineConfig.agentSkills",
         "the example has no public skill kind; tests/sync.rs covers it",
+    ),
+    (
+        "spacepress/admin::defineView",
+        "the workshop table and metrics use different queries. Copy Checks shares one query between a screen and a widget",
     ),
     // The schedule screen lives in SpacePress Admin, which `admin: false` leaves out of the build.
     (
@@ -718,6 +747,16 @@ fn unused(types: &Path, app: &Path) -> BTreeSet<String> {
 fn kitchen_sink_exercises_public_api() {
     let root = Path::new(ROOT);
     let unused = unused(&root.join("types/spacepress"), &root.join("examples/kitchen-sink"));
+    // Keep the shared view example in CONTRIBUTING.md subject to the same real-call check.
+    let app = root.join("tests/fixtures/copy-checks");
+    let mut shared = Used::default();
+    scan(&app.join("sp/server.ts"), &app, &mut shared);
+    assert!(
+        shared
+            .called
+            .contains(&("spacepress/admin".into(), "defineView".into())),
+        "Copy Checks must use defineView for its shared screen and widget"
+    );
     let allowed: BTreeSet<&str> = NOT_USED.iter().map(|(name, _)| *name).collect();
     // An allowlist entry for something the example does use, or that no longer exists, is stale.
     let stale: Vec<&str> = allowed.iter().copied().filter(|name| !unused.contains(*name)).collect();

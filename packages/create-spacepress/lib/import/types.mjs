@@ -7,7 +7,7 @@ import { Edits, parseModule, references as values, walk } from './ast.mjs';
 import { isType } from './scope.mjs';
 
 /** An enum's members with their values worked out, or undefined when one depends on something else. */
-function enumMembers(node) {
+export function enumMembers(node) {
   const known = new Map();
   const math = { '+': (a, b) => a + b, '-': (a, b) => a - b, '*': (a, b) => a * b, '/': (a, b) => a / b, '%': (a, b) => a % b, '**': (a, b) => a ** b, '|': (a, b) => a | b, '&': (a, b) => a & b, '^': (a, b) => a ^ b, '<<': (a, b) => a << b, '>>': (a, b) => a >> b, '>>>': (a, b) => a >>> b };
   const value = (raw) => {

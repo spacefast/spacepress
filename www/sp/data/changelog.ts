@@ -70,7 +70,7 @@ export const releases: Release[] = [
       {
         topic: "Crypto",
         href: "/docs/reference/language-support#node-crypto-keys",
-        text: "`node:crypto` and Web Crypto now follow Node in four more places. `createHmac()` uses its `encoding` option. If your app passes a text key with an encoding such as `hex`, HMACs it stored earlier no longer match, so compute them again. Hex text with an odd number of digits is an error in a hash, HMAC or signature. `crypto.subtle.importKey()` refuses a JSON Web Key with `alg`, `use` or `key_ops` set to null, or with `ext` set to null for an extractable key; leave the field out instead. A private key can now be exported encrypted, with a `cipher` such as `aes-256-cbc` and a `passphrase`. Everything else you encrypted or signed before still opens and verifies.",
+        text: "`node:crypto` and Web Crypto now follow Node in four more places. `createHmac()` uses its `encoding` option. If your app passes a text key with an encoding such as `hex`, HMACs it stored earlier no longer match, so compute them again. Hex text with an odd number of digits is an error in a hash, HMAC or signature. `crypto.subtle.importKey()` refuses a JSON Web Key with `alg`, `use` or `key_ops` set to null, or with `ext` set to null for an extractable key; leave the field out instead. A private key can now be exported encrypted, with a `cipher` such as `aes-256-cbc` and a `passphrase`. A `passphrase` without a `cipher` is an error. Before, the key came out unencrypted. Everything else you encrypted or signed before still opens and verifies.",
       },
       {
         topic: "Search",
@@ -160,7 +160,7 @@ export const releases: Release[] = [
       {
         topic: "React islands",
         href: "/docs/core/pages-and-islands#publish-a-react-island-from-source",
-        text: "Run `spacepress frontend` before a host captures source. The compiler flags missing bundles. Navigation and browser history reuse a mounted island without duplicating its server-rendered children. The build no longer needs `/** @jsxImportSource react */` in an island's file. `spacepress check` can still ask for it in a component without `\"use client\"` that an island renders.",
+        text: "Run `spacepress frontend` before a host captures source. The compiler flags missing bundles. Navigation and browser history reuse a mounted island without duplicating its server-rendered children. The build and `spacepress check` now recognize React islands and their imported components without a JSX comment. The checker infers DOM event and ref types in local and linked components.",
       },
       {
         topic: "Rendering",
@@ -181,6 +181,11 @@ export const releases: Release[] = [
         topic: "Browser caching",
         href: "/docs/core/pages-and-islands#check-a-public-response",
         text: "Unchanged builds keep the same asset URLs. Test a public page with `If-None-Match` to check whether the browser can reuse its copy.",
+      },
+      {
+        topic: "Automatic prebuilding",
+        href: "/docs/core/pages-and-islands#page-caching-on-wordpress",
+        text: "Fixed pages that use components, props or `metadata()` are now prebuilt by themselves when every visitor gets the same output. Visitors can get a saved copy for up to an hour. If a plugin prints something that changes on such a page, add `export const prerender = false`.",
       },
       {
         topic: "Prebuilt pages",

@@ -11,6 +11,9 @@ packages:
 
 linkWorkspacePackages: true
 
+patchedDependencies:
+  '@automattic/grid@0.2.0': patches/automattic-grid.patch
+
 publicHoistPattern:
   - '@wordpress/*'
 

@@ -180,7 +180,7 @@ final class Assets {
 			if ( wp_style_is( $handle, 'enqueued' ) ) {
 				continue;
 			}
-			if ( str_starts_with( $file, '/spacepress-styles/' ) || str_starts_with( $file, '/typedpress-styles/assets/' ) ) {
+			if ( str_starts_with( $file, '/spacepress-styles/' ) || str_starts_with( $file, '/spacepress-islands/' ) || str_starts_with( $file, '/typedpress-styles/assets/' ) ) {
 				$href = null !== $plugin ? Wp\PublicFiles::url( $plugin, $file ) : null;
 				wp_enqueue_style( $handle, $href ?? home_url( $file ), array(), null );
 				continue;

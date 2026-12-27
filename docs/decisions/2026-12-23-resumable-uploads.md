@@ -67,13 +67,15 @@ moment can pass it together, each by at most that one part.
 An upload without bytes takes no room, but a row. One visitor can have 2000 of them, enough for many people behind
 one address. A row stores at most 4 KB of names and alt text.
 
+A cancelled upload loses its parts at once; [its row stays for an hour](2026-12-26-action-files.md#cancelling).
+
 An upload expires 24 hours after its last part, or an hour after it began when none came. Every upload and the
 existing hourly maintenance remove expired ones, those with bytes first. Bytes that can't be removed keep their
 record, expired, and the next cleanup tries again. Stored files are never removed. The
 record of a finished upload lasts seven days, like other receipts.
 
 A site with S3 uploads and no private local directory (`sp_private_dir`) does not offer tus and keeps the
-multipart request.
+multipart request. Its `GET …/tus` answers `chunkBytes: 0`, so a client knows that it can send the whole file again under the same id.
 
 ## Checking the bytes
 

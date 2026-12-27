@@ -136,6 +136,7 @@ final class Crypto {
 			self::require_callback( $callback );
 		}
 		$size  = (int) $size;
+		\SpacePress\Js::vary( 'a random value' );
 		$value = Buffer::wrap( 0 === $size ? '' : random_bytes( $size ) );
 		return JsUndefined::Value === $callback ? $value : self::callback( $callback, $value );
 	}
@@ -158,6 +159,7 @@ final class Crypto {
 		if ( $max <= $min || $max - $min > 281474976710655 ) {
 			throw self::out_of_range( 'max', 'greater than min by at most 2^48 - 1' );
 		}
+		\SpacePress\Js::vary( 'a random value' );
 		$value = random_int( (int) $min, (int) $max - 1 );
 		return JsUndefined::Value === $callback ? $value : self::callback( $callback, $value );
 	}
@@ -196,6 +198,7 @@ final class Crypto {
 		$offset = self::integer( $offset, 'offset', 0, $length );
 		$size   = JsUndefined::Value === $size ? $length - $offset : self::integer( $size, 'size', 0, $length - $offset );
 		if ( $size > 0 ) {
+			\SpacePress\Js::vary( 'a random value' );
 			$buffer->bytes = substr_replace( $buffer->bytes, random_bytes( $size * $width ), $start + $offset * $width, $size * $width );
 		}
 		return $view;

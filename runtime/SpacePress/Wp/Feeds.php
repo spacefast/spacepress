@@ -333,12 +333,12 @@ final class Feeds {
 		$child   = $urls?->feed_child( $term );
 		$default = get_default_feed();
 		if ( '' === $format || 'feed' === $format || $default === $format ) {
-			if ( null === $child && ! $app?->term_feed_route( $path . '/feed' ) ) {
+			if ( null === $child && ! $app?->term_feed_route( Address::of( $path . '/feed' ) ) ) {
 				return trailingslashit( $link ) . user_trailingslashit( 'feed', 'feed' );
 			}
 			$format = $default;
 		}
-		if ( ( null !== $child && null !== $urls->feed_child( $child, $format ) ) || $app?->term_feed_route( $path . '/feed/' . $format ) ) {
+		if ( ( null !== $child && null !== $urls->feed_child( $child, $format ) ) || $app?->term_feed_route( Address::of( $path . '/feed/' . $format ) ) ) {
 			return add_query_arg( 'feed', $format, user_trailingslashit( $link ) );
 		}
 
@@ -695,7 +695,7 @@ final class Feeds {
 		// The post hooks cover the canonical address. Core also uses the site's feed size.
 		return is_string( $link ) && in_array( $uri, Purges::paths( array( $link ) ), true )
 			&& $this->plugin->unavailable() === null
-			&& \SpacePress\Render\Cache::record( $uri, array(), array( 'option:posts_per_rss' ) );
+			&& \SpacePress\Render\Cache::record( Address::here(), array(), array( 'option:posts_per_rss' ) );
 	}
 
 	/**
@@ -707,7 +707,7 @@ final class Feeds {
 	 */
 	private function keep( array $reads, array $also ): void {
 		$this->read = null;
-		if ( $this->plugin->unavailable() !== null || ! \SpacePress\Render\Cache::record( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), $reads, $also, array( 'paged' ) ) ) {
+		if ( $this->plugin->unavailable() !== null || ! \SpacePress\Render\Cache::record( Address::here(), $reads, $also, array( 'paged' ) ) ) {
 			\SpacePress\Render\Cache::guard( \SpacePress\Render\Cache::PRIVATE, false );
 		}
 	}

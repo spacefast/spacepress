@@ -133,9 +133,9 @@ $out['case'] = array( $case['status'], $case['location'] );
 // Page), so the router loads it rather than swap a region that isn't there. The app's own pages say theirs.
 $router                = \SpacePress\Wp\AppRouter::instance();
 $out['link templates'] = array(
-	'/about/'           => $router?->templateFor( '/about/' ),
-	'/reference/config' => $router?->templateFor( '/reference/config' ),
-	'/playground'       => $router?->templateFor( '/playground' ),
+	'/about/'           => $router?->templateFor( \SpacePress\Wp\Address::of( '/about/' ) ),
+	'/reference/config' => $router?->templateFor( \SpacePress\Wp\Address::of( '/reference/config' ) ),
+	'/playground'       => $router?->templateFor( \SpacePress\Wp\Address::of( '/playground' ) ),
 );
 $site->destroy();
 echo json_encode( $out, JSON_UNESCAPED_SLASHES ), "\n";

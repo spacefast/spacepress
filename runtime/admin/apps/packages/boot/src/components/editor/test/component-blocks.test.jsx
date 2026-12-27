@@ -6,6 +6,8 @@ import * as element from '@wordpress/element';
 import * as hooks from '@wordpress/hooks';
 import * as i18n from '@wordpress/i18n';
 import * as url from '@wordpress/url';
+import { snapshotOf, takeSnapshot } from '../pages/workspace';
+import { PageFrame } from '../studio/page-frame';
 
 // Load the editor script with real WordPress controls. Only the surrounding
 // editor slots, network and the app's compiled React adapter are fixtures.
@@ -242,6 +244,53 @@ it( 'edits a nested React prop without losing the caret, leaving app clicks to I
 	}
 } );
 
+it( 'uses edited props for still previews while leaving an animation in progress on the page', () => {
+	const frame = document.createElement( 'iframe' );
+	document.body.append( frame );
+	const doc = frame.contentDocument;
+	doc.body.innerHTML = '<div data-type="demo/price-card" data-block="card"><div class="sp-react-island-canvas">Anim</div></div>';
+	window.spReactBlocks = { 'demo/price-card': { renderHtml: ( props ) => '<strong>' + props.size + '</strong>' } };
+	takeSnapshot( 'page/17', doc.body, {}, ( id ) => id === 'card' ? { size: 'Updated' } : null );
+	const copy = new DOMParser().parseFromString( snapshotOf( 'page/17' ), 'text/html' );
+	expect( copy.body.textContent ).toBe( 'Updated' );
+	expect( doc.body ).toHaveTextContent( 'Anim' );
+	frame.remove();
+} );
+
+it( 'draws a late React block in a script-free preview without overwriting server content or slot children', async () => {
+	window.spReactBlocks = {};
+	const editor = document.implementation.createHTMLDocument();
+	editor.documentElement.className = 'editor';
+	const { unmount } = render( <PageFrame page={ { title: 'Plans', link: '/plans', path: '/plans' } } copy={ null } editorBody={ editor.body } /> );
+	const frame = screen.getByTitle( 'Plans' );
+	const doc = frame.contentDocument;
+	doc.open();
+	doc.write( `<html class="light editor"><body class="spacepress-app">
+		<div data-sp-react-island="demo/Panel" data-sp-props='{"title":"Membership"}'><sp-slot><b>Details</b></sp-slot></div>
+		<div data-sp-react-island="demo/PriceCard" data-sp-props='{"size":"large"}'></div>
+		<div data-sp-react-island="demo/PriceCard" data-sp-props='{}' data-sp-ssr="1">Saved text</div>
+		<div data-sp-react-island="demo/PriceCard" data-sp-props='{}'><sp-slot>Keep me</sp-slot></div>
+	</body>` );
+	doc.close();
+	await waitFor( () => expect( doc.readyState ).toBe( 'complete' ) );
+	fireEvent.load( frame );
+	expect( frame ).toHaveAttribute( 'sandbox', 'allow-same-origin' );
+	expect( doc.querySelector( 'strong' ) ).toBeNull();
+	window.spReactBlocks = {
+		'demo/panel': { renderHtml: ( props ) => '<h2>' + props.title + '</h2><sp-slot data-sp-children></sp-slot>' },
+		'demo/price-card': { renderHtml: ( props ) => '<strong>' + props.size + '</strong>' },
+	};
+	window.dispatchEvent( new CustomEvent( 'sp:react-block-ready' ) );
+	expect( doc.querySelector( 'h2' ) ).toHaveTextContent( 'Membership' );
+	expect( doc.querySelector( 'sp-slot b' ) ).toHaveTextContent( 'Details' );
+	expect( doc.querySelector( 'strong' ) ).toHaveTextContent( 'large' );
+	expect( doc.body ).toHaveTextContent( 'Saved text' );
+	expect( doc.body ).toHaveTextContent( 'Keep me' );
+	expect( Array.from( editor.documentElement.classList ) ).toEqual( [ 'editor', 'light' ] );
+	unmount();
+	expect( editor.documentElement.className ).toBe( 'editor' );
+} );
+
 it( 'upgrades Markdown React children to a valid island without dropping their blocks or props', () => {
 	window.spReactBlocks = { 'demo/price-card': { renderHtml: ( props ) => '<strong>' + props.size + '</strong>' } };
 	const markdown = '<!-- wp:demo/panel {"title":"Offers"} --><!-- wp:demo/price-card {"size":"large"} /--><!-- /wp:demo/panel -->';
@@ -469,6 +518,19 @@ describe( 'links and fixed text on a React page', () => {
 		} );
 		beforeEach( () => editRecord.mockClear() );
 		afterEach( () => { tsxPage = null; stored = null; drafts = {}; } );
+
+		it( 'says whose history can have edits that are missing, and nothing otherwise', async () => {
+			createWarningNotice.mockClear();
+			tsxPage = { ...given( [] ), tsxOlder: { page: false, shared: [] } };
+			const { unmount } = await open( {}, 'main h2', fireEvent.click, html );
+			expect( createWarningNotice.mock.calls.filter( ( [ , { id } ] ) => id.startsWith( 'sp-older-edits' ) ) ).toEqual( [] );
+			unmount();
+			tsxPage = { ...given( [] ), tsxOlder: { page: true, shared: [ 'Closing banner' ] } };
+			await open( {}, 'main h2', fireEvent.click, html );
+			const said = new Map( createWarningNotice.mock.calls.map( ( [ text, { id } ] ) => [ id, text ] ) );
+			expect( said.get( 'sp-older-edits-page' ) ).toContain( 'Look for them in the page’s revisions' );
+			expect( said.get( 'sp-older-edits-Closing banner' ) ).toContain( 'Earlier edits of Closing banner may be missing' );
+		} );
 
 		it( 'marks it, and names it and its other pages when it is clicked', async () => {
 			tsxPage = given( [ '/es/', '/pricing/', '/story/' ] );

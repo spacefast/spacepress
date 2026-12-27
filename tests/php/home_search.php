@@ -67,7 +67,7 @@ echo json_encode(
 		'rest'          => json_decode( $get( '?rest_route=/wp/v2/types/post' )['body'], true )['slug'] ?? null,
 		'double slash'  => $titles( '/?tag=a&feed=rss2' ),
 		// The same, below a subdirectory.
-		'deep slashes'  => \SpacePress\Wp\AppRouter::wordPressHomeQuery( '///blog/?feed=rss2' ) ? 'wordpress' : 'app',
+		'deep slashes'  => \SpacePress\Wp\AppRouter::wordPressHomeQuery( \SpacePress\Wp\Address::from( '///blog/?feed=rss2' ) ) ? 'wordpress' : 'app',
 		'rest in body'  => json_decode( wpHttp( "$url/?tag=a", 'POST', array( 'Content-Type: application/x-www-form-urlencoded' ), 'rest_route=/wp/v2/no-such-route' )['body'], true )['code'] ?? null,
 		'rest and name' => json_decode( $get( '?rest_route=/wp/v2/types/post&tag=a' )['body'], true )['slug'] ?? null,
 	),

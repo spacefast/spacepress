@@ -88,6 +88,7 @@ impl Compiler<'_, '_> {
     }
 
     fn env_read(&mut self, name: &str, span: Span) -> Result<Out> {
+        self.route_varies();
         self.host_use(HostUse::EnvRead(name), span)?;
         Ok(Out::atom(
             format!(
@@ -131,7 +132,10 @@ impl Compiler<'_, '_> {
     }
 
     /// A Node built-in module, or one of its exports, as a run-time value.
-    pub(super) fn node_value(&self, module: BuiltinModule, export: Option<&str>) -> Out {
+    pub(super) fn node_value(&mut self, module: BuiltinModule, export: Option<&str>) -> Out {
+        if module == BuiltinModule::Crypto {
+            self.route_varies(); // Whoever holds it can ask for random bytes.
+        }
         let get = format!("\\SpacePress\\Node\\Module::get({})", php_str(module.name()));
         Out::atom(
             match export {
@@ -143,7 +147,7 @@ impl Compiler<'_, '_> {
     }
 
     /// The global `Buffer`: `node:buffer`'s `Buffer`, as Node defines it.
-    pub(super) fn buffer_value(&self) -> Out {
+    pub(super) fn buffer_value(&mut self) -> Out {
         self.node_value(BuiltinModule::Buffer, Some("Buffer"))
     }
 
@@ -154,6 +158,7 @@ impl Compiler<'_, '_> {
             "process" => ("process.platform", "platform"),
             _ => ("navigator.platform", "navigatorPlatform"),
         };
+        self.route_varies();
         self.host_use(HostUse::Platform(what), span)?;
         Ok(Out::atom(format!("\\SpacePress\\Host::{method}()"), Ty::Str))
     }
@@ -446,6 +451,10 @@ impl Compiler<'_, '_> {
         }
         self.host_use(HostUse::Crypto(f), span)?;
         if module == BuiltinModule::Crypto {
+            // A digest depends on its input alone. Keys, salts and identifiers are random.
+            if !matches!(f, "createHash" | "hash") {
+                self.route_varies();
+            }
             self.crypto_hint(crypto_literals::node(f, args));
         }
         let mut parts = Vec::new();
@@ -665,7 +674,8 @@ impl Compiler<'_, '_> {
         };
         let v = self.expr(e)?;
         let v = self.finish_value(v, e.span)?;
-        if v.ty == Ty::Dynamic {
+        // FetchResponse::from checks what JavaScript gives it, as `new Response()` does.
+        if v.ty == Ty::Dynamic || self.in_javascript() {
             return Ok(v.php);
         }
         let want = Ty::Obj(
@@ -741,6 +751,8 @@ impl Compiler<'_, '_> {
                         Prop::KV(PropKey::Static(k), v) if k == "method" => {
                             matches!(&v.kind, ExprKind::Str(m) if m.eq_ignore_ascii_case("GET") || m.eq_ignore_ascii_case("HEAD"))
                         }
+                        // What is spread may hold a method.
+                        Prop::Spread(_) => false,
                         _ => true,
                     }),
                     _ => false,
@@ -759,6 +771,8 @@ impl Compiler<'_, '_> {
                             Prop::KV(PropKey::Computed(k), _) => {
                                 return err(k.span, "fetch() init keys must be written out");
                             }
+                            // The object is a JavaScript value then, which Fetch::call checks.
+                            Prop::Spread(_) if self.in_javascript() => {}
                             Prop::Spread(e) => return err(e.span, "write fetch() init as one object literal"),
                             Prop::NullPrototype => {}
                         }
@@ -822,7 +836,8 @@ impl Compiler<'_, '_> {
         })
     }
 
-    pub(super) fn web_crypto_value(&self) -> Out {
+    pub(super) fn web_crypto_value(&mut self) -> Out {
+        self.route_varies();
         Out::atom("\\SpacePress\\Node\\Module::get('webcrypto')", Ty::Dynamic)
     }
 
@@ -938,7 +953,11 @@ impl Compiler<'_, '_> {
                 self.mark_job_suspends();
                 call(
                     &[],
-                    Ty::Promise(Box::new(if m == "text" { Ty::Str } else { Ty::Unknown })),
+                    Ty::Promise(Box::new(match m {
+                        "text" => Ty::Str,
+                        _ if self.in_javascript() => Ty::Dynamic,
+                        _ => Ty::Unknown,
+                    })),
                 )
             }
             (HostTy::Response, "arrayBuffer" | "blob" | "bytes") => {

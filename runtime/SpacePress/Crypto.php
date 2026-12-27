@@ -26,6 +26,7 @@ final class Crypto {
 
 	/** A random RFC 4122 version 4 UUID, as `crypto.randomUUID()` returns. */
 	public static function randomUUID(): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Called by compiled PHP.
+		Js::vary( 'a random value' );
 		$b    = random_bytes( 16 );
 		$b[6] = chr( ( ord( $b[6] ) & 0x0f ) | 0x40 );
 		$b[8] = chr( ( ord( $b[8] ) & 0x3f ) | 0x80 );

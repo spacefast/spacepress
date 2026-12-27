@@ -20,6 +20,22 @@ use on `db`. For example, `export const tasks = table(...)` gives you
 | `extend("users", ...)` | `wp_users` + `wp_usermeta`  | Typed user profiles without duplicating WordPress accounts                                                     |
 | `taxonomy()`        | WordPress term tables       | Flat or hierarchical vocabularies attached via `on: [...]` or `f.terms()`                                      |
 
+## Turn on WordPress posts
+
+A new site has no blog until the app uses posts. Export `extend("posts")` from
+`sp/schema.ts`, or read `db.posts` in a page or server function.
+
+```ts
+import { extend } from "spacepress";
+
+export const posts = extend("posts");
+```
+
+This turns on the **Posts** screen, post URLs, the feed and the REST route.
+WordPress's "Hello world!" waits there as a draft. Remove the line and posts are
+hidden again, with nothing deleted. Sites that ran the app before this version, or
+already had posts of their own, keep posts either way.
+
 ## Link WordPress content to a SQL table
 
 An editor can publish a guide with the WordPress block editor. Each reader
@@ -88,7 +104,7 @@ Fields are required by default. Use `.optional()` for a nullable field or
 
 - **Scalars:** `f.text({ multiline? })`, `f.integer()`, `f.number()`, `f.boolean()`, `f.date()`, `f.timestamp()`, `f.json<T>()`
 - **Semantic:** `f.email()`, `f.url()`, `f.slug({ source })`, `f.richText()`, `f.select([...])` (`.many()` for multi-select)
-- **Relations & Media:** `f.ref(kind)` (`.many()`, `.onDelete("cascade" | "restrict" | "setNull")`, `.reverse("name")`), `f.terms(taxonomy)`, `f.media({ accept })`, `f.file(bucket)`
+- **Relations & Media:** `f.ref(kind)` (`.many()`, `.onDelete("cascade" | "restrict" | "setNull")`, `.reverse("name")`), `f.terms(taxonomy)`, `f.media({ accept })`, `f.file(bucket)`. A mutation's input can also use [`f.upload(bucket)`](/docs/core/actions-jobs-routes#take-a-file-in-a-mutation)
 - **Structured:** `f.group(fields)`, `f.repeater(fields)`, `f.blocks(layouts)`
 
 Use `f.number()` for a finite number, including fractions. Store a calendar date in `f.date()` as `YYYY-MM-DD` and an instant in `f.timestamp()` as a UTC ISO string. In compiled handlers, `Date.now()` gives epoch milliseconds. Use `new Date().toISOString().slice(0, 10)` for today in UTC. For calendar arithmetic, use UTC methods such as `getUTCDate()` and `setUTCDate()`.

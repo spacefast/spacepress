@@ -1,5 +1,4 @@
-import { Button } from '@wordpress/ui';
-import { Dialog } from '@spacepress-admin/design-system';
+import { Button, Dialog } from '@spacepress-admin/design-system';
 import { __ } from '@wordpress/i18n';
 
 interface RestoreDefaultsModalProps {
@@ -31,11 +30,11 @@ export function RestoreDefaultsModal( {
 				</p>
 
 				<Dialog.Footer>
-					<Button variant="minimal" onClick={ onClose }>
+					<Button variant="ghost" onClick={ onClose }>
 						{ __( 'Cancel', 'spacepress-admin' ) }
 					</Button>
 
-					<Dialog.Action onClick={ onConfirm }>
+					<Dialog.Action variant="destructive" onClick={ onConfirm }>
 						{ __( 'Restore defaults', 'spacepress-admin' ) }
 					</Dialog.Action>
 				</Dialog.Footer>

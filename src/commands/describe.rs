@@ -197,6 +197,20 @@ fn kind(c: &Collection, schema: &Schema) -> Value {
     out
 }
 
+/// The same route identity and editing owner in MCP schema and check --json.
+pub(super) fn route_summary(route: &crate::schema::AppRoute, layout: &crate::layout::Layout) -> Value {
+    let file = route.page.as_ref().or(route.handler.as_ref());
+    let mut out = json!({
+        "pattern": route.pattern,
+        "editing": route.editing_owner(),
+        "type": if route.page.is_some() { "page" } else { "route" },
+    });
+    if let Some(file) = file {
+        out["file"] = json!(layout.rel(file));
+    }
+    out
+}
+
 /// `<dir>/app/`: each page and HTTP route by its URL pattern, most specific first.
 fn routes(app: &App, schema: &Schema, layout: &crate::layout::Layout) -> Vec<Value> {
     app.routes
@@ -206,14 +220,7 @@ fn routes(app: &App, schema: &Schema, layout: &crate::layout::Layout) -> Vec<Val
         .map(|route| {
             let file = route.page.as_ref().or(route.handler.as_ref());
             let compiled = file.and_then(|file| app.files.get(file));
-            let mut out = json!({
-                "pattern": route.pattern,
-                "editing": route.editing_owner(),
-                "type": if route.page.is_some() { "page" } else { "route" },
-            });
-            if let Some(file) = file {
-                out["file"] = json!(layout.rel(file));
-            }
+            let mut out = route_summary(route, layout);
             if let Some(compiled) = compiled {
                 if !compiled.methods.is_empty() {
                     out["methods"] = json!(compiled.methods.keys().collect::<Vec<_>>());

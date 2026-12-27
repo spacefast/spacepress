@@ -21,6 +21,8 @@ pub struct Module {
     /// Compiled in the checked-dynamic domain: raw JavaScript, and installed
     /// package TypeScript, whose annotations are erased while lowering.
     pub dynamic: bool,
+    /// The source starts with the `"use javascript"` directive.
+    pub use_javascript: bool,
     /// Type declarations erased from a dynamic module. Imports and re-exports
     /// of these names are elided, as TypeScript elides them.
     pub type_names: std::collections::HashSet<String>,
@@ -77,7 +79,7 @@ pub struct Func {
     /// function get the `arguments` object (an arrow's `arguments` is its defining function's).
     pub uses_arguments: bool,
     pub ret: Option<TyAnn>,
-    pub type_params: Vec<String>,
+    pub type_params: Vec<TypeParam>,
     pub span: Span,
     /// Module the function was declared in, for resolving types.
     pub module: usize,
@@ -297,7 +299,11 @@ pub enum ImportName {
 pub struct ImportSpec {
     pub imported: ImportName,
     pub local: String,
+    /// It names a type: nothing loads or binds it.
     pub type_only: bool,
+    /// Written without `type`, and read only in types. It may still be a value there, as in
+    /// `typeof table` or a class, so the loader settles it once it knows the module behind it.
+    pub in_types: bool,
     pub span: Span,
 }
 

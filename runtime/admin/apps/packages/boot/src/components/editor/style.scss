@@ -119,7 +119,13 @@ $header-height: variables.$header-height;
 
 		@media (max-width: 450px) {
 			.editor-header__center { display: none; }
-			.spacepress-page-navigation { gap: 0; }
+			.spacepress-page-navigation {
+				flex-wrap: wrap;
+				justify-content: center;
+				gap: 0;
+				width: auto;
+				padding-inline: 0;
+			}
 			.spacepress-section-focus { padding: 0; }
 		}
 	}
@@ -206,4 +212,24 @@ $header-height: variables.$header-height;
 		grid-template-rows: 1fr 1fr;
 		height: 70dvh;
 	}
+}
+
+.spacepress-unsaved-dot {
+	flex: none;
+	display: inline-block;
+	width: 8px;
+	height: 8px;
+	margin-inline-start: 6px;
+	border-radius: 50%;
+	background: var( --wp-admin-theme-color );
+}
+
+.spacepress-share-review {
+	display: grid;
+	gap: 16px;
+	max-width: 420px;
+
+	p, ul { margin: 0; }
+	ul { padding-inline-start: 20px; }
+	.components-button { justify-self: end; }
 }

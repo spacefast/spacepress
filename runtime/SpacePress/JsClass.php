@@ -426,6 +426,10 @@ final class JsClass {
 		return 'name' === $key ? '' : null;
 	}
 
+	public function length(): int {
+		return null === $this->constructor || null !== $this->builtin ? 0 : Js::parameter_count( $this->constructor, true );
+	}
+
 	public function has( string $key ): bool {
 		if ( ( 'super_' === $key && null !== $this->prototype_parent )
 			|| array_key_exists( $key, $this->statics->p ) || isset( $this->staticAccessors[ $key ] ) // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.

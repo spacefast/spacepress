@@ -259,6 +259,112 @@ check( 'An island with another key starts again', $router_key( 'demo/Kept', 1, '
 check( 'An islandRouter island with the same key and other props starts again', $router_key( 'demo/Fresh', 1, 'a' ) !== $router_key( 'demo/Fresh', 2, 'a' ) );
 check( 'An islandRouter island with another key starts again', $router_key( 'demo/Fresh', 1, 'a' ) !== $router_key( 'demo/Fresh', 1, 'b' ) );
 check( 'An islandRouter island without a key starts again with other props', $router_key( 'demo/Fresh', 1 ) !== $router_key( 'demo/Fresh', 2 ) );
+
+// What the build drew for an imported app's page: the HTML of all its islands, for a page that has exactly these.
+$long   = '<p>' . str_repeat( 'long ', 300 ) . '</p>';
+$dir    = sys_get_temp_dir() . '/sp-drawn-' . bin2hex( random_bytes( 6 ) );
+$digest = static fn ( string $text ): string => substr( hash( 'sha256', $text ), 0, 16 );
+$one    = static fn ( string $name, string $props = '{}', ?string $inside = null ): string => "demo/$name\n$props\n" . ( null === $inside ? '0' : '1' ) . "($inside)";
+$slot   = '<sp-slot style="display:contents" data-sp-slot=""></sp-slot>';
+$pages  = array(
+	$one( 'Door' )                                                           => array( 'html' => array( '<b>open</b>' ) ),
+	$one( 'Set', '{"plan":"free"}' ) . $one( 'Door' )                        => array( 'html' => array( '', '<b>sign up</b>' ) ),
+	$one( 'Give', '{"plan":"free"}', $one( 'Door' ) ) . $one( 'Door' )       => array( 'html' => array( "<i>$slot</i>", '<b>free</b>', '<b>open</b>' ), 'redraw' => 1 ),
+	$one( 'Long' ) . $one( 'Lost' )                                          => array( 'html' => array( 'file:' . $digest( $long ), 'file:0123456789abcdef' ) ),
+	$one( 'Menu' ) . '@/a/one'                                               => array( 'html' => array( '<b>one</b>' ) ),
+	$one( 'Shut', '{}', $one( 'Door' ) )                                     => array( 'html' => array( '<p>closed</p>', null ) ),
+	$one( 'Rank', '{"z":1,"a":2}' )                                          => array( 'html' => array( '<b>z a</b>' ) ),
+	$one( 'Give', '{"plan":"$1 \\\\0"}', '' )                                => array( 'html' => array( "<i>\$1$slot</i>" ) ),
+);
+mkdir( $dir . '/sp/app/drawn', 0777, true );
+file_put_contents( $dir . '/sp/app/drawn/' . $digest( $long ) . '.php', '<?php return ' . var_export( $long, true ) . ';' );
+foreach ( $pages as $page => $drawing ) {
+	file_put_contents( $dir . '/sp/app/drawn/page-' . $digest( $page ) . '.php', '<?php return ' . var_export( $drawing, true ) . ';' );
+}
+$plugin_with = static function ( array $more ) use ( $dir, $plugin_property ): void {
+	$plugin = ( new ReflectionClass( \SpacePress\Wp\Plugin::class ) )->newInstanceWithoutConstructor();
+	( new ReflectionProperty( $plugin, 'schema' ) )->setValue( $plugin, new \SpacePress\Schema( array( 'version' => 5, 'reactIslands' => array() ) + $more ) );
+	( new ReflectionProperty( $plugin, 'dir' ) )->setValue( $plugin, $dir );
+	$plugin_property->setValue( null, $plugin );
+};
+$plugin_with( array( 'drawings' => 'x' ) );
+function home_url( string $path = '' ): string {
+	return "https://garden.example$path";
+}
+function wp_parse_url( string $url, int $part = -1 ): mixed {
+	return parse_url( $url, $part );
+}
+// Without a router there is no address.
+$router = new ReflectionProperty( \SpacePress\Wp\AppRouter::class, 'instance' );
+$asked  = $_SERVER['REQUEST_URI'] ?? null;
+$at     = static function ( ?string $path ) use ( $router ): void {
+	$_SERVER['REQUEST_URI'] = $path ?? '/';
+	$router->setValue( null, null === $path ? null : ( new ReflectionClass( \SpacePress\Wp\AppRouter::class ) )->newInstanceWithoutConstructor() );
+};
+// As the compiler writes `<Name {...props} />`: it runs once it is placed.
+$island = static fn ( string $name, array $props = array() ): Html => Html::component( static fn ( mixed $given ): Html => Islands::react( "demo/$name", $given ), new JsObject( $props ) );
+$render = static fn ( mixed ...$views ): string => Islands::whole( static fn (): string => Html::child( Html::children( ...$views ) ) );
+$drawn  = static fn ( string $html ): int => substr_count( $html, 'data-sp-ssr="1"' );
+$free   = array( 'plan' => 'free' );
+$at( '/' );
+check( 'a page with these islands gets their HTML', str_contains( $render( $island( 'Door' ) ), '<b>open</b>' ) );
+$html = $render( '<', $island( 'Set', $free ), Html::raw( '<hr>' ), $island( 'Door' ), 'end' );
+check( 'one before it changes what it shows', str_contains( $html, '<b>sign up</b>' ) && 2 === $drawn( $html ) );
+check( 'what is between them stays, and no mark does', str_starts_with( $html, '&lt;<div' ) && str_contains( $html, '</div><hr><div' ) && str_ends_with( $html, 'end' ) && ! str_contains( $html, 'sp-island-' ) );
+foreach ( array(
+	'other props of one mean no HTML for any'  => array( $island( 'Set', array( 'plan' => 'pro' ) ), $island( 'Door' ) ),
+	'nor does another order'                   => array( $island( 'Door' ), $island( 'Set', $free ) ),
+	'nor one more'                             => array( $island( 'Set', $free ), $island( 'Door' ), $island( 'Door' ) ),
+	'nor another place'                        => array( $island( 'Set', $free + array( 'children' => $island( 'Door' ) ) ) ),
+	'nor props in another order'               => array( $island( 'Rank', array( 'a' => 2, 'z' => 1 ) ) ),
+	'nor a region that is kept on its own'     => array( \SpacePress\Render\Live::region( 'one', static fn (): Html => $island( 'Door' ) ) ),
+	'nor one that WordPress saved in the text' => array( $island( 'Door' ), Html::raw( '<div data-sp-react-island="demo/Saved"></div>' ) ),
+) as $why => $views ) {
+	$html = $render( ...$views );
+	check( $why, 0 === $drawn( $html ) && str_contains( $html, 'data-sp-react-island="demo/' ) && ! str_contains( $html, 'sp-island-' ) );
+}
+$html = $render( $island( 'Give', $free + array( 'children' => Html::children( Html::raw( '<p>' ), $island( 'Door' ), Html::raw( '</p>' ) ) ) ), $island( 'Door' ) );
+check( 'one in another one\'s children gets its own', 1 === preg_match( '#<i><sp-slot style="display:contents"><p><div [^>]*><b>free</b></div></p></sp-slot></i></div><div [^>]*><b>open</b></div>$#', $html ) );
+check( 'the ones from the first clock on are drawn again', 2 === substr_count( $html, 'data-sp-redraw="1"' ) && 1 === preg_match( '#^<div (?![^>]*redraw)#', $html ) );
+$html = $render( $island( 'Long' ), $island( 'Lost' ) );
+check( 'long HTML comes from its file, and one whose file is gone is left to the browser', str_contains( $html, $long ) && 1 === $drawn( $html ) && ! str_contains( $html, 'file:' ) );
+$html = $render( $island( 'Shut', array( 'children' => Html::children( Html::raw( '<p>kept</p>' ), $island( 'Door' ) ) ) ) );
+check( 'an island that hides its children shows them until its JavaScript runs', str_contains( $html, '<p>kept</p>' ) && ! str_contains( $html, 'closed' ) && 0 === $drawn( $html ) );
+$html = $render( $island( 'Give', array( 'plan' => '$1 \\0', 'children' => Html::raw( '$0 \\1' ) ) ) );
+check( 'nothing in the text is read as a pattern', str_contains( $html, '<i>$1<sp-slot style="display:contents">$0 \\1</sp-slot></i>' ) );
+check( 'without the address, HTML that needs one isn\'t used', 0 === $drawn( $render( $island( 'Menu' ) ) ) );
+$at( '/a/one' );
+check( 'the address picks its own', str_contains( $render( $island( 'Menu' ) ), '<b>one</b>' ) );
+$at( '/a/two' );
+check( 'another address of the route gets nothing made for the first', 0 === $drawn( $render( $island( 'Menu' ) ) ) );
+$at( '/a/one' );
+$plugin_with( array( 'drawings' => 'x', 'requests' => array( 'rewrites' => array() ) ) );
+Islands::arrived( \SpacePress\Wp\Address::of( '/a/other' ) );
+check( 'nor does a page that a rule shows at another address', 0 === $drawn( $render( $island( 'Menu' ) ) ) && 1 === $drawn( $render( $island( 'Door' ) ) ) );
+Islands::arrived( \SpacePress\Wp\Address::of( '/a/one/?utm_source=x' ) );
+check( 'and it does at its own', 1 === $drawn( $render( $island( 'Menu' ) ) ) );
+$plugin_with( array( 'drawings' => 'x' ) );
+check( 'outside of a page nobody gets any', 0 === $drawn( Html::child( $island( 'Door' ) ) ) );
+$stopped = '';
+try {
+	Islands::whole( static function () use ( $island ): string {
+		Html::child( $island( 'Door' ) );
+		throw new \RuntimeException( 'halfway' );
+	} );
+} catch ( \RuntimeException $error ) {
+	$stopped = $error->getMessage();
+}
+check( 'a page that ends halfway leaves nothing for the next', 'halfway' === $stopped && 0 === $drawn( Html::child( $island( 'Door' ) ) ) && 1 === $drawn( $render( $island( 'Door' ) ) ) );
+$inner = '';
+$html  = $render( $island( 'Set', $free ), Html::component( static function () use ( $render, $island, &$inner ): string {
+	$inner = $render( $island( 'Door' ) );
+	return '';
+}, new JsObject( array() ) ), $island( 'Door' ) );
+check( 'a page rendered inside another has islands of its own', str_contains( $inner, '<b>open</b>' ) && str_contains( $html, '<b>sign up</b>' ) );
+Islands::arrived( null );
+$at( null );
+$_SERVER['REQUEST_URI'] = $asked;
+array_map( 'unlink', glob( $dir . '/sp/app/drawn/*.php' ) );
 $plugin_property->setValue( null, null );
 
 // Gutenberg block render preserves Gutenberg save() SSR HTML directly with zero Node,

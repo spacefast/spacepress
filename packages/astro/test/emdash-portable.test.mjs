@@ -2,9 +2,53 @@
 //   node --test packages/astro/test/emdash-portable.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { featuredImage, shapeContentRows, postText } from "../src/emdash/content-fields.js";
 import { resolveBlockRenderer } from "../src/emdash/portable/components/blocks.ts";
 import { buildHtmlBlockFrame, htmlBlockFrameSrc } from "../src/emdash/portable/utils/html-block.ts";
 import { sanitizeContent } from "../src/emdash/portable/utils/sanitize.ts";
+
+test("WordPress titles undo one WordPress character escape before Astro renders text", () => {
+  for (const route of ["/wp/v2/posts", "/wp/v2/pages"]) {
+    assert.equal(postText({ route }, "Water &amp; sky &amp;amp; &lt;i&gt; &amp;lt;"), "Water & sky &amp; <i> &lt;");
+  }
+  const projects = { route: "/wp/v2/sp_projects", type: "post", title: "title" };
+  assert.equal(postText(projects, "A &amp; B &amp;amp;"), "A & B &amp;");
+  assert.equal(postText(projects, "A &amp; B", "excerpt"), "A &amp; B");
+  assert.equal(postText({ type: "table", title: "title" }, "A &amp; B"), "A &amp; B");
+});
+
+test("Astro requests copied images from WordPress and hides uncopied local files", () => {
+  const backend = "https://journal.example";
+  const image = { src: "/emdash-media/a.png", alt: "Canal", url: "/_emdash/api/media/file/a.png" };
+  assert.deepEqual(featuredImage(image, backend), { ...image, id: image.src, src: backend + image.src });
+  assert.equal(featuredImage({ url: image.url }, backend), null);
+  assert.equal(featuredImage({ file: "draft.png" }, backend), null);
+  const external = { src: "https://photos.example/a.png" };
+  assert.deepEqual(featuredImage(external, backend), external);
+});
+
+test("imported section and gallery photos use the backend while draft-only files stay out of templates", async () => {
+  const image = { type: "json" };
+  const columns = {
+    emdashContent: { type: "blocks", layouts: { hero: { image } } },
+    gallery: { type: "repeater", fields: { image, details: image } },
+  };
+  const row = {
+    id: 8,
+    emdashContent: [{ layout: "hero", image: { $media: { src: "/emdash-media/a.png" } } }],
+    gallery: [
+      { image: { $media: { file: "draft.png" } }, details: { src: "/local" } },
+      { image: { $media: { src: "https://photos.example/sky.jpg" } } },
+    ],
+  };
+  const [shaped] = await shapeContentRows([row], columns, assert.fail, assert.fail, "https://journal.example");
+  assert.equal(shaped.emdashContent[0]._type, "hero");
+  assert.equal(shaped.emdashContent[0].image.src, "https://journal.example/emdash-media/a.png");
+  assert.deepEqual(shaped.gallery, [
+    { image: null, details: { src: "/local" } },
+    { image: { src: "https://photos.example/sky.jpg" } },
+  ]);
+});
 
 test("block renderers come from own properties only", () => {
   const hero = () => "hero";

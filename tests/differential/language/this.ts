@@ -3,7 +3,7 @@
 // compiled PHP; the JSON results must be byte-identical. `this-helpers.mjs` runs the untyped forms.
 import { defineConfig, mutation } from "spacepress";
 import * as thisModule from "./this-helpers.mjs";
-import { detached, factory, mod, moduleReceivers, receivers, rich, richReceivers, store } from "./this-helpers.mjs";
+import { boundReceivers, detached, factory, mod, moduleReceivers, receivers, rich, richReceivers, store } from "./this-helpers.mjs";
 
 const run = (handler: () => unknown) => mutation({}, handler);
 
@@ -50,6 +50,7 @@ function describe(this: { name: string; role: string }, prefix: string): string 
 export const thisReceivers = run(() => receivers());
 
 export const thisDetached = run(() => detached());
+export const thisBound = run(() => boundReceivers());
 
 export const thisFactory = run(() => factory());
 

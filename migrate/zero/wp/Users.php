@@ -233,16 +233,16 @@ final class Users {
 			$key = in_array( $col, array( 'email', 'name' ), true ) ? (string) $stored : self::metaValue( $spec['columns'][ $col ], $stored );
 			$ptr = "/users/$id" . HttpError::seg( $col );
 			$hit = match ( $col ) {
-				'email' => $this->db->run( "SELECT ID FROM `{$w->users}` WHERE user_email = ? AND ID <> ? LIMIT 1 FOR UPDATE", array( $key, $id ) ),
-				'name' => $this->db->run( "SELECT ID FROM `{$w->users}` WHERE display_name = ? AND ID <> ? LIMIT 1 FOR UPDATE", array( $key, $id ) ),
-				default => $this->db->run( "SELECT user_id FROM `{$w->usermeta}` WHERE meta_key = ? AND meta_value = ? AND user_id <> ? LIMIT 1 FOR UPDATE", array( WpUserStore::META . $col, $key, $id ) ),
+				'email' => $this->db->run_shared( "SELECT ID FROM `{$w->users}` WHERE user_email = ? AND ID <> ? LIMIT 1 FOR UPDATE", array( $key, $id ) ),
+				'name' => $this->db->run_shared( "SELECT ID FROM `{$w->users}` WHERE display_name = ? AND ID <> ? LIMIT 1 FOR UPDATE", array( $key, $id ) ),
+				default => $this->db->run_shared( "SELECT user_id FROM `{$w->usermeta}` WHERE meta_key = ? AND meta_value = ? AND user_id <> ? LIMIT 1 FOR UPDATE", array( WpUserStore::META . $col, $key, $id ) ),
 			};
 			if ( array() !== $hit ) {
 				throw new HttpError( 409, 'unique_violation', "$col '$key' already belongs to WordPress user " . reset( $hit[0] ), $ptr );
 			}
 			if ( 'email' === $col ) {
 				// spacepress-identity keeps one verified owner per address, site-wide.
-				$owner = $this->db->run( "SELECT wp_user_id FROM `{$w->prefix}sp_identity_emails` WHERE normalized = ? AND wp_user_id <> ? FOR UPDATE", array( $key, $id ) );
+				$owner = $this->db->run_shared( "SELECT wp_user_id FROM `{$w->prefix}sp_identity_emails` WHERE normalized = ? AND wp_user_id <> ? FOR UPDATE", array( $key, $id ) );
 				if ( array() !== $owner ) {
 					throw new HttpError( 409, 'unique_violation', "$key is verified for spacepress-identity account {$owner[0]['wp_user_id']}", $ptr );
 				}
@@ -255,7 +255,7 @@ final class Users {
 		// spacepress-identity's status is what WpAuth enforces. It is locked and reread here, at write
 		// time, and merged toward the stricter one, so a suspension (or erasure) spacepress-identity
 		// holds, including one committed since planning, is never lifted.
-		$current = $this->db->run( "SELECT status FROM `{$identity}accounts` WHERE wp_user_id = ? FOR UPDATE", array( $id ) )[0]['status'] ?? null;
+		$current = $this->db->run_shared( "SELECT status FROM `{$identity}accounts` WHERE wp_user_id = ? FOR UPDATE", array( $id ) )[0]['status'] ?? null;
 		if ( 'deleted' === $current ) {
 			throw new HttpError( 409, 'conflict', "app user $id was erased by spacepress-identity during the migration; run it again", "/users/$id" );
 		}
@@ -290,7 +290,7 @@ final class Users {
 			$this->db->run( "INSERT INTO `{$w->usermeta}` (user_id, meta_key, meta_value) VALUES " . implode( ', ', array_fill( 0, count( $rows ) / 3, '(?, ?, ?)' ) ), $rows );
 		}
 		// spacepress-identity's account and verified email.
-		$this->db->run(
+		$this->db->run_shared(
 			"INSERT INTO `{$identity}accounts` (wp_user_id, primary_email_id, status, created_at) VALUES (?, NULL, ?, ?)"
 			. ' ON DUPLICATE KEY UPDATE status = VALUES(status)',
 			array( $id, $status, $user['created'] ?: time() ),
@@ -301,7 +301,7 @@ final class Users {
 				array( $id, $user['email'], $user['verified'] ),
 			);
 		}
-		$this->db->run(
+		$this->db->run_shared(
 			"UPDATE `{$identity}accounts` a JOIN `{$identity}emails` e ON e.wp_user_id = a.wp_user_id AND e.normalized = ? SET a.primary_email_id = e.id WHERE a.wp_user_id = ?",
 			array( $user['email'], $id ),
 		);

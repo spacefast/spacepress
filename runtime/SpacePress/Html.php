@@ -296,6 +296,26 @@ final class Html {
 		return new self( $html );
 	}
 
+	/**
+	 * An element or component with the author's `key`. Placed in a `<Live>` region it says which record it
+	 * is about (`data-wp-key`, which {@see Render\Live::region()} makes of this), so an update moves a
+	 * row whole: WordPress's router and client/live-region.js both match elements by it. Hashed, because
+	 * an author may key by something the page doesn't show, like an email address. Elsewhere it is
+	 * dropped, as React drops it.
+	 */
+	public static function keyed( mixed $element, mixed $key ): self {
+		return new self(
+			static function () use ( $element, $key ): string {
+				$html = self::child( $element );
+				if ( ! Render\Live::rendering() || Js::isNullish( $key ) || 1 !== preg_match( '~^<[a-zA-Z][^\s/>]*(?=([^>]*))~', $html, $tag ) || str_contains( $tag[1], ' data-wp-key="' ) || str_contains( $tag[1], Render\Live::ROW_KEY ) ) {
+					return $html;
+				}
+
+				return $tag[0] . Render\Live::ROW_KEY . substr( hash_hmac( 'sha256', 'live-key|' . Js::str( $key ), function_exists( 'wp_salt' ) ? wp_salt( 'nonce' ) : '' ), 0, 16 ) . '"' . substr( $html, strlen( $tag[0] ) );
+			}
+		);
+	}
+
 	/** `<Component {...props} />`: the props are already evaluated; the component runs when placed. */
 	public static function component( \Closure $component, mixed $props ): self {
 		return new self( static fn (): string => JsJobs::runComponent( $component, $props ) );
@@ -307,6 +327,22 @@ final class Html {
 	 */
 	public static function syncComponent( \Closure $component, mixed $props ): self { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches existing Html camelCase naming.
 		return new self( static fn (): string => self::child( $component( $props ) ) );
+	}
+
+	/** `<Component {...props} />` for a component from a JavaScript package, which can hold any value. */
+	public static function dynamicComponent( mixed $component, mixed $props ): self { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches existing Html camelCase naming.
+		return self::component( static fn ( mixed $props ): mixed => Js::dynamicCall( $component, new JsArray( array( $props ) ) ), $props );
+	}
+
+	/**
+	 * A JSON-LD `<script>`. In JSON a `<` stands only inside a string, where `\u003C` says the same, so
+	 * no value can close the element or open a comment.
+	 *
+	 * @param array<string, mixed> $attributes
+	 */
+	public static function jsonLd( array $attributes, mixed $json ): self { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches existing Html camelCase naming.
+		$text = Js::isNullish( $json ) ? '' : str_replace( '<', '\u003C', Js::str( $json ) );
+		return new self( '<script' . self::attributes( $attributes, false, 'script' ) . '>' . $text . '</script>' );
 	}
 
 	/** Replacement map for {@see self::escape()}. */

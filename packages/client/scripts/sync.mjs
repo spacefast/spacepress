@@ -24,7 +24,8 @@ source = source
   .replace(/^import .* from "\.\/session\.ts";\n/gm, "")
   .replace(/^import type .* from "\.\/types\.ts";\n/m, "")
   .replace(/^export type \* from "\.\/types\.ts";\n/m, "")
-  .replace(/^export \{ SCHEMA \};\n/m, "");
+  .replace(/^export \{ SCHEMA \};\n/m, "")
+  .replace(/^export \{ uploadList \};\n/m, "");
 
 source = readFileSync(join(repo, "runtime/client/session.ts"), "utf8").replaceAll("\nexport ", "\n") + "\n" + source;
 

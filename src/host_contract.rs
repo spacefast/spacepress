@@ -190,8 +190,12 @@ pub const MOUNT: &[(&str, &str)] = &[
         "before WordPress initializes, with the build the host selected for this request. `preview: true` marks a preview binding, one that runs on a database of its own and seeds it again for each version: the seed's writes queue no webhook deliveries and no `mail.send` mail (`mail.send` checks the message and resolves to `{ id: \"\" }`); after the seed a preview sends webhooks and mail like any site. Off by default, which is production",
     ),
     (
-        "SpacePress\\Loader\\Loader::initialize($root, $build)",
-        "once per build per site, before the host exposes it: storage upgrades, migrations, identity maintenance, the content seed",
+        "SpacePress\\Loader\\Loader::initialize($root, $build, $options)",
+        "once per build per site, before the host exposes it: storage upgrades, migrations, identity maintenance, the content seed. A host that can put an earlier version back passes `editsInCode`: the list of that name in the receipt (`ready/<build>.json`) of the live version, or of the version that the new one restores, and `[]` when that has none. The new receipt then says which of the editors' changes this version has in its code, so a version that fails or is rolled back takes its answer along. Without the option, the site's database says it for every version at once",
+    ),
+    (
+        "SpacePress\\Loader\\Loader::restore($root, $build, $options)",
+        "for a build that was initialized before and goes live again, twice: with `phase: 'close'` before the switch, which only takes from visitors the `page.md` pages the build keeps from them (don't switch while a returned step has `closes`), and without options right after it, for the other pages, titles and texts. The site's own edits stay. If the switch fails after `close`, restore the build that stays live",
     ),
     (
         "SpacePress\\Loader\\Loader::inspect($root, $build)",

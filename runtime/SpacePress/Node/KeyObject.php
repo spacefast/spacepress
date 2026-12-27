@@ -170,9 +170,8 @@ final class KeyObject implements Dispatch, \Stringable {
 		if ( ! $input instanceof JsObject ) {
 			throw self::argument( 'options', 'an object' );
 		}
-		$cipher = 'private' === $this->type ? self::option( $input, 'cipher' ) : JsUndefined::Value;
-		// Node refuses a passphrase without a cipher. Here it has no effect.
-		$passphrase = JsUndefined::Value === $cipher ? JsUndefined::Value : self::option( $input, 'passphrase' );
+		$cipher     = 'private' === $this->type ? self::option( $input, 'cipher' ) : null;
+		$passphrase = 'private' === $this->type ? self::option( $input, 'passphrase' ) : JsUndefined::Value;
 		$format     = self::option( $input, 'format' );
 		if ( 'jwk' === $format ) {
 			if ( JsUndefined::Value !== $passphrase ) {

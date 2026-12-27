@@ -14,6 +14,12 @@ declare global {
 }
 type Anchor = React.AnchorHTMLAttributes<unknown>;
 export type ReactChild = Anchor[Extract<"children", keyof Anchor>];
+type ReactElement = Extract<ReactChild, { type: unknown; props: unknown; key: unknown }>;
+// An app can add to `Element`, so it stays an interface. That can't extend React's union of elements, so it gets
+// the members they share.
+type ElementInReact = [ReactElement] extends [never] ? {} : Pick<ReactElement, keyof ReactElement>;
+type ReactStyle = Anchor[Extract<"style", keyof Anchor>];
+type Capital = "A" | "B" | "C" | "D" | "E" | "F" | "G" | "H" | "I" | "J" | "K" | "L" | "M" | "N" | "O" | "P" | "Q" | "R" | "S" | "T" | "U" | "V" | "W" | "X" | "Y" | "Z";
 
 export namespace JSX {
   type LibraryManagedAttributes<C, P> = C extends NativeProps<infer Props> ? Props : P;
@@ -22,23 +28,33 @@ export namespace JSX {
   type ElementType = keyof IntrinsicElements
     | ((...args: never[]) => ComponentResult | Promise<ComponentResult>)
     | (new (...args: never[]) => { render(): unknown });
-  /** Rendered HTML: what a component returns. */
-  interface Element {
+  /**
+   * Rendered HTML: what a component returns. A React island can render the same component, so with React's
+   * types installed it is also an element there.
+   */
+  interface Element extends ElementInReact {
     readonly __spHtml: true;
   }
   interface ElementChildrenAttribute {
     children: {};
   }
-  type Child = Element | string | number | bigint | boolean | null | undefined;
+  // React's own children too, for a component whose props use React's types. The compiler refuses the ones PHP
+  // can't render, such as a promise.
+  type Child = Element | ReactChild /* children */ | string | number | bigint | boolean | null | undefined;
   type Children = Child | Children[];
   interface IntrinsicAttributes {
     key?: string | number;
   }
   interface IntrinsicElements {
     [tag: string]: {
+      // An editor reads a React island with these types too, so a handler's event needs no annotation. `{}` takes any
+      // other value: an app can declare its own tag with an `onLabel` text.
+      [handler: `on${Capital}${string}`]: ((event: any) => unknown) | {} | null | undefined; // editor only
+      // Only a browser component can have one. The compiler refuses it in what PHP renders.
+      ref?: ((element: any) => unknown) | {} | null; // editor only
       children?: Children;
       className?: string;
-      style?: Record<string, string | number | undefined>;
+      style?: Record<string, string | number | undefined> | ReactStyle;
       [attribute: string]: unknown;
     };
   }

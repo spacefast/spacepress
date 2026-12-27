@@ -157,7 +157,14 @@ export async function undo(root) {
   if (leaves(root, `${BACKUP}/import.json`) || !(await exists(list))) throw new Error(`There is no import to undo here: ${BACKUP}/import.json isn't there.`);
   const { kept, made, folders, locks, absent, had, written, scratch, installed = {} } = JSON.parse(await readFile(list, 'utf8'));
   for (const file of [scratch, ...kept, ...made, ...locks, ...absent, ...folders, ...OUTPUT.filter((dir) => !had.includes(dir))]) if (typeof file !== 'string' || leaves(root, file)) throw new Error(`${file} is outside this project, or behind a symbolic link. Nothing was changed.`);
-  if (await exists(join(root, KEPT))) throw new Error(`${KEPT} already exists, from an earlier undo. Move it somewhere else first. Nothing was changed.`);
+  let savedIn = KEPT;
+  if (await exists(join(root, KEPT))) {
+    // Reuse only an undo folder, never a link or an unrelated project folder.
+    if (leaves(root, `${KEPT}/.gitignore`) || (await read(join(root, KEPT, '.gitignore')))?.toString() !== '*\n') {
+      throw new Error(`${KEPT} already exists. Move it somewhere else first. Nothing was changed.`);
+    }
+    savedIn = `${KEPT}/undo-${randomUUID()}`;
+  }
   const yours = [];
   const moved = [];
   for (const file of new Set([...kept, ...made, ...locks, ...absent])) {
@@ -180,10 +187,10 @@ export async function undo(root) {
   const others = await strays(root, [scratch, ...kept, ...locks]);
   for (const file of others) moved.push(`${BACKUP}/${file}`);
   if (moved.length) {
-    await mkdir(join(root, KEPT));
+    await mkdir(join(root, savedIn));
     // Keeps it out of commits, and away from `git clean`.
-    await writeFile(join(root, KEPT, '.gitignore'), '*\n');
-    for (const file of moved) { await mkdir(dirname(join(root, KEPT, file)), { recursive: true }); await rename(join(root, file), join(root, KEPT, file)); }
+    await writeFile(join(root, savedIn, '.gitignore'), '*\n');
+    for (const file of moved) { await mkdir(dirname(join(root, savedIn, file)), { recursive: true }); await rename(join(root, file), join(root, savedIn, file)); }
   }
   for (const file of [...made, ...absent]) await rm(join(root, file), { force: true });
   for (const file of [...kept, ...locks]) await restore(root, file, scratch);
@@ -192,5 +199,5 @@ export async function undo(root) {
   await clear(root, [scratch, ...kept, ...locks]);
   const left = [];
   for (const dir of ['sp', '.sp']) if (await exists(join(root, dir))) left.push(dir);
-  return { count: kept.length, left, moved };
+  return { count: kept.length, left, moved, savedIn };
 }

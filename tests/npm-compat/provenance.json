@@ -252,6 +252,70 @@
       }
     },
     {
+      "name": "feed",
+      "version": "4.2.2",
+      "license": "MIT",
+      "repository": {
+        "url": "git+https://github.com/jpmonette/feed.git",
+        "type": "git"
+      },
+      "exports": null,
+      "module": null,
+      "main": "lib/feed.js",
+      "unpackedBytes": 105130,
+      "tarball": "https://registry.npmjs.org/feed/-/feed-4.2.2.tgz",
+      "integrity": "sha512-u5/sxGfiMfZNtJ3OvQpXcvotFpYkL0n9u9mM2vkui2nGo8b4wvDkJ8gAkYqbA8QpGyFCv3RK0Z+Iv+9veCS9bQ==",
+      "shasum": "865783ef6ed12579e2c44bbef3c9113bc4956a7e",
+      "selectedSource": "lib/feed.js",
+      "selectedSourceBytes": 1079,
+      "selectedSourceSha256": "ff5689a9ac270f3e53246b3e30d9bc0134f82c87049010b8ab83755b8ad21805",
+      "downloads": {
+        "url": "https://api.npmjs.org/downloads/point/last-week/feed",
+        "downloads": 2482987,
+        "start": "2026-12-17",
+        "end": "2026-12-23",
+        "package": "feed"
+      }
+    },
+    {
+      "name": "yaml",
+      "version": "2.8.3",
+      "license": "ISC",
+      "repository": {
+        "url": "git+https://github.com/eemeli/yaml.git",
+        "type": "git"
+      },
+      "exports": {
+        ".": {
+          "node": "./dist/index.js",
+          "types": "./dist/index.d.ts",
+          "default": "./browser/index.js"
+        },
+        "./util": {
+          "node": "./dist/util.js",
+          "types": "./dist/util.d.ts",
+          "default": "./browser/dist/util.js"
+        },
+        "./package.json": "./package.json"
+      },
+      "module": null,
+      "main": "./dist/index.js",
+      "unpackedBytes": 684613,
+      "tarball": "https://registry.npmjs.org/yaml/-/yaml-2.8.3.tgz",
+      "integrity": "sha512-AvbaCLOO2Otw/lW5bmh9d/WEdcDFdQp2Z2ZUH3pX9U2ihyUY0nvLv7J6TrWowklRGPYbB/IuIMfYgxaCPg5Bpg==",
+      "shasum": "a0d6bd2efb3dd03c59370223701834e60409bd7d",
+      "selectedSource": "browser/index.js",
+      "selectedSourceBytes": 191,
+      "selectedSourceSha256": "5ae196b7abe55bed1d4d11f7eeba63aeda0c49fb73eb3c7359e3d6b9a080696b",
+      "downloads": {
+        "url": "https://api.npmjs.org/downloads/point/last-week/yaml",
+        "downloads": 338986895,
+        "start": "2026-12-17",
+        "end": "2026-12-23",
+        "package": "yaml"
+      }
+    },
+    {
       "name": "ts-dedent",
       "version": "2.3.0",
       "license": "MIT",

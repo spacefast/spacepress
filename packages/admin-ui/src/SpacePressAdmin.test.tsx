@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { adminSections, SpacePressAdmin, type AdminDestination } from "./SpacePressAdmin.js";
 
 const items: AdminDestination[] = [
@@ -54,4 +54,18 @@ test("localized headings keep their icons and the create menu uses only supplied
   view.rerender(<SpacePressAdmin items={[]} href={href} labels={labels} />);
   expect(screen.getByText("Sin herramientas").tagName).toBe("P");
   expect(screen.queryByRole("button")).toBeNull();
+});
+
+test("Space Pages opens the canvas and Data keeps record destinations with legacy host labels", () => {
+  const labels = { content: "Content", recent: "Recent", design: "Design", manage: "Manage", collections: "Collections", create: "Create", empty: "Empty" };
+  render(<SpacePressAdmin href={href} labels={labels} items={[
+    { path: "/types/post/list", label: "Blog", section: "data" },
+    { path: "/collections/orders", label: "Orders", section: "data" },
+    { path: "/edit-page/", label: "Open Space Canvas", section: "pages" },
+  ]} />);
+  expect(screen.getAllByRole("heading", { level: 2 }).map(h => h.textContent)).toEqual(["Space Pages", "Data"]);
+  const pages = within(screen.getByRole("region", { name: "Space Pages" }));
+  expect(pages.getByRole("link", { name: "Open Space Canvas" }).getAttribute("href")).toBe(href("/edit-page/"));
+  const data = within(screen.getByRole("region", { name: "Data" }));
+  expect(data.getAllByRole("link").map(link => link.getAttribute("href"))).toEqual([href("/types/post/list"), href("/collections/orders")]);
 });

@@ -464,6 +464,12 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
                 command
                     .env("SP_FRONTEND_DIR", layout.root())
                     .env("SP_DEV_FRONTEND", "1");
+                let app = crate::layout::ReactApp::from_fs(&crate::loader::Disk, &project.join(crate::layout::CONFIG))
+                    .map_err(|d| d.message.clone())?;
+                command.env(
+                    crate::layout::ReactApp::ENV,
+                    app.map_or("", crate::layout::ReactApp::name),
+                );
                 if !args.no_watch && serve_entries {
                     let module = crate::frontend::module_url().map_err(|d| d.message.clone())?;
                     command.env("SP_FRONTEND_MODULE", module);

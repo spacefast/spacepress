@@ -182,8 +182,9 @@ const twoSessions = (body: string) => wpJson(`
     // The server ends the transaction that changed fewer rows.
     $other->query("INSERT INTO $t VALUES (101, 0, 'x'), (102, 0, 'x'), (103, 0, 'x'), (104, 0, 'x'), (105, 0, 'x')");
     $other->query("UPDATE $t SET v = v + 100 WHERE id = 1", MYSQLI_ASYNC);
-    // InnoDB refreshes this table only when nobody has read it for 100 ms.
-    for ($i = 0; 0 === (int) $GLOBALS['wpdb']->get_var("SELECT COUNT(*) FROM information_schema.INNODB_TRX WHERE trx_state = 'LOCK WAIT' AND trx_mysql_thread_id = $other->thread_id"); $i++) {
+    // The test user can see its own sessions without the global PROCESS privilege.
+    // Row 1 is locked above, so this UPDATE can only be waiting for us.
+    for ($i = 0; 0 === (int) $GLOBALS['wpdb']->get_var("SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = $other->thread_id AND INFO = 'UPDATE $t SET v = v + 100 WHERE id = 1' AND TIME_MS >= 50"); $i++) {
       if ($i > 50) { throw new RuntimeException('the other session never waited'); }
       usleep(150000);
     }
@@ -191,6 +192,7 @@ const twoSessions = (body: string) => wpJson(`
   try {
     ${body}
   } finally {
+    $other->close();
     $w->query("DROP TABLE $t");
   }
 `);

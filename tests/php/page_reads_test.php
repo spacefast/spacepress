@@ -47,7 +47,7 @@ $statements                          = array();
 };
 $record                              = static function ( string $uri, array $reads, array $also = array() ) use ( &$statements ): array {
 	$statements = array();
-	\SpacePress\Render\Cache::record( $uri, $reads, $also );
+	\SpacePress\Render\Cache::record( \SpacePress\Wp\Address::of( $uri ), $reads, $also );
 	$writes = array_values( array_filter( $statements, static fn ( string $s ): bool => preg_match( '/^\s*(INSERT|DELETE|UPDATE)/i', $s ) === 1 ) );
 
 	return array(
@@ -409,7 +409,7 @@ foreach ( array(
 	array( '//notes/?page=2', array( 'page' ), false ),
 	array( 'notes/', array(), false ),
 ) as [$uri, $declared, $want] ) {
-	eq( "shareable: $uri", \SpacePress\Render\Cache::shareable( $uri, $declared ), $want );
+	eq( "shareable: $uri", \SpacePress\Render\Cache::shareable( \SpacePress\Wp\Address::of( $uri ), $declared ), $want );
 }
 
 // ---- tracking tags: dropped unless the page declares them; every other parameter kept as sent ----
@@ -436,13 +436,13 @@ foreach ( array(
 	array( '/notes/??fbclid=1', array(), '/notes/??fbclid=1' ),
 	array( '/catalog/?media=nvme&?utm_source=x', array( 'media' ), '/catalog/?media=nvme&?utm_source=x' ),
 ) as [$uri, $declared, $want] ) {
-	eq( "untracked: $uri", \SpacePress\Render\Cache::untracked( $uri, $declared ), $want );
+	eq( "untracked: $uri", \SpacePress\Render\Cache::untracked( \SpacePress\Wp\Address::of( $uri ), $declared )->uri(), $want );
 }
 eq(
 	'a `//` URI records nothing, under neither page',
 	array(
 		\SpacePress\Render\Cache::record(
-			'//products/mug/',
+			\SpacePress\Wp\Address::of( '//products/mug/' ),
 			array(
 				'posts' => array(
 					'ids'    => array( 1 ),
@@ -459,7 +459,7 @@ eq(
 	'an undeclared parameter records nothing',
 	array(
 		\SpacePress\Render\Cache::record(
-			'/x/?junk=1',
+			\SpacePress\Wp\Address::of( '/x/?junk=1' ),
 			array(
 				'posts' => array(
 					'ids'    => array( 1 ),
@@ -475,7 +475,7 @@ eq(
 $limit    = \SpacePress\Render\Cache::MAX_VARIANTS;
 $admitted = 0;
 for ( $i = 0; $i <= $limit; $i++ ) {
-	$admitted += (int) \SpacePress\Render\Cache::record( "/empty/?q=$i", array(), array(), array( 'q' ) );
+	$admitted += (int) \SpacePress\Render\Cache::record( \SpacePress\Wp\Address::of( "/empty/?q=$i" ), array(), array(), array( 'q' ) );
 }
 eq( 'even empty reads admit at most MAX_VARIANTS query URLs', $admitted, $limit );
 // The variants' named lock fails outright (here: `sp__locks` is replaced by a table missing its
@@ -488,7 +488,7 @@ $store->db->run( "CREATE TABLE `$locksTable` (`broken` INT NOT NULL)" );
 set_error_handler( static fn (): bool => true );
 try {
 	$recorded = \SpacePress\Render\Cache::record(
-		'/locked/?q=1',
+		\SpacePress\Wp\Address::of( '/locked/?q=1' ),
 		array(
 			'posts' => array(
 				'ids'    => array( 1 ),

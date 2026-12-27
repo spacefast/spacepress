@@ -124,6 +124,9 @@ PINS
   local url="$origin"
   compose up -d --wait >/dev/null 2>&1 || compose up -d --wait
   if [[ ${SP_WP_S3:-0} == 1 ]]; then
+    # Docker creates the parent of the S3 plugin bind mount as root. The CLI installs
+    # the remaining test plugins beside it as the host user.
+    compose exec -T wordpress chown "$SP_WP_UID:$SP_WP_GID" /var/www/html/wp-content/mu-plugins
     s3_setup
   fi
   if [[ -n $subdir ]]; then
@@ -176,6 +179,9 @@ ACTIVATE
   )
   # Each activation is checked: a command that ends part way must not leave a half-set-up site.
   for slug in "${activation[@]}"; do
+    # The suites use WordPress's own posts, as a site the app ran on before does.
+    [[ $slug != spacepress-app-* ]] \
+      || sql "INSERT IGNORE INTO wp_options (option_name, option_value, autoload) VALUES ('sp_${slug#spacepress-app-}_schema', 'earlier build', 'off')" >/dev/null
     wp plugin activate "$slug" >/dev/null
     [[ $(wp plugin get "$slug" --field=status) == active ]] || { echo "$slug did not activate" >&2; exit 1; }
   done

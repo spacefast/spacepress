@@ -1480,6 +1480,18 @@ final class WpPostStore implements Store {
 		return $keys;
 	}
 
+	/** Relationships live in join tables, so only a revision's links snapshot can carry them. */
+	private static function revision_links( array $spec, array $values ): array {
+		$links = array();
+		foreach ( $spec['columns'] as $col => $def ) {
+			if ( 'refList' === ( $def['type'] ?? null ) && array_key_exists( $col, $values ) ) {
+				$links[ $col ] = $values[ $col ];
+			}
+		}
+
+		return $links;
+	}
+
 	/** A WP revision of the post as it is now (snapshotRevision fills in its fields, keep-all, §4.7). */
 	public function revisionWrite( string $collection, int|string $pk, array $encodedRow, ?int $userId, array $meta = array() ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$id  = (int) $pk;
@@ -1501,13 +1513,7 @@ final class WpPostStore implements Store {
 		if ( null !== $userId ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			$this->db->run( 'UPDATE `' . $this->db->wpdb()->posts . '` SET post_author = ? WHERE ID = ?', array( $userId, $rid ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		}
-		$spec  = $this->schema->collection( $collection );
-		$links = array();
-		foreach ( $spec['columns'] as $col => $def ) {
-			if ( ( $def['type'] ?? null ) === 'refList' && array_key_exists( $col, $encodedRow ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-				$links[ $col ] = $encodedRow[ $col ]; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-			}
-		}
+		$links   = self::revision_links( $this->schema->collection( $collection ), $encodedRow ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$revMeta = array( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			'version'         => $nextVersion, // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			'op'              => (string) ( $meta['op'] ?? 'update' ),
@@ -1743,10 +1749,14 @@ final class WpPostStore implements Store {
 		$id = (int) $id;
 		$this->db->touchPost( $id );
 		$system = Js::jsonStringify( array_intersect_key( $row, $this->snapshot_keys( $spec ) ) );
+		$links  = self::revision_links( $spec, $values );
 		$this->db->core(
-			static function () use ( $pk, $id, $system ): void {
+			function () use ( $pk, $id, $system, $links ): void {
 				acf_copy_metadata( $pk, $id );
 				update_metadata( 'post', $id, '_sp_system', wp_slash( $system ) );
+				if ( array() !== $links ) {
+					$this->write_post_metadata( $id, self::REV_META, Js::jsonStringify( array( 'links' => $links ) ) );
+				}
 			}
 		);
 		$this->write_meta( $spec, $id, array_diff_key( $values, array( 'uid' => true ) ) );

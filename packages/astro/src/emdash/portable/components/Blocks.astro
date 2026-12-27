@@ -4,6 +4,8 @@ import type {
 	BlockComponents,
 	BlockValue,
 } from "./blocks.js";
+import { getEditMeta } from "../../edit.js";
+import { requestContext } from "../../context.js";
 import { resolveBlockRenderer } from "./blocks.js";
 
 export interface Props<T extends BlockValue = BlockValue> {
@@ -14,6 +16,7 @@ export interface Props<T extends BlockValue = BlockValue> {
 
 const { value, components = {}, fallback } = Astro.props;
 const blocks = Array.isArray(value) ? value : [];
+const ref = requestContext.getStore()?.edit && getEditMeta(blocks);
 const entries = blocks.map((block, index) => ({
 	block,
 	index,
@@ -33,6 +36,11 @@ if (import.meta.env.DEV) {
 	const props = { value: block, index, blockKey: block._key };
 	if (resolution.kind === "component" || resolution.kind === "fallback") {
 		const Component = resolution.component;
+		if (ref) return (
+			<div data-sp-section={JSON.stringify({ ...ref, index, layout: block._type })} style="display:contents">
+				<Component {...props} />
+			</div>
+		);
 		return <Component {...props} />;
 	}
 	if (resolution.kind === "diagnostic") {

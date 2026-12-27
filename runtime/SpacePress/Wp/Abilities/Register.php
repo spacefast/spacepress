@@ -8,6 +8,7 @@ use SpacePress\Abilities\Module;
 use SpacePress\Access;
 use SpacePress\Extensions;
 use SpacePress\HttpError;
+use SpacePress\Jobs\Receipts;
 use SpacePress\Schema;
 use SpacePress\Wp\Runtime;
 
@@ -17,7 +18,8 @@ use SpacePress\Wp\Runtime;
  *   name, op, label, description, input, output, annotations, agents, first (meta),
  *   rule [rule, op, what], data? (input → rule data), defer? (rule needs the pipeline),
  *   call (input → [method, path, query, body]) and result? (data → output), or run (input → output).
- * A post kind with revisions also gets one ability per staged-version step ({@see staged()}).
+ * A post kind with revisions also gets one ability per staged-version step ({@see staged()}), and a
+ * kind with revisions and file fields one that restores a single file ({@see restore_file()}).
  * `agents: false` keeps the ability registered (PHP, `wp spacepress run`) but out of core REST
  * discovery and MCP; core's run route still serves an operation of the app's own schema to its typed
  * client ({@see running()}).
@@ -149,11 +151,18 @@ final class Register {
 		if ( null !== $selected && $selected !== $name ) {
 			return self::wrong_run_name();
 		}
-		self::$stack[]      = array( $request, self::state() );
-		self::$untyped      = null;
-		self::$responded    = array();
-		self::$run_route    = ! \SpacePress\Wp\Facade::dispatching() && self::client_operation( $name ) ? $name : null;
-		self::$headers      = array( $name, \SpacePress\Wp\RouteRequest::headers( $request ) );
+		self::$stack[]   = array( $request, self::state() );
+		self::$untyped   = null;
+		self::$responded = array();
+		self::$run_route = ! \SpacePress\Wp\Facade::dispatching() && self::client_operation( $name ) ? $name : null;
+		$headers         = \SpacePress\Wp\RouteRequest::headers( $request );
+		// Only the exact request created for this approval owns an agent receipt.
+		// A client-supplied header or a nested ability call cannot select this scope.
+		unset( $headers[ Receipts::AGENT_APPROVAL ] );
+		if ( ( self::$given[2] ?? null ) === $request ) {
+			$headers[ Receipts::AGENT_APPROVAL ] = '1';
+		}
+		self::$headers      = array( $name, $headers );
 		self::$raw          = self::raw_input( $request, $name );
 		self::$query_string = null === self::$raw && in_array( $request->get_method(), array( 'GET', 'DELETE' ), true );
 
@@ -243,14 +252,14 @@ final class Register {
 	 * Run $fn with $json (a raw JSON object) as ability $name's input as sent, so `{}` inside a json()
 	 * value survives the array core hands to the ability (the facade's actions).
 	 */
-	public static function withSentInput( string $name, string $json, callable $fn ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP method name. Preserve the existing PHP parameter name.
+	public static function withSentInput( string $name, string $json, callable $fn, ?\WP_REST_Request $approved = null ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.fnFound -- Preserve the existing PHP method name. Preserve the existing PHP parameter name.
 		$previous = self::$given;
 		try {
 			$decoded = trim( $json ) === '' ? new \SpacePress\JsObject() : \SpacePress\Js::decodeJson( $json );
 		} catch ( \JsonException ) {
 			$decoded = null;
 		}
-		self::$given = null === $decoded ? null : array( $name, $decoded );
+		self::$given = null === $decoded ? null : array( $name, $decoded, $approved );
 		try {
 			return $fn();
 		} finally {
@@ -269,7 +278,7 @@ final class Register {
 		return $input;
 	}
 
-	/** @var array{string, mixed}|null the facade's input as sent for one ability it runs ({@see withSentInput()}) */
+	/** @var array{string, mixed, ?\WP_REST_Request}|null the facade's input as sent for one ability it runs ({@see withSentInput()}) */
 	private static ?array $given = null;
 
 	/** rest_post_dispatch: the request that carried the input is over; its operation's headers go out with it. */
@@ -538,10 +547,18 @@ final class Register {
 			}
 		}
 
-		// Preserve authored operations with the same name on an existing installation.
+		// Preserve authored operations with the same name on an existing installation, here and below.
 		if ( ! in_array( "$app/editing-describe", array_column( $ops, 'name' ), true ) ) {
 			$ops[]                                   = \SpacePress\Wp\Editing::operation( $app );
 			self::$client[ "$app/editing-describe" ] = true;
+		}
+		$taken = array_column( $ops, 'name' );
+		foreach ( $schema->kinds() as $name => $spec ) {
+			$op = self::restore_file( $app, $label, (string) $name, $spec );
+			if ( null !== $op && ! in_array( $op['name'], $taken, true ) ) {
+				$ops[]                       = $op;
+				self::$client[ $op['name'] ] = true;
+			}
 		}
 
 		foreach ( $ops as &$op ) {
@@ -557,7 +574,7 @@ final class Register {
 				$columns     = $schema->collection( $collection )['columns'];
 				$op['shape'] = match ( $op['op'] ) {
 					'stage-block' => array( 'path' => array( 'type' => 'repeater' ) ),
-					'read-markdown', 'attest' => array(),
+					'read-markdown', 'attest', 'restore-file' => array(),
 					'stage-markdown' => array( 'fields' => $columns ),
 					'create' => $columns,
 					'update', 'stage' => array(
@@ -915,6 +932,77 @@ final class Register {
 		}
 
 		return $ops;
+	}
+
+	/**
+	 * Put one file field back to what a saved revision of the same row held, through the API's own
+	 * `/revisions/<revision>/restore/<field>`. Null for a kind with no file field that it takes.
+	 */
+	private static function restore_file( string $app, string $app_label, string $name, array $spec ): ?array {
+		$fields = array_values(
+			array_map(
+				'strval',
+				array_keys( array_filter( $spec['columns'], static fn ( array $c ): bool => 'file' === $c['type'] && ! ( $c['hidden'] ?? false ) && ! ( $c['readOnly'] ?? false ) ) )
+			)
+		);
+		if ( array() === $fields || ! ( $spec['api']['update'] ?? true ) || ! \SpacePress\Wp\Rev::enabled( $spec ) ) {
+			return null;
+		}
+		$k                         = self::kebab( $name );
+		$rev                       = \SpacePress\Wp\Rev::FIELD;
+		$row                       = JsonSchema::row( $spec );
+		$row['properties'][ $rev ] = array( 'type' => 'string' );
+		$input                     = array(
+			'id'       => array( 'type' => 'integer' === $spec['columns'][ $spec['primaryKey'] ]['type'] ? 'integer' : 'string' ),
+			'revision' => array(
+				'type'    => 'integer',
+				'minimum' => 1,
+			),
+			'field'    => array(
+				'type' => 'string',
+				'enum' => $fields,
+			),
+			$rev       => array( 'type' => 'string' ),
+		) + ( \SpacePress\Wp\Staged::enabled( $spec ) ? array( \SpacePress\Wp\Rev::TAKEOVER => array( 'type' => 'boolean' ) ) : array() );
+
+		return array(
+			'name'        => "$app/$k-restore-file",
+			'op'          => 'restore-file',
+			'agents'      => (bool) ( $spec['agents'] ?? true ),
+			'spacepress'  => array( 'collection' => $name ),
+			'label'       => "Restore one file of $name",
+			'description' => "Put one file field of a live $name row of the $app_label app back to the file a saved revision held; every other field keeps its current value."
+				. " Take `revision` from the `id` of a $app/$k-revisions entry, and send the `_rev` of the row you reviewed: a row that changed since is refused.",
+			'input'       => JsonSchema::input( $input, array( 'id', 'revision', 'field', $rev ) ),
+			'output'      => $row,
+			'annotations' => array(),
+			'rule'        => array( Access::collectionRules( $spec )['update'], 'update', "update $name rows" ),
+			'call'        => static function ( array $in ) use ( $name, $fields ): array {
+				$id       = Invoke::id( $in );
+				$revision = $in['revision'] ?? null;
+				if ( ! is_int( $revision ) || $revision < 1 ) {
+					throw HttpError::invalidInput( 'revision must be the id of a saved revision', '/revision' );
+				}
+				// Without a field the path would restore the whole row.
+				if ( ! in_array( $in['field'] ?? null, $fields, true ) ) {
+					throw HttpError::invalidInput( 'field must be one of: ' . implode( ', ', $fields ), '/field' );
+				}
+
+				return array(
+					'POST',
+					"/$name/$id/revisions/$revision/restore/" . rawurlencode( $in['field'] ),
+					array(),
+					array_diff_key(
+						$in,
+						array(
+							'id'       => 1,
+							'revision' => 1,
+							'field'    => 1,
+						)
+					),
+				);
+			},
+		);
 	}
 
 	/**

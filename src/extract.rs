@@ -99,6 +99,8 @@ pub enum Slot {
         file: String,
         part: KeptPart,
     },
+    /// The default export of `app/proxy.ts`, which runs before anything else reads the request.
+    AppProxy,
     /// `export async function POST(req, ctx)` in a `sp/app/` page or `route.ts`.
     AppHandler {
         file: String,
@@ -183,10 +185,16 @@ const CONFIG_KEYS: &[&str] = &[
     "publicAuthors",
     "xmlrpc",
     "pings",
+    "headers",
+    "redirects",
+    "rewrites",
+    "trailingSlash",
+    "wordpressUrls",
     "sealed",
     "use",
     "frontend",
     "browser",
+    "reactApp",
     "output",
     "runtimeSchema",
     "seed",
@@ -264,6 +272,7 @@ const REGISTRIES: &[&str] = &[
     "files",
     "actions",
     "jobs",
+    "agents",
     "wpHooks",
     "screens",
     "widgets",
@@ -544,6 +553,21 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
             }
         }
     }
+    // The browser build and the type check go by what is written in the config. A value worked out while the config
+    // runs would leave them without it, and an imported app's build has to know.
+    let react_app = match cfg_map.get("reactApp") {
+        None | Some(Value::Undef) => None,
+        Some(Value::Str(name)) => Some(name.to_string()),
+        Some(_) => Some(String::new()),
+    };
+    if react_app.as_deref() != ev.program().react_app.map(crate::layout::ReactApp::name) {
+        return Err(crate::layout::ReactApp::refused(span_of(
+            ev,
+            config,
+            "reactApp",
+            config_span,
+        )));
+    }
     out.schema.seed = bool_option(&cfg_map, "seed", false, span_of(ev, config, "seed", config_span))?;
     out.schema.admin = bool_option(&cfg_map, "admin", true, span_of(ev, config, "admin", config_span))?;
     out.schema.public_authors = bool_option(
@@ -554,6 +578,33 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
     )?;
     out.schema.xmlrpc = bool_option(&cfg_map, "xmlrpc", false, span_of(ev, config, "xmlrpc", config_span))?;
     out.schema.pings = bool_option(&cfg_map, "pings", true, span_of(ev, config, "pings", config_span))?;
+    out.schema.wordpress_urls = bool_option(
+        &cfg_map,
+        "wordpressUrls",
+        true,
+        span_of(ev, config, "wordpressUrls", config_span),
+    )?;
+    out.schema.trailing_slash = match cfg_map.get("trailingSlash") {
+        None | Some(Value::Undef) => None,
+        Some(_) => {
+            let span = span_of(ev, config, "trailingSlash", config_span);
+            Some(bool_option(&cfg_map, "trailingSlash", true, span)?)
+        }
+    };
+    let rules = ["headers", "redirects", "rewrites"].map(|key| match cfg_map.get(key) {
+        None | Some(Value::Undef) => Ok(None),
+        Some(value) => plain_json(value, span_of(ev, config, key, config_span), key).map(Some),
+    });
+    let [headers, redirects, rewrites] = rules;
+    let (headers, redirects, rewrites) = (headers?, redirects?, rewrites?);
+    out.schema.requests = crate::request_rules::compile(
+        headers.as_ref(),
+        redirects.as_ref(),
+        rewrites.as_ref(),
+        out.schema.trailing_slash,
+    )
+    .map_err(|(key, message)| Diag::new(span_of(ev, config, key, config_span), message))?;
+    out.schema.guarded = crate::request_rules::guards(redirects.as_ref(), rewrites.as_ref());
     out.schema.retention = extract_retention(
         cfg_map.get("retention"),
         ev,
@@ -1338,6 +1389,9 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
     if let Some(v) = cfg_map.get("use").filter(|v| !matches!(v, Value::Undef)) {
         uses(v, span_of(ev, config, "use", config_span), ev, &mut out)?;
     }
+    if let Some(v) = cfg_map.get("agents") {
+        agents(v, ev, config_span, &mut out)?;
+    }
     if let Some(v) = cfg_map.get("agentSkills").filter(|v| !matches!(v, Value::Undef)) {
         agent_skills(v, span_of(ev, config, "agentSkills", config_span), &mut out)?;
     }
@@ -1456,6 +1510,109 @@ fn kind_hooks(table: &str, per: &Value, kspan: Span, ev: &mut Evaluator<'_>, out
             name: format!("{table}__{hname}"),
             plugin: None,
         });
+    }
+    Ok(())
+}
+
+/// Resolve tool references by identity after all actions have their registered names.
+fn agents(v: &Value, ev: &Evaluator<'_>, span: Span, out: &mut Extracted) -> Result<()> {
+    for (name, value) in object(v, span, "agents")? {
+        let Value::Agent(agent) = value else {
+            return Err(Diag::new(span, "agent definitions must use agent()"));
+        };
+        if !valid_ident(&name) {
+            return Err(Diag::new(agent.span, format!("`{name}` isn't a valid agent name")));
+        }
+        if out
+            .schema
+            .collections
+            .values()
+            .any(|kind| kind.key.eq_ignore_ascii_case("agents"))
+        {
+            return Err(
+                Diag::new(agent.span, "a kind named `agents` already owns the /agents/{id} route")
+                    .help("keep the existing kind or rename it before declaring a named agent"),
+            );
+        }
+        // WordPress matches REST routes case-insensitively.
+        if let Some(other) = out.schema.agents.keys().find(|k| k.eq_ignore_ascii_case(&name)) {
+            return Err(Diag::new(
+                agent.span,
+                format!("agents `{other}` and `{name}` share a REST route"),
+            ));
+        }
+        let cfg = object(&agent.config, agent.span, "agent()")?;
+        keys(
+            &cfg,
+            &["instructions", "tools", "access", "maxSteps"],
+            agent.span,
+            "agent()",
+        )?;
+        let at = |key| ev.key_span(&agent.config, key).unwrap_or(agent.span);
+        let instructions = string(cfg.get("instructions"), at("instructions"), "agent instructions")?;
+        if instructions.trim().is_empty() {
+            return Err(Diag::new(at("instructions"), "agent instructions must not be blank"));
+        }
+        if !matches!(cfg.get("access"), Some(Value::Str(s)) if s.as_ref() == "authenticated") {
+            return Err(Diag::new(at("access"), "agent() requires `access: \"authenticated\"`"));
+        }
+        let max_steps = match cfg.get("maxSteps") {
+            None | Some(Value::Undef) => 6,
+            Some(Value::Num(n)) if (1.0..=20.0).contains(n) && n.fract() == 0.0 => *n as u8,
+            _ => return Err(Diag::new(at("maxSteps"), "maxSteps must be an integer from 1 to 20")),
+        };
+        let tools_at = at("tools");
+        let Some(Value::Array(refs)) = cfg.get("tools") else {
+            return Err(Diag::new(
+                tools_at,
+                "agent tools must be an array of query() or mutation() references",
+            ));
+        };
+        let mut tools = Vec::new();
+        for tool in refs.borrow().iter() {
+            let tool = match tool {
+                Value::Action(a) => out.action_values.get(&(Rc::as_ptr(a) as usize)),
+                _ => None,
+            }
+            .ok_or_else(|| {
+                Diag::new(tools_at, "agent tools must reference exported queries or mutations")
+                    .help("pass the action itself, e.g. `tools: [findOrder]`")
+            })?;
+            let action = &out.schema.actions[tool];
+            if !action.agents {
+                return Err(Diag::new(
+                    tools_at,
+                    format!("`{tool}` is hidden from agents by `agents: false`"),
+                ));
+            }
+            if action.signature.is_some() {
+                return Err(Diag::new(
+                    tools_at,
+                    format!("`{tool}` requires a webhook signature and cannot be an agent tool"),
+                ));
+            }
+            if !action.query && !action.idempotent {
+                return Err(
+                    Diag::new(tools_at, format!("agent mutation `{tool}` requires `idempotent: true`"))
+                        .help("use an idempotent mutation so resuming an approved turn cannot repeat the write"),
+                );
+            }
+            if tools.contains(tool) {
+                return Err(Diag::new(tools_at, format!("agent tool `{tool}` is listed twice")));
+            }
+            tools.push(tool.clone());
+        }
+        if tools.is_empty() {
+            return Err(Diag::new(tools_at, "agent() needs at least one tool"));
+        }
+        out.schema.agents.insert(
+            name,
+            Agent {
+                instructions,
+                tools,
+                max_steps,
+            },
+        );
     }
     Ok(())
 }
@@ -1679,6 +1836,18 @@ fn typed_action(name: &str, a: &Rc<ActionVal>, ev: &mut Evaluator<'_>, out: &mut
         Some(value) => action_fields(value, at("input"), &owner, ev, out)?,
         None => IndexMap::new(),
     };
+    if (query || signature.is_some()) && !crate::schema::upload_inputs(&input).is_empty() {
+        return Err(Diag::new(
+            ev.key_span(&a.config, "input").unwrap_or(a.span),
+            format!(
+                "upload() can't be an input of a {}",
+                if query { "query()" } else { "signed mutation()" }
+            ),
+        )
+        .help(
+            "a visitor uploads a file for a mutation() they may run; use `f.file(bucket)` for the id of a stored file",
+        ));
+    }
     out.action_values.insert(Rc::as_ptr(a) as usize, name.to_string());
     out.roots.push(Root {
         closure: handler.clone(),
@@ -3415,6 +3584,13 @@ fn column(
         return Err(Diag::new(b.span, format!("unknown file bucket {bucket:?}"))
             .help("export your bucket by name with files()"));
     }
+    // A page's typed `search` has an action without a name.
+    if b.upload && !matches!(owner, Owner::Action(action) if !action.is_empty()) {
+        return Err(
+            Diag::new(b.span, format!("upload() is for the input of a mutation() (`{name}`)"))
+                .help("a stored file's id is `f.file(bucket)`"),
+        );
+    }
     if b.bucket.is_some() && matches!(owner, Owner::Global(_)) {
         return Err(Diag::new(b.span, "file() columns belong to collections, not globals")
             .help("keep the file id on a collection row, or use media() for a public asset"));
@@ -3769,6 +3945,10 @@ fn column(
         show_if,
         ui,
         bucket: b.bucket.as_ref().and_then(|r| r.name.get().cloned()),
+        purpose: match owner {
+            Owner::Action(action) if b.upload => Some(format!("{action}.{}", path.join("."))),
+            _ => None,
+        },
         derived: false,
         hidden: false,
         ts_type: b.ts_type.clone(),
@@ -4459,7 +4639,7 @@ fn bool_option(o: &IndexMap<String, Value>, key: &str, default: bool, span: Span
     }
 }
 
-fn plain_json(v: &Value, span: Span, what: &str) -> Result<Json> {
+pub(crate) fn plain_json(v: &Value, span: Span, what: &str) -> Result<Json> {
     fn validate(v: &Value, span: Span, what: &str) -> Result<()> {
         match v {
             Value::Null | Value::Undef | Value::Bool(_) | Value::Num(_) | Value::Str(_) => Ok(()),

@@ -150,6 +150,14 @@ pub(crate) fn split(schema: &Schema, functions_php: &str, map: &LineMap, force: 
     for hook in &schema.wp_hooks {
         shared_pins.insert(hook.handler.clone());
     }
+    // The proxy runs on nearly every request.
+    if let Some(run) = schema
+        .requests
+        .as_ref()
+        .and_then(|rules| rules["proxy"]["run"].as_str())
+    {
+        shared_pins.insert(run.to_string());
+    }
     for fn_name in schema.components.values() {
         shared_pins.insert(fn_name.clone());
     }
@@ -335,7 +343,7 @@ pub(crate) fn split(schema: &Schema, functions_php: &str, map: &LineMap, force: 
     index.push_str("];\n");
     files.push(("chunks/index.php".to_string(), index));
 
-    let loader_php = concat!(
+    let mut loader_php = concat!(
         "<?php\n",
         "/**\n",
         " * Backend functions loader (OPcache-safe chunked layout).\n",
@@ -352,6 +360,16 @@ pub(crate) fn split(schema: &Schema, functions_php: &str, map: &LineMap, force: 
         "unset( $__sp_chunk_index, $__sp_chunk_file );\n",
     )
     .to_string();
+
+    if !schema.agents.is_empty() {
+        // Pending approvals bind to the hash of functions.php. Include every handler even when
+        // functions.php is only a loader, without reading all of the chunks on every chat request.
+        let _ = writeln!(
+            loader_php,
+            "// Compiled functions: {}",
+            crate::sha256_hex(functions_php)
+        );
+    }
 
     Some(ChunkedFunctions { loader_php, files })
 }
@@ -1924,6 +1942,7 @@ mod tests {
             styles: vec![],
             preloads: vec![],
             prerender: false,
+            chosen: false,
             plan: None,
             kind: None,
             editable_tsx: false,
@@ -1939,6 +1958,7 @@ mod tests {
             styles: vec![],
             preloads: vec![],
             prerender: false,
+            chosen: false,
             plan: None,
             kind: None,
             editable_tsx: false,
@@ -2046,6 +2066,7 @@ mod tests {
             styles: vec![],
             preloads: vec![],
             prerender: false,
+            chosen: false,
             plan: None,
             kind: None,
             editable_tsx: false,
@@ -2153,6 +2174,7 @@ mod tests {
             styles: vec![],
             preloads: vec![],
             prerender: false,
+            chosen: false,
             plan: None,
             kind: None,
             editable_tsx: false,
@@ -2287,6 +2309,7 @@ final class Html {
             styles: vec![],
             preloads: vec![],
             prerender: false,
+            chosen: false,
             plan: None,
             kind: None,
             editable_tsx: false,

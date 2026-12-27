@@ -1,4 +1,4 @@
-import { render, waitFor } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createRef } from 'react';
 import * as Dialog from '../index';
@@ -22,7 +22,7 @@ describe( 'Dialog', () => {
 						<Dialog.CloseIcon ref={ closeIconRef } />
 					</Dialog.Header>
 					<Dialog.Footer ref={ footerRef }>
-						<Dialog.Action ref={ actionRef }>Close</Dialog.Action>
+						<Dialog.Action ref={ actionRef }>Done</Dialog.Action>
 					</Dialog.Footer>
 				</Dialog.Popup>
 			</Dialog.Root>
@@ -32,7 +32,8 @@ describe( 'Dialog', () => {
 		expect( triggerRef.current ).toBeInstanceOf( HTMLButtonElement );
 
 		// Click trigger to open dialog
-		await user.click( triggerRef.current! );
+		const trigger = screen.getByRole( 'button', { name: 'Open Dialog' } );
+		await user.click( trigger );
 
 		// Wait for the dialog to appear, at which point inner refs will be available
 		await waitFor( () => {
@@ -42,5 +43,7 @@ describe( 'Dialog', () => {
 			expect( actionRef.current ).toBeInstanceOf( HTMLButtonElement );
 			expect( footerRef.current ).toBeInstanceOf( HTMLDivElement );
 		} );
+		await user.click( screen.getByRole( 'button', { name: 'Done' } ) );
+		await waitFor( () => expect( trigger ).toHaveFocus() );
 	} );
 } );

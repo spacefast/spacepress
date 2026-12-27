@@ -115,6 +115,25 @@ check( 'a PNG favicon keeps the touch icon, larger icon and tile image', str_con
 $logo = get_custom_logo();
 check( 'WordPress emits the configured logo', str_contains( $logo, 'https://cdn.example.test/logo.svg' ), $logo );
 
+// `merge: "next"`: a page's field replaces its layouts' whole, as in Next.js, where SpacePress joins them key by key.
+$layers = array(
+	array( 'merge' => 'next', 'title' => array( 'default' => 'Garden', 'template' => '%s | Garden' ), 'viewport' => array( 'themeColor' => '#112233', 'viewportFit' => 'cover' ), 'robots' => array( 'index' => true, 'googleBot' => array( 'max-snippet' => 50 ) ), 'openGraph' => array( 'siteName' => 'Garden', 'images' => '/a.png' ), 'other' => array( 'a' => '1' ), 'htmlClass' => 'one' ),
+	array( 'title' => 'Bean', 'openGraph' => array( 'title' => 'Own' ), 'other' => array( 'b' => 2 ), 'robots' => 'noindex, nofollow', 'htmlClass' => 'two' ),
+);
+$head = \SpacePress\Wp\AppRouter::head( $layers, '/bean' );
+$tags = \SpacePress\Wp\AppRouter::social( $head );
+eq( 'the layout template wraps the title', $head['title'], 'Bean | Garden' );
+eq( 'the viewport is written in Next.js\'s order', $head['viewport'], 'width=device-width, initial-scale=1, viewport-fit=cover' );
+check( 'a theme color given as text is printed', substr_count( $tags, '<meta name="theme-color" content="#112233">' ) === 1, $tags );
+check( 'a page\'s openGraph replaces the layout\'s', str_contains( $tags, 'property="og:title" content="Own"' ) && ! str_contains( $tags, 'og:site_name' ) && ! str_contains( $tags, 'og:image' ), $tags );
+check( 'other adds up', str_contains( $tags, 'name="a" content="1"' ) && str_contains( $tags, 'name="b" content="2"' ), $tags );
+eq( 'robots rules written as text stay as written', $head['robots'], array( 'rules' => 'noindex, nofollow', 'index' => false ) );
+check( 'and the layout\'s googlebot rules went with its robots', ! str_contains( $tags, 'googlebot' ), $tags );
+eq( 'classes of the document add up', $head['htmlClass'], 'one two' );
+unset( $layers[0]['merge'] );
+$joined = \SpacePress\Wp\AppRouter::head( $layers, '/bean' );
+eq( 'without it, openGraph is joined key by key', $joined['openGraph']['siteName'] ?? null, 'Garden' );
+
 // A layout's generic links and the page's canonical share one document head.
 $head = \SpacePress\Wp\AppRouter::head(
 	array(

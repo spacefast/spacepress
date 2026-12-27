@@ -1944,7 +1944,7 @@ try {
 	add_action( "delete_option_$option", static function () use ( $store, $build, &$seedAtClear ) {
 		$seedAtClear = \SpacePress\Loader\Store::receipt( $store, $build )['seed'] ?? null;
 	} );
-	$receipt = \SpacePress\Loader\Loader::initialize( $store, $build );
+	$receipt = \SpacePress\Loader\Loader::initialize( $store, $build, isset( $argv[5] ) ? array( 'editsInCode' => json_decode( $argv[5], true ) ) : array() );
 	// A standalone app can still call the runtime after the managed build mounted.
 	$managed = \SpacePress\Wp\Runtime::plugin();
 	$other   = \SpacePress\Wp\Runtime::app( __DIR__, __FILE__ );
@@ -2139,6 +2139,14 @@ eq(
 	),
 	array( 1, 1, $goodInit['articles'][0]['id'] ?? -1, array( 'seedArticles', 'seedAuthors' ) )
 );
+
+// The receipt of a version has its list of edits only where the host asks for one, and a host that
+// installs the same build again means its code.
+$listed = static fn (): mixed => json_decode( (string) file_get_contents( "$loaderStore/ready/$goodBuildId.json" ), true )['editsInCode'] ?? null;
+eq( 'a host that passes no list gets none', $listed(), null );
+eq( 'a list has no edit that this site does not know', array( $runLoader( $goodBuildId, null, '["11111111-1111-4111-8111-111111111111"]' )['ok'] ?? null, $listed() ), array( true, array() ) );
+unlink( "$loaderStore/ready/$goodBuildId.json" );
+eq( 'a first installation writes it with the receipt', array( $runLoader( $goodBuildId, null, '[]' )['ok'] ?? null, $listed() ), array( true, array() ) );
 
 // A host must see the specific platform problem when a required plugin is unavailable.
 file_put_contents(

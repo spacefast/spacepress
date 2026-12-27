@@ -10,11 +10,13 @@ const { useCanGoBack, useRouter } = unlock( routePrivateApis );
 function SiteIconLink( {
 	to,
 	isBackButton,
+	canRestore,
 	...props
 }: {
 	to: string;
 	'aria-label': string;
 	isBackButton?: boolean;
+	canRestore?: () => boolean;
 } ) {
 	const router = useRouter();
 	const canGoBack = useCanGoBack();
@@ -29,7 +31,7 @@ function SiteIconLink( {
 				// If possible, restore the previous page with
 				// filters etc.
 				if (
-					canGoBack && isBackButton && event.button === 0 &&
+					canGoBack && isBackButton && canRestore?.() !== false && event.button === 0 &&
 					! event.metaKey && ! event.ctrlKey && ! event.shiftKey && ! event.altKey
 				) {
 					event.preventDefault();

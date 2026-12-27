@@ -37,16 +37,28 @@ final class Navigation {
 
 	/**
 	 * Open the region containing the page and its React layouts. A `<Link>` navigation swaps this
-	 * region and keeps the first page's `<html>`, so the region carries what this page's `<html>` says
-	 * of its language and direction, as data the router module copies there (client/router.js).
+	 * region and keeps the first document, so carry the language, direction and description
+	 * with the region for client/router.js to apply to the document.
 	 *
 	 * @param ?string $language the attributes this page's `<html>` has
+	 * @param ?string $description the app's description, or an empty string when the page has none
+	 * @param ?string $title the title after hydration when it differs from the 404 document
+	 * @param ?array $next_head the Next.js page's canonical and sharing metadata
 	 */
-	public static function region( string $class = 'wp-site-blocks', ?string $language = null ): string { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.classFound -- Preserve the existing PHP parameter name.
+	public static function region( string $class = 'wp-site-blocks', ?string $language = null, ?string $description = null, ?string $title = null, ?array $next_head = null ): string { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.classFound -- Preserve the existing PHP parameter name.
 		$data = '';
 		foreach ( null === $language ? array() : array( 'lang', 'dir' ) as $name ) {
 			$value = preg_match( '/(?:^|\s)' . $name . '=(["\'])(.*?)\1/', $language, $m ) === 1 ? $m[2] : '';
 			$data .= ' data-sp-' . $name . '="' . esc_attr( html_entity_decode( $value, ENT_QUOTES ) ) . '"';
+		}
+		if ( null !== $description ) {
+			$data .= ' data-sp-description="' . esc_attr( $description ) . '"';
+		}
+		if ( null !== $title ) {
+			$data .= ' data-sp-title="' . esc_attr( $title ) . '"';
+		}
+		if ( null !== $next_head ) {
+			$data .= ' data-sp-next-head="' . esc_attr( wp_json_encode( $next_head, JSON_HEX_AMP ) ) . '"';
 		}
 		// The scripts of the React islands on this page, for a page shown without loading a new document. A
 		// page with no link of its own can be reached by one, so this doesn't ask whether it has any.
@@ -58,10 +70,11 @@ final class Navigation {
 	/**
 	 * Printed after the region on a page that can navigate. WordPress reads the interactive elements of a
 	 * page in order, so by the time this one starts it has read the region, and React may draw in it
-	 * (client/router.js, @spacepress/frontend).
+	 * (client/router.js, @spacepress/frontend). Run at once, before the next paint.
+	 * Earlier island bundles still look for the init marker before they agree to wait.
 	 */
 	public static function ready(): string {
-		return self::loads() ? '<span hidden data-wp-interactive="' . esc_attr( self::NAMESPACE ) . '" data-wp-init="callbacks.ready"></span>' . "\n" : '';
+		return self::loads() ? '<span hidden data-wp-interactive="' . esc_attr( self::NAMESPACE ) . '" data-wp-init="callbacks.ready" data-wp-run="callbacks.ready"></span>' . "\n" : '';
 	}
 
 	/**
@@ -100,6 +113,11 @@ final class Navigation {
 				'failed'    => __( 'Something went wrong sending this form. Reload the page to see whether it went through.' ),
 				// And when another form on the page was sent after it, whose answer is the one shown.
 				'overtaken' => __( 'Another form on this page was sent after this one, and its result is the one shown.' ),
+				// When a file of the form could not be uploaded: the form itself was not sent.
+				'upload'    => __( 'The file could not be uploaded. Send the form again to continue.' ),
+				'choose'    => __( "The connection dropped, and the site can't say whether it has the file. Choose the file again, then send the form." ),
+				'attach'    => __( "Your file was saved, but this form couldn't attach it. Keep your answers and contact the site owner before trying again." ),
+				'uploading' => __( 'Uploading' ),
 				// An island's `sp:navigate` shows an address in place only when its query has no other name.
 				'search'    => $search,
 			)

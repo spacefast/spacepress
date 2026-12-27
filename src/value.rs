@@ -137,6 +137,8 @@ pub enum Value {
     Store(Rc<ActionVal>),
     Action(Rc<ActionVal>),
     Job(Rc<ActionVal>),
+    /// `agent({ ... })`, registered under its export name.
+    Agent(Rc<ActionVal>),
     /// `definePlugin({ name, hooks, actions, jobs })`, registered in `defineConfig({ use })`.
     Plugin(Rc<ActionVal>),
     /// `adminScreen({ ... })`: a SpacePress Admin screen, registered by its export (docs/admin-screens.md).
@@ -165,6 +167,10 @@ pub enum Value {
     /// An empty `WeakMap` (`set == false`) or `WeakSet` created at module level.
     /// Each request gets its own; entries can only be added in compiled code.
     Weak(Rc<WeakVal>),
+    /// `perRequest(() => value)` from `"spacepress/app"`: made in PHP when a request first reads it.
+    PerRequest(Rc<Closure>),
+    /// What `require()` gives for a file that can't compile. Reading anything of it is that file's error.
+    Refused(Rc<crate::diag::Diag>),
     /// A byte object built at module scope (`new TextEncoder()`, `Uint32Array.of(...)`). It only
     /// exists in PHP: compiled code rebuilds it once per request from plain-data arguments.
     Native(Rc<NativeVal>),
@@ -255,7 +261,8 @@ pub struct ClassValue {
     /// `extends Error` (or another `ERROR_CONSTRUCTORS` entry): the built-in root when there is no class base.
     pub builtin_base: Option<&'static str>,
     pub env: Rc<Scope>,
-    pub statics: IndexMap<String, Value>,
+    /// Static fields, and in JavaScript what the module assigned to the class (`C.defaults = {}`).
+    pub statics: std::cell::RefCell<IndexMap<String, Value>>,
     /// The evaluated key of each `class.symbol_methods` entry, in the same order.
     pub symbol_keys: Vec<Rc<SymbolVal>>,
     /// Computed instance field keys, evaluated when the class is defined.
@@ -330,12 +337,16 @@ pub enum Builtin {
     DestructiveMigrations,
     /// `adminScreen({ ... })` from "spacepress".
     AdminScreen,
+    /// `defineView({ ... })` from "spacepress/admin".
+    DefineView,
     /// `adminWidget({ ... })` from "spacepress".
     AdminWidget,
     /// `adminDashboard({ ... })` from "spacepress".
     AdminDashboard,
     /// `item(path)` from "spacepress": the `{item.<path>}` placeholder of a screen action's input.
     Item,
+    /// `agent(options)` from "spacepress/agents".
+    Agent,
     /// `job(options, handler)`.
     Job,
     /// `query(options, handler)`.
@@ -350,6 +361,10 @@ pub enum Builtin {
     ParseCsv,
     ParseMinorUnits,
     FormatMinorUnits,
+    /// `headers()` from "spacepress/server": the request's headers, as `app/proxy.ts` left them.
+    RequestHeaders,
+    /// `cookies()` from "spacepress/server".
+    RequestCookies,
     /// A Node built-in module (`None`) or one of its exports: a runtime value of
     /// `SpacePress\Node\Module`, never evaluated at build time.
     NodeModule(crate::builtins::BuiltinModule, Option<&'static str>),
@@ -434,6 +449,8 @@ pub struct ColBuilder {
     pub localized: bool,
     /// `file(decks)`: the exported bucket.
     pub bucket: Option<Rc<FileBucketVal>>,
+    /// `upload(decks)`: an action input that takes the reference an upload answered, not a file id.
+    pub upload: bool,
     /// `.was("old")`: the stored name this field had before a rename.
     pub was: Option<String>,
     /// `.column("physical_name")`: decouples the TypeScript field name from the physical SQL column name.
@@ -651,6 +668,8 @@ pub enum FnForm {
     Job,
     /// `cron("0 3 * * *", handler)`: a job Action Scheduler runs on the schedule.
     Cron,
+    /// One list screen that also supplies its own dashboard widget.
+    DefineView,
     /// One configuration object, for builders like `adminScreen` and `definePlugin`.
     Object,
     /// A built-in plugin shipped inside SpacePress itself (e.g. `destructiveMigrations()` from
@@ -831,6 +850,7 @@ impl Value {
             Value::ColRef(r) => format!("column {}.{}", r.collection.table(), r.column),
             Value::Action(_) => "an action".into(),
             Value::Job(_) => "a job".into(),
+            Value::Agent(_) => "an agent".into(),
             Value::Plugin(_) => "a plugin".into(),
             Value::Screen(_) => "an admin screen".into(),
             Value::Widget(_) => "an admin widget".into(),
@@ -849,6 +869,8 @@ impl Value {
             Value::Symbol(s) => format!("Symbol({})", s.description().unwrap_or_default()),
             Value::Weak(w) => if w.set { "a WeakSet" } else { "a WeakMap" }.into(),
             Value::Accessor(_) => "an accessor property".into(),
+            Value::PerRequest(_) => "a perRequest() value".into(),
+            Value::Refused(_) => "a module that can't compile".into(),
             Value::Native(n) => format!("a {}", n.constructor),
         }
     }
@@ -920,9 +942,12 @@ impl Value {
                 (a, b) => a == b,
             },
             (Value::Weak(a), Value::Weak(b)) => Rc::ptr_eq(a, b),
+            (Value::PerRequest(a), Value::PerRequest(b)) => Rc::ptr_eq(a, b),
+            (Value::Refused(a), Value::Refused(b)) => Rc::ptr_eq(a, b),
             (Value::Native(a), Value::Native(b)) => Rc::ptr_eq(a, b),
             (Value::Collection(a), Value::Collection(b)) => Rc::ptr_eq(a, b),
             (Value::Coll(a), Value::Coll(b)) => Rc::ptr_eq(a, b),
+            (Value::Agent(a), Value::Agent(b)) => Rc::ptr_eq(a, b),
             (Value::Builtin(a), Value::Builtin(b)) => a == b,
             _ => false,
         }

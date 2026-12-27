@@ -32,6 +32,8 @@ export type SectionFieldsProps = {
   /** The path last chosen on the page, or null for content that isn't a field. A new object marks it again. */
   active?: { path: string | null } | null;
   onChange: Change;
+  /** A linked canvas can keep the same field selected as focus moves through the form. */
+  onFocusField?: (path: string) => void;
   /** Shows a section on the page. */
   onReveal?: (keys: string[]) => void;
   /** What a new list item starts as. */
@@ -42,7 +44,7 @@ export type SectionFieldsProps = {
   renderShared?: (shared: NonNullable<ContentField["shared"]>) => ReactNode;
 };
 
-type Host = Pick<SectionFieldsProps, "createItem" | "renderMedia" | "onChange"> & { activePath?: string };
+type Host = Pick<SectionFieldsProps, "createItem" | "renderMedia" | "onChange" | "onFocusField"> & { activePath?: string };
 
 const top = (path: string) => path.split(".")[0]!;
 const string = (value: unknown) => (typeof value === "string" || typeof value === "number" ? String(value) : "");
@@ -61,12 +63,14 @@ function texts(value: unknown, field: ContentField | undefined): string[] {
 export function describeSection(lines: string[][], fields: Record<string, ContentField>, values: Values, index: number) {
   const content = lines.map((line) => ({
     title: line.some((key) => /^(heading|title|headline)\b|\b(heading|title|headline)$/i.test(fields[key]?.label ?? "")),
+    // What a picture shows is not what a section says, unless it says nothing else.
+    alt: line.every((key) => fields[key]?.kind === "media" || / alt$/i.test(fields[key]?.label ?? "")),
     text: line.flatMap((key) => texts(values[key], fields[key])).join(" "),
   })).filter(({ text }) => text);
-  const title = content.find((line) => line.title) ?? content[0];
+  const title = content.find((line) => line.title) ?? content.find((line) => !line.alt) ?? content[0];
   return {
     title: title?.text ?? `Section ${index + 1}`,
-    summary: content.find((line) => line !== title)?.text ?? "",
+    summary: content.find((line) => line !== title && !line.alt && line.text !== title?.text)?.text ?? "",
     search: content.map(({ text }) => text).join(" ").toLowerCase(),
   };
 }
@@ -108,12 +112,19 @@ function ListField({ path, field, value, ...shared }: { path: string; field: Con
   );
 }
 
+/** A cleared number must reach the host as unset. The host supplies required defaults. */
+export function numberFieldValue(text: string) {
+  if (!text.trim()) return undefined;
+  const value = Number(text);
+  return Number.isFinite(value) ? value : undefined;
+}
+
 function Control({ path, field, value, required, hideLabel = false, ...shared }: {
   path: string; field: ContentField; value: unknown; required?: boolean; hideLabel?: boolean;
 } & Host) {
   const { onChange, renderMedia, activePath } = shared;
   const label = field.label || path;
-  const base = { label, hideLabelFromVision: hideLabel, className: "sp-ui-field", "data-active": activePath === path || undefined };
+  const base = { label, onFocus: () => shared.onFocusField?.(path), hideLabelFromVision: hideLabel, className: "sp-ui-field", "data-active": activePath === path || undefined };
   switch (field.kind) {
     case "list":
       return <ListField {...shared} path={path} field={field} value={value} />;
@@ -127,7 +138,7 @@ function Control({ path, field, value, required, hideLabel = false, ...shared }:
         </div>
       );
     case "boolean":
-      return <SwitchControl label={label} checked={!!value} onCheckedChange={(next) => onChange(path, next)} />;
+      return <SwitchControl onFocus={base.onFocus} label={label} checked={!!value} onCheckedChange={(next) => onChange(path, next)} />;
     case "choice": {
       const options = (field.options ?? []).map((option) => ({ label: option, value: option as string | null }));
       const items = required ? options : [{ label: "Not set", value: null }, ...options];
@@ -143,7 +154,7 @@ function Control({ path, field, value, required, hideLabel = false, ...shared }:
         </div>
       );
     case "number":
-      return <InputControl {...base} type="number" value={string(value)} onValueChange={(next) => onChange(path, next === "" ? undefined : Number(next))} />;
+      return <InputControl {...base} type="number" value={string(value)} onValueChange={(next) => onChange(path, numberFieldValue(next))} />;
     case "url":
       return <InputControl {...base} type="text" inputMode="url" spellCheck={false} autoCapitalize="none" value={string(value)} onValueChange={(next) => onChange(path, next)} />;
     default:
@@ -153,7 +164,7 @@ function Control({ path, field, value, required, hideLabel = false, ...shared }:
 }
 
 /** One sentence whose pieces have their own formatting on the page: a single box with a part per piece. */
-function Sentence({ keys, label, values, onChange, activePath }: { keys: string[]; label: string; values: Values } & Host) {
+function Sentence({ keys, label, values, onChange, activePath, onFocusField }: { keys: string[]; label: string; values: Values } & Host) {
   const id = useId();
   return (
     <div className="sp-ui-content-sentence">
@@ -161,7 +172,7 @@ function Sentence({ keys, label, values, onChange, activePath }: { keys: string[
       <InputLayout role="group" aria-labelledby={id}>
         <span className="sp-ui-content-parts">
           {keys.map((key, i) => (
-            <textarea key={key} rows={1} value={string(values[key])} data-active={activePath === key || undefined}
+            <textarea key={key} rows={1} onFocus={() => onFocusField?.(key)} value={string(values[key])} data-active={activePath === key || undefined}
               aria-label={`${label}, part ${i + 1} of ${keys.length}`}
               onChange={(event) => onChange(key, event.target.value)}
               onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing) event.preventDefault(); }} />
@@ -225,7 +236,7 @@ function SharedContent({ shared, actions, children }: { shared: NonNullable<Cont
   );
 }
 
-export function SectionFields({ fields, sections, required, values, held, active, onChange, onReveal, createItem, renderMedia, renderShared }: SectionFieldsProps) {
+export function SectionFields({ fields, sections, required, values, held, active, onChange, onFocusField, onReveal, createItem, renderMedia, renderShared }: SectionFieldsProps) {
   const groups = useMemo(() => {
     const listed = (sections ?? []).map((lines) => lines.map((line) => line.filter((key) => fields[key])).filter((line) => line.length))
       .filter((lines) => lines.length);
@@ -235,6 +246,9 @@ export function SectionFields({ fields, sections, required, values, held, active
   }, [fields, sections]);
   const [open, setOpen] = useState<number | null>(null);
   const [query, setQuery] = useState("");
+  // Keep the result set stable while typing into a match, even when the
+  // replacement no longer contains the original search term.
+  const [filter, setFilter] = useState<{ term: string; keys: Set<string> } | null>(null);
   const root = useRef<HTMLDivElement>(null);
   // The button that opened or closed a section is gone afterwards. A section opened from the page keeps focus there.
   const focusNext = useRef<string | null>(null);
@@ -250,7 +264,10 @@ export function SectionFields({ fields, sections, required, values, held, active
     if (index >= 0) setOpen(index);
   }, [active, groups]);
   useEffect(() => {
-    if (active) root.current?.querySelector("[data-active]")?.scrollIntoView?.({ block: "nearest" });
+    const selected = active && root.current?.querySelector("[data-active]");
+    if (selected && !selected.contains(selected.ownerDocument.activeElement)) {
+      selected.scrollIntoView?.({ block: onFocusField ? "center" : "nearest" });
+    }
   }, [active, current]);
 
   useEffect(() => {
@@ -263,7 +280,7 @@ export function SectionFields({ fields, sections, required, values, held, active
     <p key={name} className="sp-ui-content-locked">Saved edits to {name} aren't shown, because its code changed before they were synced. Run spacepress sync to review them.</p>
   ));
   if (!groups.length) return waiting?.length ? <div className="sp-ui-content">{waiting}</div> : null;
-  const host = { onChange, createItem, renderMedia, activePath: active?.path ?? undefined };
+  const host = { onChange, onFocusField, createItem, renderMedia, activePath: active?.path ?? undefined };
   const locked = <p role="status" className="sp-ui-content-locked">{active?.path === null && "The text you selected is set in the page's code."}</p>;
   function show(index: number) {
     setOpen(index);
@@ -296,11 +313,25 @@ export function SectionFields({ fields, sections, required, values, held, active
       </div>
     );
   }
-  const lines = groups[current]!;
+  const section = groups[current]!;
+  const searchable = single && onFocusField && section.length > 8;
+  const lines = searchable && filter ? section.filter(([key]) => filter.keys.has(key!)) : section;
+  function find(term: string) {
+    const needle = term.trim().toLowerCase();
+    const matches = section.filter((line) => line.some((key) =>
+      [fields[key]?.label ?? key, ...texts(values[key], fields[key]), string(values[key])]
+        .some((value) => value.toLowerCase().includes(needle))));
+    setFilter(term ? { term, keys: new Set(matches.map(([key]) => key!)) } : null);
+    root.current?.scrollIntoView?.({ block: "start" });
+  }
   return (
     <div ref={root} className="sp-ui-content">
       {waiting}
       {locked}
+      {searchable && <div className="sp-ui-content-search">
+        <SearchInput aria-label="Find a field" placeholder="Find a field or text" value={filter?.term ?? ""} onValueChange={find} />
+      </div>}
+      {!lines.length && <p role="status" className="sp-ui-empty">No matching fields.</p>}
       {!single && (
         <div className="sp-ui-content-head">
           <IconButton {...buttonProps("ghost", "compact")} icon={chevronLeft} label="All sections" onClick={() => { focusNext.current = `[data-section="${current}"]`; setOpen(null); }} />

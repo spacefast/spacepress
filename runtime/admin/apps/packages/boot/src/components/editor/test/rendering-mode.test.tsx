@@ -27,6 +27,7 @@ jest.mock( '@spacepress-admin/schema', () => ( { entityEditorPath: () => '/types
 jest.mock( '@wordpress/route', () => ( { useLinkProps: () => ( {} ), useNavigate: () => jest.fn() } ) );
 jest.mock( '../use-navigate-to-entity', () => ( { useNavigateToEntity: () => ( {} ) } ) );
 jest.mock( '../use-redirect-on-save', () => ( { useRedirectOnSave: () => {} } ) );
+jest.mock( '../studio', () => ( { withStudio: ( component: unknown ) => component } ) );
 jest.mock( '../content-fields-panel', () => ( {} ) );
 jest.mock( '../../media-modal', () => ( {} ) );
 jest.mock( '../style.scss', () => ( {} ) );

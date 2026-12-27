@@ -1044,9 +1044,11 @@ test('preview and edit the same page document in Gutenberg', async ({ page, requ
     await page.getByRole('row').filter({ hasText: title }).getByRole('button', { name: 'Edit', exact: true }).click();
     await expect(page).toHaveURL(adminAt(site, `/types/page/edit/${id}`));
     await expect.poll(mode).toBe('post-only');
-    await expect(paragraph).toBeEditable();
-    await paragraph.fill('The harbor at sunset');
-    await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeEnabled();
+    // The preview paragraph stays mounted until Gutenberg finishes opening the editor.
+    const editable = paragraph.and(canvas.locator('[contenteditable="true"]'));
+    await expect(editable).toBeEditable();
+    await editable.fill('The harbor at sunset');
+    await expect(page.getByRole('button', { name: 'Save Version', exact: true })).toBeEnabled();
     await page.getByRole('button', { name: 'Undo', exact: true }).click();
     await expect(paragraph).toBeVisible();
     await page.getByRole('link', { name: 'Go back', exact: true }).click();
@@ -1135,7 +1137,7 @@ test('restored native WordPress routes persist settings and published content an
     await page.screenshot({ path: test.info().outputPath('native-plugins.png') });
     const home = page.getByRole('navigation', { name: 'SpacePress', exact: true });
     await page.goto(`${site}/wp-admin/new/`);
-    await expect(home.getByRole('region', { name: 'Collections' }).getByRole('link', { name: 'Events', exact: true })).toBeVisible();
+    await expect(home.getByRole('region', { name: 'Data' }).getByRole('link', { name: 'Events', exact: true })).toBeVisible();
     await page.locator('.sp-home-header').getByRole('button', { name: 'Create', exact: true }).click();
     const createEvent = page.getByRole('link', { name: 'New Event', exact: true });
     await expect(createEvent).toHaveAttribute('href', /collections(?:%2F|\/)events(?:%2F|\/)-(?:%2F|\/)new/);

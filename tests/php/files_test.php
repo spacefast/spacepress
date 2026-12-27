@@ -110,6 +110,24 @@ $schema = array(
 		),
 	),
 );
+$with = static fn ( array $spec, array $columns = array() ): array => array(
+	'hooks'   => array(),
+	'columns' => array_intersect_key( $schema['collections']['talks']['columns'], array_flip( array( 'id', 'title', 'deck' ) ) ) + $columns,
+) + $spec + $schema['collections']['talks'];
+$deck = $schema['collections']['talks']['columns']['deck'];
+// A post kind, whose restore also meets the edit lock.
+$schema['collections']['briefs'] = $with( array( 'editor' => true ), array( 'cover' => $deck ) );
+// Kinds with no file that a restore takes.
+$schema['collections']['archives'] = $with( array( 'api' => array( 'update' => false ) + $schema['collections']['talks']['api'] ) );
+$schema['collections']['plain']    = $with( array( 'revisions' => false ) );
+$schema['collections']['sealed']   = array( 'columns' => array( 'deck' => array( 'hidden' => true ) + $deck, 'cover' => array( 'readOnly' => true ) + $deck ) + $with( array() )['columns'] ) + $with( array() );
+// An app that already has an action of the name keeps it.
+$schema['collections']['notes']         = $with( array() );
+$schema['actions']['notesRestoreFile'] = array(
+	'input'   => array(),
+	'access'  => array( 'role' => 'anyone' ),
+	'handler' => 'action__notesRestoreFile',
+);
 // A before-hook that swaps in a file id: the column check must see the final value.
 $functions = <<<'PHP'
 <?php
@@ -127,6 +145,10 @@ function route__shared(\SpacePress\JsObject $request): \SpacePress\JsObject
         'sha256' => $params['sha256'],
         'size' => 8,
     ])]);
+}
+function action__notesRestoreFile(): string
+{
+    return 'the app\'s own';
 }
 function route__download(\SpacePress\JsObject $request): \SpacePress\JsObject
 {
@@ -738,20 +760,148 @@ $rev = \SpacePress\db()->revisions( 'talks', $talk['id'] )[0]['id'];
 eq( 'owner deletes; referencing columns are nulled', array( $s, $gone['id'], call( 'GET', "/talks/{$talk['id']}" )[1]['deck'] ), array( 200, $deck['id'], null ) );
 eq( 'upload and metadata reads expose the same SHA-256', array( $deck['sha256'], $again['sha256'] ), array_fill( 0, 2, hash( 'sha256', "Slide one\n" ) ) );
 eq( 'unlink retains bytes and revokes signed reads', array( file_get_contents( $deckFile ), $download( $deck['url'] )[0] ), array( "Slide one\n", 404 ) );
-$restore_url = "/talks/{$talk['id']}/revisions/$rev/restore";
+$talk_url    = "/talks/{$talk['id']}";
+$restore_url = "$talk_url/revisions/$rev/restore";
+$file_url    = "$restore_url/deck";
+$review      = call( 'GET', $talk_url, 'alice' )[1];
 isProblem( 'a record editor cannot reactivate another owner’s unlinked file', call( 'POST', $restore_url, 'bob' ), 403, 'forbidden' );
 rename( $deckFile, "$deckFile.saved" );
 isProblem( 'missing revision bytes', call( 'POST', $restore_url, 'alice' ), 409, 'revision_file_missing', '/deck' );
 eq( 'failed restore leaves record and visibility alone', array( call( 'GET', "/talks/{$talk['id']}" )[1]['deck'], $download( $deck['url'] )[0] ), array( null, 404 ) );
 file_put_contents( $deckFile, "Slide two\n" );
 isProblem( 'same-size corrupt revision bytes', call( 'POST', $restore_url, 'alice' ), 409, 'revision_file_missing', '/deck' );
+isProblem( 'a selected attachment also checks its retained bytes', call( 'POST', $file_url, 'alice', array( '_rev' => $review['_rev'] ) ), 409, 'revision_file_missing', '/deck' );
+eq( 'corrupt bytes remain retired after a field restore', array( call( 'GET', $talk_url, 'alice' )[1], $download( $deck['url'] )[0] ), array( $review, 404 ) );
 rename( "$deckFile.saved", $deckFile );
-[$status, $restored] = call( 'POST', $restore_url, 'alice' );
+$edit     = call( 'PATCH', $talk_url, 'bob', array( 'title' => 'Updated title' ) )[1];
+$conflict = call( 'POST', $restore_url, 'alice', array( '_rev' => $review['_rev'] ) );
+isProblem( 'a stale restore cannot reactivate the deck', $conflict, 409, 'stale_revision', '/_rev' );
+eq( 'the reviewer can see which field changed', $conflict[1]['changed']['fields'] ?? null, array( 'title' ) );
+$current = call( 'GET', $talk_url, 'alice' )[1];
+eq( 'the newer title, revision and retired file survive the conflict', array( $current['title'], $current['_rev'], $current['deck'], $download( $deck['url'] )[0] ), array( 'Updated title', $edit['_rev'], null, 404 ) );
+$only = array( '_rev' => $current['_rev'] );
+isProblem( 'a file restore needs the reviewed revision', call( 'POST', $file_url, 'alice' ), 422, 'invalid_input', '/_rev' );
+isProblem( 'a file restore cannot supply its own file id', call( 'POST', $file_url, 'alice', $only + array( 'deck' => $deck['id'] ) ), 422, 'invalid_input', '/deck' );
+isProblem( 'a file restore refuses a stale review', call( 'POST', $file_url, 'alice', array( '_rev' => $review['_rev'] ) ), 409, 'stale_revision', '/_rev' );
+isProblem( 'a record editor cannot restore an inaccessible file', call( 'POST', $file_url, 'bob', $only ), 403, 'forbidden' );
+isProblem( 'a file restore cannot roll back text', call( 'POST', "$restore_url/title", 'alice', $only ), 404, 'not_found' );
+isProblem( 'a blank file field supplies no attachment', call( 'POST', "$restore_url/backup", 'alice', $only ), 404, 'not_found' );
+$other_rev = \SpacePress\db()->revisions( 'talks', $nested['id'] )[0]['id'];
+isProblem( 'a revision from another record cannot supply the file', call( 'POST', "$talk_url/revisions/$other_rev/restore/deck", 'alice', $only ), 404, 'not_found' );
+eq( 'refused field restores preserve the record and retirement', array( call( 'GET', $talk_url, 'alice' )[1], $download( $deck['url'] )[0] ), array( $current, 404 ) );
+$pinned = call( 'PATCH', $talk_url, 'alice', array( 'title' => 'pinned' ) )[1];
+isProblem( 'a hook refusing the file rolls back the restore', call( 'POST', $file_url, 'alice', array( '_rev' => $pinned['_rev'] ) ), 409, 'reference_violation', '/deck' );
+eq( 'the refused write leaves the file retired and creates no revision', array( call( 'GET', $talk_url, 'alice' )[1], $download( $deck['url'] )[0] ), array( $pinned, 404 ) );
+$edit = call( 'PATCH', $talk_url, 'alice', array( 'title' => 'Updated title' ) )[1];
+[$status, $selected] = call( 'POST', $file_url, 'alice', array( '_rev' => $edit['_rev'] ) );
+eq( 'restore only the selected attachment', array( $status, $selected['title'] ?? null, $selected['deck'] ?? null ), array( 200, 'Updated title', $deck['id'] ) );
+eq( 'a file restore creates one revision changing just that field', call( 'GET', "$talk_url/revisions", 'alice' )[1][0]['changed'], array( 'deck' ) );
+eq( 'the file restore returns the current revision', $selected['_rev'] ?? null, call( 'GET', $talk_url, 'alice' )[1]['_rev'] );
+eq( 'only the restored attachment serves the retained bytes', $download( call( 'GET', "/files/decks/{$deck['id']}", 'alice' )[1]['url'] )[2], "Slide one\n" );
+call( 'DELETE', "/files/decks/{$deck['id']}", 'alice' );
+$current = call( 'GET', $talk_url, 'alice' )[1];
+[$status, $restored] = call( 'POST', $restore_url, 'alice', array( '_rev' => $current['_rev'] ) );
 eq( 'revision restores the file identity and bytes', array( $status, $restored['deck'] ?? null, $download( call( 'GET', "/files/decks/{$deck['id']}", 'alice' )[1]['url'] )[2] ), array( 200, $deck['id'], "Slide one\n" ) );
+eq( 'restore returns the new revision', $restored['_rev'] ?? null, call( 'GET', $talk_url, 'alice' )[1]['_rev'] );
 [, $fresh] = $upload( 'decks', 'temp', 't.txt', 'alice' );
 call( 'DELETE', "/files/decks/{$fresh['id']}", 'alice' );
 [$s] = $download( $fresh['url'] );
 eq( 'a still-valid signed url for a deleted file → 404', $s, 404 );
+
+// ================================================================ restoring one file through its ability
+
+/** A request to core's abilities routes, in the shape isProblem() takes. */
+$abilities = static function ( string $method, string $route, ?string $as, array $query = array(), ?array $input = null ) use ( $wp ): array {
+	$wp->actAs( $as );
+	try {
+		$request = new WP_REST_Request( $method, "/wp-abilities/v1/abilities$route" );
+		$request->set_query_params( $query );
+		if ( null !== $input ) {
+			$request->set_header( 'Content-Type', 'application/json' );
+			$request->set_body( (string) json_encode( array( 'input' => (object) $input ) ) );
+		}
+		$response = rest_do_request( $request );
+		$data     = json_decode( (string) json_encode( $response->get_data() ), true );
+	} finally {
+		wp_set_current_user( 0 );
+	}
+	return $response->is_error()
+		? array( $response->get_status(), array( 'code' => preg_replace( '/^sp_/', '', $data['code'] ) ) + ( $data['data'] ?? array() ) )
+		: array( $response->get_status(), $data );
+};
+$run       = static fn ( string $name, array $input, ?string $as ): array => $abilities( 'POST', "/talks/$name/run", $as, input: $input );
+$revisions = static fn ( string $kind, int $id ): array => $abilities( 'GET', "/talks/$kind-revisions/run", 'alice', array( 'input' => array( 'id' => $id ) ) )[1]['revisions'];
+$operations = array_column( \SpacePress\Wp\Abilities\Register::operations(), null, 'name' );
+eq(
+	'only a kind with revisions, updates and a writable file field has a file restore',
+	array_values( array_filter( array_keys( $operations ), static fn ( string $n ): bool => str_ends_with( $n, '-restore-file' ) ) ),
+	array( 'talks/notes-restore-file', 'talks/talks-restore-file', 'talks/briefs-restore-file' )
+);
+eq( 'an app\'s own action of that name stays', $run( 'notes-restore-file', array(), 'alice' ), array( 200, 'the app\'s own' ) );
+$input_of = static fn ( string $name ): array => array( $operations[ $name ]['input']['properties']['field']['enum'], $operations[ $name ]['input']['required'], isset( $operations[ $name ]['input']['properties']['takeover'] ) );
+$needs    = array( 'id', 'revision', 'field', '_rev' );
+eq( 'its input names the file fields and requires the reviewed row', array( $input_of( 'talks/talks-restore-file' ), $input_of( 'talks/briefs-restore-file' ) ), array( array( array( 'deck', 'backup' ), $needs, false ), array( array( 'deck', 'cover' ), $needs, true ) ) );
+$offered = static fn ( ?string $as ): array => array(
+	in_array( 'talks/talks-restore-file', array_column( $abilities( 'GET', '', $as, array( 'per_page' => 100, 'category' => 'talks' ) )[1], 'name' ), true ),
+	$abilities( 'GET', '/talks/talks-restore-file', $as )[0],
+);
+eq( 'it is listed for who may update the kind, and not for a reader', array( $offered( 'alice' ), $offered( 'sub' ) ), array( array( true, 200 ), array( false, 404 ) ) );
+eq( 'it is a write, so a read-only credential cannot run it', ! empty( wp_get_ability( 'talks/talks-restore-file' )->get_meta_item( 'annotations' )['readonly'] ), false );
+
+foreach ( array( 'talks', 'briefs' ) as $kind ) {
+	[, $old]  = $upload( 'decks', "old $kind", 'old.txt', 'alice' );
+	[, $new]  = $upload( 'decks', "new $kind", 'new.txt', 'alice' );
+	$second   = 'talks' === $kind ? 'backup' : 'cover';
+	$restore  = "$kind-restore-file";
+	$row      = call( 'POST', "/$kind", 'alice', array( 'title' => 'First', 'deck' => $old['id'], $second => $old['id'] ) )[1];
+	$one      = "/$kind/{$row['id']}";
+	$reviewed = call( 'GET', $one, 'alice' )[1];
+	$saved    = $revisions( $kind, $row['id'] )[0]['id'];
+	call( 'PATCH', $one, 'alice', array( 'title' => 'Second', 'deck' => $new['id'], $second => $new['id'] ) );
+	$current = call( 'GET', $one, 'alice' )[1];
+	$input   = array( 'id' => $row['id'], 'revision' => $saved, 'field' => 'deck', '_rev' => $current['_rev'] );
+	$history = count( $revisions( $kind, $row['id'] ) );
+
+	isProblem( "$kind: a review of an earlier row is stale", $run( $restore, array( '_rev' => $reviewed['_rev'] ) + $input, 'alice' ), 409, 'stale_revision', '/_rev' );
+	isProblem( "$kind: the reviewed row is required", $run( $restore, array_diff_key( $input, array( '_rev' => 1 ) ), 'alice' ), 422, 'invalid_input', '/_rev' );
+	isProblem( "$kind: a missing field never becomes a whole-row restore", $run( $restore, array_diff_key( $input, array( 'field' => 1 ) ), 'alice' ), 422, 'invalid_input', '/field' );
+	isProblem( "$kind: a field that is no file is refused", $run( $restore, array( 'field' => 'title' ) + $input, 'alice' ), 422, 'invalid_input', '/field' );
+	isProblem( "$kind: the revision is an id", $run( $restore, array( 'revision' => "$saved/restore" ) + $input, 'alice' ), 422, 'invalid_input', '/revision' );
+	isProblem( "$kind: a caller cannot name a file", $run( $restore, $input + array( 'deck' => $new['id'] ), 'alice' ), 422, 'invalid_input', '/deck' );
+	isProblem( "$kind: a revision the row does not have", $run( $restore, array( 'revision' => 999999 ) + $input, 'alice' ), 404, 'not_found' );
+	isProblem( "$kind: a visitor", $run( $restore, $input, null ), 401, 'unauthenticated' );
+	isProblem( "$kind: a reader", $run( $restore, $input, 'sub' ), 403, 'forbidden' );
+	isProblem( "$kind: an editor of the row who cannot read the file", $run( $restore, $input, 'bob' ), 403, 'forbidden' );
+	if ( 'briefs' === $kind ) {
+		$wp->actAs( 'bob' );
+		wp_set_post_lock( $row['id'] );
+		isProblem( 'briefs: a row somebody else is editing is locked', $run( $restore, $input, 'alice' ), 409, 'locked' );
+	}
+	eq( "$kind: no refusal changed the row or its history", array( call( 'GET', $one, 'alice' )[1], count( $revisions( $kind, $row['id'] ) ) ), array( $current, $history ) );
+
+	// Retired since: the restore makes the file readable again together with the write.
+	call( 'DELETE', "/files/decks/{$old['id']}", 'alice' );
+	eq( "$kind: an unlinked file is not served", call( 'GET', "/files/decks/{$old['id']}", 'alice' )[0], 404 );
+	[$status, $done] = $run( $restore, $input + ( 'briefs' === $kind ? array( 'takeover' => true ) : array() ), 'alice' );
+	eq( "$kind: only the chosen file goes back", array( $status, $done['deck'] ?? null, $done[ $second ] ?? null, $done['title'] ?? null ), array( 200, $old['id'], $new['id'], 'Second' ) );
+	$after = call( 'GET', $one, 'alice' )[1];
+	eq( "$kind: the answer is the stored row with its new token", array( $done['_rev'] ?? null, $after['deck'], $after['_rev'] !== $current['_rev'] ), array( $after['_rev'], $old['id'], true ) );
+	eq( "$kind: the old bytes are served again", $download( call( 'GET', "/files/decks/{$old['id']}", 'alice' )[1]['url'] )[2], "old $kind" );
+	$log = $revisions( $kind, $row['id'] );
+	eq( "$kind: it is one new revision of that field", array( count( $log ), $log[0]['changed'] ), array( $history + 1, array( 'deck' ) ) );
+	isProblem( "$kind: the same call again is stale", $run( $restore, $input + ( 'briefs' === $kind ? array( 'takeover' => true ) : array() ), 'alice' ), 409, 'stale_revision', '/_rev' );
+}
+
+// A hook that keeps another file undoes the restore, the file's visibility included.
+[, $old] = $upload( 'decks', 'old hooked', 'old.txt', 'alice' );
+[, $new] = $upload( 'decks', 'new hooked', 'new.txt', 'alice' );
+$row     = call( 'POST', '/talks', 'alice', array( 'title' => 'Hooked', 'deck' => $old['id'] ) )[1];
+$saved   = $revisions( 'talks', $row['id'] )[0]['id'];
+call( 'PATCH', "/talks/{$row['id']}", 'alice', array( 'title' => 'pinned', 'deck' => $new['id'] ) );
+call( 'DELETE', "/files/decks/{$old['id']}", 'alice' );
+$current = call( 'GET', "/talks/{$row['id']}", 'alice' )[1];
+isProblem( 'a hook that keeps another file refuses the restore', $run( 'talks-restore-file', array( 'id' => $row['id'], 'revision' => $saved, 'field' => 'deck', '_rev' => $current['_rev'] ), 'alice' ), 409, 'reference_violation', '/deck' );
+eq( '… and leaves the row and the unlinked file as they were', array( call( 'GET', "/talks/{$row['id']}", 'alice' )[1], call( 'GET', "/files/decks/{$old['id']}", 'alice' )[0] ), array( $current, 404 ) );
 
 eq(
 	'GET /_schema lists buckets without rules',

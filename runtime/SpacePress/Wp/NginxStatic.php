@@ -106,6 +106,10 @@ final class NginxStatic {
 		if ( class_exists( Preview::class, false ) && Preview::on() ) {
 			return false;
 		}
+		// The web server would answer without the app's own request rules.
+		if ( array() !== ( ( $plugin ?? Plugin::instance() )?->schema->requests() ?? array() ) ) {
+			return false;
+		}
 		// Never materialize restricted / private / coming-soon sites into publicly served uploads.
 		if ( ! RoutePlan::sitePublic() ) {
 			return false;

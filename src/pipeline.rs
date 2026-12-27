@@ -42,6 +42,8 @@ pub struct Built {
     pub warnings: Vec<String>,
     /// Declared WordPress plugins outside `wp_plugins/supported.json`; they still install.
     pub unsupported_plugins: Vec<String>,
+    /// Places in the app's code, or its packages, that can fail when PHP runs.
+    pub code_warnings: Vec<String>,
     /// CSS that browsers skip in the imported stylesheets, with its place.
     pub style_warnings: Vec<String>,
     pub hints: Vec<String>,
@@ -258,6 +260,7 @@ pub(crate) fn build_with_options(
     let react_islands;
     let wordpress_uses;
     let compile_hints;
+    let compile_warnings;
     let queried;
     let route_effects;
     let route_calls;
@@ -291,6 +294,19 @@ pub(crate) fn build_with_options(
     }
     if let Err(d) = resolve_meta(program, root, &mut ext, options.emit) {
         diagnostics.push(d);
+    }
+    if crate::app_plugin::guarded(&ext.schema) {
+        for asset in program.assets.values() {
+            if asset.emits_file()
+                && ext.schema.assets.contains_key(&asset.file)
+                && !crate::assets::for_pages(&asset.file, false)
+            {
+                diagnostics.push(
+                    Diag::new(Span::NONE, crate::app_plugin::outside_the_rules(&asset.source))
+                        .phase(diag::Code::Import),
+                );
+            }
+        }
     }
     // The loader collects imports in a hash map. Their order in generated PHP affects
     // the app hash in every public asset URL, even when the files are unchanged.
@@ -341,6 +357,7 @@ pub(crate) fn build_with_options(
         wordpress_uses = std::mem::take(&mut c.wordpress_uses);
         queried = std::mem::take(&mut c.queried);
         compile_hints = std::mem::take(&mut c.hints);
+        compile_warnings = std::mem::take(&mut c.warnings);
         for ((slot, name), root) in slots.iter().zip(&roots) {
             if let Slot::Hook { table, kind } = slot {
                 hooks
@@ -463,10 +480,12 @@ pub(crate) fn build_with_options(
     ext.hints.extend(page_only_calls);
     drop(roots);
     drop(ev);
-    for (span, hint) in compile_hints {
+    let placed = |(span, text): (Span, String)| {
         let (file, line, column) = diag::position(span, root).unwrap_or_default();
-        ext.hints.push(format!("{file}:{line}:{column}: {hint}"));
-    }
+        format!("{file}:{line}:{column}: {text}")
+    };
+    ext.hints.extend(compile_hints.into_iter().map(placed));
+    let code_warnings = compile_warnings.into_iter().map(placed).collect();
     let mut schema = std::mem::take(&mut ext.schema);
     for ((table, kind), list) in hooks {
         let (_, name) = list.into_iter().next().expect("one hook per kind");
@@ -503,6 +522,7 @@ pub(crate) fn build_with_options(
             | Slot::AppAccess { .. }
             | Slot::AppStaticParams { .. }
             | Slot::AppKept { .. }
+            | Slot::AppProxy
             | Slot::AppHandler { .. } => {
                 app::fill(&mut schema, &slot, &name);
             }
@@ -576,7 +596,9 @@ pub(crate) fn build_with_options(
                 shipped,
                 actions: analysis.server_actions.iter().cloned().collect(),
                 lazy_client: analysis.lazy_client(),
-                uploads: analysis.file_uploads.iter().cloned().collect(),
+                uploads: (analysis.file_uploads.iter().cloned())
+                    .chain(analysis.uploads.iter().map(|upload| upload.bucket.clone()))
+                    .collect(),
                 assets: analysis.assets.clone(),
                 live: !analysis.live.is_empty(),
             },
@@ -588,6 +610,7 @@ pub(crate) fn build_with_options(
         react_island_by_component.insert(component, namespace.clone());
         let mut entry = program
             .react_islands_manifest
+            .islands
             .get(&namespace)
             .cloned()
             .unwrap_or_default();
@@ -597,6 +620,7 @@ pub(crate) fn build_with_options(
         entry.router = router;
         schema.react_islands.insert(namespace, entry);
     }
+    schema.drawings.clone_from(&program.react_islands_manifest.drawings);
     // Components content may use as blocks, with their props as the block's attributes.
     let mut block_closures: std::collections::HashMap<(u32, u32, u32), String> = std::collections::HashMap::new();
     for BlockRoot {
@@ -615,6 +639,10 @@ pub(crate) fn build_with_options(
             Ok(mut block) => {
                 block.react_island = react_island_by_component.get(&component).cloned();
                 (block.styles, block.preloads) = crate::assets::styles_and_preloads(program, &[module]);
+                // An island brings its own when it renders.
+                block
+                    .styles
+                    .retain(|style| !style.starts_with(crate::schema::ISLAND_STYLES));
                 if let Some(fspan) = func_span {
                     block_closures.insert(fspan, block.name.clone());
                 }
@@ -831,6 +859,7 @@ pub(crate) fn build_with_options(
         references,
         plugins: ext.plugins,
         unsupported_plugins,
+        code_warnings,
         style_warnings: program
             .warnings
             .iter()

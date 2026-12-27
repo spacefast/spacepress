@@ -875,6 +875,14 @@ eq( 'with a migration pending, nothing is counted or queued, and the shape is le
 foreach ( $ledger as $row ) {
 	$wp->exec( 'INSERT INTO `{prefix}sp__migrations` (`' . implode( '`, `', array_keys( $row ) ) . '`) VALUES (' . implode( ', ', array_fill( 0, count( $row ), '?' ) ) . ')', array_values( $row ) );
 }
+\SpacePress\Wp\Migrator::locked(
+	$plugin->connection(),
+	'sp_search_shape',
+	static function () use ( $jobs, $pending_before ): void {
+		\SpacePress\Search\Index::reindexChanged();
+		eq( 'a second request leaves the pending rebuild to its owner', array( count( $jobs() ) - $pending_before, get_option( 'sp_search_shape', null ) ), array( 0, null ) );
+	}
+);
 \SpacePress\Search\Index::reindexChanged();
 check( 'once migrated, the check runs and records the shape', $plugin->migrated() && is_array( get_option( 'sp_search_shape', null ) ) );
 

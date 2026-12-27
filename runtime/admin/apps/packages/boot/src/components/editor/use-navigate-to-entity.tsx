@@ -1,6 +1,7 @@
 import { useMemo, useCallback, useEffect, useRef } from 'react';
 import { useNavigate, privateApis as routePrivateApis } from '@wordpress/route';
 import { unlock, useRouter } from '@spacepress-admin/admin-toolkit';
+import { switchable } from './pages/use-pages';
 
 const { useCanGoBack } = unlock( routePrivateApis );
 
@@ -68,9 +69,11 @@ export function useNavigateToEntity(
 	);
 
 	// Show back button only if we can go back AND current entity differs from the
-	// original entity, so we've navigated to a focus mode entity.
+	// original entity, so we've navigated to a focus mode entity. The page
+	// switcher opens pages side by side, never one inside another.
 	const isFocusModeEntity =
 		currentEntity &&
+		! switchable( currentEntity.postType ) &&
 		originalEditedEntity.current &&
 		( currentEntity.postType !== originalEditedEntity.current.postType ||
 			currentEntity.postId !== originalEditedEntity.current.postId );

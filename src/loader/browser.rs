@@ -142,6 +142,7 @@ pub(crate) fn frontend_plan(
     let enabled = program.browser.on()
         || super::package_names_frontend(&program.project.scoped(&*fs), &program.root).map_err(|d| vec![d])?;
     let islands = super::island_inputs(&program, &program.root)?;
+    let react_app = program.react_app.map(crate::layout::ReactApp::name);
     let mut browser = std::mem::take(&mut program.browser);
     let configured = browser.on();
     let imports = std::mem::take(&mut program.browser_imports).inputs();
@@ -156,6 +157,6 @@ pub(crate) fn frontend_plan(
         Vec::new()
     };
     Ok(serde_json::json!({"pageImports":{
-        "configured":configured, "entries":entries, "islands":islands, "styles":styles
+        "configured":configured, "entries":entries, "islands":islands, "styles":styles, "reactApp":react_app
     }}))
 }

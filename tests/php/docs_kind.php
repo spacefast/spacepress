@@ -36,7 +36,7 @@ function sp_test_query(): string
 add_action('template_redirect', static fn () => header('X-Test-Resolved: ' . sp_test_query()), PHP_INT_MIN);
 add_action('sp_app_rendered', static function (): void {
     if (isset($_SERVER['HTTP_X_TEST_TWIN'])) {
-        $twin = \SpacePress\Wp\AppRouter::instance()->twin(home_url('/docs/guides/' . $_SERVER['HTTP_X_TEST_TWIN'] . '/'));
+        $twin = \SpacePress\Wp\AppRouter::instance()->twin(\SpacePress\Wp\Address::of('/docs/guides/' . $_SERVER['HTTP_X_TEST_TWIN'] . '/'));
         header('X-Twin-Status: ' . $twin[0]);
     }
 });
@@ -474,6 +474,37 @@ $out['blocks preview'] = array(
 	preg_replace( '/[\x{200B}-\x{200D}\x{2060}-\x{2064}]/u', '', $marked ),
 	preg_match( '/[\x{2060}-\x{2064}]/u', (string) ( $plain->get_data()['rendered'] ?? '' ) ),
 );
+// A block showing records links to the rows this editor can edit. Ordinary renders,
+// including an editor's unmarked preview, have no Data navigation.
+$cards = static fn (): string => \SpacePress\Html::child(
+	\SpacePress\Render\CollectionLoop::render(
+		'docs',
+		null,
+		'all',
+		false,
+		null,
+		static fn ( $row ) => \SpacePress\Html::element( 'article', array( 'data-card' => (string) $row->p['id'] ), \SpacePress\Html::element( 'h2', array(), $row->p['title'] ) )
+	)
+);
+register_block_type( 'docskind/cards', array( 'render_callback' => $cards ) );
+$deny = static fn ( $caps, $cap, $user, $args ) => 'edit_post' === $cap && ( $args[0] ?? 0 ) === $intro ? array( 'do_not_allow' ) : $caps;
+add_filter( 'map_meta_cap', $deny, PHP_INT_MAX, 4 );
+wp_set_current_user( $site->userId( 'chief' ) );
+$linked   = $renderBlock( 'cards', array(), true )->get_data()['rendered'] ?? '';
+$unlinked = $renderBlock( 'cards', array(), false )->get_data()['rendered'] ?? '';
+remove_filter( 'map_meta_cap', $deny, PHP_INT_MAX );
+wp_set_current_user( 0 );
+$public = $cards();
+$items  = htmlXPath( $linked );
+if ( 1 !== $items->query( "//article[@data-card='$installPost' and @data-sp-collection='docs' and @data-sp-record='$installPost']/h2[not(@data-sp-record)]" )->length
+	|| 1 !== $items->query( "//article[@data-card='$intro' and not(@data-sp-collection or @data-sp-record)]" )->length ) {
+	throw new RuntimeException( 'Loop cards must link only to records the editor can edit.' );
+}
+foreach ( array( $unlinked, $public ) as $html ) {
+	if ( ! str_contains( $html, 'data-card=' ) || str_contains( $html, 'data-sp-collection=' ) || str_contains( $html, 'data-sp-record=' ) ) {
+		throw new RuntimeException( 'An unmarked loop must show the cards without their editor links.' );
+	}
+}
 // A value holding `} -->` can't end the block comment: the attributes are serialized as core does.
 $closer                 = \SpacePress\Sync\Markdown::toBlocks( "<Badge label=\"a } --> b\" />\n" );
 $out['blocks closer']   = array( substr_count( $closer, '-->' ), str_contains( $closer, 'a } \\u002d\\u002d\\u003e b' ), parse_blocks( $closer )[0]['attrs'], \SpacePress\Sync\Markdown::fromBlocks( $closer ) );

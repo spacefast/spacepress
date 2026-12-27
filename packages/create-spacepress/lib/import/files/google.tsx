@@ -1,4 +1,3 @@
-/** @jsxImportSource react */
 // Browser stand-ins for @next/third-parties/google. Yours to edit or replace.
 import { useEffect } from "react";
 import type { CSSProperties } from "react";

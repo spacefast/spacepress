@@ -221,6 +221,8 @@ test("parallel menu reads share one WordPress request per page and a failed read
 test("rendered HTML splits into one block per top-level node, with nothing lost", () => {
   const html = '<p>a &amp; b &#x2014; &hellip; &#99999999;</p><hr class="wp-block-separator"/><h2>Later</h2><div><div><p>A</p></div><p>B</p></div><ul><li>x<ul><li>y</li></ul></li><li>c</li></ul>tail text<figure><img src="i.png" alt=""></figure>';
   const blocks = emdash.blocksFromHtml(html);
+  const [photo] = emdash.blocksFromHtml('<figure><img src="/emdash-media/canal.png"></figure>');
+  assert.ok(photo._html.includes(process.env.SP_URL + "/emdash-media/canal.png"));
   assert.deepEqual(blocks.map((b) => b.style), ["normal", "normal", "h2", "normal", "normal", "normal", "normal"]);
   assert.equal(blocks[0].children[0].text.startsWith("a & b \u2014 \u2026"), true, blocks[0].children[0].text);
   assert.equal(blocks[2].children[0].text, "Later");
@@ -263,6 +265,96 @@ test("a draft reads through a signed preview link, and only with it", async () =
   assert.equal((await requestContext.run({ preview: link.token }, () => emdash.getComments(String(ids.draft)))).open, false);
 });
 
+test("embedded selection annotates only public rows and keeps signed changes scoped to their record", async () => {
+  const { onRequest } = await import("../src/emdash/middleware.js");
+  const read = async path => {
+    const url = new URL(path, "https://frontend.example");
+    return onRequest({ url, request: new Request(url, { headers: { "sec-fetch-dest": "iframe" } }) }, async () => {
+      const [{ entries }, { entry, isPreview }, draft, promotion] = await Promise.all([
+        emdash.getEmDashCollection("posts", { rendered: false }),
+        emdash.getEmDashEntry("posts", "first-light"),
+        emdash.getEmDashEntry("posts", "unfinished"),
+        emdash.getEmDashEntry("promotions", "spring-sale"),
+      ]);
+      return Response.json({
+        title: entry.data.title, byline: entry.data.byline, isPreview, draft: draft.entry?.data.title,
+        ref: entry.edit.title?.["data-emdash-ref"], content: emdash.getEditMeta(entry.data.content),
+        section: emdash.getEditMeta(promotion.entry.data.content),
+        cards: Object.fromEntries(entries.map(e => [e.id, { title: e.data.title, byline: e.data.byline, ref: e.edit.title?.["data-emdash-ref"] }])),
+      });
+    });
+  };
+  const [canvas, publicPage] = await Promise.all([read("/?sp_edit=1"), read("/?sp_edit=0")]);
+  assert.equal(canvas.headers.get("cache-control"), "private, no-store");
+  assert.equal(publicPage.headers.has("cache-control"), false);
+  assert.equal((await publicPage.json()).ref, undefined);
+  const page = await canvas.json();
+  assert.equal(page.draft, undefined);
+  assert.equal(page.isPreview, false);
+  assert.deepEqual(page.content, { collection: "posts", id: String(ids.first), field: "content" });
+  assert.equal(page.section.collection, "promotions");
+  assert.equal(page.section.field, "content");
+  assert.deepEqual(JSON.parse(page.ref), { collection: "posts", id: String(ids.first), status: "published", field: "title" });
+  assert.equal(page.cards["first-light"].ref, page.ref);
+  assert.equal(page.cards.unfinished, undefined);
+  await api("PATCH", `/posts/${ids.first}/staged`, { title: "Morning garden" });
+  const link = await api("POST", `/posts/${ids.first}/staged/preview`, {});
+  const preview = await (await read(`/?sp_edit=1&sp_preview=${encodeURIComponent(link.token)}`)).json();
+  assert.equal(preview.isPreview, true);
+  assert.equal(preview.title, "Morning garden");
+  assert.equal(preview.cards["first-light"].title, preview.title);
+  assert.equal(preview.byline.displayName, "Garden Desk");
+  assert.deepEqual(preview.cards["first-light"].byline, page.byline);
+  assert.equal(JSON.parse(preview.cards["first-light"].ref).hasDraft, true);
+  assert.deepEqual(preview.cards["seed-swap"], page.cards["seed-swap"]);
+  assert.equal((await emdash.getEmDashEntry("posts", "first-light")).entry.data.title, "First light");
+});
+
+test("custom post titles round-trip through signed preview and publication as plain text", async () => {
+  const { requestContext } = await import("../src/emdash/context.js");
+  const read = async () => (await emdash.getEmDashEntry("promotions", "spring-sale")).entry;
+  const current = await read();
+  const path = `/promotions/${current.data.id}/staged`;
+  await api("PATCH", path, { title: "Tulips &amp; roses &lt;2026&gt;" });
+  const { token } = await api("POST", path + "/preview", {});
+  const check = async () => {
+    const entry = await read();
+    const { entries } = await emdash.getEmDashCollection("promotions");
+    assert.equal(entry.data.title, "Tulips & roses <2026>");
+    assert.equal(entries.find(card => card.id === entry.id).data.title, entry.data.title);
+  };
+  await requestContext.run({ edit: true, preview: token, reads: new Map() }, check);
+  assert.equal((await read()).data.title, current.data.title);
+  await api("POST", path + "/promote", {});
+  await check();
+});
+
+test("a signed draft resolves newly assigned terms in order through public reads only", async () => {
+  const { requestContext } = await import("../src/emdash/context.js");
+  const a = await api("POST", "/topics", { name: "First", memo: "Editor notes" });
+  const b = await api("POST", "/topics", { name: "Second" });
+  const draft = await api("POST", "/promotions", {
+    title: "Autumn", content: [], gallery: [], topics: [a.id], status: "draft",
+  });
+  const path = `/promotions/${draft.id}/staged`;
+  await api("PATCH", path, { topics: [b.id, a.id] });
+  const { token } = await api("POST", path + "/preview", {});
+  const read = () => emdash.getEmDashEntry("promotions", "autumn");
+  const id = String(draft.id);
+  await requestContext.run({ preview: token, reads: new Map() }, async () => {
+    const { entry } = await read();
+    const terms = entry.data.terms.topics;
+    assert.deepEqual(terms.map(term => Number(term.id)), [b.id, a.id]);
+    assert.deepEqual(terms.map(term => term.label), ["Second", "First"]);
+    assert.equal(entry.data.topics.some(term => Object.hasOwn(term, "memo")), false);
+    assert.deepEqual(await emdash.getEntryTerms("promotions", id), terms);
+    const grouped = await emdash.getTermsForEntries("promotions", [id], "topics");
+    assert.deepEqual(grouped.get(id), terms);
+  });
+  assert.equal((await read()).entry, null);
+  assert.deepEqual(await emdash.getEntryTerms("promotions", id), []);
+});
+
 test("the session is never read from a cookie: a page served elsewhere has no WordPress nonce", async () => {
   assert.deepEqual(await emdash.getSession("wordpress_logged_in_x=forged"), { user: null });
 });
@@ -275,6 +367,11 @@ test("the middleware: admin redirect, comment forwarding, preview headers, prere
   });
   const page = () => Promise.resolve(new Response("page", { headers: { "content-type": "text/html" } }));
   assert.equal((await onRequest(context("/_emdash/admin"), page)).headers.get("location"), `${site.url}/wp-admin/`);
+  const edit = await onRequest(context("/_emdash/admin/edit/?path=%2Fwork%2Fhello"), page);
+  assert.equal(edit.headers.get("location"), `${site.url}/wp-admin/new/collections?canvas=%2Fwork%2Fhello`);
+  for (const invalid of ["//external.test", "/a/..//external.test", "/_emdash/admin/edit", "/?preview=x"]) {
+    assert.equal((await onRequest(context("/_emdash/admin/edit?path=" + encodeURIComponent(invalid)), page)).status, 400);
+  }
   assert.equal((await onRequest(context("/wp-comments-post.php"), page)).status, 405, "a GET is refused, not proxied");
   const posted = await onRequest(context("/wp-comments-post.php", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ comment_post_ID: String(ids.second), author: "Visitor", email: "v@example.test", comment: "Through Astro." }) }), page);

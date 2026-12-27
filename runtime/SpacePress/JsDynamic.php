@@ -9,6 +9,13 @@ trait JsDynamic {
 	/** The compiled method behind each function value {@see receiverFunction()} makes. */
 	private static ?\WeakMap $receiver_methods = null;
 
+	/** The function behind each bound one, and the arguments given with it. */
+	private static ?\WeakMap $bound = null;
+	/** The `length` of functions whose PHP parameters don't show it. */
+	private static ?\WeakMap $function_lengths = null;
+	/** Methods that Node 22 doesn't have either: code that asks whether they are there goes on without. */
+	private const NEWER = array( 'map.getOrInsert', 'map.getOrInsertComputed', 'date.toTemporalInstant' );
+
 	public static function set_function_properties( \Closure $callback, array $properties ): void {
 		self::$function_properties            ??= new \WeakMap();
 		self::$function_properties[ $callback ] = $properties;
@@ -57,7 +64,10 @@ trait JsDynamic {
 			if ( isset( self::$function_properties[ $receiver ] ) && array_key_exists( $name, self::$function_properties[ $receiver ] ) ) {
 				return self::$function_properties[ $receiver ][ $name ];
 			}
-			if ( in_array( $name, array( 'length', 'name', 'prototype', 'arguments', 'caller' ), true ) ) {
+			if ( 'length' === $name ) {
+				return self::function_length( $receiver );
+			}
+			if ( in_array( $name, array( 'name', 'prototype', 'arguments', 'caller' ), true ) ) {
 				throw new JsError( 'Function metadata is not supported', 'TypeError' );
 			}
 		}
@@ -68,6 +78,8 @@ trait JsDynamic {
 		$static  = $receiver instanceof JsNamespace && 'Object' !== $owner;
 		$surface = $static ? $owner : match ( $owner ) {
 			'RegExp' => 'regex', default => strtolower( $owner ) };
+		if ( $receiver instanceof JsIterator && 'return' === $name && ! $receiver->has_return() || in_array( "$surface.$name", self::NEWER, true ) ) {
+			return JsUndefined::Value; }
 		if ( ! Builtins::has( $surface, $name ) && ! in_array( $name, array( 'toString', 'valueOf' ), true ) ) {
 			if ( Builtins::has( 'object', $name ) ) {
 				throw new JsError( 'Unsupported inherited method ' . $name, 'TypeError' ); }
@@ -84,7 +96,9 @@ trait JsDynamic {
 				$is_static && Builtins::has( $owner, $name ) => static fn ( $thisArg, JsArray $args ) => self::dynamicStaticCall( $owner, $name, $args ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				default => static fn ( $thisArg, JsArray $args ) => self::dynamicBorrowedMethod( $owner, $thisArg, $name, $args ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			};
-			self::$dynamicMethods[ $key ] = self::invokerFunction( $invoke ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			$function                     = self::invokerFunction( $invoke );
+			$length                       = BuiltinLengths::of( $key );
+			self::$dynamicMethods[ $key ] = null === $length ? $function : self::with_length( $function, $length ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		}
 		return self::$dynamicMethods[ $key ]; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 	}
@@ -109,7 +123,8 @@ trait JsDynamic {
 			'URL' => $receiver instanceof JsUrl, 'URLSearchParams' => $receiver instanceof JsUrlSearchParams,
 			'WeakMap' => $receiver instanceof JsWeakMap, 'WeakSet' => $receiver instanceof JsWeakSet,
 			'Symbol' => $receiver instanceof JsSymbol,
-			'Function' => $receiver instanceof \Closure, 'Object' => $receiver instanceof JsObject,
+			'Function' => $receiver instanceof \Closure,
+			'Object' => $receiver instanceof JsObject || in_array( $name, array( 'hasOwnProperty', 'propertyIsEnumerable' ), true ),
 			default => false,
 		};
 		if ( ! $compatible ) {
@@ -194,6 +209,8 @@ trait JsDynamic {
 			if ( $value->has( $key ) ) {
 				return $value->get( $key );
 			}
+			if ( 'length' === $key && ! $value->hasStaticMethod( $key ) ) {
+				return $value->length(); }
 			return $value->hasStaticMethod( $key ) ? self::dynamicMethodValue( $value, $key ) : JsUndefined::Value;
 		}
 		if ( JsBinary::is( $value ) ) {
@@ -228,7 +245,7 @@ trait JsDynamic {
 			};
 		}
 		if ( $value instanceof FetchHeaders ) {
-			return self::method_thunk( $value, $key, array( 'get', 'has', 'set', 'append', 'delete', 'forEach' ) );
+			return self::method_thunk( $value, $key, array( 'get', 'has', 'set', 'append', 'delete', 'forEach', 'getSetCookie', 'keys', 'values', 'entries' ) );
 		}
 		if ( $value instanceof JsFormData ) {
 			return self::method_thunk( $value, $key, array( 'append', 'set', 'delete', 'get', 'getAll', 'has', 'forEach', 'keys', 'values', 'entries' ) );
@@ -255,6 +272,7 @@ trait JsDynamic {
 				'LOG10E'  => M_LOG10E,
 				'SQRT1_2' => M_SQRT1_2,
 				'SQRT2'   => M_SQRT2,
+				'f16round' => JsUndefined::Value,
 				default   => Builtins::has( 'Math', $key ) || in_array( $key, array( 'toString', 'valueOf' ), true )
 					? self::dynamicMethodValue( $value, $key )
 					: throw new JsError( 'Unsupported Math property ' . $key, 'TypeError' ),
@@ -299,6 +317,9 @@ trait JsDynamic {
 	/** A hidden own property; a lazy stack is formatted from the error's current name, message, and trace. */
 	private static function hiddenValue( JsObject $value, string $key ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$hidden = $value->hidden[ $key ];
+		if ( is_array( $hidden ) ) {
+			return isset( $hidden['get'] ) ? self::dynamicInvoke( $hidden['get'], $value, new JsArray() ) : JsUndefined::Value;
+		}
 		if ( 'stack' === $key && $hidden instanceof \stdClass && isset( $hidden->trace ) && is_array( $hidden->trace ) ) {
 			$hidden = $value->hidden['stack'] = SourceMap::format_trace_stack( self::str( $value ), $hidden->trace ); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
 		}
@@ -347,6 +368,12 @@ trait JsDynamic {
 		$key = self::key( $key );
 		if ( $target instanceof JsObject && array_key_exists( $key, $target->hidden ) ) {
 			$target->require_writable();
+			if ( is_array( $target->hidden[ $key ] ) ) {
+				if ( ! isset( $target->hidden[ $key ]['set'] ) ) {
+					throw new JsError( "Cannot set property $key of #<Object> which has only a getter", 'TypeError' ); }
+				self::dynamicInvoke( $target->hidden[ $key ]['set'], $target, new JsArray( array( $value ) ) );
+				return $value;
+			}
 			$target->hidden[ $key ] = $value;
 			return $value;
 		}
@@ -498,13 +525,29 @@ trait JsDynamic {
 	private static function dynamicDefineProperty( mixed $target, mixed $key, mixed $descriptor ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( ! is_object( $target ) || $target instanceof JsUndefined || $target instanceof JsSymbol ) {
 			throw new JsError( 'Object.defineProperty called on non-object', 'TypeError' ); }
-		if ( ! $descriptor instanceof JsObject ) {
-			throw new JsError( 'Property description must be an object', 'TypeError' ); }
-		foreach ( array( 'get', 'set' ) as $accessor ) {
-			if ( array_key_exists( $accessor, $descriptor->p ) ) {
-				throw new JsError( 'Accessor property descriptors are not supported', 'TypeError' ); }
+		$descriptor = self::read_descriptor( $descriptor );
+		$flag       = static fn ( string $name ): bool => array_key_exists( $name, $descriptor->p ) && self::truthy( $descriptor->p[ $name ] );
+		$accessor   = array_filter(
+			array(
+				'get' => $descriptor->p['get'] ?? null,
+				'set' => $descriptor->p['set'] ?? null,
+			),
+			static fn ( mixed $part ): bool => ! self::isNullish( $part )
+		);
+		if ( array() !== $accessor ) {
+			// Kept with the properties that nothing lists, so only one that isn't enumerable fits.
+			if ( ! $target instanceof JsObject || $target->is_frozen() || $key instanceof JsSymbol || $flag( 'enumerable' ) || array_key_exists( 'value', $descriptor->p ) || array_key_exists( 'writable', $descriptor->p ) ) {
+				throw new JsError( 'This accessor property descriptor is not supported', 'TypeError' );
+			}
+			foreach ( $accessor as $part ) {
+				if ( ! $part instanceof \Closure ) {
+					throw new JsError( 'Getter and setter must be functions', 'TypeError' ); }
+			}
+			$key = self::key( $key );
+			unset( $target->p[ $key ] );
+			$target->hidden[ $key ] = $accessor;
+			return $target;
 		}
-		$flag  = static fn ( string $name ): bool => array_key_exists( $name, $descriptor->p ) && self::truthy( $descriptor->p[ $name ] );
 		$value = array_key_exists( 'value', $descriptor->p ) ? $descriptor->p['value'] : JsUndefined::Value;
 		// A class prototype takes symbol-keyed data (brands); its string members are its methods.
 		if ( $target instanceof JsPrototype && null !== $target->class && $key instanceof JsSymbol ) {
@@ -540,6 +583,10 @@ trait JsDynamic {
 			if ( null !== $existing && ! $existing[4] ) {
 				throw new JsError( 'Cannot redefine property: ' . $key->descriptiveString(), 'TypeError' ); }
 			$target->symbols[ $id ] = array( $key, $value, $flag( 'enumerable' ), $flag( 'writable' ), $flag( 'configurable' ) );
+			return $target;
+		}
+		if ( $flag( 'writable' ) && $flag( 'configurable' ) && ! $flag( 'enumerable' ) && ! array_key_exists( self::key( $key ), $target->p ) ) {
+			$target->hidden[ self::key( $key ) ] = $value;
 			return $target;
 		}
 		if ( ! $flag( 'writable' ) || ! $flag( 'enumerable' ) || ! $flag( 'configurable' ) ) {
@@ -791,6 +838,16 @@ trait JsDynamic {
 		return $function;
 	}
 
+	/** `value instanceof String` and the like. Nothing here makes a String, Number, Boolean or BigInt object. */
+	public static function instanceOfGlobal( mixed $value, string $name ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Called by compiled PHP.
+		return match ( $name ) {
+			'Function' => 'function' === self::typeOf( $value ),
+			'Array'    => $value instanceof JsArray,
+			'Object'   => self::is_object_value( $value ) && ! ( $value instanceof JsObject && $value->nullPrototype ), // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			default    => false,
+		};
+	}
+
 	/** `value instanceof constructor` where the constructor is only known at run time. */
 	public static function dynamicInstanceof( mixed $value, mixed $constructor ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( $constructor instanceof JsClass ) {
@@ -806,6 +863,9 @@ trait JsDynamic {
 		}
 		if ( in_array( $constructor, Builtins::ERROR_CONSTRUCTORS, true ) ) {
 			return self::isError( $value, $constructor ); }
+		if ( $constructor instanceof \Closure && isset( self::$bound[ $constructor ] ) ) {
+			return self::dynamicInstanceof( $value, self::$bound[ $constructor ][0] );
+		}
 		if ( $constructor instanceof \Closure ) {
 			throw new JsError( 'instanceof with plain functions is not supported', 'TypeError' ); }
 		throw new JsError( "Right-hand side of 'instanceof' is not callable", 'TypeError' );
@@ -892,6 +952,14 @@ trait JsDynamic {
 			return self::dynamicCall( JsUndefined::Value, $args ); }
 		if ( ! $builtin && ( $receiver instanceof JsArray || $receiver instanceof JsArguments ) && array_key_exists( $name, $receiver->p ) ) {
 			return self::dynamicInvoke( $receiver->p[ $name ], $receiver, $args ); }
+		if ( 'hasOwnProperty' === $name || 'propertyIsEnumerable' === $name ) {
+			$owns = self::dynamicStaticCall( 'Object', 'hasOwn', new JsArray( array( $receiver, $get( 0 ) ) ) );
+			if ( ! $owns || 'hasOwnProperty' === $name ) {
+				return $owns; }
+			if ( $get( 0 ) instanceof JsSymbol || ! $receiver instanceof JsObject ) {
+				throw new JsError( 'propertyIsEnumerable supports text keys of plain objects', 'TypeError' ); }
+			return array_key_exists( self::key( $get( 0 ) ), $receiver->p );
+		}
 		if ( $receiver instanceof JsBigInt ) {
 			Builtins::check( 'bigint', $name, count( $a ) );
 			return match ( $name ) {
@@ -932,6 +1000,8 @@ trait JsDynamic {
 				'set', 'append' => $receiver->$name( $get( 0 ), $get( 1 ) ) ?? JsUndefined::Value,
 				'delete' => $receiver->delete( $get( 0 ) ) ?? JsUndefined::Value,
 				'forEach' => $receiver->forEach( self::callback( $get( 0 ), $get( 1 ) ) ) ?? JsUndefined::Value,
+				'getSetCookie' => $receiver->get_set_cookie(),
+				'keys', 'values', 'entries' => new JsIterator( $receiver->each( $name ), 'Headers Iterator' ),
 				default => throw new JsError( $name . ' is not a function', 'TypeError' ),
 			};
 		}
@@ -958,7 +1028,7 @@ trait JsDynamic {
 			return $receiver->call( $name, $a ); }
 		if ( JsBinary::is( $receiver ) ) {
 			return JsBinary::call( $receiver, $name, $a ); }
-		if ( $receiver instanceof JsConstructor && ! in_array( $name, array( 'call', 'apply', 'toString', 'valueOf' ), true ) ) {
+		if ( $receiver instanceof JsConstructor && ! in_array( $name, array( 'call', 'apply', 'bind', 'toString', 'valueOf' ), true ) ) {
 			return JsBinary::staticCall( $receiver->name, $name, $a ); }
 		if ( $receiver instanceof Node\Dispatch ) {
 			return $receiver->invoke( $name, $a );
@@ -978,15 +1048,18 @@ trait JsDynamic {
 			return self::dynamicStaticCall( $receiver->name, $name, $args ); }
 		if ( 'toFixed' === $name && ( is_int( $receiver ) || is_float( $receiver ) ) ) {
 			return self::toFixed( $receiver, $get( 0, 0 ) ); }
+		if ( 'toPrecision' === $name && ( is_int( $receiver ) || is_float( $receiver ) ) ) {
+			return self::to_precision( $receiver, $get( 0 ) ); }
+		if ( 'toExponential' === $name && ( is_int( $receiver ) || is_float( $receiver ) ) ) {
+			return self::to_exponential( $receiver, $get( 0 ) ); }
 		if ( 'toLocaleString' === $name && ( is_int( $receiver ) || is_float( $receiver ) || $receiver instanceof JsArray ) ) {
 			return self::toLocaleString( $receiver, $get( 0 ), $get( 1 ) ); }
 		if ( 'toString' === $name ) {
 			if ( ( is_int( $receiver ) || is_float( $receiver ) ) && $get( 0 ) !== JsUndefined::Value && ( $radix = self::toInteger( self::toNumber( $get( 0 ) ) ) ) !== 10 ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 				if ( $radix < 2 || $radix > 36 ) {
 					throw new JsError( 'toString() radix must be between 2 and 36', 'RangeError' ); }
-				// Integer digits are exact in every base; fractional digits depend on the engine.
 				if ( ! is_int( $receiver ) || abs( $receiver ) > 9007199254740991 ) {
-					throw new JsError( 'Number.toString radix is supported for safe integers only', 'TypeError' ); }
+					return self::radix_digits( (float) $receiver, (int) $radix ); }
 				return ( $receiver < 0 ? '-' : '' ) . base_convert( (string) abs( $receiver ), 10, (int) $radix );
 			}
 			if ( $receiver instanceof JsArray ) {
@@ -1008,13 +1081,8 @@ trait JsDynamic {
 			$values = 'call' === $name ? array_slice( $a, 1 ) : self::dynamicApplyArguments( $get( 1 ) );
 			return self::dynamicInvoke( $receiver, $get( 0 ), new JsArray( $values ) );
 		}
-		if ( $receiver instanceof \Closure && 'bind' === $name ) {
-			if ( self::builtin_method_value( 'Set', 'has' ) !== $receiver ) {
-				throw new JsError( 'Function.bind only supports Set.prototype.has', 'TypeError' );
-			}
-			$bound_receiver = $get( 0 );
-			$bound_args     = array_slice( $a, 1 );
-			return static fn ( ...$later ) => self::dynamicInvoke( $receiver, $bound_receiver, new JsArray( array_merge( $bound_args, $later ) ) );
+		if ( ( $receiver instanceof \Closure || $receiver instanceof JsClass || $receiver instanceof JsConstructor ) && 'bind' === $name ) {
+			return self::bind( $receiver, $get( 0 ), array_slice( $a, 1 ) );
 		}
 		if ( $receiver instanceof JsDate ) {
 			return match ( $name ) {
@@ -1074,6 +1142,7 @@ trait JsDynamic {
 				'forEach' => self::collectionForEach( $receiver, self::callback( $get( 0 ), $get( 1 ) ) ),
 				'values', 'keys' => new JsIterator( $receiver->valuesIterator(), 'Set Iterator' ),
 				'entries' => new JsIterator( $receiver->entriesIterator(), 'Set Iterator' ),
+				'union', 'intersection', 'difference', 'symmetricDifference', 'isSubsetOf', 'isSupersetOf', 'isDisjointFrom' => self::set_method( $receiver, $name, $get( 0 ) ),
 				default => throw new JsError( $name . ' is not a function', 'TypeError' ),
 			};
 		}
@@ -1118,8 +1187,7 @@ trait JsDynamic {
 			};
 		}
 		if ( $receiver instanceof JsIterator ) {
-			return match ( $name ) {
-				'next' => $receiver->next(), default => throw new JsError( $name . ' is not a function', 'TypeError' ) };
+			return $receiver->call( $name, $a );
 		}
 		if ( $receiver instanceof JsArray && in_array( $name, array( 'keys', 'values', 'entries' ), true ) ) {
 			return new JsIterator( self::arrayIterator( $receiver, $name ), 'Array Iterator' );
@@ -1142,11 +1210,12 @@ trait JsDynamic {
 			return match ( $name ) {
 				'toUpperCase' => mb_strtoupper( $receiver, 'UTF-8' ), 'toLowerCase' => mb_strtolower( $receiver, 'UTF-8' ),
 				'trim' => self::trim( $receiver ), 'trimStart' => self::trimStart( $receiver ), 'trimEnd' => self::trimEnd( $receiver ),
-				'charAt' => self::charAt( $receiver, self::toNumber( $get( 0, 0 ) ) ),
+				'charAt' => self::charAt( $receiver, self::toNumber( $get( 0, 0 ) ) ), 'normalize' => self::normalize( $receiver, $get( 0 ) ),
 				'at' => self::strAt( $receiver, self::toNumber( $get( 0, 0 ) ) ) ?? JsUndefined::Value,
 				'padStart', 'padEnd' => self::dynamicPad( $receiver, $name, $get( 0 ), $get( 1 ) ),
 				'charCodeAt' => self::dynamicCharCodeAt( $receiver, self::toNumber( $get( 0, 0 ) ) ),
 				'slice' => self::slice( $receiver, self::toNumber( $get( 0, 0 ) ), $get( 1 ) === JsUndefined::Value ? null : self::toNumber( $get( 1 ) ) ),
+				'substr' => self::substr( $receiver, self::toNumber( $get( 0, 0 ) ), $get( 1 ) === JsUndefined::Value ? null : self::toNumber( $get( 1 ) ) ),
 				'substring' => self::substring( $receiver, self::toNumber( $get( 0, 0 ) ), $get( 1 ) === JsUndefined::Value ? null : self::toNumber( $get( 1 ) ) ),
 				'includes', 'startsWith', 'endsWith' => self::stringSearch( $receiver, $name, $get( 0 ), $get( 1 ) ),
 				'indexOf' => self::indexOf( $receiver, self::str( $get( 0 ) ), self::toNumber( $get( 1, 0 ) ) ),
@@ -1156,6 +1225,14 @@ trait JsDynamic {
 				'match' => self::strMatch( $receiver, $get( 0 ) instanceof RegExp ? $get( 0 ) : new RegExp( $get( 0 ) === JsUndefined::Value ? '' : self::str( $get( 0 ) ) ) ),
 				'repeat' => self::repeat( $receiver, self::toNumber( $get( 0, 0 ) ) ),
 				'concat' => $receiver . implode( '', array_map( self::str( ... ), $a ) ),
+				'trimLeft' => self::trimStart( $receiver ), 'trimRight' => self::trimEnd( $receiver ),
+				'toLocaleUpperCase', 'toLocaleLowerCase' => JsCase::convert( $receiver, $get( 0 ), 'toLocaleUpperCase' === $name ),
+				'codePointAt' => self::code_point_at( $receiver, $get( 0 ) ),
+				'matchAll' => self::match_all( $receiver, $get( 0 ) ),
+				'search' => self::search( $receiver, $get( 0 ) ),
+				// Only half an emoji given to a replace() callback isn't well formed; no other text can hold one.
+				'isWellFormed' => RegExp::whole( $receiver, true ) === RegExp::whole( $receiver, false ),
+				'toWellFormed' => RegExp::whole( $receiver, false ),
 				'localeCompare' => JsIntl::locale_compare( $receiver, self::str( $get( 0 ) ), $get( 1 ), $get( 2 ) ),
 				default => throw new JsError( $name . ' is not a function', 'TypeError' ),
 			};
@@ -1166,9 +1243,13 @@ trait JsDynamic {
 				'pop', 'shift' => array() === $receiver->a ? JsUndefined::Value : self::{$name}( $receiver ),
 				'reverse', 'toReversed' => self::{$name}( $receiver, ...$a ),
 				'flat' => self::dynamicFlat( $receiver, $get( 0 ) ),
-				'find', 'findLast' => self::dynamicArrayFind( $receiver, $name, self::callback( $get( 0 ) ) ),
-				'forEach' => self::forEach( $receiver, self::callback( $get( 0 ) ) ),
-				'map', 'filter', 'some', 'every', 'findIndex', 'findLastIndex', 'flatMap' => self::{$name}( $receiver, self::callback( $get( 0 ) ) ),
+				'find', 'findLast' => self::dynamicArrayFind( $receiver, $name, self::callback( $get( 0 ), $get( 1 ) ) ),
+				'forEach' => self::forEach( $receiver, self::callback( $get( 0 ), $get( 1 ) ) ),
+				'map', 'filter', 'some', 'every', 'findIndex', 'findLastIndex', 'flatMap' => self::{$name}( $receiver, self::callback( $get( 0 ), $get( 1 ) ) ),
+				'reduceRight' => self::reduce_right( $receiver, self::callback( $get( 0 ) ), ...array_slice( $a, 1, 1 ) ),
+				'toSpliced' => self::to_spliced( $receiver, $a ),
+				'with' => self::with_item( $receiver, $get( 0 ), $get( 1 ) ),
+				'copyWithin' => self::copy_within( $receiver, $get( 0 ), $get( 1 ), $get( 2 ) ),
 				'reduce' => count( $a ) < 2 ? self::reduce( $receiver, self::callback( $get( 0 ) ) ) : self::reduce( $receiver, self::callback( $get( 0 ) ), $a[1] ),
 				'sort', 'toSorted' => self::{$name}( $receiver, $get( 0 ) === JsUndefined::Value ? null : self::callback( $get( 0 ) ) ),
 				'fill' => self::dynamicFill( $receiver, $get( 0 ), $get( 1 ), $get( 2 ) ),
@@ -1367,6 +1448,95 @@ trait JsDynamic {
 		return $result;
 	}
 
+	/** `Object.create( prototype, descriptors )`. */
+	private static function object_create( mixed $prototype, mixed $descriptors ): JsObject {
+		if ( null !== $prototype && ! $prototype instanceof JsPrototype ) {
+			throw new JsError( 'Object.create supports null, Object.prototype and the prototypes of compiled classes', 'TypeError' );
+		}
+		$made = new JsObject( array(), $prototype?->class, null === $prototype );
+		return JsUndefined::Value === $descriptors ? $made : self::define_properties( $made, $descriptors );
+	}
+
+	/** `Object.defineProperties( target, descriptors )`. */
+	private static function define_properties( mixed $made, mixed $descriptors ): mixed {
+		if ( ! self::is_object_value( $made ) ) {
+			throw new JsError( 'Object.defineProperties called on non-object', 'TypeError' );
+		}
+		if ( ! $descriptors instanceof JsObject ) {
+			throw new JsError( 'Property descriptors must be given as an object', 'TypeError' );
+		}
+		// Every descriptor is read before the first property is made.
+		$read = array();
+		foreach ( self::ownKeys( $descriptors->p ) as $key ) {
+			// Reading one before it can have removed this one.
+			if ( array_key_exists( $key, $descriptors->p ) ) {
+				$read[] = array( (string) $key, self::read_descriptor( $descriptors->p[ $key ] ) ); }
+		}
+		foreach ( $descriptors->symbols as [$symbol, $descriptor, $enumerable] ) {
+			if ( $enumerable ) {
+				$read[] = array( $symbol, self::read_descriptor( $descriptor ) ); }
+		}
+		foreach ( $read as [$key, $descriptor] ) {
+			self::dynamicDefineProperty( $made, $key, $descriptor );
+		}
+		return $made;
+	}
+
+	/** A property descriptor's own copy: JavaScript reads each part, a getter or an inherited one too, in this order. */
+	private static function read_descriptor( mixed $descriptor ): JsObject {
+		if ( ! self::is_object_value( $descriptor ) ) {
+			throw new JsError( 'Property description must be an object: ' . self::str( $descriptor ), 'TypeError' );
+		}
+		$parts = array();
+		foreach ( array( 'enumerable', 'configurable', 'value', 'writable', 'get', 'set' ) as $part ) {
+			if ( self::hasProperty( $part, $descriptor ) ) {
+				$parts[ $part ] = self::dynamicGet( $descriptor, $part ); }
+		}
+		foreach ( array( 'get', 'set' ) as $part ) {
+			if ( array_key_exists( $part, $parts ) && JsUndefined::Value !== $parts[ $part ] && 'function' !== self::typeOf( $parts[ $part ] ) ) {
+				throw new JsError( 'Getter and setter must be functions', 'TypeError' ); }
+		}
+		if ( ( array_key_exists( 'get', $parts ) || array_key_exists( 'set', $parts ) ) && ( array_key_exists( 'value', $parts ) || array_key_exists( 'writable', $parts ) ) ) {
+			throw new JsError( 'Invalid property descriptor. Cannot both specify accessors and a value or writable attribute', 'TypeError' );
+		}
+		return new JsObject( $parts );
+	}
+
+	/** `Object.getOwnPropertyDescriptors( value )`. */
+	private static function own_descriptors( mixed $value ): JsObject {
+		if ( ! $value instanceof JsObject || $value->is_frozen() ) {
+			throw new JsError( 'Object.getOwnPropertyDescriptors supports plain objects and compiled class instances that are not frozen', 'TypeError' );
+		}
+		$data = static fn ( mixed $held, bool $enumerable, bool $writable = true, bool $configurable = true ): JsObject => new JsObject(
+			array(
+				'value'        => $held,
+				'writable'     => $writable,
+				'enumerable'   => $enumerable,
+				'configurable' => $configurable,
+			)
+		);
+		$out  = new JsObject();
+		foreach ( self::ownKeys( $value->p + $value->hidden ) as $key ) {
+			$held           = $value->hidden[ $key ] ?? null;
+			$out->p[ $key ] = match ( true ) {
+				array_key_exists( $key, $value->p ) => $data( $value->p[ $key ], true ),
+				is_array( $held ) => new JsObject(
+					array(
+						'get'          => $held['get'] ?? JsUndefined::Value,
+						'set'          => $held['set'] ?? JsUndefined::Value,
+						'enumerable'   => false,
+						'configurable' => false,
+					)
+				),
+				default => $data( self::hiddenValue( $value, (string) $key ), false ),
+			};
+		}
+		foreach ( $value->symbols as [$symbol, $held, $enumerable, $writable, $configurable] ) {
+			$out->define_symbol( $symbol, $data( $held, $enumerable, $writable, $configurable ) );
+		}
+		return $out;
+	}
+
 	private static function get_prototype_of( mixed $value ): ?JsPrototype {
 		if ( $value instanceof JsPrototype ) {
 			return $value->class?->parent_prototype(); }
@@ -1410,6 +1580,8 @@ trait JsDynamic {
 			}
 			if ( 'of' === $method ) {
 				return new JsArray( $a ); }
+			if ( 'fromAsync' === $method ) {
+				return self::array_from_async( $get( 0 ), $get( 1 ), $get( 2 ) ); }
 		}
 		if ( 'String' === $owner && 'raw' === $method ) {
 			return self::stringRaw( ...$a ); }
@@ -1418,27 +1590,20 @@ trait JsDynamic {
 		if ( 'String' === $owner && 'fromCodePoint' === $method ) {
 			return self::fromCodePoint( ...$a ); }
 		if ( 'Reflect' === $owner && 'ownKeys' === $method ) {
-			$target = $get( 0 );
-			if ( $target instanceof JsPrototype ) {
-				throw new JsError( 'Reflect.ownKeys on a prototype is not supported', 'TypeError' ); }
-			if ( $target instanceof JsObject ) {
-				$keys = array_map( 'strval', self::ownKeys( $target->hidden + $target->p ) );
-				foreach ( $target->symbols as [$symbol] ) {
-					$keys[] = $symbol; }
-				return new JsArray( $keys );
-			}
-			if ( $target instanceof JsError ) {
-				return $target->own_keys( false );
-			}
-			if ( $target instanceof JsArray ) {
-				$keys   = array_map( 'strval', array_keys( $target->a ) );
-				$keys[] = 'length';
-				foreach ( $target->p as $key => $_ ) {
-					$keys[] = (string) $key;
-				}
-				return new JsArray( $keys );
-			}
-			throw new JsError( 'Reflect.ownKeys needs an object', 'TypeError' );
+			return self::own_property_keys( $get( 0 ) );
+		}
+		if ( 'Reflect' === $owner && 'has' === $method ) {
+			if ( ! self::is_object_value( $get( 0 ) ) ) {
+				throw new JsError( 'Reflect.has called on non-object', 'TypeError' ); }
+			return self::hasProperty( $get( 1 ), $get( 0 ) );
+		}
+		if ( 'Reflect' === $owner && 'apply' === $method ) {
+			if ( self::isNullish( $get( 2 ) ) ) {
+				throw new JsError( 'CreateListFromArrayLike called on non-object', 'TypeError' ); }
+			return self::dynamicInvoke( $get( 0 ), $get( 1 ), new JsArray( self::dynamicApplyArguments( $get( 2 ) ) ) );
+		}
+		if ( 'groupBy' === $method ) {
+			return self::group_by( $owner, $get( 0 ), $get( 1 ) );
 		}
 		if ( 'Object' === $owner ) {
 			$source = $get( 0 );
@@ -1455,6 +1620,29 @@ trait JsDynamic {
 					return $source;
 				}
 				throw new JsError( 'Object.freeze only supports arrays, object instances and primitives', 'TypeError' );
+			}
+			if ( 'isFrozen' === $method ) {
+				return ! self::is_object_value( $source ) || $source instanceof JsArray && $source->frozen || $source instanceof JsObject && $source->is_frozen();
+			}
+			if ( 'getOwnPropertyNames' === $method ) {
+				return self::own_property_names( $source );
+			}
+			if ( 'getOwnPropertySymbols' === $method ) {
+				self::requirePresent( $source );
+				return new JsArray( $source instanceof JsObject ? array_column( $source->symbols, 0 ) : array() );
+			}
+			if ( 'defineProperties' === $method ) {
+				return self::define_properties( $source, $get( 1 ) );
+			}
+			if ( 'is' === $method ) {
+				$other = $get( 1 );
+				return self::sameValueZero( $source, $other ) && ! ( ( is_float( $source ) || is_float( $other ) ) && self::isNegZero( $source ) !== self::isNegZero( $other ) );
+			}
+			if ( 'create' === $method ) {
+				return self::object_create( $source, $get( 1 ) );
+			}
+			if ( 'getOwnPropertyDescriptors' === $method ) {
+				return self::own_descriptors( $source );
 			}
 			if ( 'getPrototypeOf' === $method ) {
 				return self::get_prototype_of( $source ); }
@@ -1550,6 +1738,7 @@ trait JsDynamic {
 				'hypot' => self::hypot( ...$n ),
 				'imul' => self::imul( $x, $n[1] ?? 0 ),
 				'clz32' => self::clz32( $x ),
+				'fround' => self::n( unpack( 'g', pack( 'g', $x ) )[1] ),
 				'sqrt' => sqrt( $x ), 'sign' => self::sign( $x ),
 				default => throw new JsError( 'Unsupported Math method ' . $method, 'TypeError' ),
 			};
@@ -1572,16 +1761,25 @@ trait JsDynamic {
 			return match ( $method ) {
 				'isFinite' => self::isFinite( $get( 0 ) ), 'isInteger' => self::isInteger( $get( 0 ) ),
 				'isNaN' => is_float( $get( 0 ) ) && is_nan( $get( 0 ) ),
+				'isSafeInteger' => self::isInteger( $get( 0 ) ) && abs( $get( 0 ) ) <= 9007199254740991,
 				'parseFloat' => self::parseFloat( self::str( $get( 0 ) ) ), 'parseInt' => self::parseInt( self::str( $get( 0 ) ), $get( 1 ) === JsUndefined::Value ? null : self::toNumber( $get( 1 ) ) ),
 				default => throw new JsError( 'Unsupported Number method ' . $method, 'TypeError' ),
 			};
 		}
 		if ( 'JSON' === $owner ) {
-			if ( $get( 1 ) !== JsUndefined::Value && $get( 1 ) !== null ) {
-				throw new JsError( 'JSON replacer and reviver are not supported', 'TypeError' ); }
+			$source = $get( 0 );
+			$space  = is_string( $get( 2 ) ) || is_int( $get( 2 ) ) || is_float( $get( 2 ) ) ? $get( 2 ) : null;
+			if ( 'stringify' === $method && $get( 1 ) instanceof JsArray ) {
+				return self::json_picked( $source, $get( 1 ), $space ) ?? JsUndefined::Value;
+			}
+			if ( 'stringify' === $method && $get( 1 ) instanceof \Closure ) {
+				$source = self::jsonReplaced( new JsObject( array( '' => $source ) ), '', $source, $get( 1 ), new \SplObjectStorage() );
+			}
 			return match ( $method ) {
-				'parse' => self::jsonParse( self::str( $get( 0 ) ) ),
-				'stringify' => self::jsonStringify( $get( 0 ), is_string( $get( 2 ) ) || is_int( $get( 2 ) ) || is_float( $get( 2 ) ) ? $get( 2 ) : null ) ?? JsUndefined::Value,
+				'parse' => $get( 1 ) instanceof \Closure && self::takes_two( $get( 1 ) )
+					? self::json_revived( new JsObject( array( '' => self::jsonParse( self::str( $source ) ) ) ), '', $get( 1 ) )
+					: self::jsonParse( self::str( $source ) ),
+				'stringify' => self::jsonStringify( $source, $space ) ?? JsUndefined::Value,
 				default => throw new JsError( 'Unsupported JSON method ' . $method, 'TypeError' ),
 			};
 		}
@@ -1599,21 +1797,82 @@ trait JsDynamic {
 	}
 
 	public static function dynamicRegExpExec( RegExp $regexp, string $value ): ?JsArray { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$match = $regexp->execMatch( $value );
+		$subject = $regexp->subject( $value );
+		$match   = $regexp->execMatch( $subject );
 		if ( null === $match ) {
 			return null; }
-		[$start, $end, $captures, $groups] = $match;
-		$result                            = new JsArray( array( substr( $value, $start, $end - $start ), ...array_map( static fn ( $v ) => $v ?? JsUndefined::Value, $captures ) ) );
-		$result->p                         = array(
-			'index'  => self::length( substr( $value, 0, $start ) ) + (int) ( $match[4] ?? false ),
-			'input'  => $value,
-			'groups' => $regexp->hasNamedGroups() ? new JsObject( array_map( static fn ( $v ) => $v ?? JsUndefined::Value, $groups ), null, true ) : JsUndefined::Value,
-		);
-		return $result;
+		return self::match_result( $regexp, $subject, $value, $match );
+	}
+
+	/** `Array( n )` for code that reads its places as undefined; any other argument is the one element. */
+	public static function emptySlots( mixed $length ): JsArray { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Called by compiled PHP, as the helpers around it.
+		if ( ! is_int( $length ) && ! is_float( $length ) ) {
+			return new JsArray( array( $length ) );
+		}
+		if ( $length < 0 || $length > 4294967295 || floor( (float) $length ) !== (float) $length ) {
+			throw new JsError( 'Invalid array length', 'RangeError' );
+		}
+		return new JsArray( 0 === (int) $length ? array() : array_fill( 0, (int) $length, JsUndefined::Value ) );
+	}
+
+	/** An object from a module, which stays as the build saw it. */
+	public static function frozen( JsObject $value ): JsObject {
+		$value->freeze();
+		return $value;
+	}
+
+	/** `Object( value )`: an object as it is, or a new one for null and undefined. */
+	public static function toObject( JsArray $args ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Called by compiled PHP, as the helpers around it.
+		$value = $args->a[0] ?? JsUndefined::Value;
+		if ( self::isNullish( $value ) ) {
+			return new JsObject();
+		}
+		if ( ! self::is_object_value( $value ) ) {
+			throw new JsError( 'Object() around text, a number, a boolean, a symbol or a bigint is not supported', 'TypeError' );
+		}
+		return $value;
+	}
+
+	/** `key in Object( value )`, which also answers for the objects JavaScript puts around text, numbers and booleans. */
+	public static function inObject( mixed $key, mixed $value ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Called by compiled PHP, as the helpers around it.
+		if ( self::is_object_value( $value ) ) {
+			return self::hasProperty( $key, $value ); }
+		if ( self::isNullish( $value ) ) {
+			return self::hasProperty( $key, new JsObject() ); }
+		if ( JsSymbol::wellKnown( 'iterator' ) === $key ) {
+			return is_string( $value ); }
+		throw new JsError( 'Only Symbol.iterator can be looked for in Object() around text, a number or a boolean', 'TypeError' );
+	}
+
+	/** `Array( ...args )`. */
+	public static function arrayConstructor( JsArray $args ): JsArray { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Called by compiled PHP, as the helpers around it.
+		if ( 1 !== count( $args->a ) ) {
+			return $args;
+		}
+		$made = self::emptySlots( $args->a[0] );
+		if ( array() !== $made->a && ( is_int( $args->a[0] ) || is_float( $args->a[0] ) ) ) {
+			throw new JsError( 'A list with empty places is not supported. Use Array.from({ length: n }, () => value)', 'TypeError' );
+		}
+		return $made;
+	}
+
+	/** `new Name(...)` for an ordinary function: an object of its own as `this`, unless it returns another one. */
+	public static function constructFunction( \Closure $function, JsArray $args ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, Universal.NamingConventions.NoReservedKeywordParameterNames.functionFound -- Called by compiled PHP, as the helpers around it.
+		$made   = new JsObject();
+		$result = self::dynamicInvoke( $function, $made, $args );
+		return self::is_object_value( $result ) ? $result : $made;
 	}
 
 	/** A constructor supplied by JavaScript must be an actual constructor value. */
 	public static function construct_value( mixed $constructor, JsArray $args ): mixed {
+		if ( $constructor instanceof \Closure && isset( self::$bound[ $constructor ] ) ) {
+			[$target, $first] = self::$bound[ $constructor ];
+			return self::construct_value( $target, new JsArray( array_merge( $first, $args->a ) ) );
+		}
+		// Only a function that reads `this` is known not to be an arrow function.
+		if ( $constructor instanceof \Closure && isset( self::$receiver_methods[ $constructor ] ) && 'Function' === self::function_tag( $constructor ) ) {
+			return self::constructFunction( $constructor, $args );
+		}
 		if ( ! $constructor instanceof JsClass && ! $constructor instanceof Node\Ctor && ! $constructor instanceof JsConstructor ) {
 			throw new JsError( 'Value is not a supported constructor', 'TypeError' );
 		}
@@ -1765,8 +2024,10 @@ trait JsDynamic {
 		if ( '==' === $operator || '!=' === $operator ) {
 			$equal = self::looseEq( $left, $right );
 			return '==' === $operator ? $equal : ! $equal; }
-		$left  = self::dynamicPrimitive( $left );
-		$right = self::dynamicPrimitive( $right );
+		// A date is text only beside `+`. Every other operator reads its number: `pass.expires < now`.
+		$hint  = '+' === $operator ? 'default' : 'number';
+		$left  = self::dynamicPrimitive( $left, $hint );
+		$right = self::dynamicPrimitive( $right, $hint );
 		if ( $left instanceof JsBigInt || $right instanceof JsBigInt ) {
 			return self::bigintBinary( $operator, $left, $right ); }
 		if ( in_array( $operator, array( '&', '|', '^', '<<', '>>', '>>>' ), true ) ) {

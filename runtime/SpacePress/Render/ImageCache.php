@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace SpacePress\Render;
 
 use SpacePress\Live\Versions;
+use SpacePress\Wp\Address;
 use SpacePress\Wp\CompositeStore;
 use SpacePress\Wp\Connection;
 use SpacePress\Wp\DbError;
@@ -133,9 +134,9 @@ final class ImageCache {
 		}
 		try {
 			if ( null !== $old && $old !== $image && Images::managed( $old ) && self::slot( $old ) === self::slot( $image ) ) {
-				Cache::record( $old, array(), replacing: static fn () => self::retire( $old ) );
+				Cache::record( Address::from( $old ), array(), replacing: static fn () => self::retire( $old ) );
 			}
-			return Cache::record( $image, $reads, $also, replacing: static fn () => self::retire( $image ) );
+			return Cache::record( Address::from( $image ), $reads, $also, replacing: static fn () => self::retire( $image ) );
 		} catch ( DbError ) {
 			return false;
 		}
@@ -151,7 +152,7 @@ final class ImageCache {
 		$db   = $store->db;
 		$slot = self::slot( $image );
 		$dir  = self::directory();
-		if ( null === $dir || Cache::asked() || strlen( $image ) > 2046 || ! Cache::shareable( $image, array() ) || ! wp_mkdir_p( $dir ) || ! is_writable( $dir ) ) {
+		if ( null === $dir || Cache::asked() || strlen( $image ) > 2046 || ! Cache::shareable( Address::from( $image ), array() ) || ! wp_mkdir_p( $dir ) || ! is_writable( $dir ) ) {
 			$before = self::versions( $db, $slot );
 			$bytes  = $generate();
 			return self::versions( $db, $slot ) === $before ? $bytes : null;

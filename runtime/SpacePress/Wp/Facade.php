@@ -18,6 +18,7 @@ use SpacePress\Js;
  *   PATCH  /wp-json/spacepress/v1/<kind>/<id>     → POST /wp/v2/<base>/<id>
  *   DELETE /wp-json/spacepress/v1/<kind>/<id>     → DELETE /wp/v2/<base>/<id> (post kinds: force)
  *   GET    /wp-json/spacepress/v1/me              → GET  /wp/v2/users/me      { id, name, role } + the user's row
+ *   GET/POST /wp-json/spacepress/v1/agents/<name> → current conversation, new message or approval decision
  *   POST   /wp-json/spacepress/v1/actions/<name>  → /wp-abilities/v1/abilities/<app>/<name>/run (GET if readonly)
  *   GET/PATCH /wp-json/spacepress/v1/<global>      → the global's get/update Ability, through the same run route
  *   GET/PATCH /wp-json/spacepress/v1/settings      → GET /wp/v2/settings (public fields from the index for others)
@@ -137,7 +138,7 @@ final class Facade {
 			'rest_allowed_cors_headers',
 			static fn ( array $headers, mixed $request = null ): array => $request instanceof \WP_REST_Request
 			&& self::cors_route( (string) $request->get_route() )
-			? array_merge( $headers, array( 'Idempotency-Key', 'SpacePress-Signature', 'Last-Event-ID', 'If-None-Match', 'Tus-Resumable', 'Upload-Length', 'Upload-Offset', 'Upload-Metadata', 'Upload-Checksum', 'X-HTTP-Method-Override' ) ) : $headers,
+			? array_merge( $headers, array( 'Idempotency-Key', 'SpacePress-Signature', 'Last-Event-ID', 'If-None-Match', 'Tus-Resumable', 'Upload-Length', 'Upload-Offset', 'Upload-Metadata', 'Upload-Checksum', 'X-HTTP-Method-Override', 'Prefer' ) ) : $headers,
 			10,
 			2
 		);
@@ -260,6 +261,12 @@ final class Facade {
 
 			return self::json( 200, array( 'data' => Kinds::describe( $plugin ) ) );
 		}
+		if ( 'agents' === $name && 2 === count( $segments ) && isset( $plugin->schema->raw()['agents'][ $segments[1] ] ) ) {
+			\SpacePress\App::allow( $method, array( 'GET', 'HEAD', 'POST' ) );
+			$data = Agents\Conversation::request( $plugin, $segments[1], 'POST' === $method ? self::body( $body ) : null );
+
+			return self::json( 200, array( 'data' => $data ) );
+		}
 		$history = array( 'sync', 'pages', 'history' ) === $segments;
 		if ( $history || array( 'sync', 'pages', 'export' ) === $segments ) {
 			\SpacePress\App::allow( $method, array( 'GET' ) );
@@ -278,7 +285,16 @@ final class Facade {
 			) : ContentPages::changes( $query, $history );
 			if ( $tsx && ! isset( $data['next'] ) && ( $include_tsx || ! $history ) ) {
 				$remaining = 50 - max( 0, $offset - $after );
-				$more      = EditableTsx::changes( max( 0, $after - $offset ), $history, $remaining, $components );
+				try {
+					$more = EditableTsx::changes( max( 0, $after - $offset ), $history, $remaining, $components );
+				} catch ( HttpError $error ) {
+					// An earlier CLI still gets the Markdown first.
+					if ( $include_tsx || ! $data['records'] ) {
+						throw $error;
+					}
+					$data['next'] = $offset;
+					return self::json( 200, array( 'data' => $data ) );
+				}
 				if ( ! $include_tsx && $more['records'] ) {
 					// Legacy sync and push use the same export. Let sync pull Markdown,
 					// then stop the push check at the first page of pending TSX edits.
@@ -405,7 +421,7 @@ final class Facade {
 
 			return self::list( $kind, $query );
 		}
-		if ( in_array( $kind['type'], array( 'post', 'table' ), true ) && ( $segments[2] ?? null ) === 'revisions' && count( $segments ) <= 5 ) {
+		if ( in_array( $kind['type'], array( 'post', 'table' ), true ) && ( $segments[2] ?? null ) === 'revisions' && count( $segments ) <= 6 ) {
 			self::gate( $kind, 'update' );
 
 			return self::revisions( $kind, $method, self::id( $kind, $segments[1] ), array_slice( $segments, 3 ), $query, $body );
@@ -881,7 +897,7 @@ final class Facade {
 	}
 
 	/** One run of the app's ability `<app>/<ability>` with $input (a JSON object) through core's run route. */
-	private static function ability( Plugin $plugin, string $ability, string $input, string $missing ): mixed {
+	public static function ability( Plugin $plugin, string $ability, string $input, string $missing, ?string $receipt = null ): mixed {
 		$name   = Abilities\Register::kebab( $plugin->schema->name() ) . '/' . $ability;
 		$object = wp_get_ability( $name ) ?? throw HttpError::notFound( $missing );
 		self::body( $input ); // a JSON object, or the facade's 400/422
@@ -895,14 +911,18 @@ final class Facade {
 		} else {
 			$request->set_query_params( array( 'input' => json_decode( trim( $input ) === '' ? '{}' : $input, true ) ) );
 		}
-		self::forward_idempotency_key( $request );
+		if ( null === $receipt ) {
+			self::forward_idempotency_key( $request );
+		} else {
+			$request->set_header( 'idempotency-key', $receipt );
+		}
 		// The only elevation the facade makes: for this one run, an `agents: false` ability (hidden
 		// from core REST discovery and MCP) is shown to core's run route, which still runs every check
 		// of its own (input, permission callback, output). Nothing else the facade dispatches sees it.
 		$previous      = self::$running;
 		self::$running = $name;
 		try {
-			$response = Abilities\Register::withSentInput( $name, $input, static fn () => self::run( $request ) );
+			$response = Abilities\Register::withSentInput( $name, $input, static fn () => self::run( $request ), null === $receipt ? null : $request );
 		} finally {
 			self::$running = $previous;
 		}
@@ -1245,7 +1265,7 @@ final class Facade {
 	}
 
 	/**
-	 * `/<kind>/<id>/revisions[/<rid>[/restore]]` over core's `/wp/v2/<type>/<id>/revisions` (core's
+	 * `/<kind>/<id>/revisions[/<rid>[/restore[/<field>]]]` over core's `/wp/v2/<type>/<id>/revisions` (core's
 	 * revisions controller, SpacePress's snapshot and field masks on each one, CoreAccess::prepareChild).
 	 * A restore is the revision's row as an update of the post through its core route, so the update
 	 * rule, validation and hooks decide it exactly as any other edit. Needs SpacePress's update rule.
@@ -1282,6 +1302,29 @@ final class Facade {
 				'id'   => (int) $user->ID,
 				'name' => (string) $user->display_name,
 			) : null;
+		};
+		// Form the response and its token while the write still holds the row lock. After commit,
+		// a second writer could otherwise give the first writer's row a newer revision token.
+		$restore = static function ( int $rid ) use ( $db, $viewer, $collection, $kind, $id, $rest, $method, $body ): array {
+			if ( 'restore' !== $rest[1] || count( $rest ) > 3 ) {
+				throw HttpError::notFound( 'No such revisions route' );
+			}
+			\SpacePress\App::allow( $method, array( 'POST' ) );
+			$input = self::body( $body );
+			$row   = $db->transaction(
+				static function () use ( $db, $viewer, $collection, $kind, $id, $rid, $input, $rest ): mixed {
+					$restored = $db->asActor( $viewer->user, static fn (): array => Rev::restore( $db, $collection, $id, $rid, $viewer, $input, $rest[2] ?? null ) );
+					if ( 'table' === $kind['type'] ) {
+						return self::rev( $kind, PostMeta::row( $collection, $restored ) );
+					}
+					// Core's item read masks the restored post for this viewer.
+					$item = self::dispatch( 'GET', "{$kind['route']}/" . rawurlencode( (string) $id ), self::context( $kind ) );
+
+					return self::rev( $kind, Kinds::row( $kind, $item ) );
+				}
+			);
+
+			return self::json( 200, array( 'data' => $row ) );
 		};
 		if ( 'table' === $kind['type'] ) {
 			if ( array() === $rest ) {
@@ -1326,23 +1369,8 @@ final class Facade {
 
 				return self::json( 200, array( 'data' => $db->revision( $collection, $id, $rid, $viewer ) ) );
 			}
-			if ( 'restore' !== $rest[1] || count( $rest ) !== 2 ) {
-				throw HttpError::notFound( 'No such revisions route' );
-			}
-			\SpacePress\App::allow( $method, array( 'POST' ) );
-			[, $rev, $takeover] = Rev::split( self::body( $body ) );
-			$restored           = Rev::guarded(
-				$collection,
-				$id,
-				$rev,
-				$takeover,
-				$viewer,
-				static fn (): array => $db->transaction(
-					static fn (): array => $db->asActor( $viewer->user, static fn (): array => $db->restoreRevision( $collection, $id, $rid, $viewer ) )
-				)
-			);
 
-			return self::json( 200, array( 'data' => self::rev( $kind, PostMeta::row( $collection, $restored ) ) ) );
+			return $restore( $rid );
 		}
 		if ( array() === $rest ) {
 			\SpacePress\App::allow( $method, array( 'GET', 'HEAD' ) );
@@ -1440,29 +1468,8 @@ final class Facade {
 
 			return self::json( 200, array( 'data' => $row ) );
 		}
-		if ( 'restore' !== $rest[1] || count( $rest ) !== 2 ) {
-			throw HttpError::notFound( 'No such revisions route' );
-		}
-		\SpacePress\App::allow( $method, array( 'POST' ) );
-		// Db::restoreRevision checks field permissions for staged snapshots. Core's item read
-		// masks the restored row for this viewer.
-		// Core has no REST restore route; wp-admin restores with wp_restore_post_revision, and this
-		// write is wp_update_post too (WpPostStore), so WordPress's own save hooks fire as for it.
-		// Under the item's revision token and edit lock, like any other update (Rev::guarded).
-		[, $rev, $takeover] = Rev::split( self::body( $body ) );
-		Rev::guarded(
-			$collection,
-			$id,
-			$rev,
-			$takeover,
-			$viewer,
-			static fn (): mixed => $db->transaction(
-				static fn (): mixed => $db->asActor( $viewer->user, static fn (): mixed => $db->restoreRevision( $collection, $id, $rid, $viewer ) )
-			)
-		);
-		$restored = self::dispatch( 'GET', "{$kind['route']}/" . rawurlencode( (string) $id ), self::context( $kind ) );
 
-		return self::json( 200, array( 'data' => self::rev( $kind, Kinds::row( $kind, $restored ) ) ) );
+		return $restore( $rid );
 	}
 
 	/** @return array{int, int} the `from` and `to` revision versions (or ids) of a revisions diff */
@@ -1685,6 +1692,19 @@ final class Facade {
 		return array( $status, array( 'Content-Type' => 'application/json; charset=utf-8' ) + self::PRIVATE, (string) Js::jsonStringify( $body ) );
 	}
 
+	/**
+	 * Names that Next.js and the stand-in for `next/server` give a meaning of their own, such as "this proxy lets the
+	 * request through". Next.js 16.4.5 takes the same list from every request (`filterInternalHeaders` in
+	 * next/dist/server/lib/server-ipc/utils.js), or a proxy that copies the request's headers into its answer would
+	 * let the visitor decide.
+	 */
+	private const INTERNAL_HEADERS = array( 'x-middleware-rewrite', 'x-middleware-redirect', 'x-middleware-set-cookie', 'x-middleware-skip', 'x-middleware-override-headers', 'x-middleware-next', 'x-now-route-matches', 'x-matched-path', 'x-nextjs-data', 'x-next-resume-state-length', 'next-resume' );
+	/**
+	 * Names by which an answer tells the web server or a cache in front of it what to do: send this file, keep this
+	 * for everyone, use this status. An app may answer with them, and never with a visitor's.
+	 */
+	private const SERVER_HEADERS = '/\A(?:status|x-sendfile|x-lighttpd-send-file|surrogate-control|cdn-cache-control|(?:x-accel|x-litespeed|a8c)-.*)\z/';
+
 	/** @return array<string, string> lower-cased request headers, as SpacePress's handlers read them */
 	public static function headers(): array {
 		$headers = array();
@@ -1702,6 +1722,7 @@ final class Facade {
 			}
 		}
 
-		return $headers;
+		$headers = array_diff_key( $headers, array_flip( self::INTERNAL_HEADERS ) );
+		return array_filter( $headers, static fn ( string $name ): bool => 1 !== preg_match( self::SERVER_HEADERS, $name ), ARRAY_FILTER_USE_KEY );
 	}
 }

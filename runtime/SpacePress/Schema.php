@@ -270,6 +270,39 @@ final class Schema {
 		return ( $this->raw['pings'] ?? true ) !== false;
 	}
 
+	/**
+	 * `headers`, `redirects`, `rewrites` and what `trailingSlash` adds to them, compiled (Wp\RequestRules).
+	 *
+	 * @return array{headers?: list<array>, redirects?: list<array>, beforeFiles?: list<array>, afterFiles?: list<array>, fallback?: list<array>}
+	 */
+	public function requests(): array {
+		return $this->raw['requests'] ?? array();
+	}
+
+	/**
+	 * The file types the web server sends by itself, in an app whose rules run before its files, and null in any other.
+	 *
+	 * @return ?list<string>
+	 */
+	public function guarded(): ?array {
+		return $this->raw['guarded'] ?? null;
+	}
+
+	/** `trailingSlash: false`: a page's one address has no slash at its end. */
+	public function trailing_slash(): bool {
+		return ( $this->raw['trailingSlash'] ?? true ) !== false;
+	}
+
+	/** `wordpressUrls: false`: feeds, archives, search and the rest are off ({@see Wp\WordPressUrls}). */
+	public function wordpress_urls(): bool {
+		return ( $this->raw['wordpressUrls'] ?? true ) !== false;
+	}
+
+	/** Whether the config says how addresses end. */
+	public function trailing_slash_set(): bool {
+		return isset( $this->raw['trailingSlash'] );
+	}
+
 	public function auth(): array {
 		return $this->raw['auth'] ?? array(
 			'collection' => null,
@@ -312,6 +345,11 @@ final class Schema {
 	 */
 	public function reactIslands(): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches schema camelCase getter convention.
 		return $this->raw['reactIslands'] ?? array();
+	}
+
+	/** A digest of what the build drew for an imported app's pages (`sp/app/drawn/`), if anything. */
+	public function drawings(): ?string {
+		return $this->raw['drawings'] ?? null;
 	}
 
 	/**

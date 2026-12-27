@@ -391,6 +391,15 @@ function wp_plugin_build_apps_discover_routes() {
 			),
 		),
 		array(
+			'path' => '/reviews/$id',
+			'content_module' => 'spacepress-admin-review',
+			'route_module' => null,
+			'before_load' => false,
+			'name' => 'review',
+			'has_content_asset' => true,
+			'has_route_asset' => false,
+		),
+		array(
 			'path' => '/screens/$id',
 			'content_module' => 'spacepress-admin-screen',
 			'route_module' => null,

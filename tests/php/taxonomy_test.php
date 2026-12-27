@@ -10,6 +10,8 @@ declare(strict_types=1);
  * (docs/decisions/2026-11-11-authoring-surface.md, rulings 25-34).
  */
 
+use SpacePress\Wp\Staged;
+
 require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 
@@ -782,6 +784,35 @@ check( 'listing URLs keeps unqualified shared term IDs ambiguous', is_wp_error( 
 	problem( 'a cookie for an unrelated protected post opens nothing here', fn () => $probe->delete( 'tags', array( 'id' => $other['id'] ), false, $viewer ), 409, 'reference_violation' );
 	unset( $_COOKIE[ 'wp-postpass_' . COOKIEHASH ] );
 } )();
+
+// A staged relationship lives on the revision, never in the published post's term table.
+$first  = $db->insert( 'tags', array( 'name' => 'Original label' ), true )[0]['id'];
+$second = $db->insert( 'tags', array( 'name' => 'Added label' ), true )[0]['id'];
+$item   = $db->insert(
+	'posts',
+	array(
+		'title'  => 'Review',
+		'labels' => array( $first ),
+	),
+	true
+)[0];
+$labels = static fn (): array => wp_get_object_terms( $item['id'], 'sp_tags', array( 'fields' => 'ids', 'orderby' => 'term_order' ) );
+$draft  = Staged::stage( 'posts', $item['id'], array( 'title' => 'New title' ), $editorViewer );
+Staged::promote( 'posts', $item['id'], $editorViewer, $draft['_rev'] );
+eq( 'publishing a title edit keeps the live relationships', $labels(), array( $first ) );
+$next   = array( $second, $first );
+$draft  = Staged::stage( 'posts', $item['id'], array( 'labels' => $next ), $editorViewer );
+eq( 'a staged list keeps its IDs and order', $draft['row']['labels'], $next );
+$draft = Staged::stage( 'posts', $item['id'], array( 'title' => 'Reviewed' ), $editorViewer );
+eq( 'a later title edit keeps the staged list', $draft['row']['labels'], $next );
+eq( 'staging leaves the live relationships alone', $labels(), array( $first ) );
+Staged::promote( 'posts', $item['id'], $editorViewer, $draft['_rev'] );
+eq( 'WordPress receives the ordered list', $labels(), $next );
+Staged::stage( 'posts', $item['id'], array( 'labels' => array() ), $editorViewer );
+eq( 'an empty staged list is an explicit clear', Staged::get( 'posts', $item['id'], $editorViewer )['row']['labels'], array() );
+eq( 'an explicit clear also waits for promotion', $labels(), $next );
+Staged::promote( 'posts', $item['id'], $editorViewer );
+eq( 'promoting an explicit clear removes only the links', $labels(), array() );
 
 $wp->startServer();
 eq( '/wp/v2/sp_topics ignores sp_status', wpCoreList( $wp, $wp->appPassword( 'ed' ), 'sp_topics', 'sp_status=draft' ), wpCoreList( $wp, $wp->appPassword( 'ed' ), 'sp_topics' ) );

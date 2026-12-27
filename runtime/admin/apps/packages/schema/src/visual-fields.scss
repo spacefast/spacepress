@@ -1,0 +1,42 @@
+.sp-visual-fields {
+	&, .sp-visual-rows, .sp-visual-row, .sp-visual-image {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		gap: 12px;
+	}
+
+	.sp-visual-row {
+		background: var(--sp-card);
+		border-radius: var(--sp-radius);
+		padding: 8px;
+	}
+
+	.sp-visual-row .sp-visual-row { background: var(--sp-bg); }
+	.sp-visual-row:has(> [aria-expanded="true"]) { padding-bottom: 16px; }
+	.sp-visual-toggle {
+		justify-content: space-between;
+		text-align: start;
+		white-space: normal;
+		overflow-wrap: anywhere;
+		height: auto;
+		min-height: var(--sp-button-height);
+	}
+	.sp-visual-actions {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 4px;
+	}
+	.sp-visual-image img {
+		width: 100%;
+		max-height: 180px;
+		object-fit: contain;
+		border-radius: var(--sp-radius-md);
+	}
+	.sp-visual-image [role="alert"] { color: var(--sp-destructive-text); }
+	.sp-visual-image strong { font-weight: 500; }
+	@media (pointer: coarse) {
+		.sp-visual-toggle { min-height: 44px; }
+		input, textarea { font-size: 16px; }
+	}
+}

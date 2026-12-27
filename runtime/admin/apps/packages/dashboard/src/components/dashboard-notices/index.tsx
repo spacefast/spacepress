@@ -1,4 +1,5 @@
-import { Button, Stack } from '@wordpress/ui';
+import { Stack } from '@wordpress/ui';
+import { Button } from '@spacepress-admin/design-system';
 import type { ReactNode } from 'react';
 import { Notice } from '@wordpress/components';
 import { useDashboardContext } from '../dashboard/context';
@@ -32,8 +33,8 @@ export function DashboardNotice( {
 						{ actions.map( ( action ) => (
 							<Button
 								key={ action.id }
-								variant="solid"
-								size="compact"
+								variant="default"
+								size="sm"
 								onClick={ () =>
 									onNoticeAction?.( id, action.id )
 								}

@@ -1,0 +1,20 @@
+---
+interface Props { title: string; description: string; year: number }
+const { title, description, year } = Astro.props;
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+  </head>
+  <body>
+    <main style="max-width:720px;margin:44px auto;color:#183636">
+      <img src="/ridge.svg" width="72" height="32" alt="The ridge" />
+      <h1>{title}</h1>
+      <slot />
+      <footer>{year + 1}</footer>
+    </main>
+  </body>
+</html>

@@ -647,7 +647,7 @@ final class Sitemap {
 					continue;
 				}
 				$path = KindUrls::instance()?->path( $kind, $post );
-				if ( null === $path || true === AppRouter::instance()?->guarded( $path, $post->post_type ) ) {
+				if ( null === $path || true === AppRouter::instance()?->guarded( Address::of( $path ), $post->post_type ) ) {
 					continue;
 				}
 				$out[] = $id;
@@ -761,7 +761,7 @@ final class Sitemap {
 		}
 		$out = array();
 		foreach ( array_slice( self::app_paths( $plugin ), ( $page - 1 ) * self::APP_PAGES, self::APP_PAGES ) as [$route, $path] ) {
-			$head = AppRouter::instance()?->visitor_head( $route, $path );
+			$head = AppRouter::instance()?->visitor_head( $route, Address::of( $path ) );
 			if ( null === $head || ( $head['robots']['index'] ?? true ) === false ) {
 				continue;
 			}

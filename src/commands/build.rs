@@ -28,7 +28,7 @@ pub(super) fn build_site(
 fn build_site_with(
     project: &Path,
     frozen: bool,
-    bundle: impl FnOnce(&Path, &str, &[loader::ReactIslandInput]) -> Result<(), Diag>,
+    bundle: impl FnOnce(&Path, &str, &[loader::ReactIslandInput], &serde_json::Value) -> Result<(), Diag>,
 ) -> Result<(Built, Option<crate::frontend::Prepared>), Vec<Diag>> {
     let frontend = crate::frontend::prepare_build(project)?;
     let islands = frontend.as_ref().map_or(&[][..], |assets| assets.islands.as_slice());
@@ -54,12 +54,15 @@ fn build_site_with(
                 format!("couldn't write the browser modules: {e}"),
             )]
         })?;
-        bundle(project, built.layout.root(), islands).map_err(|d| vec![d])?;
+        let shared = frontend
+            .as_ref()
+            .map_or(serde_json::Value::Null, |assets| assets.shared.clone());
+        bundle(project, built.layout.root(), islands, &shared).map_err(|d| vec![d])?;
         let mut manifest =
             loader::read_react_islands(&program.project.scoped(&loader::Disk), &program.root, &built.layout)
                 .map_err(|d| vec![d])?;
         for (name, entry) in &mut built.schema.react_islands {
-            let Some(mut bundled) = manifest.remove(name) else {
+            let Some(mut bundled) = manifest.islands.remove(name) else {
                 return Err(vec![Diag::new(
                     Span::NONE,
                     format!("missing React island `{name}` in the frontend build"),
@@ -69,6 +72,7 @@ fn build_site_with(
             bundled.router = entry.router;
             *entry = bundled;
         }
+        built.schema.drawings = manifest.drawings;
     }
     Ok((built, frontend))
 }
@@ -400,6 +404,9 @@ fn zip_plugin(directory: &Path) -> std::io::Result<()> {
     if std::fs::symlink_metadata(&archive).is_ok() {
         std::fs::remove_file(&archive)?;
     }
+    // The archive lies beside the folder, where a site that gets all of wp-content would serve it.
+    let private = format!("{}/", crate::app_plugin::PRIVATE_DIR);
+    files.retain(|(rel, _)| !rel.starts_with(&private) && rel != crate::app_plugin::PRIVATE_MAP);
     let mut writer = zip::ZipWriter::new(std::fs::File::create(archive)?);
     for (rel, _) in files {
         writer
@@ -564,7 +571,7 @@ pub(super) fn emit_wp_content(project: &Path, root: &Path, built: &Built) -> std
     if !built.schema.admin {
         remove_plugin(&plugins.join("spacepress-admin"))?;
     }
-    let (schema_php, app) = app_files(project, &migrations_dir(project, &built.layout), built)?;
+    let (schema_php, app) = app_files(project, &migrations_dir(project, &built.layout), built, Vec::new())?;
     let mut versions = serde_json::Map::new();
     for slug in generated {
         let directory = plugins.join(&slug);
@@ -574,7 +581,14 @@ pub(super) fn emit_wp_content(project: &Path, root: &Path, built: &Built) -> std
             // own plugins are the same bytes for every app (embedded from runtime/);
             // tests/php/runtime_lint.php lints those once, so a build doesn't run `php -l` on
             // hundreds of unchanged files.
-            php_lint(&changed).map_err(std::io::Error::other)?;
+            // A file of public/ that PHP sends is no code, and can be larger than PHP's memory.
+            let data = directory.join(crate::app_plugin::PRIVATE_DIR);
+            let code: Vec<PathBuf> = changed
+                .iter()
+                .filter(|path| !path.starts_with(&data))
+                .cloned()
+                .collect();
+            php_lint(&code).map_err(std::io::Error::other)?;
             if !changed.is_empty() || !directory.with_extension("zip").is_file() {
                 zip_plugin(&directory)?;
             }
@@ -809,6 +823,9 @@ pub(crate) fn check(project: &Path, frozen: bool, types: bool) -> (serde_json::V
     }
     let mut envelope = serde_json::to_value(envelope).expect("diagnostic envelope serializes");
     if let Ok(built) = &built {
+        if !built.code_warnings.is_empty() {
+            envelope["warnings"] = serde_json::json!(built.code_warnings);
+        }
         // Each plugin's package, source integrity, locked and inferred grant, and read→send flows.
         if built.plugin_report.as_array().is_some_and(|p| !p.is_empty()) {
             envelope["plugins"] = built.plugin_report.clone();
@@ -827,13 +844,19 @@ pub(crate) fn check(project: &Path, frozen: bool, types: bool) -> (serde_json::V
             envelope["routePlan"] = serde_json::Value::Array(
                 app.routes
                     .iter()
-                    .chain(app.not_found.iter())
-                    .chain(app.login.iter())
-                    .filter_map(|route| {
+                    .map(|route| (route, None))
+                    .chain(app.not_found.iter().map(|route| (route, Some("not-found"))))
+                    .chain(app.login.iter().map(|route| (route, Some("login"))))
+                    .filter_map(|(route, special)| {
                         route.plan.as_ref().map(|plan| {
-                            serde_json::json!({
-                                "id": route.id, "pattern": route.pattern, "prerender": route.prerender, "plan": plan,
-                            })
+                            let mut entry = super::describe::route_summary(route, &built.layout);
+                            if let Some(special) = special {
+                                entry["special"] = special.into();
+                            }
+                            entry["id"] = serde_json::json!(route.id);
+                            entry["prerender"] = route.prerender.into();
+                            entry["plan"] = serde_json::json!(plan);
+                            entry
                         })
                     })
                     .collect(),
@@ -929,7 +952,8 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
     for line in &built.plugin_changes {
         eprintln!("{line}");
     }
-    for w in built.unsupported_plugins.iter().chain(&built.style_warnings) {
+    let warnings = built.unsupported_plugins.iter().chain(&built.style_warnings);
+    for w in warnings.chain(&built.code_warnings) {
         eprintln!("warning: {w}");
     }
     if built.schema.seed && built.schema.collections.values().all(|c| c.sync.is_none()) {
@@ -1035,6 +1059,12 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
     }
     for h in built.hints.iter().chain(&agent_files) {
         eprintln!("hint: {h}");
+    }
+    if crate::app_plugin::guarded(&built.schema) {
+        let name = crate::app_plugin::app_slug(&built.schema.name);
+        eprintln!(
+            "hint: this app's rules run before its files, so PHP sends the files of public/ that pages don't load. When you deploy by hand, replace the folder {name}/ on the site and don't copy over it: old copies in its public/ would stay open. Its ZIP doesn't have these files"
+        );
     }
     let shown = out.strip_prefix(&project).unwrap_or(&out).display().to_string();
     let ledger = built.layout.migrations();
@@ -1153,7 +1183,7 @@ mod tests {
             )
             .unwrap();
             let script = format!("/{action}.js");
-            let (built, _lock) = super::build_site_with(project, false, |root, dir, islands| {
+            let (built, _lock) = super::build_site_with(project, false, |root, dir, islands, _shared| {
                 assert_eq!(islands[0].namespace, "books/Books");
                 assert!(islands[0].is_block);
                 let generated = root.join(dir).join("_generated");
@@ -1187,8 +1217,8 @@ mod tests {
                 super::build(project, false).unwrap_or_else(|ds| panic!("{}", crate::diag::render(&ds[0], project)));
             assert_eq!(built.client_files, replay.client_files);
             assert_eq!(
-                crate::app_plugin::package(&built, [], Vec::new()),
-                crate::app_plugin::package(&replay, [], Vec::new())
+                crate::app_plugin::package(&built, [], Vec::new()).unwrap(),
+                crate::app_plugin::package(&replay, [], Vec::new()).unwrap()
             );
             assert!(crate::frontend::prepare_build(project).is_err(), "lock released early");
         }

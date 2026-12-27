@@ -159,7 +159,8 @@ final class Blocks {
 						'children'    => ! empty( $spec['children'] ),
 						'reactIsland' => $react_ns,
 						'editableTsx' => ! empty( $spec['editableTsx'] ),
-						'supports'    => $spec['supports'] ?? null,
+						'supports'    => self::supports( $spec ),
+						'styles'      => self::style_attributes( $spec ),
 					);
 					if ( null !== $react_ns && null !== $plugin && is_array( $react_islands[ $react_ns ] ?? null ) ) {
 						$island = $react_islands[ $react_ns ];
@@ -209,7 +210,7 @@ final class Blocks {
 					'title'           => $spec['tag'],
 					'category'        => 'design',
 					'attributes'      => self::attributes( $spec ),
-					'supports'        => $spec['supports'] ?? array( 'html' => false ),
+					'supports'        => self::supports( $spec ),
 					'render_callback' => ! empty( $spec['editableTsx'] )
 						? static fn ( array $attrs ): string => EditableTsx::render_block( $spec, $attrs )
 						: static fn ( array $attrs, string $content ): string => self::render( $spec, $attrs, $content ),
@@ -249,6 +250,107 @@ final class Blocks {
 		}
 
 		return $attributes;
+	}
+
+	/**
+	 * The looks that people can give a component's section, on top of its own: Gutenberg's supports, stored
+	 * as in any core block. The component draws its own markup, so nothing is serialized for it and
+	 * {@see styled()} puts them on its root element. A component whose own prop has one of Gutenberg's
+	 * names keeps the name. An island's markup is React's, and a page's is its code's.
+	 */
+	private static function supports( array $spec ): array {
+		$supports = $spec['supports'] ?? array( 'html' => false );
+		$props    = $spec['attributes'];
+		if ( isset( $props['style'] ) || ! empty( $spec['editableTsx'] ) || is_string( $spec['reactIsland'] ?? null ) ) {
+			return $supports;
+		}
+		$own   = array( '__experimentalSkipSerialization' => true );
+		$looks = array(
+			'__experimentalBorder' => array( 'radius' => true ) + $own,
+			'spacing'              => array(
+				'padding' => true,
+				'margin'  => array( 'bottom' ),
+			) + $own,
+			'typography'           => array( 'textAlign' => true ) + $own,
+		);
+		if ( ! isset( $props['backgroundColor'] ) && ! isset( $props['textColor'] ) ) {
+			$looks['color'] = array(
+				'background' => true,
+				'text'       => true,
+			) + $own;
+		}
+
+		return $supports + $looks;
+	}
+
+	/** @return list<string> The attributes Gutenberg keeps those looks in, which are no props of the component. */
+	private static function style_attributes( array $spec ): array {
+		$supports = self::supports( $spec );
+		if ( ! isset( $supports['spacing']['__experimentalSkipSerialization'] ) ) {
+			return array();
+		}
+		return isset( $supports['color']['__experimentalSkipSerialization'] ) ? array( 'style', 'backgroundColor', 'textColor' ) : array( 'style' );
+	}
+
+	/** The attributes that hold the looks of a block of ours. None for any other block. */
+	public static function looks_of( string $block ): array {
+		$spec = self::all()[ $block ] ?? null;
+
+		return null === $spec ? array() : self::style_attributes( $spec );
+	}
+
+	/** The component's markup with the looks this block has. Without any, exactly as the component made it. */
+	private static function styled( array $spec, array $attrs, string $html ): string {
+		$names = self::style_attributes( $spec );
+		$attrs = array_intersect_key( $attrs, array_flip( $names ) );
+		$style = is_array( $attrs['style'] ?? null ) ? $attrs['style'] : array();
+		if ( array() === $attrs || '' === trim( $html ) ) {
+			return $html;
+		}
+		$given = array(
+			'spacing' => array_filter(
+				array(
+					'padding' => $style['spacing']['padding'] ?? null,
+					'margin'  => array_intersect_key( (array) ( $style['spacing']['margin'] ?? array() ), array( 'bottom' => 1 ) ),
+				)
+			),
+			'border'  => array_filter( array( 'radius' => $style['border']['radius'] ?? null ) ),
+		);
+		if ( in_array( 'textColor', $names, true ) ) {
+			$presets = array(
+				'background' => 'backgroundColor',
+				'text'       => 'textColor',
+			);
+			foreach ( $presets as $part => $preset ) {
+				$slug                    = $attrs[ $preset ] ?? null;
+				$given['color'][ $part ] = is_string( $slug ) && '' !== $slug ? 'var:preset|color|' . _wp_to_kebab_case( $slug ) : ( $style['color'][ $part ] ?? null );
+			}
+			$given['color'] = array_filter( $given['color'], 'is_string' );
+		}
+		// A stored value is one CSS value. The style engine escapes HTML, and would let one end its declaration.
+		array_walk_recursive(
+			$given,
+			static function ( mixed &$value ): void {
+				$value = is_scalar( $value ) && 1 === preg_match( '/^(?:#[0-9a-f]{3,8}|(?:rgb|hsl)a?\([0-9.,%\/ ]+\)|-?[0-9.]+(?:[a-z]{1,4}|%)?|[a-z]{3,24}|var:preset\|[a-z]+\|[a-z0-9-]+|var\(--wp--[a-z0-9-]+\))$/i', (string) $value ) ? (string) $value : null;
+			}
+		);
+		$css   = rtrim( (string) ( wp_style_engine_get_styles( array_filter( $given ) )['css'] ?? '' ), ';' );
+		$align = $style['typography']['textAlign'] ?? null;
+		if ( in_array( $align, array( 'left', 'center', 'right' ), true ) ) {
+			$css .= ( '' === $css ? '' : ';' ) . "text-align:$align";
+		}
+		if ( '' === $css ) {
+			return $html;
+		}
+		$html = 1 === self::roots( $html ) ? $html : "<div>$html</div>";
+		$tags = new Tags( $html );
+		if ( ! $tags->next_tag() ) {
+			return $html;
+		}
+		$own = $tags->get_attribute( 'style' );
+		$tags->set_attribute( 'style', is_string( $own ) && '' !== trim( $own ) ? rtrim( trim( $own ), ';' ) . ';' . $css : $css );
+
+		return $tags->get_updated_html();
 	}
 
 	/** A schema with every `required` list removed, nested ones too. */
@@ -463,10 +565,10 @@ final class Blocks {
 		// root element. Output with none (nothing, or bare text) or several gets one, so the block
 		// can still be selected.
 		if ( self::previewing() && self::roots( $html ) !== 1 ) {
-			return '<div class="spacepress-block-preview">' . ( '' !== $html ? $html : esc_html( '<' . $spec['tag'] . ' />' ) ) . '</div>';
+			$html = '<div class="spacepress-block-preview">' . ( '' !== $html ? $html : esc_html( '<' . $spec['tag'] . ' />' ) ) . '</div>';
 		}
 
-		return $html;
+		return self::styled( $spec, $attrs, $html );
 	}
 
 	/** Whether this is the block editor asking the server to render a block for its preview. */
@@ -690,8 +792,14 @@ final class Blocks {
 
 	/** One component block: its attributes checked against the component's props, its content inside. */
 	private static function block( string $name, array $spec, array $attrs, string $inner ): string {
-		$tag = $spec['tag'];
-		foreach ( $attrs as $key => $value ) {
+		$tag   = $spec['tag'];
+		$looks = array_intersect_key( $attrs, array_flip( self::style_attributes( $spec ) ) );
+		foreach ( $looks as $key => $value ) {
+			if ( 'style' === $key ? ! is_array( $value ) : ! is_string( $value ) ) {
+				throw new \SpacePress\HttpError( 422, 'invalid_input', "<$tag $key> takes " . ( 'style' === $key ? 'an object' : 'string' ) );
+			}
+		}
+		foreach ( array_diff_key( $attrs, $looks ) as $key => $value ) {
 			$type = $spec['attributes'][ $key ]['type'] ?? null;
 			if ( null === $type ) {
 				throw new \SpacePress\HttpError( 422, 'invalid_input', "<$tag> has no prop `$key`; it takes " . implode( ', ', array_keys( $spec['attributes'] ) ) );
@@ -741,7 +849,8 @@ final class Blocks {
 			$flush();
 			$spec  = $all[ $name ];
 			$attrs = '';
-			foreach ( self::props( $spec, (array) ( $block['attrs'] ?? array() ) ) as $key => $value ) {
+			$given = (array) ( $block['attrs'] ?? array() );
+			foreach ( self::props( $spec, $given ) + array_intersect_key( $given, array_flip( self::style_attributes( $spec ) ) ) as $key => $value ) {
 				$value  = self::complete( $value, $spec['attributes'][ $key ] ?? array() );
 				$attrs .= ' ' . $key . match ( true ) {
 					true === $value => '',

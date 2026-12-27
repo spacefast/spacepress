@@ -1,0 +1,41 @@
+.sp-visual-blocks {
+	min-width: 0;
+	background: var(--sp-bg);
+	color: var(--sp-fg);
+	border: 1px solid var(--sp-border);
+	border-radius: var(--sp-radius-lg);
+	font: 400 16px/1.6 var(--sp-font-sans);
+
+	&:focus-within { border-color: var(--sp-ring); }
+
+	.editor-styles-wrapper {
+		min-height: 12rem;
+		padding: 0 16px 16px;
+		overflow-wrap: anywhere;
+		color: inherit;
+		font: inherit;
+
+		p, li { font: inherit; }
+		h1, h2, h3, h4, h5, h6 { color: inherit; line-height: 1.25; }
+		ul { list-style: disc; }
+		ul, ol { padding-inline-start: 1.4em; }
+		blockquote { padding-inline-start: 1em; margin-inline: 0; border-inline-start: 3px solid var(--sp-input); }
+		img { max-width: 100%; height: auto; }
+	}
+}
+
+.sp-visual-blocks__toolbar {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	position: sticky;
+	top: 0;
+	z-index: 2;
+	padding: 6px;
+	background: var(--sp-bg);
+	border-radius: var(--sp-radius-lg) var(--sp-radius-lg) 0 0;
+	border-block-end: 1px solid var(--sp-border);
+	overflow-x: auto;
+
+	button[data-size="icon"] svg { width: 20px; height: 20px; fill: currentColor; }
+}

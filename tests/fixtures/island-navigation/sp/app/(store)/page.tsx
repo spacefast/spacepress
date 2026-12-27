@@ -1,6 +1,8 @@
 import { Link } from "spacepress/app";
 import { Counter } from "../../components/Counter";
 
+export const metadata = { description: "Home & garden" };
+
 export default function Home() {
   return (
     <div>

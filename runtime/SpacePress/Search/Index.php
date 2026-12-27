@@ -358,12 +358,8 @@ final class Index {
 	 */
 	public static function shapeChanged(): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$plugin = \SpacePress\Wp\Plugin::instance();
-		if ( null === $plugin ) {
-			return false;
-		}
-		$previous = get_option( self::SHAPE, null );
 
-		return ( is_array( $previous ) ? $previous : array() ) !== self::shape( $plugin->schema->collections() );
+		return null !== $plugin && self::stored_shape() !== self::shape( $plugin->schema->collections() );
 	}
 
 	/** @return array<string, array{revision: int, fields: list<string>}> what each searchable kind is indexed with */
@@ -392,16 +388,42 @@ final class Index {
 			return;
 		}
 		// Compared before the app boots: a schema with no searchable field, or none changed, does nothing.
-		$shape    = self::shape( $plugin->schema->collections() );
-		$previous = get_option( self::SHAPE, null );
-		$previous = is_array( $previous ) ? $previous : array();
-		if ( $previous === $shape ) {
+		$shape = self::shape( $plugin->schema->collections() );
+		if ( self::stored_shape() === $shape ) {
 			return;
 		}
 		$plugin->app();
 		// Only on storage this build migrated: a kind's table may not exist before its migration (a
 		// WP-CLI command, a refused or held-back build), and counting its rows would fail.
 		if ( ! Storage::ready() || ! $plugin->migrated() ) {
+			return;
+		}
+		// Several first requests can see the same missing shape after activation. Claim the
+		// rebuild before reading any rows so only one transaction queues the changed kinds.
+		$managed = \SpacePress\Wp\Runtime::managed();
+		try {
+			\SpacePress\Wp\Migrator::locked( $plugin->connection(), self::SHAPE, static fn () => self::reindex_locked( $shape ), $managed ? 30 : 0 );
+		} catch ( \SpacePress\Wp\LockBusy $e ) {
+			// A managed initialize must finish the install. On wp_loaded, leave the shape
+			// pending for the next request if the current holder doesn't finish it.
+			if ( $managed ) {
+				throw $e;
+			}
+		}
+	}
+
+	/** What the last build indexed of each kind. */
+	private static function stored_shape(): array {
+		$shape = get_option( self::SHAPE, null );
+		return is_array( $shape ) ? $shape : array();
+	}
+
+	private static function reindex_locked( array $shape ): void {
+		// The shape is not autoloaded. Another request may have created or updated it while we waited.
+		wp_cache_delete( 'notoptions', 'options' );
+		wp_cache_delete( self::SHAPE, 'options' );
+		$previous = self::stored_shape();
+		if ( $previous === $shape ) {
 			return;
 		}
 		db()->transaction(

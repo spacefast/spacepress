@@ -7,20 +7,82 @@ pub(super) struct BoundType {
     mapped_source: MappedSource,
 }
 
-#[derive(Clone)]
-enum MappedSource {
-    None,
-    Object(Ty),
-    Unresolved,
-}
-
 impl BoundType {
-    fn plain(ty: Ty) -> Self {
+    pub(super) fn of(ty: Ty) -> Self {
         Self {
             ty,
             mapped_source: MappedSource::None,
         }
     }
+    pub(super) fn ty(&self) -> &Ty {
+        &self.ty
+    }
+}
+
+/// Finds what `params` stand for by laying a parameter's annotation over the type it is given.
+pub(super) fn infer(ann: &TyAnn, given: &Ty, params: &[crate::ir::TypeParam], bound: &mut HashMap<String, BoundType>) {
+    match (ann, given) {
+        (TyAnn::Ref(name, args, _), _) if args.is_empty() && params.iter().any(|p| p.name == *name) => {
+            if *given != Ty::Dynamic {
+                let given = widen_fresh_literals(given);
+                let ty = match bound.get(name) {
+                    Some(before) => Ty::union([before.ty.clone(), given]),
+                    None => given,
+                };
+                bound.insert(name.clone(), BoundType::of(ty));
+            }
+        }
+        (TyAnn::Array(element), Ty::Array(ty) | Ty::NonEmptyArray(ty)) => infer(element, ty, params, bound),
+        (TyAnn::Array(element), Ty::Tuple(items) | Ty::ArrayLiteral(items)) => {
+            infer(element, &Ty::union(items.clone()), params, bound)
+        }
+        (TyAnn::Ref(name, args, _), _) if args.len() == 1 && name == "Promise" => {
+            if let Ty::Promise(inner) = given {
+                infer(&args[0], inner, params, bound);
+            }
+        }
+        (TyAnn::Ref(name, args, _), Ty::Array(ty) | Ty::NonEmptyArray(ty))
+            if args.len() == 1 && matches!(name.as_str(), "Array" | "ReadonlyArray") =>
+        {
+            infer(&args[0], ty, params, bound)
+        }
+        (TyAnn::Map(value), Ty::Map(ty)) => infer(value, ty, params, bound),
+        (TyAnn::Map(value), Ty::Obj(fields) | Ty::ObjLiteral(fields)) => infer(
+            value,
+            &Ty::union(fields.values().map(|(ty, _)| ty.clone())),
+            params,
+            bound,
+        ),
+        (TyAnn::Obj(wanted), Ty::Obj(fields) | Ty::ObjLiteral(fields)) => {
+            for (key, ann, _) in wanted {
+                if let Some((ty, _)) = fields.get(key) {
+                    infer(ann, ty, params, bound);
+                }
+            }
+        }
+        (TyAnn::Fn(wanted, ret), Ty::Fn(given, given_ret)) => {
+            for ((ann, _), ty) in wanted.iter().zip(given) {
+                infer(ann, ty, params, bound);
+            }
+            infer(ret, given_ret, params, bound);
+        }
+        // `T | null` given `string | null`: T is what the other members leave.
+        (TyAnn::Union(parts), _) => {
+            let nullish = parts.iter().any(|part| matches!(part, TyAnn::Null | TyAnn::Undefined));
+            let rest = if nullish { given.non_null() } else { given.clone() };
+            for part in parts {
+                infer(part, &rest, params, bound);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[derive(Clone)]
+enum MappedSource {
+    None,
+    Object(Ty),
+    Unresolved,
 }
 
 impl Compiler<'_, '_> {
@@ -65,7 +127,12 @@ impl Compiler<'_, '_> {
         // before propagating errors; class readiness guards remain independent.
         let saved = (self.annotation_depth, self.annotation_steps);
         (self.annotation_depth, self.annotation_steps) = (0, 0);
-        let result = self.resolve_ann(a, module, &HashMap::new());
+        // Inside a generic function, its type parameters stand for the types of this call.
+        let generics = match &self.generics {
+            Some((owner, types)) if *owner == module => types.clone(),
+            _ => HashMap::new(),
+        };
+        let result = self.resolve_ann(a, module, &generics);
         (self.annotation_depth, self.annotation_steps) = saved;
         result
     }
@@ -145,6 +212,11 @@ impl Compiler<'_, '_> {
                     return Ok(self.classes[&id].instance.clone());
                 }
                 let sp_import = self.sp_type_import(module, name);
+                // Its fields take many forms (`images` is one or a list, an address or an object), which
+                // `spacepress check` compares with the declaration. The runtime reads what is there.
+                if args.is_empty() && matches!(sp_import.as_deref(), Some("Metadata" | "Viewport")) {
+                    return Ok(Ty::Dynamic);
+                }
                 // The context and request types `"first"` exports, so a helper can take what a
                 // handler received: `HookCtx<T>`, `AccessCtx<T>` and `ValidateCtx` take the data.
                 if let Some(imported) = sp_import.as_deref().filter(|imported| {
@@ -157,6 +229,7 @@ impl Compiler<'_, '_> {
                             | "ValidateCtx"
                             | "RouteRequest"
                             | "RouteResponse"
+                            | "ProxyResult"
                             | "MoneyFormat"
                             | "MailAttachment"
                     )
@@ -181,6 +254,7 @@ impl Compiler<'_, '_> {
                         }
                         "RouteRequest" if data.is_none() => Some(types::route_request()),
                         "RouteResponse" if data.is_none() => Some(types::route_response()),
+                        "ProxyResult" if data.is_none() => Some(types::proxy_result()),
                         _ => None,
                     };
                     if let Some(ty) = ty {
@@ -358,6 +432,8 @@ impl Compiler<'_, '_> {
                     ("Intl.Collator", []) => Ty::Intl(crate::types::IntlKind::Collator),
                     ("Intl.PluralRules", []) => Ty::Intl(crate::types::IntlKind::PluralRules),
                     ("RegExp", []) => Ty::Regex,
+                    // What `match` and `exec` answer with here: a list of strings.
+                    ("RegExpExecArray" | "RegExpMatchArray", []) => types::regex_match(),
                     ("AbortController", []) => Ty::AbortController,
                     ("AbortSignal", []) => Ty::AbortSignal,
                     ("URL", []) => Ty::Url,
@@ -529,6 +605,10 @@ impl Compiler<'_, '_> {
             TyAnn::Indexed(t, key, span) => {
                 let t = self.resolve_ann(t, module, generics)?;
                 let key = self.resolve_ann(key, module, generics)?;
+                // `Metadata["openGraph"]`
+                if t == Ty::Dynamic {
+                    return Ok(Ty::Dynamic);
+                }
                 indexed(&t, &key, *span)?
             }
             TyAnn::Mapped {
@@ -576,7 +656,7 @@ impl Compiler<'_, '_> {
                 // Each key rebinds only the key parameter.
                 let mut g = generics.clone();
                 for name in names {
-                    g.insert(key.clone(), BoundType::plain(Ty::StrLit(name.clone())));
+                    g.insert(key.clone(), BoundType::of(Ty::StrLit(name.clone())));
                     // Homomorphic identity maps preserve the declared property type separately
                     // from its presence, including explicit null in a Required mapping.
                     let identity = match (keys.as_ref(), value.as_ref()) {

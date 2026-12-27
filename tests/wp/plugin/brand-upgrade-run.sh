@@ -22,11 +22,16 @@ ok() { echo "ok    $*"; }
 
 git -C "$repo" archive "$legacy" | (mkdir "$work/legacy" && tar -x -C "$work/legacy")
 mkdir -p "$work/legacy/tests/wp/cache" "$work/content/plugins"
+# A dry run only plans migrations when the site's platform plugins meet this build's pins.
+read -r scf_version scf_sha < <(jq -r '.plugins["secure-custom-fields"] | "\(.version) \(.sha256)"' "$repo/tests/fixtures/platform.json")
+"$repo/tests/wp/harness.sh" fetch-plugin secure-custom-fields "$scf_version" "$scf_sha"
 cp -n "$repo"/tests/wp/cache/*.zip "$work/legacy/tests/wp/cache/" 2>/dev/null || true
 old_bin="${CARGO_TARGET_DIR:-$repo/target}/legacy-${legacy:0:10}/debug/typedpress"
 [[ -x $old_bin ]] || (cd "$work/legacy" && CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$repo/target}/legacy-${legacy:0:10}" cargo build -q --locked --bin typedpress)
 cd "$work/legacy"
 export TP_WP_PROJECT=$SP_WP_PROJECT TP_WP_PORT=$SP_WP_PORT
+# The legacy harness defaults to WordPress 7.1, below the current plugins' activation floor.
+export TP_WP_IMAGE="${SP_WP_IMAGE:-wordpress:7.2.0-php8.5-apache}"
 h() { tests/wp/harness.sh "$@"; }
 q() { h sql "$1" | tail -n +2; }
 receipt=$(h up --bare --wp-content "$work/content" | tail -1)
@@ -52,6 +57,7 @@ ok "a site deployed by the pre-release plugin and push"
 h compose cp "$work/spacepress.zip" cli:/tmp/spacepress.zip >/dev/null 2>&1
 h wp plugin install /tmp/spacepress.zip --activate >/dev/null
 h wp plugin deactivate typedpress >/dev/null
+h wp plugin install "/typedpress-cache/secure-custom-fields.$scf_version.zip" --force --activate --context=cli >/dev/null
 site=$(curl -sf -u "$admin" "$url/wp-json/spacepress-deploy/v1/site") || fail "the new receiver answers /site"
 [[ $(jq -r .live.build <<<"$site") == "$old_live" ]] || fail "the new receiver reads the live build the earlier one stored: $site"
 [[ $(jq -r .baseline <<<"$site") == "$old_live" ]] || fail "… and serves it as the baseline"

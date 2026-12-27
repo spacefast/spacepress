@@ -10,7 +10,7 @@ use SpacePress\Wp\Editing;
 use SpacePress\Wp\Jobs\ActionSchedulerQueue;
 use SpacePress\Wp\Purges;
 
-$route = AppRouter::instance()->editable_tsx_route( '/studio/' );
+$route = AppRouter::instance()->editable_tsx_route( \SpacePress\Wp\Address::of( '/studio/' ) );
 $id    = EditableTsx::ensure_post( $route );
 eq( 'Reopening a React page reuses its private revision history', EditableTsx::ensure_post( $route ), $id );
 eq( 'The current record points to the React page', Editing::describe( '/studio/' )['current']['id'] ?? null, $id );
@@ -580,7 +580,7 @@ $open['attrs'][ $heading ] = 'After the next build';
 eq( 'And it still saves', array( $save( $open, $current )->get_status(), EditableTsx::text( $route, $heading, 'Studio hours' ) ), array( 200, 'After the next build' ) );
 
 // A page that shortens an older prop and depends on something a plugin supplies.
-$short      = AppRouter::instance()->editable_tsx_route( '/short/' );
+$short      = AppRouter::instance()->editable_tsx_route( \SpacePress\Wp\Address::of( '/short/' ) );
 $short_id   = EditableTsx::ensure_post( $short );
 $short_read = static fn () => $rest( 'GET', "sp-tsx-pages/$short_id", array( 'context' => 'edit' ) )->get_data();
 $short_copy = $short_read();

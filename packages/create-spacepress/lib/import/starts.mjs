@@ -1,9 +1,9 @@
 // What the scripts in package.json start. A check that runs there before Next.js, or beside it, would be lost, so
 // each script that starts the site has to be understood completely. What isn't is refused. This covers the forms
 // people write. It isn't a defence against a project built to hide a command.
-import { realpathSync } from 'node:fs';
-import { join, posix } from 'node:path';
-import { isScript, manifestAt } from './project.mjs';
+import { existsSync, lstatSync, realpathSync } from 'node:fs';
+import { join, posix, relative, sep } from 'node:path';
+import { isScript, manifestAt, workspaceRoot } from './project.mjs';
 
 /** Programs that run a file, or tasks written in one. */
 const RUNS_CODE = /^(node|nodejs|deno|tsx|ts-node[\w-]*|vite-node|nodemon|pm2[\w-]*|forever|jiti|esno|babel-node|zx|(ba|z|da)?sh|env|exec|turbo|nx|lerna|wireit|gulp|grunt|jake|nps|moon|rush|nest|node-dev|srvx)$/;
@@ -83,6 +83,33 @@ const WRITES = /\b(tsup|tsdown|unbuild|rollup|rolldown|webpack|swc|babel|ncc)\b|
 /** Commands that name the place they write to. */
 const COPIES = /\b(esbuild|cp|mv|cpx|copyfiles|shx|bun\s+build)\b/;
 const PLACE = /(^|[\s"'=/])(dist|\.output|\.next)\b|\$/;
+
+// A workspace script can return to this exact app to invoke Vite. Resolve only
+// the nearest pnpm root. Ordinary project checks still own the lifecycle hooks.
+function workspaceLaunch(plan) {
+  const { project } = plan;
+  const dev = project.manifest.scripts?.dev;
+  const call = /^bun run --cwd (\.\.(?:\/\.\.)*) (\w[\w:-]*)$/.exec(dev ?? '');
+  if (!plan.clientEntry || !call || !project.dependency('vite') || ['vite', 'previte', 'postvite'].some(name => Object.hasOwn(project.manifest.scripts, name))) return;
+  const root = workspaceRoot(project.root);
+  if (!root || join(project.root, call[1]) !== root || !existsSync(join(root, 'package.json')) ||
+      !lstatSync(join(root, 'package.json')).isFile() || !lstatSync(join(root, 'pnpm-workspace.yaml')).isFile()) return;
+  let scripts;
+  try { scripts = manifestAt(root).scripts; } catch { return; }
+  const task = call[2];
+  if (!scripts || !Object.hasOwn(scripts, task) || typeof scripts[task] !== 'string' || Object.hasOwn(scripts, 'pre' + task) || Object.hasOwn(scripts, 'post' + task)) return;
+  const commands = scripts[task].split(/\s+&&\s+/);
+  const last = /^bun run --cwd ([\w./-]+) vite(?: dev)?(?: --host 127\.0\.0\.1)?(?: --port (\d{1,5})(?: --strictPort)?)?$/.exec(commands.pop() ?? '');
+  if (!last || last[1] !== relative(root, project.root).split(sep).join('/') || (last[2] && !(+last[2] > 0 && +last[2] <= 65535))) return;
+  const args = last[2] ? ['--port', last[2]] : [];
+  // Looking through a wrapper must never bless arbitrary preflight or build code.
+  // Leave the original command intact unless every preceding step is portable.
+  const prep = commands.some(command => !/^echo [\w .-]+$/.test(command));
+  const why = prep ? 'runs a workspace preparation step in "' + task + '" before Vite. Separate the build from the dev launcher and port any request checks' : undefined;
+  if (!why) plan.workspaceDev = [...commands, ['spacepress dev', ...args].join(' ')].join(' && ');
+  else plan.workspaceDevProblem = why;
+  return { up: call[1], task, scripts, args };
+}
 
 class Scripts {
   constructor(project) {
@@ -191,6 +218,14 @@ class Scripts {
     const [verb, ...rest] = args;
     if (!verb) return `runs ${tool} install, which can run more scripts`;
     if (tool === 'bun') { const why = this.variables(); if (why) return why; }
+    const root = this.workspace;
+    if (root && tool === 'bun' && verb === 'run' && rest.length === 3 && rest[0] === '--cwd' && rest[1] === root.up) {
+      const name = rest[2];
+      if (name === root.task) return this.command(['vite', ...root.args]);
+      if (Object.hasOwn(root.scripts, name) && !Object.hasOwn(root.scripts, 'pre' + name) &&
+          !Object.hasOwn(root.scripts, 'post' + name) && /^echo [\w .-]+$/.test(root.scripts[name])) return;
+      return `runs workspace script "${name}" outside this app. Keep setup in a separate command and move any visitor checks into SpacePress access rules`;
+    }
     // npm reads the options before `--` itself, and some of them load code.
     const option = tool === 'npm' && rest.slice(0, rest.includes('--') ? rest.indexOf('--') : undefined).find((word) => word.startsWith('-') && word !== '--if-present');
     if (option) return `gives npm the option ${option}`;
@@ -272,11 +307,13 @@ export function startScripts(plan) {
   const others = [];
   const followed = new Set();
   const names = new Scripts(project);
+  const workspace = workspaceLaunch(plan);
   for (const [name, text] of scripts) {
     const own = name === 'start' && text.split(/\s+/).map((word) => word.replace(/^\.\//, '')).find((word) => project.has(word) && isScript(word));
     if (own) plan.block(own, 'the "start" script runs this file. Move what it does into the app, then delete it');
     if (site.has(name)) {
       const all = new Scripts(project);
+      if (name === 'dev') all.workspace = workspace;
       const why = all.script(name) ?? all.written() ?? (all.docker && !all.develops ? 'starts the site with Docker' : undefined);
       for (const key of all.seen) followed.add(key.split(' ')[0]);
       if (why) plan.block('package.json', `the "${name}" script ${why}. ${HOW}`);

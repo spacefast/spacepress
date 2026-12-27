@@ -1,0 +1,1 @@
+<?php return array('name' => 'review', 'dependencies' => array('react', 'wp-components', 'wp-i18n'), 'moduleDependencies' => array('@spacepress-admin/admin-toolkit', '@wordpress/route'), 'version' => '330ae499c8e1b16c382e');

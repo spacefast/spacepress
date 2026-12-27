@@ -215,6 +215,9 @@ final class JsDate {
 		if ( false === $parsed['year'] && false === $parsed['month'] && false === $parsed['day'] ) {
 			return NAN;
 		}
+		if ( false === $parsed['year'] || false === $parsed['month'] || false === $parsed['day'] ) {
+			Js::vary( 'the current date' ); // PHP takes the missing part from today.
+		}
 		try {
 			$dt = new \DateTimeImmutable( $candidate, self::local_tz() );
 		} catch ( \Throwable ) {

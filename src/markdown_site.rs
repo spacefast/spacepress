@@ -344,7 +344,7 @@ fn rewrite_links(
         } else {
             let rel = crate::loader::slash_relative(project, &target);
             let shippable = crate::assets::kind(&target) == Some(crate::assets::Kind::File)
-                && crate::assets::root_public_path(&rel)
+                && crate::assets::root_public_path(&rel, true)
                 && !fs.is_symlink(&target)
                 && fs.is_file(&target)
                 && fs.canonicalize(&target).is_ok();

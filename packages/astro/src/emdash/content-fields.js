@@ -1,8 +1,26 @@
 import { chunks } from "../shared.js";
 
+// WordPress normalizes special characters on a native title save. Astro escapes the text again.
+const entities = { "&amp;": "&", "&lt;": "<", "&gt;": ">" };
+export function postText(spec, value, field = "title") {
+  if (typeof value !== "string") return value ?? "";
+  const native = spec?.route === "/wp/v2/posts" || spec?.route === "/wp/v2/pages";
+  return native || (spec?.type === "post" && field === "title" && spec.title === field)
+    ? value.replace(/&(?:amp|lt|gt);/g, match => entities[match]) : value;
+}
+
+// Only copied images live with WordPress. Keep uncopied file metadata for editors only.
+export function featuredImage(image, backend) {
+  if (typeof image?.src === "string" && image.src.startsWith("/emdash-media/")) {
+    return { ...image, id: image.src, alt: image.alt ?? "", src: backend + image.src };
+  }
+  if (!image?.src && (image?.file || (typeof image?.url === "string" && image.url.startsWith("/_emdash/api/media/file/")))) return null;
+  return image;
+}
+
 // Read the column descriptions rather than guessing from names in JSON fields. Media in a nested
 // block/repeater can't be expanded by a top-level "with"; batch those attachment IDs across rows.
-export async function shapeContentRows(rows, columns, fetchMedia, mediaValue) {
+export async function shapeContentRows(rows, columns, fetchMedia, mediaValue, backend) {
   const missing = new Map();
   function mapMedia(value, assign) {
     if (value == null || typeof value === "object") {
@@ -21,6 +39,13 @@ export async function shapeContentRows(rows, columns, fetchMedia, mediaValue) {
       const val = source[key];
       if (val == null) continue;
       switch (col.type) {
+        case "json":
+          // The seed importer preserves local and external photos in tagged JSON.
+          // Leave application JSON (including objects with a plain src) untouched.
+          if (val.$media && typeof val.$media === "object" && Object.keys(val).length === 1) {
+            out[key] = featuredImage(val.$media, backend);
+          }
+          break;
         case "media":
           mapMedia(val, media => { out[key] = media; });
           break;

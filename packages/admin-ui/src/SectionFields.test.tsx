@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 
 import { SectionFields, type ContentField, type SectionFieldsProps } from "./components/SectionFields.js";
 
@@ -32,6 +32,17 @@ it("lists sections by their own words, then shows one section's fields", () => {
   expect(screen.getByLabelText("Title")).toHaveValue("Solo");
   fireEvent.click(screen.getByRole("button", { name: "All sections" }));
   expect(screen.getByRole("button", { name: /Plans we offer/ })).toHaveFocus();
+});
+
+it("names a section by what it says and not by its picture", () => {
+  const people: Record<string, ContentField> = {
+    face: { kind: "media", label: "Image" }, face_alt: text("Image alt"), name: text("Heading"), job: text("Paragraph"), pier: { kind: "media", label: "Image" }, pier_alt: text("Image alt"),
+  };
+  render(<SectionFields {...props} fields={people} sections={[[["face", "face_alt"], ["name"], ["job"]], [["pier", "pier_alt"]]]}
+    values={{ face: "/a.svg", face_alt: "Ada Wu", name: "Ada Wu", job: "Growing a small team", pier: "/b.svg", pier_alt: "A pier at night" }} />);
+  const rows = within(screen.getByRole("list", { name: "Page sections" })).getAllByRole("button");
+  // A picture says what a section is only where nothing else does.
+  expect(rows.map((row) => row.textContent)).toEqual(["Ada WuGrowing a small team", "A pier at night"]);
 });
 
 it("edits one sentence in one box without merging its stored pieces", () => {
@@ -127,4 +138,24 @@ it("skips the outline for one section and keeps fields a build left out of its s
   expect(screen.getByLabelText("Title")).toHaveValue("Card");
   rerender(<SectionFields {...props} sections={[[["heading_1"]]]} />);
   expect(within(screen.getByRole("list", { name: "Page sections" })).getAllByRole("button")).toHaveLength(2);
+});
+
+it("keeps a matched field editable while its text changes", () => {
+  const many = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`line${i}`, text(`Line ${i}`)]));
+  const form = (value: string) => <SectionFields {...props} fields={many} sections={[]} values={{ line8: value }} onFocusField={() => {}} />;
+  const { rerender } = render(form("Old headline"));
+  const search = screen.getByLabelText("Find a field");
+  fireEvent.change(search, { target: { value: "HEADLINE" } });
+  expect(screen.queryByLabelText("Line 1")).toBeNull();
+  const match = screen.getByLabelText("Line 8");
+  act(() => match.focus());
+  rerender(form("New title"));
+  expect(match).toHaveFocus();
+  expect(match).toHaveValue("New title");
+  fireEvent.change(search, { target: { value: "Line 1" } });
+  expect(screen.getByLabelText("Line 1")).toBeVisible();
+  fireEvent.change(search, { target: { value: "missing" } });
+  expect(screen.getByText("No matching fields.")).toBeVisible();
+  fireEvent.change(search, { target: { value: "" } });
+  expect(screen.getByLabelText("Line 8")).toHaveValue("New title");
 });

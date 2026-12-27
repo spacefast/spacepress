@@ -89,6 +89,7 @@ async function write(page) {
   const given = passed.length ? `{ ${passed.map(([name]) => name).join(", ")} }: { ${passed.map((item) => item.join(": ")).join("; ")} }` : "";
   const text = [
     "// Written by data/build.mjs. Change this page's getStaticProps instead.",
+    ...(table ? ['/// <reference lib="es2022.object" />'] : []),
     ...(used.length ? [`import { ${used.join(", ")} } from "spacepress/app";`] : []),
     ...(code.includes(`<${page.component}`) ? [`import { ${page.component} } from ${literal(page.from)};`] : []),
     ...(live ? [live.imports] : []),

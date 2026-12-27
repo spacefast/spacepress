@@ -151,7 +151,7 @@ foreach ( array( '/__sp/og//image', '/__sp/og/../image', '/__sp/og/%2F/image', '
 	eq( "refuse ambiguous path $bad", Images::source( $bad ), null );
 }
 eq( 'no slash or Markdown expansion for the image', Purges::paths( array( '/blog' . $image ) ), array( '/blog' . $image ) );
-Cache::record( '/blog/notes/hello/', array(), array( 'global:layout' ) );
+Cache::record( \SpacePress\Wp\Address::from( '/blog/notes/hello/' ), array(), array( 'global:layout' ) );
 $first = $fetch( $black );
 $etag  = $first[2];
 eq( 'initial render', $first, array( 200, $black, \SpacePress\Validator::bytes( $black ) ) );
@@ -285,7 +285,7 @@ foreach ( $requests as $ch ) {
 
 // Bounded TTL (`maxAge`) caches cards on private disk and expires cleanly when past its timestamp.
 $ttl_renders = 0;
-$ttl_image   = '/__sp/og/docs/getting-started/image';
+$ttl_image   = '/blog/__sp/og/docs/getting-started/image';
 /** The TTL card through the cache: a render (counted) gives $bytes. */
 $remember    = static function ( string $bytes, int $ttl ) use ( &$ttl_renders, $ttl_image ): ?string {
 	return \SpacePress\Render\ImageCache::remember(

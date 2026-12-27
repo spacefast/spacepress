@@ -169,8 +169,8 @@ foreach ( array(
 	}
 	ContentPages::install();
 	$faqs[ $blog ] = ContentPages::pageId( '/faq' );
-	check( "site $blog records a page that shows the text", Cache::record( $path, array(), array( $option ) ) );
-	check( "site $blog records a query variant of its page.md page", Cache::record( '/faq/?page=2', array(), array( 'option:other' ), array( 'page' ) ) );
+	check( "site $blog records a page that shows the text", Cache::record( \SpacePress\Wp\Address::of( $path ), array(), array( $option ) ) );
+	check( "site $blog records a query variant of its page.md page", Cache::record( \SpacePress\Wp\Address::of( '/faq/?page=2' ), array(), array( 'option:other' ), array( 'page' ) ) );
 	restore_current_blog();
 }
 check( 'each site has its own page document', is_int( $ids[1] ) && is_int( $ids[ $second ] ), $ids );

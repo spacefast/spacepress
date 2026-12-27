@@ -325,6 +325,48 @@ cases.backAtRouter = async (page) => {
   await settled(page);
   return at(page);
 };
+/** Goes to a page and does `act` in it at the moment the island with `selector` is started, before React has taken over its HTML. */
+const atStart = async (page, href, selector, act) => {
+  await open(page, "/words/");
+  await page.evaluate(([to, css, code]) => new Promise((resolve) => {
+    new MutationObserver((_, observer) => {
+      window.button = document.querySelector(css);
+      window.island = window.button?.closest("[data-sp-react-island]");
+      if (window.island?.dataset.spHydrated !== "1") return;
+      observer.disconnect();
+      queueMicrotask(() => { new Function(code)(); resolve(); });
+    }).observe(document, { childList: true, subtree: true, attributes: true });
+    document.dispatchEvent(new CustomEvent("sp:navigate", { cancelable: true, detail: { href: to } }));
+  }), [href, selector, act]);
+};
+// Its page is left again while it waits for its data: it doesn't move the visitor later, and works when they return.
+cases.backAtStart = async (page) => {
+  await atStart(page, "/waits", "#waits", "history.back()");
+  await heading(page, "Words");
+  await page.waitForTimeout(400);
+  await settled(page);
+  const stayed = await at(page);
+  await go(page, "/waits?stay=1");
+  await page.waitForFunction(() => { document.querySelector("#waits")?.click(); return /waits [1-9]/.test(document.querySelector("#waits")?.textContent); });
+  return [stayed, await page.evaluate(() => [location.pathname, window.mark, document.querySelectorAll("#waits").length])];
+};
+// It is taken out, and what it would do at its start doesn't happen any more.
+cases.removedAtStart = async (page) => {
+  await atStart(page, "/waits?now=1", "#waits", "island.remove()");
+  await settled(page);
+  return page.evaluate(() => [location.pathname, location.search, window.mark]);
+};
+// It drew something else than the server and is taken out while it waits: its own fault is still reported.
+cases.wrongAtStart = async (page) => {
+  await atStart(page, "/waits?wrong=1", "#waits", "");
+  await page.waitForFunction(() => window.waiting);
+  await settledFrames(page);
+  await page.evaluate(() => window.island.remove());
+  await settled(page);
+  const own = errors.filter((error) => error.startsWith("wrongAtStart:"));
+  for (const error of own) errors.splice(errors.indexOf(error), 1);
+  return own.map((error) => error.match(/#\d+/)?.[0] ?? error);
+};
 cases.acts = async (page) => {
   const seen = {};
   const count = async (name) => (await fetch(`${url}/?acts=${name}`)).json();

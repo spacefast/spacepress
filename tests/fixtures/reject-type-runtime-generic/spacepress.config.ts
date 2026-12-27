@@ -1,5 +1,7 @@
 import { defineConfig, mutation } from "spacepress";
-function identity<T>(value: T): T { return value; }
-export const example = mutation({}, () => { return identity(1); });
+export const example = mutation({}, () => {
+  function identity<T>(value: T): T { return value; }
+  return identity(1);
+});
 
 export default defineConfig({});

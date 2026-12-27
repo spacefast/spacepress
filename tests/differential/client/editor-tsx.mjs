@@ -4,6 +4,13 @@ import { dirname, join } from "node:path";
 import { chromium } from "playwright-core";
 import { chromiumPath, signIn } from "./chromium.mjs";
 
+/** Opens Gutenberg's own toolbars and sidebar, from the menu under the site's name. */
+async function editingTools(editor) {
+  await editor.getByRole("group", { name: "Space", exact: true }).locator("[aria-haspopup]").click();
+  await editor.getByRole("menuitem", { name: "Editing tools", exact: true }).click();
+  await editor.getByRole("navigation", { name: "Page editing" }).waitFor();
+}
+
 const [url] = process.argv.slice(2);
 const browser = await chromium.launch({ executablePath: chromiumPath() });
 try {
@@ -27,6 +34,7 @@ try {
   const canvas = editor.frameLocator('iframe[name="editor-canvas"]');
   const heading = canvas.locator("main h1[data-sp-edit]");
   await heading.waitFor();
+  await editingTools(editor);
   assert.equal(await canvas.locator("header").innerText(), "Northbank Print Studio");
   const width = (field) => field.evaluate((element) => element.getBoundingClientRect().width);
   assert.equal(await width(heading), await width(canvas.locator("header")));
@@ -87,10 +95,10 @@ try {
   // Undo works while the caret is still in the text.
   await heading.click();
   if (!(await heading.evaluate((n) => n.isContentEditable))) await heading.click();
-  await heading.press("End");
+  await heading.press(process.platform === "darwin" ? "Meta+ArrowRight" : "End");
   await heading.pressSequentially("s");
   assert.equal(await heading.innerText(), "Open studios");
-  await heading.press("Control+z");
+  await heading.press("ControlOrMeta+z");
   await canvas.locator("main h1", { hasText: /^Open studio$/ }).waitFor();
   assert.equal(await heading.evaluate((el) => el === el.ownerDocument.activeElement), true);
 
@@ -102,6 +110,7 @@ try {
   const oldEditor = stale.frameLocator('iframe[title="Edit page"]');
   const oldCanvas = oldEditor.frameLocator('iframe[name="editor-canvas"]');
   assert.equal(await oldCanvas.locator("main h1[data-sp-edit]").innerText(), "Saturday print club");
+  await editingTools(oldEditor);
 
   await editor.getByRole("button", { name: "Undo", exact: true }).click();
   await heading.filter({ hasText: "Open studio" }).waitFor();
@@ -180,6 +189,7 @@ try {
   const small = phone.frameLocator('iframe[title="Edit page"]');
   const narrow = small.frameLocator('iframe[name="editor-canvas"]');
   await narrow.locator("main h1[data-sp-edit]").waitFor();
+  await editingTools(small);
   const header = await small.locator(".editor-header").evaluate((element) => [element.offsetHeight, element.scrollWidth - element.clientWidth]);
   assert.deepEqual(header, [56, 0]);
   // Undo and Redo start disabled, so look at what a tap in their middle would reach.
@@ -253,7 +263,7 @@ try {
   if (process.env.SP_TSX_SHOT) {
     await admin.screenshot({ path: join(dirname(process.env.SP_TSX_SHOT), "home.png"), animations: "disabled" });
   }
-  await admin.getByRole("link", { name: "Edit homepage", exact: true }).click();
+  await admin.getByRole("region", { name: "Space Pages", exact: true }).getByRole("link", { name: "Open Space Canvas", exact: true }).click();
   const reopened = admin.frameLocator('iframe[name="editor-canvas"]');
   await reopened.locator("main h1[data-sp-edit]").waitFor();
   assert.equal(await reopened.locator("main h1[data-sp-edit]").innerText(), "Saturday print club");

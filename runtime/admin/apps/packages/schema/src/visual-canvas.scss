@@ -1,0 +1,65 @@
+.visual-canvas {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	min-height: 0;
+	color: var(--sp-fg, #161616);
+	background: var(--sp-muted, #f3f3f3);
+	font: 14px/1.45 var(--sp-font-sans, system-ui);
+
+	header, .visual-canvas-record {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		background: var(--sp-popover, #fff);
+		padding: 12px 18px;
+		border-bottom: 1px solid var(--sp-border, #0001);
+		span {
+			flex: 1;
+			min-width: 0;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+			color: var(--sp-muted-fg, #616161);
+			font-size: 13px;
+		}
+	}
+	header strong { margin-right: 12px; font-size: 16px; }
+	[role=alert] { background: #ffe8ec; color: #86142b; margin: 0; padding: 10px 18px; }
+	.visual-canvas-work { display: flex; min-height: 0; flex: 1; }
+	iframe { display: block; min-width: 0; flex: 1; border: 0; background: white; }
+	aside { width: clamp(320px, 30vw, 460px); overflow: auto; background: var(--sp-popover, white); border-left: 1px solid var(--sp-border, #0001); }
+	.visual-canvas-preview { margin: 12px 18px; }
+	aside > fieldset { margin: 16px 18px; min-width: 0; border: 0; padding: 0; }
+	aside > fieldset > legend { font-weight: 550; margin-bottom: 10px; padding: 0; }
+	aside > fieldset > textarea {
+		display: block;
+		box-sizing: border-box;
+		width: 100%;
+		padding: 10px;
+		font: inherit;
+		color: inherit;
+		background: var(--sp-muted, #f5f5f5);
+		border: 1px solid var(--sp-border, #ddd);
+		border-radius: 10px;
+		resize: vertical;
+	}
+	@media (max-width: 760px) {
+		header { padding: 8px; flex-wrap: wrap; gap: 4px; }
+		header strong { flex: 1; margin: 0; font-size: 14px; }
+		header span { order: 4; flex-basis: 100%; }
+		.visual-canvas-work { flex-direction: column; }
+		iframe { width: 100%; min-height: 0; }
+		aside { width: 100%; max-height: 45%; border: 0; box-shadow: 0 -3px 20px #0001; }
+		aside textarea { font-size: 16px; }
+	}
+}
+.visual-review {
+	overflow: auto;
+	max-height: 54dvh;
+	padding: 0 20px;
+	h3 { font-size: 14px; margin-block: 12px 6px; }
+	del, ins { display: block; padding: 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+	del { background: #d4334412; }
+	ins { background: #1efe571a; text-decoration: none; }
+}

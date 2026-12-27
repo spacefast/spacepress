@@ -1,3 +1,4 @@
+import { buttonClassName } from '@spacepress-admin/design-system';
 import { useEffect, useRef, useState } from 'react';
 import { Spinner } from '@wordpress/components';
 import { useSelect } from '@wordpress/data';
@@ -187,7 +188,7 @@ function ContentOverviewWidget({ setError }: WidgetRenderProps) {
 							)}
 							{canCreate && (
 								<RouterLink
-									className="sp-widget__link-chip"
+									className={buttonClassName} data-variant="tint" data-size="sm"
 									to={`/collections/${c.name}/-/new`}
 								>
 									+ {singularLabel(c)}
@@ -438,12 +439,12 @@ function AppStatusWidget() {
 			</dl>
 			<div className="sp-widget__quick-links">
 				{links.map(({ id, to, label }) => (
-					<RouterLink key={id} className="sp-widget__link-chip" to={to}>
+					<RouterLink key={id} className={buttonClassName} data-variant="tint" data-size="sm" to={to}>
 						{label}
 					</RouterLink>
 				))}
 				{summary && summary.globals > 0 && (
-					<RouterLink className="sp-widget__link-chip" to="/globals">
+					<RouterLink className={buttonClassName} data-variant="tint" data-size="sm" to="/globals">
 						Globals
 					</RouterLink>
 				)}

@@ -164,7 +164,8 @@ final class Artifact {
 			if ( ! str_starts_with( $name, $prefix ) ) {
 				continue;
 			}
-			if ( str_ends_with( $name, '.php' ) ) {
+			// A file of public/ that PHP sends is no code, whatever it holds.
+			if ( str_ends_with( $name, '.php' ) && ! str_starts_with( $name, $prefix . 'files/' ) ) {
 				foreach ( self::environment( file_get_contents( $root . '/' . $name ) ) as $variable ) {
 					$env[ $variable ] = array(
 						'name'    => $variable,

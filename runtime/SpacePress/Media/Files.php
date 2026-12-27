@@ -584,7 +584,7 @@ final class Files {
 	}
 
 	/** Verify every file in the stored revision before making any retired file visible again. */
-	public static function restore_references( array $columns, array $row, ?Viewer $viewer ): void {
+	public static function restore_references( array $columns, array $row, ?Viewer $viewer, bool $require_read = false ): void {
 		$refs = array();
 		foreach ( $columns as $name => $column ) {
 			array_push( $refs, ...self::refs( $column, $row[ $name ] ?? null, HttpError::seg( $name ) ) );
@@ -604,6 +604,9 @@ final class Files {
 			}
 			if ( isset( $checked[ $id ] ) ) {
 				continue;
+			}
+			if ( $require_read ) {
+				self::require( self::bucket( $bucket ), $bucket, 'read', $viewer, $file );
 			}
 			if ( $file['retired'] ) {
 				self::require( self::bucket( $bucket ), $bucket, 'delete', $viewer, $file );

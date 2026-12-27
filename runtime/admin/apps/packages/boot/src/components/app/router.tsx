@@ -391,6 +391,7 @@ export const getRouter = ( routes: Route[] = [] ) => {
 			: createPathHistory( mountPath );
 	const history = withReturnHistory( rawHistory );
 	return createRouter( {
+		context: { returnPath: returnPath() },
 		history,
 		routeTree,
 		defaultPreload: 'intent',

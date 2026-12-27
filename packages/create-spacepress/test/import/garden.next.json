@@ -1,0 +1,833 @@
+{
+ "/": {
+  "status": 200,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "text": "home",
+  "title": "Garden",
+  "theme": "#000000",
+  "manifest": "/manifest.webmanifest",
+  "links": [
+   "/open"
+  ]
+ },
+ "/open": {
+  "status": 200,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "text": "open to all",
+  "title": "Open | Garden",
+  "mode": "light-mode",
+  "canonical": "https://garden.example/open",
+  "theme": "#f5f5f5",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/open/": {
+  "status": 308,
+  "type": "",
+  "location": "/open",
+  "refresh": "0;url=/open",
+  "body": "/open"
+ },
+ "/open?x=1": {
+  "status": 200,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "text": "open to all",
+  "title": "Open | Garden",
+  "mode": "light-mode",
+  "canonical": "https://garden.example/open",
+  "theme": "#f5f5f5",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/OPEN": {
+  "status": 404,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "title": "Garden",
+  "theme": "#000000",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "//open": {
+  "status": 308,
+  "type": "",
+  "location": "/open",
+  "refresh": "0;url=/open",
+  "body": "/open"
+ },
+ "/open//": {
+  "status": 308,
+  "type": "",
+  "location": "/open/",
+  "refresh": "0;url=/open/",
+  "body": "/open/"
+ },
+ "/members": {
+  "status": 307,
+  "type": "",
+  "location": "/open?next=%2Fmembers",
+  "frame": "DENY",
+  "body": "/open?next=%2Fmembers"
+ },
+ "/members/": {
+  "status": 308,
+  "type": "",
+  "location": "/members",
+  "refresh": "0;url=/members",
+  "body": "/members"
+ },
+ "/MEMBERS": {
+  "status": 307,
+  "type": "",
+  "location": "/open?next=%2FMEMBERS",
+  "frame": "DENY",
+  "body": "/open?next=%2FMEMBERS"
+ },
+ "/%6Dembers": {
+  "status": 404,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "title": "Garden",
+  "theme": "#000000",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/members {\"cookie\":\"pass=yes; seed=%7B%22id%22%3A%227%22%7D\"}": {
+  "status": 200,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%227%22%7D; Path=/"
+  ],
+  "text": "members only",
+  "title": "Members | Garden",
+  "theme": "#000000",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/members?a=1": {
+  "status": 307,
+  "type": "",
+  "location": "/open?next=%2Fmembers",
+  "frame": "DENY",
+  "body": "/open?next=%2Fmembers"
+ },
+ "/members {\"cookie\":\"pass=no\"}": {
+  "status": 307,
+  "type": "",
+  "location": "/open?next=%2Fmembers",
+  "frame": "DENY",
+  "body": "/open?next=%2Fmembers"
+ },
+ "/closed": {
+  "status": 403,
+  "type": "text/plain;charset=utf-8",
+  "frame": "DENY",
+  "body": "closed"
+ },
+ "/alias": {
+  "status": 200,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "text": "blog alias",
+  "title": "Garden",
+  "theme": "#000000",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/alias?z=1": {
+  "status": 200,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "text": "blog alias",
+  "title": "Garden",
+  "theme": "#000000",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/seen": {
+  "status": 200,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "text": "theme=dark seed={\"id\":\"new\"} pass=false ip=nobody",
+  "title": "Garden",
+  "theme": "#000000",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/seen {\"cookie\":\"pass=yes; seed=%7B%22id%22%3A%227%22%7D\"}": {
+  "status": 200,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%227%22%7D; Path=/"
+  ],
+  "text": "theme=dark seed={\"id\":\"7\"} pass=true ip=nobody",
+  "title": "Garden",
+  "theme": "#000000",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/seen {\"x-visitor\":\"ada\",\"cookie\":\"pass=yes; seed=%7B%22id%22%3A%227%22%7D\"}": {
+  "status": 200,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%227%22%7D; Path=/"
+  ],
+  "text": "theme=dark seed={\"id\":\"7\"} pass=true ip=ada",
+  "title": "Garden",
+  "theme": "#000000",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/seen {\"cookie\":\"seed=broken\"}": {
+  "status": 500,
+  "type": "text/plain",
+  "body": "Internal Server Error"
+ },
+ "/open.md": {
+  "status": 200,
+  "type": "text/markdown;charset=utf-8",
+  "frame": "DENY",
+  "body": "# open\n"
+ },
+ "/open {\"accept\":\"text/markdown\"}": {
+  "status": 200,
+  "type": "text/markdown;charset=utf-8",
+  "frame": "DENY",
+  "body": "# open\n"
+ },
+ "/open {\"accept\":\"text/html, text/markdown;q=0.9\"}": {
+  "status": 200,
+  "type": "text/markdown;charset=utf-8",
+  "frame": "DENY",
+  "body": "# open\n"
+ },
+ "/blog/beans.md": {
+  "status": 200,
+  "type": "text/markdown;charset=utf-8",
+  "frame": "DENY",
+  "body": "# blog/beans\n"
+ },
+ "/blog/beans": {
+  "status": 200,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "text": "blog beans",
+  "title": "Garden",
+  "theme": "#000000",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/blog/a.b": {
+  "status": 200,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "text": "blog a.b",
+  "title": "Garden",
+  "theme": "#000000",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/blog/x.md.md": {
+  "status": 200,
+  "type": "text/markdown;charset=utf-8",
+  "frame": "DENY",
+  "body": "# blog/x.md\n"
+ },
+ "/why": {
+  "status": 308,
+  "type": "",
+  "location": "/open",
+  "refresh": "0;url=/open",
+  "body": "/open"
+ },
+ "/WHY": {
+  "status": 308,
+  "type": "",
+  "location": "/open",
+  "refresh": "0;url=/open",
+  "body": "/open"
+ },
+ "/Why?q=1": {
+  "status": 308,
+  "type": "",
+  "location": "/open?q=1",
+  "refresh": "0;url=/open?q=1",
+  "body": "/open?q=1"
+ },
+ "/blog/old-roses": {
+  "status": 308,
+  "type": "",
+  "location": "/blog/roses",
+  "refresh": "0;url=/blog/roses",
+  "body": "/blog/roses"
+ },
+ "/away": {
+  "status": 307,
+  "type": "",
+  "location": "https://garden.example/",
+  "body": "https://garden.example/"
+ },
+ "/away?r=1": {
+  "status": 307,
+  "type": "",
+  "location": "https://garden.example/?r=1",
+  "body": "https://garden.example/?r=1"
+ },
+ "/plots/50%25": {
+  "status": 200,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "text": "raw=50%25 name=50%",
+  "title": "Garden",
+  "mode": "light-mode",
+  "theme": "#f5f5f5",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/plots/a%2Fb": {
+  "status": 200,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "text": "raw=a%2Fb name=a/b",
+  "title": "Garden",
+  "mode": "light-mode",
+  "theme": "#f5f5f5",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/plots/caf%C3%A9": {
+  "status": 200,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "text": "raw=caf%C3%A9 name=café",
+  "title": "Garden",
+  "mode": "light-mode",
+  "theme": "#f5f5f5",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/plots/x:y@z": {
+  "status": 200,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "text": "raw=x%3Ay%40z name=x:y@z",
+  "title": "Garden",
+  "mode": "light-mode",
+  "theme": "#f5f5f5",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/plots/a%20b": {
+  "status": 200,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "text": "raw=a%20b name=a b",
+  "title": "Garden",
+  "mode": "light-mode",
+  "theme": "#f5f5f5",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/plots/%61dmin": {
+  "status": 200,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "text": "raw=admin name=admin",
+  "title": "Garden",
+  "mode": "light-mode",
+  "theme": "#f5f5f5",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/plots/old": {
+  "status": 307,
+  "type": "text/html;charset=utf-8",
+  "location": "/open",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "title": "Garden",
+  "theme": "#f5f5f5",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/plots/a+b": {
+  "status": 200,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "text": "raw=a%2Bb name=a+b",
+  "title": "Garden",
+  "mode": "light-mode",
+  "theme": "#f5f5f5",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/plots/it's": {
+  "status": 200,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "text": "raw=it's name=it's",
+  "title": "Garden",
+  "mode": "light-mode",
+  "theme": "#f5f5f5",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/docs": {
+  "status": 200,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "text": "docs none",
+  "title": "Garden",
+  "theme": "#000000",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/docs/a/b": {
+  "status": 200,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "text": "docs a|b",
+  "title": "Garden",
+  "theme": "#000000",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/docs/a%2Fb/c": {
+  "status": 200,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "text": "docs a%2Fb|c",
+  "title": "Garden",
+  "theme": "#000000",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/docs/a/": {
+  "status": 308,
+  "type": "",
+  "location": "/docs/a",
+  "refresh": "0;url=/docs/a",
+  "body": "/docs/a"
+ },
+ "/beds/north": {
+  "status": 200,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "text": "bed north at /beds/north secret-north shut",
+  "title": "Bed north | Garden",
+  "canonical": "https://garden.example/beds/north",
+  "og": "https://garden.example/beds/north",
+  "theme": "#000000",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/beds/north/": {
+  "status": 308,
+  "type": "",
+  "location": "/beds/north",
+  "refresh": "0;url=/beds/north",
+  "body": "/beds/north"
+ },
+ "/beds/x%3Ay": {
+  "status": 200,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "text": "bed x%3Ay at /beds/x%3Ay secret-x%3Ay shut",
+  "title": "Bed x:y | Garden",
+  "canonical": "https://garden.example/beds/x:y",
+  "og": "https://garden.example/beds/x:y",
+  "theme": "#000000",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/beds/closed-bed": {
+  "status": 307,
+  "type": "",
+  "location": "/open",
+  "body": "/open"
+ },
+ "/beds/closed-bed/": {
+  "status": 308,
+  "type": "",
+  "location": "/beds/closed-bed",
+  "refresh": "0;url=/beds/closed-bed",
+  "body": "/beds/closed-bed"
+ },
+ "/beds/members-bed": {
+  "status": 307,
+  "type": "",
+  "location": "/open",
+  "frame": "DENY",
+  "body": "/open"
+ },
+ "/beds/members-bed {\"cookie\":\"pass=yes; seed=%7B%22id%22%3A%227%22%7D\"}": {
+  "status": 200,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%227%22%7D; Path=/"
+  ],
+  "text": "bed members-bed at /beds/members-bed secret-members-bed shut",
+  "title": "Bed members-bed | Garden",
+  "canonical": "https://garden.example/beds/members-bed",
+  "og": "https://garden.example/beds/members-bed",
+  "theme": "#000000",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/beds/members-bed {\"accept\":\"text/markdown\"}": {
+  "status": 200,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "text": "bed members-bed at /beds/members-bed secret-members-bed shut",
+  "title": "Bed members-bed | Garden",
+  "canonical": "https://garden.example/beds/members-bed",
+  "og": "https://garden.example/beds/members-bed",
+  "theme": "#000000",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/beds/%FF": {
+  "status": 500,
+  "type": "text/plain",
+  "body": "Internal Server Error"
+ },
+ "/manifest.webmanifest": {
+  "status": 200,
+  "type": "application/manifest+json",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "body": "{\"name\":\"Garden\",\"start_url\":\"/\",\"display\":\"standalone\"}"
+ },
+ "/robots.txt": {
+  "status": 200,
+  "type": "text/plain;charset=utf-8",
+  "frame": "DENY",
+  "body": "User-agent: *\nDisallow: /members\n"
+ },
+ "/sitemap.xml": {
+  "status": 200,
+  "type": "application/xml",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "body": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\" xmlns:xhtml=\"http://www.w3.org/1999/xhtml\">\n<url>\n<loc>https://garden.example/</loc>\n<lastmod>2026-01-02T00:00:00.000Z</lastmod>\n<changefreq>weekly</changefreq>\n<priority>1</priority>\n</url>\n<url>\n<loc>https://garden.example/beds/north</loc>\n<xhtml:link rel=\"alternate\" hreflang=\"de\" href=\"https://garden.example/de/north\" />\n<lastmod>2026-01-03</lastmod>\n<priority>0.5</priority>\n</url>\n<url>\n<loc>https://garden.example/beds/south</loc>\n<xhtml:link rel=\"alternate\" hreflang=\"de\" href=\"https://garden.example/de/south\" />\n<lastmod>2026-01-03</lastmod>\n<priority>0.5</priority>\n</url>\n<url>\n<loc>https://garden.example/beds/closed-bed</loc>\n<xhtml:link rel=\"alternate\" hreflang=\"de\" href=\"https://garden.example/de/closed-bed\" />\n<lastmod>2026-01-03</lastmod>\n<priority>0.5</priority>\n</url>\n<url>\n<loc>https://garden.example/beds/members-bed</loc>\n<xhtml:link rel=\"alternate\" hreflang=\"de\" href=\"https://garden.example/de/members-bed\" />\n<lastmod>2026-01-03</lastmod>\n<priority>0.5</priority>\n</url>\n</urlset>\n"
+ },
+ "/llms.txt": {
+  "status": 200,
+  "type": "text/plain;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "body": "# Garden\n\nBeds and beans.\n"
+ },
+ "/favicon.ico": {
+  "status": 200,
+  "type": "image/x-icon",
+  "frame": "DENY",
+  "body": 70
+ },
+ "/site.webmanifest": {
+  "status": 200,
+  "type": "application/manifest+json",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "body": "{\"name\":\"Garden\"}\n"
+ },
+ "/api/open": {
+  "status": 200,
+  "type": "application/json",
+  "frame": "DENY",
+  "body": "{\"theme\":null}"
+ },
+ "/api/open {\"x-theme\":\"mine\"}": {
+  "status": 200,
+  "type": "application/json",
+  "frame": "DENY",
+  "body": "{\"theme\":\"mine\"}"
+ },
+ "/api/markdown/a/b%20c": {
+  "status": 200,
+  "type": "text/markdown;charset=utf-8",
+  "frame": "DENY",
+  "body": "# a/b c\n"
+ },
+ "/api/nothing": {
+  "status": 404,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "title": "Garden",
+  "theme": "#000000",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/nothing": {
+  "status": 404,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "title": "Garden",
+  "theme": "#000000",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/nothing/else": {
+  "status": 404,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "title": "Garden",
+  "theme": "#000000",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/feed": {
+  "status": 404,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "title": "Garden",
+  "theme": "#000000",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/comments/feed": {
+  "status": 404,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "title": "Garden",
+  "theme": "#000000",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/author/admin": {
+  "status": 404,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "title": "Garden",
+  "theme": "#000000",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/category/x": {
+  "status": 404,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "title": "Garden",
+  "theme": "#000000",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/wp-sitemap.xml": {
+  "status": 404,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "title": "Garden",
+  "theme": "#000000",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/index.md": {
+  "status": 404,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "title": "Garden",
+  "theme": "#000000",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/open/feed": {
+  "status": 404,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "title": "Garden",
+  "theme": "#000000",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/open/embed": {
+  "status": 404,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "title": "Garden",
+  "theme": "#000000",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ },
+ "/?p=1": {
+  "status": 200,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "text": "home",
+  "title": "Garden",
+  "theme": "#000000",
+  "manifest": "/manifest.webmanifest",
+  "links": [
+   "/open"
+  ]
+ },
+ "/?s=beans": {
+  "status": 200,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "text": "home",
+  "title": "Garden",
+  "theme": "#000000",
+  "manifest": "/manifest.webmanifest",
+  "links": [
+   "/open"
+  ]
+ },
+ "/?feed=rss2": {
+  "status": 200,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "text": "home",
+  "title": "Garden",
+  "theme": "#000000",
+  "manifest": "/manifest.webmanifest",
+  "links": [
+   "/open"
+  ]
+ },
+ "/?author=1": {
+  "status": 200,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "text": "home",
+  "title": "Garden",
+  "theme": "#000000",
+  "manifest": "/manifest.webmanifest",
+  "links": [
+   "/open"
+  ]
+ },
+ "/open?p=1": {
+  "status": 200,
+  "type": "text/html;charset=utf-8",
+  "frame": "DENY",
+  "cookies": [
+   "seed=%7B%22id%22%3A%22new%22%7D; Path=/"
+  ],
+  "text": "open to all",
+  "title": "Open | Garden",
+  "mode": "light-mode",
+  "canonical": "https://garden.example/open",
+  "theme": "#f5f5f5",
+  "manifest": "/manifest.webmanifest",
+  "links": []
+ }
+}

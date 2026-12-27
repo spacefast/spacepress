@@ -55,7 +55,7 @@ final class Editing {
 				if ( array_key_exists( 'path', $input ) && ! self::valid_path( $input['path'] ) ) {
 					throw HttpError::invalidInput( 'Expected a local path without a query or fragment', '/path' );
 				}
-				return self::describe( $input['path'] ?? null );
+				return self::with_saves( self::describe( $input['path'] ?? null ) );
 			},
 		);
 	}
@@ -89,11 +89,26 @@ final class Editing {
 			return null;
 		}
 		$router = AppRouter::instance();
-		if ( null !== $router && $router->editing_record( $path, $viewer ) !== array( $id, $name ) ) {
+		if ( null !== $router && $router->editing_record( Address::of( $path ), $viewer ) !== array( $id, $name ) ) {
 			return null;
 		}
 
 		return user_trailingslashit( $path );
+	}
+
+	/** Only this explicit question reads history. The Space bar and the editor ask describe() on every page. */
+	private static function with_saves( array $result ): array {
+		$viewer = CoreAccess::viewer();
+		$post   = null === $result['current'] ? null : get_post( $result['current']['id'] );
+		if ( null !== $viewer && $post instanceof \WP_Post ) {
+			$saves = SavedChanges::of( $post, $result['current']['collection'], $viewer );
+			if ( null !== $saves ) {
+				$result['current']['saves'] = $saves;
+			}
+		}
+		// Of the site and not of this page: the version can change other pages.
+		$version = PageReviews::saved_version();
+		return $result + ( null === $version ? array() : array( 'savedVersion' => $version ) );
 	}
 
 	/** @return array{current: ?array, destinations: list<array>, editableTsx?: bool} */
@@ -114,7 +129,7 @@ final class Editing {
 		);
 		if ( null !== $path && self::valid_path( $path ) && AgentScope::may( 'write' ) && null === $plugin->schema->frontend() ) {
 			$result['current'] = self::current( $plugin, $viewer, $path, $destinations );
-			if ( null !== AppRouter::instance()?->editable_tsx_route( $path ) ) {
+			if ( null !== AppRouter::instance()?->editable_tsx_route( Address::of( $path ) ) ) {
 				$result['editableTsx'] = true;
 			}
 		}
@@ -127,7 +142,7 @@ final class Editing {
 		}
 		$router = AppRouter::instance();
 		if ( null !== $router ) {
-			$record = $router->editing_record( $path, $viewer );
+			$record = $router->editing_record( Address::of( $path ), $viewer );
 			if ( null === $record ) {
 				return null;
 			}
@@ -158,6 +173,21 @@ final class Editing {
 		}
 		$path = $urls->path( $collection, $post, canvas: true );
 		return null !== $path && self::valid_path( $path ) && ! Feeds::owns_path( $path ) ? $path : null;
+	}
+
+	/** Resolve a loop's records with the same permissions as the page editor, reading its menu once. */
+	public static function loop_records( string $collection ): ?\Closure {
+		$plugin = Runtime::plugin();
+		$viewer = CoreAccess::viewer();
+		if ( null === $plugin || null !== $plugin->unavailable() || null === $viewer?->user
+			|| null !== AgentScope::current() || null !== $plugin->schema->frontend() ) {
+			return null;
+		}
+		$destinations = self::destinations( $plugin, $viewer );
+		return static function ( int $id ) use ( $plugin, $viewer, $collection, $destinations ): ?array {
+			$post = get_post( $id );
+			return $post instanceof \WP_Post ? self::record( $plugin, $viewer, $post, $collection, $destinations ) : null;
+		};
 	}
 
 	private static function record( Plugin $plugin, Viewer $viewer, \WP_Post $post, ?string $collection, array $destinations ): ?array {
@@ -343,7 +373,7 @@ final class Editing {
 	}
 
 	/** A single untouched installer post should not turn a React app into a blog in Admin. */
-	private static function has_authored_posts(): bool {
+	public static function has_authored_posts(): bool {
 		global $wpdb;
 		$ignore = self::untouched_starter_post( get_post( 1 ) ) ? 1 : 0;
 		return null !== $wpdb->get_var(

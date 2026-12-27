@@ -148,6 +148,11 @@ jobs:
           exit "$status"
       - if: github.event_name == 'workflow_dispatch'
         run: cargo test --locked --workspace --test kitchen_sink -- --skip kitchen_sink_renders_every_route_on_wordpress
+      # What `spacepress check` and a build make of projects laid out in different ways.
+      - if: github.event_name == 'workflow_dispatch'
+        run: |
+          npm ci --prefix tests/host-types --ignore-scripts --no-audit --no-fund
+          cargo test --locked --workspace --test import_split_and_dir
       - name: Generate and type-check examples
         if: github.event_name != 'pull_request'
         run: |

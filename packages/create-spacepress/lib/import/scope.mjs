@@ -14,6 +14,7 @@ const cache = new WeakMap();
 export function uses(program) {
   if (cache.has(program)) return cache.get(program);
   const found = [];
+  const parameters = new WeakMap();
   const globals = new Set();
   const parts = new Map();
   for (const statement of program.body) for (const part of units(statement)) parts.set(part, statement);
@@ -28,13 +29,14 @@ export function uses(program) {
       const inEnum = path.findParent((item) => item.isTSEnumDeclaration());
       if (inEnum && (inEnum.node.members ?? inEnum.node.body?.members ?? []).some((item) => (item.id.name ?? item.id.value) === node.name)) return;
       const binding = path.scope.getBinding(node.name);
+      if (binding?.kind === 'param') parameters.set(node, binding.identifier);
       if (binding && binding.scope.block !== program) return;
       if (!binding) { if (!type) globals.add(node.name); if (!declared(program).has(node.name)) return; }
       const part = path.findParent((item) => parts.has(item.node))?.node;
       if (part) found.push({ node, parent, name: node.name, part, statement: parts.get(part), type, write, path: path.getAncestry().slice(1).map((item) => item.node) });
     },
   });
-  const result = { found, globals };
+  const result = { found, globals, parameters };
   cache.set(program, result);
   return result;
 }

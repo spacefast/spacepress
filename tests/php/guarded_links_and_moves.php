@@ -56,13 +56,13 @@ foreach ( ( new DOMXPath( $doc ) )->query( '//main//a' ) as $link ) {
 	}
 }
 $expected = array(
-	'Search'         => array( "$url/?s=drives", false, false ),
-	'Post'           => array( "$url/?p=1#article", false, false ),
-	'Feed'           => array( "$url/?feed=rss2", false, false ),
+	'Search'         => array( '/?s=drives', false, false ),
+	'Post'           => array( '/?p=1#article', false, false ),
+	'Feed'           => array( '/?feed=rss2', false, false ),
 	'App'            => array( add_query_arg( 'redirect_to', urlencode( "$url/?view=compact#section" ), "$url/wp-login.php" ), false, false ),
 	'Reload'         => array( '/links/?view=compact#section', false, false ),
 	'Reload home'    => array( '/', false, false ),
-	'Navigate'       => array( "$url/links/", true, true ),
+	'Navigate'       => array( '/links/', true, true ),
 	'Guarded reload' => array( add_query_arg( 'redirect_to', urlencode( "$url/?view=compact#section" ), "$url/wp-login.php" ), false, false ),
 );
 if ( $links !== $expected ) {

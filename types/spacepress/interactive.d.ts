@@ -55,6 +55,8 @@ export interface Mutation<A extends unknown[], R> {
   pending: boolean;
   error: { code: string; message: string } | undefined;
   reset(): void;
+  /** Of an action with `f.upload()` inputs: the uploads of the files the last call sent. */
+  uploads: Omit<Uploads, "start">;
 }
 
 export interface UploadedFile {
@@ -66,7 +68,39 @@ export interface UploadedFile {
   ownerId: number | null;
   createdAt: string;
   url: string;
+  /** Of a file uploaded with `for`: what that action's input takes. */
+  ref?: string;
 }
+
+/** One upload now: `stored` is the only phase that says the site has the file. */
+export interface UploadState {
+  readonly uploadId: string;
+  readonly name: string;
+  readonly type: string;
+  readonly loaded: number;
+  readonly total: number;
+  readonly phase: "uploading" | "paused" | "failed" | "cancelling" | "cancelled" | "stored";
+  readonly file: UploadedFile | undefined;
+  readonly error: { readonly code?: string; readonly message: string } | undefined;
+}
+
+/** A method that takes an `uploadId` means every upload without one. */
+export interface Uploads {
+  readonly files: readonly UploadState[];
+  readonly loaded: number;
+  readonly total: number;
+  readonly pending: boolean;
+  start(files: BrowserFile | Iterable<BrowserFile> | ArrayLike<BrowserFile> | null | undefined): Promise<UploadedFile[]>;
+  pause(uploadId?: string): void;
+  resume(uploadId?: string): void;
+  retry(uploadId?: string): void;
+  cancel(uploadId?: string): void;
+  remove(uploadId?: string): void;
+  clear(): void;
+}
+
+/** A `File` or `Blob`. */
+type BrowserFile = { readonly size: number; readonly type: string };
 
 export type SignalSetter<T> = (next: T | ((prev: T) => T)) => void;
 export type WatchCleanup = void | (() => void);
@@ -118,6 +152,8 @@ export interface UploadOptions {
   filename?: string;
   /** Names this upload: 22 to 64 random letters, digits, `-` or `_`. The same call with the same id continues it later, also after a page reload. */
   uploadId?: string;
+  /** The `f.upload()` input of a mutation this file is for, as `action.field`. */
+  for?: string;
   /** Stops the upload; the promise rejects with the signal's reason. */
   signal?: AbortSignal;
   /** Bytes the site has so far. Moves once per part. */
@@ -127,6 +163,9 @@ export interface UploadOptions {
 /** Uploads a `File` or `Blob` to a registered `files()` bucket. */
 export declare function uploadFile(
   bucket: BucketRef | string,
-  file: { readonly size: number; readonly type: string },
+  file: BrowserFile,
   options?: UploadOptions,
 ): Promise<UploadedFile>;
+
+/** Uploads to a registered `files()` bucket to show and steer. */
+export declare function useUpload(bucket: BucketRef | string, options?: { for?: string }): Uploads;

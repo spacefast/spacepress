@@ -5,6 +5,7 @@
 use crate::diag::{Diag, Result, Span};
 use crate::ir::*;
 use oxc_ast::ast as a;
+use oxc_ast_visit::Visit;
 use oxc_syntax::operator::{
     AssignmentOperator as AO, BinaryOperator as BO, LogicalOperator as LO, UnaryOperator as UO, UpdateOperator,
 };
@@ -31,8 +32,159 @@ pub struct Lowerer {
     /// Installed package TypeScript compiles like JavaScript: types are erased,
     /// not modelled. Syntax with runtime semantics is still lowered or refused.
     pub erase_types: bool,
+    /// The module compiles as JavaScript ([`crate::ir::Module::dynamic`]).
+    pub javascript: bool,
+    /// With `erase_types`, a type declaration that SpacePress can read stays, for typed files that import it.
+    pub keep_aliases: bool,
     /// Names of the type declarations erased so far.
     pub erased_types: std::cell::RefCell<std::collections::HashSet<String>>,
+    /// Imported names this module uses only in types ([`type_names_only`]): `import { Props } from "./x"`
+    /// needs no `type` keyword, as in TypeScript.
+    pub only_types: std::collections::HashSet<String>,
+    /// What an installed package's compiled markup calls ([`jsx_runtime`]).
+    pub jsx_calls: std::collections::HashMap<String, JsxCall>,
+}
+
+/// The module a build tool writes for JSX in a published package.
+pub const JSX_RUNTIME: &str = "react/jsx-runtime";
+
+/// A name from [`JSX_RUNTIME`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum JsxCall {
+    /// `jsx(type, props, key)`: `children` is one child.
+    One,
+    /// `jsxs(type, props, key)`: `children` lists them.
+    Many,
+    Fragment,
+}
+
+/// The local names of [`JSX_RUNTIME`] in a published package, when each one is only ever called with
+/// (or, for `Fragment`, passed as) an element's type. Such a call says exactly what the JSX it was built
+/// from said, so it is read back as JSX. Any other use, or a second binding of the name, answers none.
+pub fn jsx_runtime(program: &a::Program<'_>) -> std::collections::HashMap<String, JsxCall> {
+    #[derive(Default)]
+    struct Uses {
+        calls: std::collections::HashMap<String, JsxCall>,
+        bound: std::collections::HashMap<String, usize>,
+        read: std::collections::HashMap<String, usize>,
+        called: std::collections::HashMap<String, usize>,
+    }
+    impl<'a> Visit<'a> for Uses {
+        fn visit_binding_identifier(&mut self, it: &a::BindingIdentifier<'a>) {
+            *self.bound.entry(it.name.to_string()).or_default() += 1;
+        }
+        fn visit_identifier_reference(&mut self, it: &a::IdentifierReference<'a>) {
+            *self.read.entry(it.name.to_string()).or_default() += 1;
+        }
+        fn visit_call_expression(&mut self, it: &a::CallExpression<'a>) {
+            if let a::Expression::Identifier(callee) = &it.callee
+                && matches!(self.calls.get(callee.name.as_str()), Some(JsxCall::One | JsxCall::Many))
+            {
+                *self.called.entry(callee.name.to_string()).or_default() += 1;
+                if let Some(a::Argument::Identifier(kind)) = it.arguments.first()
+                    && self.calls.get(kind.name.as_str()) == Some(&JsxCall::Fragment)
+                {
+                    *self.called.entry(kind.name.to_string()).or_default() += 1;
+                }
+            }
+            oxc_ast_visit::walk::walk_call_expression(self, it);
+        }
+    }
+    let mut uses = Uses::default();
+    for statement in &program.body {
+        let a::Statement::ImportDeclaration(import) = statement else {
+            continue;
+        };
+        if import.source.value.as_str() != Some(JSX_RUNTIME) {
+            continue;
+        }
+        for spec in import.specifiers.iter().flatten() {
+            let kind = match spec {
+                a::ImportDeclarationSpecifier::ImportSpecifier(named) => match named.imported.name().as_str() {
+                    "jsx" => JsxCall::One,
+                    "jsxs" => JsxCall::Many,
+                    "Fragment" => JsxCall::Fragment,
+                    _ => return Default::default(),
+                },
+                _ => return Default::default(),
+            };
+            uses.calls.insert(spec.local().name.to_string(), kind);
+        }
+    }
+    uses.visit_program(program);
+    let count = |of: &std::collections::HashMap<String, usize>, name: &str| of.get(name).copied().unwrap_or(0);
+    if uses
+        .calls
+        .keys()
+        .any(|name| count(&uses.bound, name) != 1 || count(&uses.read, name) != count(&uses.called, name))
+    {
+        return Default::default();
+    }
+    uses.calls
+}
+
+/// The names a program mentions in its types and never uses as a value. A name that a local
+/// declaration hides somewhere counts as a value, so an import is never dropped by mistake.
+pub fn type_names_only(program: &a::Program<'_>) -> std::collections::HashSet<String> {
+    #[derive(Default)]
+    struct Names<'a> {
+        types: std::collections::HashSet<&'a str>,
+        values: std::collections::HashSet<&'a str>,
+    }
+    impl<'a> Visit<'a> for Names<'a> {
+        fn visit_identifier_reference(&mut self, it: &a::IdentifierReference<'a>) {
+            self.values.insert(it.name.as_str());
+        }
+        fn visit_ts_type_name(&mut self, it: &a::TSTypeName<'a>) {
+            let mut name = it;
+            while let a::TSTypeName::QualifiedName(qualified) = name {
+                name = &qualified.left;
+            }
+            if let a::TSTypeName::IdentifierReference(root) = name {
+                self.types.insert(root.name.as_str());
+            }
+        }
+    }
+    let mut names = Names::default();
+    names.visit_program(program);
+    names
+        .types
+        .difference(&names.values)
+        .map(|name| (*name).to_string())
+        .collect()
+}
+
+/// `let i = 0, end = list[i]` in a loop's header as one declaration, `let [i = 0, end = list[i]] = []`, so each
+/// round gets its own of every name. Defaults run in order and see the names before them, as declarations do.
+fn joined_declarations(decls: Vec<Stmt>, span: Span) -> Stmt {
+    let mut joined = DeclKind::Let;
+    let elems = decls
+        .into_iter()
+        .map(|decl| {
+            let Stmt::Decl { kind, pat, init, .. } = decl else {
+                unreachable!("a declaration")
+            };
+            joined = kind;
+            Some(match init {
+                Some(init) => Pat::Default(Box::new(pat), Rc::new(init)),
+                None => pat,
+            })
+        })
+        .collect();
+    Stmt::Decl {
+        kind: joined,
+        pat: Pat::Arr {
+            elems,
+            rest: None,
+            span,
+        },
+        ann: None,
+        init: Some(Expr {
+            kind: ExprKind::Array(Vec::new()),
+            span,
+        }),
+        span,
+    }
 }
 
 /// The binding the evaluator gives a CommonJS module's top-level `this`. Not a valid JS
@@ -54,7 +206,11 @@ impl Lowerer {
             commonjs_this: false,
             super_call: std::cell::Cell::new(false),
             erase_types: false,
+            javascript: false,
+            keep_aliases: false,
             erased_types: Default::default(),
+            only_types: Default::default(),
+            jsx_calls: Default::default(),
         }
     }
 
@@ -513,8 +669,11 @@ impl Lowerer {
 
     fn top_stmt(&self, s: &a::Statement<'_>, out: &mut Vec<Stmt>) -> Result<()> {
         match s {
+            a::Statement::ImportDeclaration(d)
+                if !self.jsx_calls.is_empty() && d.source.value.as_str() == Some(JSX_RUNTIME) => {}
             a::Statement::ImportDeclaration(d) => {
                 let type_only = d.import_kind == a::ImportOrExportKind::Type;
+                let in_types = |local: &a::BindingIdentifier<'_>| self.only_types.contains(local.name.as_str());
                 let mut specs = Vec::new();
                 for spec in d.specifiers.iter().flatten() {
                     match spec {
@@ -529,6 +688,7 @@ impl Lowerer {
                                 imported,
                                 local: self.binding_name(s.local.name.as_str(), s.local.span)?,
                                 type_only: type_only || s.import_kind == a::ImportOrExportKind::Type,
+                                in_types: in_types(&s.local),
                                 span: self.sp(s.span),
                             });
                         }
@@ -536,12 +696,14 @@ impl Lowerer {
                             imported: ImportName::Default,
                             local: self.binding_name(s.local.name.as_str(), s.local.span)?,
                             type_only,
+                            in_types: in_types(&s.local),
                             span: self.sp(s.span),
                         }),
                         a::ImportDeclarationSpecifier::ImportNamespaceSpecifier(s) => specs.push(ImportSpec {
                             imported: ImportName::Namespace,
                             local: self.binding_name(s.local.name.as_str(), s.local.span)?,
                             type_only,
+                            in_types: in_types(&s.local),
                             span: self.sp(s.span),
                         }),
                     }
@@ -654,40 +816,21 @@ impl Lowerer {
                 });
                 Ok(())
             }
-            a::Declaration::TSTypeAliasDeclaration(t) if self.erase_types => {
-                self.erased_types.borrow_mut().insert(t.id.name.to_string());
-                Ok(())
-            }
-            a::Declaration::TSInterfaceDeclaration(i) if self.erase_types => {
-                self.erased_types.borrow_mut().insert(i.id.name.to_string());
-                Ok(())
-            }
-            a::Declaration::TSTypeAliasDeclaration(t) => {
-                out.push(Stmt::TypeAlias {
-                    name: t.id.name.to_string(),
-                    params: self.alias_params(t.type_parameters.as_deref())?,
-                    ty: self.ty(&t.type_annotation)?,
-                });
-                Ok(())
-            }
-            a::Declaration::TSInterfaceDeclaration(i) => {
-                let mut parts = Vec::new();
-                for base in &i.extends {
-                    let args = base
-                        .type_arguments
-                        .as_ref()
-                        .map(|args| args.params.iter().map(|t| self.ty(t)).collect::<Result<Vec<_>>>())
-                        .transpose()?
-                        .unwrap_or_default();
-                    parts.push(TyAnn::Ref(self.type_name(&base.type_name), args, self.sp(base.span)));
+            a::Declaration::TSTypeAliasDeclaration(_) | a::Declaration::TSInterfaceDeclaration(_)
+                if self.erase_types =>
+            {
+                let name = match d {
+                    a::Declaration::TSTypeAliasDeclaration(t) => &t.id.name,
+                    a::Declaration::TSInterfaceDeclaration(i) => &i.id.name,
+                    _ => unreachable!("matched above"),
+                };
+                if !self.keep_aliases || self.type_declaration(d, out).is_err() {
+                    self.erased_types.borrow_mut().insert(name.to_string());
                 }
-                parts.push(self.members(&i.body.body)?);
-                out.push(Stmt::TypeAlias {
-                    name: i.id.name.to_string(),
-                    params: self.alias_params(i.type_parameters.as_deref())?,
-                    ty: TyAnn::Intersection(parts, self.sp(i.span)),
-                });
                 Ok(())
+            }
+            a::Declaration::TSTypeAliasDeclaration(_) | a::Declaration::TSInterfaceDeclaration(_) => {
+                self.type_declaration(d, out)
             }
             a::Declaration::TSEnumDeclaration(e) => self.unsupported(
                 e.span,
@@ -751,6 +894,40 @@ impl Lowerer {
         Ok(())
     }
 
+    /// A `type` or `interface`, as the alias it declares.
+    fn type_declaration(&self, d: &a::Declaration<'_>, out: &mut Vec<Stmt>) -> Result<()> {
+        let (name, params, ty) = match d {
+            a::Declaration::TSTypeAliasDeclaration(t) => {
+                (&t.id.name, t.type_parameters.as_deref(), self.ty(&t.type_annotation)?)
+            }
+            a::Declaration::TSInterfaceDeclaration(i) => {
+                let mut parts = Vec::new();
+                for base in &i.extends {
+                    let args = base
+                        .type_arguments
+                        .as_ref()
+                        .map(|args| args.params.iter().map(|t| self.ty(t)).collect::<Result<Vec<_>>>())
+                        .transpose()?
+                        .unwrap_or_default();
+                    parts.push(TyAnn::Ref(self.type_name(&base.type_name), args, self.sp(base.span)));
+                }
+                parts.push(self.members(&i.body.body)?);
+                (
+                    &i.id.name,
+                    i.type_parameters.as_deref(),
+                    TyAnn::Intersection(parts, self.sp(i.span)),
+                )
+            }
+            _ => unreachable!("a type declaration"),
+        };
+        out.push(Stmt::TypeAlias {
+            name: name.to_string(),
+            params: self.alias_params(params)?,
+            ty,
+        });
+        Ok(())
+    }
+
     fn alias_params(&self, t: Option<&a::TSTypeParameterDeclaration<'_>>) -> Result<Vec<TypeParam>> {
         t.map(|t| {
             t.params
@@ -775,12 +952,11 @@ impl Lowerer {
         .unwrap_or_else(|| Ok(Vec::new()))
     }
 
-    fn type_params(&self, t: Option<&a::TSTypeParameterDeclaration<'_>>) -> Vec<String> {
+    fn type_params(&self, t: Option<&a::TSTypeParameterDeclaration<'_>>) -> Result<Vec<TypeParam>> {
         if self.erase_types {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        t.map(|t| t.params.iter().map(|p| p.name.name.to_string()).collect())
-            .unwrap_or_default()
+        self.alias_params(t)
     }
 
     fn block(&self, stmts: &[a::Statement<'_>]) -> Result<Vec<Stmt>> {
@@ -843,6 +1019,9 @@ impl Lowerer {
                     Some(a::ForStatementInit::VariableDeclaration(v)) => {
                         let mut decls = Vec::new();
                         self.var_decl(v, &mut decls)?;
+                        if self.javascript && decls.len() > 1 && v.kind != a::VariableDeclarationKind::Var {
+                            decls = vec![joined_declarations(decls, self.sp(v.span))];
+                        }
                         if decls.len() > 1 && v.kind != a::VariableDeclarationKind::Var {
                             return self.unsupported(
                                 v.span,
@@ -1355,10 +1534,10 @@ impl Lowerer {
                                     "use distinct ordinary member names",
                                 );
                             }
-                            if matches!(
-                                name.as_str(),
-                                "__proto__" | "prototype" | "constructor" | "toString" | "valueOf"
-                            ) || !names.insert((m.r#static, name.to_string()))
+                            // JavaScript's own conversions call these. Typed code converts by type, and wouldn't.
+                            if matches!(name.as_str(), "__proto__" | "prototype" | "constructor")
+                                || !self.javascript && matches!(name.as_str(), "toString" | "valueOf")
+                                || !names.insert((m.r#static, name.to_string()))
                             {
                                 return self.unsupported(
                                     m.span,
@@ -1445,7 +1624,7 @@ impl Lowerer {
             this_reads: vec![],
             uses_arguments: false,
             ret: self.annotation(f.return_type.as_ref())?,
-            type_params: self.type_params(f.type_parameters.as_deref()),
+            type_params: self.type_params(f.type_parameters.as_deref())?,
             span: self.sp(f.span),
             module: self.module,
         }))
@@ -1469,7 +1648,7 @@ impl Lowerer {
             this_reads: vec![],
             uses_arguments: false,
             ret: self.annotation(f.return_type.as_ref())?,
-            type_params: self.type_params(f.type_parameters.as_deref()),
+            type_params: self.type_params(f.type_parameters.as_deref())?,
             span: self.sp(f.span),
             module: self.module,
         }))
@@ -1680,8 +1859,87 @@ impl Lowerer {
             }
         }
         let children = self.jsx_children(&j.children)?;
+        Ok(self.jsx_node(j.span, opening.span, kind, attrs, children))
+    }
+
+    /// `jsx("p", { className, children: text }, key)` in a published package, as the JSX it was built from.
+    fn jsx_call(&self, c: &a::CallExpression<'_>, call: JsxCall) -> Result<Expr> {
+        let help = "this package builds its markup while it runs; render it in a \"use client\" component";
+        let (Some(kind), props, key) = (
+            c.arguments.first().and_then(|arg| arg.as_expression()),
+            c.arguments.get(1).and_then(|arg| arg.as_expression()),
+            c.arguments.get(2).and_then(|arg| arg.as_expression()),
+        ) else {
+            return self.unsupported(c.span, "this call for an element", help);
+        };
+        let kind = match kind.without_parentheses() {
+            a::Expression::StringLiteral(tag) => JsxKind::Intrinsic(self.utf8(tag.value.as_str(), tag.span)?),
+            a::Expression::Identifier(id) if self.jsx_calls.get(id.name.as_str()) == Some(&JsxCall::Fragment) => {
+                JsxKind::Fragment
+            }
+            component => JsxKind::Component(Box::new(self.expr(component)?)),
+        };
+        let Some(a::Expression::ObjectExpression(props)) = props.map(|props| props.without_parentheses()) else {
+            return self.unsupported(c.span, "an element whose props aren't written out", help);
+        };
+        let mut attrs = Vec::new();
+        let mut children = Vec::new();
+        for prop in &props.properties {
+            let prop = match prop {
+                a::ObjectPropertyKind::SpreadProperty(spread) => {
+                    attrs.push(JsxAttr::Spread(self.expr(&spread.argument)?));
+                    continue;
+                }
+                a::ObjectPropertyKind::ObjectProperty(prop) => prop,
+                a::ObjectPropertyKind::MethodProperty(method) => {
+                    return self.unsupported(method.span, "a method as a prop of an element", help);
+                }
+            };
+            let Some(name) = self.static_name(&prop.key) else {
+                return self.unsupported(prop.span, "this prop of an element", help);
+            };
+            let name = name?;
+            if name == "children" {
+                match (call, prop.value.without_parentheses()) {
+                    (JsxCall::Many, a::Expression::ArrayExpression(list)) => {
+                        for item in &list.elements {
+                            let Some(item) = item.as_expression() else {
+                                return self.unsupported(list.span, "this list of children", help);
+                            };
+                            children.push(self.expr(item)?);
+                        }
+                    }
+                    (JsxCall::Many, _) => return self.unsupported(prop.span, "this list of children", help),
+                    (_, value) => children.push(self.expr(value)?),
+                }
+                continue;
+            }
+            attrs.push(JsxAttr::Named {
+                name,
+                value: self.expr(&prop.value)?,
+                span: self.sp(prop.span),
+            });
+        }
+        if let Some(key) = key {
+            attrs.push(JsxAttr::Named {
+                name: "key".into(),
+                value: self.expr(key)?,
+                span: self.sp(key.span()),
+            });
+        }
+        Ok(self.jsx_node(c.span, props.span, kind, attrs, children))
+    }
+
+    fn jsx_node(
+        &self,
+        span: oxc_span::Span,
+        props_span: oxc_span::Span,
+        kind: JsxKind,
+        attrs: Vec<JsxAttr>,
+        children: Vec<Expr>,
+    ) -> Expr {
         let JsxKind::Component(callee) = kind else {
-            return Ok(self.mk(j.span, ExprKind::Jsx(Box::new(Jsx { kind, attrs, children }))));
+            return self.mk(span, ExprKind::Jsx(Box::new(Jsx { kind, attrs, children })));
         };
         // A component is a call with one props object, in source order; `children` is the
         // rendered fragment, as React passes it.
@@ -1702,17 +1960,17 @@ impl Lowerer {
             1 => children.pop(),
             _ => Some(Expr {
                 kind: ExprKind::Array(children.into_iter().map(ArrEl::Item).collect()),
-                span: self.sp(j.span),
+                span: self.sp(span),
             }),
         };
         if let Some(children) = children {
             props.push(Prop::KV(PropKey::Static("children".into()), children));
         }
         let call = self.mk(
-            j.span,
+            span,
             ExprKind::Call {
                 callee,
-                args: vec![ArrEl::Item(self.mk(opening.span, ExprKind::Object(props)))],
+                args: vec![ArrEl::Item(self.mk(props_span, ExprKind::Object(props)))],
                 optional: false,
                 type_args: Vec::new(),
             },
@@ -1725,14 +1983,14 @@ impl Lowerer {
             })
             .into_iter()
             .collect();
-        Ok(self.mk(
-            j.span,
+        self.mk(
+            span,
             ExprKind::Jsx(Box::new(Jsx {
                 kind: JsxKind::Component(Box::new(call)),
                 attrs,
                 children: Vec::new(),
             })),
-        ))
+        )
     }
 
     fn jsx_member(&self, m: &a::JSXMemberExpression<'_>) -> Result<Expr> {
@@ -2293,6 +2551,11 @@ impl Lowerer {
                     type_args: vec![],
                 },
             ));
+        }
+        if let a::Expression::Identifier(callee) = &c.callee
+            && let Some(&call) = self.jsx_calls.get(callee.name.as_str())
+        {
+            return self.jsx_call(c, call);
         }
         let type_args = match &c.type_arguments {
             Some(t) if !self.erase_types => t.params.iter().map(|t| self.ty(t)).collect::<Result<_>>()?,

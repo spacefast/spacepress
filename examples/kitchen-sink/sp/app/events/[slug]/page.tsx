@@ -1,7 +1,7 @@
 import type { PageProps } from "./$types";
 import { get_current_user_id, home_url, is_user_logged_in, wp_login_url } from "spacepress/server/wp";
 import { Comments, Content, Live, notFound, useFormState } from "spacepress/app";
-import { bookSeats, cancelSeats } from "../../../server";
+import { attachHandout, bookSeats, cancelSeats } from "../../../server";
 import styles from "./workshop.module.css";
 
 export const metadata = async ({ params, db }: PageProps) => {
@@ -9,9 +9,10 @@ export const metadata = async ({ params, db }: PageProps) => {
   return { title: item?.title ?? "Workshop" };
 };
 
-export default async function Workshop({ params, db }: PageProps) {
+export default async function Workshop({ params, db, user }: PageProps) {
   const item = await db.events.get({ slug: params.slug });
   if (!item) notFound();
+  const attachment = useFormState(attachHandout);
   const booking = useFormState(bookSeats);
   const cancellation = useFormState(cancelSeats);
   const signedIn = is_user_logged_in();
@@ -55,6 +56,15 @@ export default async function Workshop({ params, db }: PageProps) {
       )}
       {item.format === "demo" && item.demoUrl && <p><a href={item.demoUrl}>Watch the demonstration</a></p>}
       {handout && <p><a href={handout.url}>Download the handout ({handout.filename})</a></p>}
+      {(user?.role === "editor" || user?.role === "admin") && (
+        <form action={attachHandout}>
+          <input type="hidden" name="id" value={item.id} />
+          <label>Workshop handout (PDF, up to 5 MB) <input type="file" name="handout" accept="application/pdf" required /></label>
+          <button>{handout ? "Replace handout" : "Attach handout"}</button>
+          {attachment.error && <p role="alert">{attachment.error.message}</p>}
+          {attachment.result && <p role="status">Handout attached.</p>}
+        </form>
+      )}
       <Live id="registration">
         <p>{item.registrationOpen ? "Registration is open." : "Registration is closed."}</p>
       </Live>

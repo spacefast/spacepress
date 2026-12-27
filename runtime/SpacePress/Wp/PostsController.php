@@ -419,7 +419,16 @@ final class PostsController extends \WP_REST_Posts_Controller {
 		// says so without a running app, which a core create may come before.
 		$localized = (bool) ( Plugin::instance()?->schema->collection( $this->collection )['localized'] ?? false );
 		if ( Facade::dispatching() || ( $localized && ( $request->has_param( 'locale' ) || $request->has_param( 'translationOf' ) ) ) ) {
-			return $this->sp_write( $request, null );
+			if ( ! $localized ) {
+				return $this->sp_write( $request, null );
+			}
+			// Assigning any language invalidates the same Polylang transient. Queue localized
+			// creates before opening their transactions so each sees the last committed list.
+			try {
+				return Migrator::locked( Plugin::required()->connection(), 'sp_polylang_languages', fn () => $this->sp_write( $request, null ) );
+			} catch ( LockBusy ) {
+				return CoreAccess::error( new \SpacePress\HttpError( 409, 'sp_locked', 'Another language change is in progress. Try again shortly.' ) );
+			}
 		}
 
 		return EditorSave::rest( $this->collection, null, $request, fn () => $this->save( $request, fn () => parent::create_item( $request ) ) );

@@ -35,6 +35,7 @@ pub(super) fn build(
         .iter_mut()
         .map(|route| (route, None))
         .chain(app.not_found.iter_mut().map(|route| (route, Some("not-found"))))
+        .chain(app.not_found_in.values_mut().map(|route| (route, Some("not-found"))))
         .chain(app.login.iter_mut().map(|route| (route, Some("login"))))
     {
         let files = route
@@ -77,6 +78,7 @@ pub(super) fn build(
                 });
             }
         }
+        let settled = is_settled(&pending, effects, calls);
         let (mut dependencies, reads_private, paged) =
             analyze(pending, data, effects, calls, &schema.collections, &schema.globals);
         private |= reads_private;
@@ -118,11 +120,27 @@ pub(super) fn build(
             && special.is_none()
             && matches!(class, CacheClass::Immutable | CacheClass::AnonymousPublic)
             && dependencies.iter().all(|dep| dep.purge_key().is_some());
-        if immutable
+        // Every visitor gets the same page, whenever it is rendered. An editor's text needs the render.
+        // A static site has already chosen every page, and its export stores what the render gives.
+        if settled
             && auto_prebuild
-            && page.is_some_and(|page| page.prerender.is_none() && page.revalidate.is_none() && page.methods.is_empty())
+            && !route.prerender
+            && special.is_none()
+            && !private
+            && dependencies.is_empty()
+            && search.is_none()
+            && route.is_literal()
+            && !route.editable_tsx
+            && route.page.as_deref().is_some_and(|file| file.ends_with(".tsx")) // WordPress holds a page.md.
+            && page.is_some_and(|page| {
+                page.component.is_some()
+                    && page.prerender.is_none()
+                    && page.revalidate.is_none()
+                    && page.methods.is_empty()
+            })
         {
             route.prerender = true;
+            route.chosen = true;
         }
         if paged
             && search
@@ -197,6 +215,28 @@ fn field_read_policies<'a>(fields: &'a indexmap::IndexMap<String, crate::schema:
             field_read_policies(nested, pending);
         }
     }
+}
+
+/// Whether nothing these functions run reads data, shows text an editor can change on another page, or
+/// can answer differently the next time.
+fn is_settled(roots: &[&str], effects: &RouteEffects, calls: &HashMap<String, HashSet<String>>) -> bool {
+    let mut pending = roots.to_vec();
+    let mut seen = HashSet::new();
+    while let Some(name) = pending.pop() {
+        if !seen.insert(name) {
+            continue;
+        }
+        if effects.varies.contains(name)
+            || effects.private.contains(name)
+            || effects.texts.get(name).is_some_and(|found| !found.is_empty())
+            || effects.dependencies.get(name).is_some_and(|found| !found.is_empty())
+        {
+            return false;
+        }
+        let next = [calls.get(name), effects.shares.get(name)];
+        pending.extend(next.into_iter().flatten().flatten().map(String::as_str));
+    }
+    true
 }
 
 /// Follow the same helper calls and read policies for each independent render.

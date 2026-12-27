@@ -700,17 +700,15 @@ final class Plugin {
 						array(
 							'label'               => 'Get identity account',
 							'description'         => 'Read a WordPress identity account.',
+							'category'            => 'user',
 							'input_schema'        => array(
 								'type'       => 'object',
 								'properties' => array( 'id' => array( 'type' => 'integer' ) ),
 								'required'   => array( 'id' ),
 							),
-							'permission_callback' => fn() => current_user_can(
-								'list_users',
-							),
-							'execute_callback'    => fn(
-							$input,
-							) => self::$accounts->profile( (int) $input['id'] ),
+							'permission_callback' => static fn () => current_user_can( 'list_users' ),
+							'execute_callback'    => static fn ( array $input ) => self::$accounts->profiles( array( (int) $input['id'] ) )[0]
+								?? new \WP_Error( 'account_unavailable', 'Account unavailable.', array( 'status' => 404 ) ),
 						)
 					);
 				}

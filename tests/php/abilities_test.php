@@ -36,6 +36,7 @@ $wp      = wpSite(
 	'abilities',
 	array(
 		'schema'    => $schema,
+		'identity'  => true,
 		'functions' => file_get_contents( dirname( __DIR__ ) . '/fixtures/blog/functions.php' ),
 		'muPlugins' => array(
 			'acme-abilities' => <<<'PHP'
@@ -84,6 +85,14 @@ $problem = static function ( callable $fn ): string {
 		return "$e->status $e->errorCode";
 	}
 };
+
+$account = static fn ( int $id ) => Call::run( 'spacepress-identity/account', new JsObject( array( 'id' => $id ) ) );
+$wp->actAs( 'subscriber' );
+eq( 'Identity requires permission to list users', $problem( static fn () => $account( $wp->userId( 'admin' ) ) ), '403 forbidden' );
+$wp->actAs( 'admin' );
+eq( 'Identity returns the requested account through WordPress', $account( $wp->userId( 'subscriber' ) )->p['wp_user_id'], $wp->userId( 'subscriber' ) );
+eq( 'a missing account is a WordPress error', $problem( static fn () => $account( 0 ) ), '404 account_unavailable' );
+eq( 'Identity stays off the REST catalog', rest_do_request( new WP_REST_Request( 'GET', '/wp-abilities/v1/abilities/spacepress-identity/account' ) )->get_status(), 404 );
 
 $collision = wp_get_ability( 'blog/editing-describe' )->get_meta_item( 'spacepress' );
 eq( 'Discovery never replaces an existing action', $collision['action'] ?? null, 'editingDescribe' );

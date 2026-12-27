@@ -252,10 +252,10 @@ pub(super) fn collection(seed: &Value, item: &Value, at: &str) -> Result<Fields,
         return Err(fail(at, "expected a title field for this WordPress collection"));
     }
     for (key, ty) in [("title", "string"), ("excerpt", "text"), ("featured_image", "image")] {
-        if let Some(field) = list(item, "fields", at)?.iter().find(|f| f["slug"] == key) {
-            if field["type"] != ty {
-                return Err(fail(at, format!("expected {key} to be {ty}")));
-            }
+        if let Some(field) = list(item, "fields", at)?.iter().find(|f| f["slug"] == key)
+            && field["type"] != ty
+        {
+            return Err(fail(at, format!("expected {key} to be {ty}")));
         }
     }
     if native {

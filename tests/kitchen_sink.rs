@@ -115,6 +115,10 @@ const NOT_USED: &[(&str, &str)] = &[
         "defineConfig.agentSkills",
         "the example has no public skill kind; tests/sync.rs covers it",
     ),
+    (
+        "spacepress/admin::defineView",
+        "the workshop table and metrics use different queries. Copy Checks shares one query between a screen and a widget",
+    ),
     // The schedule screen lives in SpacePress Admin, which `admin: false` leaves out of the build.
     (
         "defineConfig.admin",
@@ -743,6 +747,16 @@ fn unused(types: &Path, app: &Path) -> BTreeSet<String> {
 fn kitchen_sink_exercises_public_api() {
     let root = Path::new(ROOT);
     let unused = unused(&root.join("types/spacepress"), &root.join("examples/kitchen-sink"));
+    // Keep the shared view example in CONTRIBUTING.md subject to the same real-call check.
+    let app = root.join("tests/fixtures/copy-checks");
+    let mut shared = Used::default();
+    scan(&app.join("sp/server.ts"), &app, &mut shared);
+    assert!(
+        shared
+            .called
+            .contains(&("spacepress/admin".into(), "defineView".into())),
+        "Copy Checks must use defineView for its shared screen and widget"
+    );
     let allowed: BTreeSet<&str> = NOT_USED.iter().map(|(name, _)| *name).collect();
     // An allowlist entry for something the example does use, or that no longer exists, is stale.
     let stale: Vec<&str> = allowed.iter().copied().filter(|name| !unused.contains(*name)).collect();

@@ -1201,7 +1201,16 @@ export default function Home() {
 "#,
     );
 
-    let built = compile_ok(root);
+    // The nested callbacks exceed the default debug test thread stack.
+    // Give only this compilation the same room as the nested JSX compiler tests.
+    let built = std::thread::scope(|scope| {
+        let compiler = std::thread::Builder::new().stack_size(64 << 20);
+        compiler
+            .spawn_scoped(scope, || compile_ok(root))
+            .unwrap()
+            .join()
+            .unwrap()
+    });
 
     // Execute the compiled PHP directly against the SpacePress runtime to prove rendering `/`
     // does not throw `SpacePress\JsError: Cannot read properties of null or undefined`.

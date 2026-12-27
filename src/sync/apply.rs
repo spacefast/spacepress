@@ -1553,6 +1553,13 @@ fn sync_page(
     };
     let incoming_hash = source_hash(source);
     let pulled = receipt(&incoming_hash);
+    // A restore to the published source stays in the export for older checkouts.
+    // Once this checkout pulled that exact restore, later edits belong to the author.
+    // WordPress may normalize Markdown on export, so the restored bytes can differ from the build.
+    let restored = record["restored"] == true || incoming_hash == base;
+    if !tsx && local.is_some() && restored && previous.as_ref() == Some(&pulled) {
+        return Ok(());
+    }
     let remember = || {
         if !check && previous.as_ref() != Some(&pulled) {
             if read_page_file(project, &marker)? != previous {
@@ -3295,6 +3302,48 @@ mod tests {
         assert_eq!(read("app/page.tsx"), page);
         assert_eq!(read("app/b/page.tsx"), page.replace("\"/a\"", "\"/b\""));
         assert_eq!(std::fs::read_dir(project.join(".sp/conflicts")).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn restored_page_reaches_an_earlier_pull_without_blocking_later_local_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path();
+        let root = project.join("sp");
+        let file = "app/page.md";
+        let path = root.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let seeded = "---\ntitle: Hours\n---\n\nOpen at 9\n";
+        let restored = "---\ntitle: \"Hours\"\n---\n\nOpen at 9\n";
+        let pull = |source: &str, check| {
+            let mut record =
+                json!({ "file": file, "base": crate::editable_tsx::source_hash(seeded), "source": source });
+            if source == restored {
+                record["restored"] = json!(true);
+            }
+            let mut report = Report::new(project);
+            sync_page(
+                project,
+                &root,
+                "site",
+                &record,
+                check,
+                &mut Types::default(),
+                &mut report,
+            )
+            .unwrap();
+            (report.pending.len(), report.conflicts.len())
+        };
+        std::fs::write(&path, seeded).unwrap();
+        assert_eq!(pull("Open at 10\n", false), (0, 0));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "Open at 10\n");
+        assert_eq!(pull(restored, true), (1, 0));
+        assert_eq!(pull(restored, false), (0, 0));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), restored);
+        std::fs::write(&path, "Open at noon\n").unwrap();
+        assert_eq!(pull(restored, true), (0, 0));
+        assert_eq!(pull(restored, false), (0, 0));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "Open at noon\n");
+        assert_eq!(pull("Open at 11\n", true), (0, 1));
     }
 
     #[test]

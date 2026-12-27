@@ -375,7 +375,7 @@ final class App {
 					: array( 200, $this->db->globalUpdate( $segments[1], self::object( self::parse_body( $body ) ), $viewer ) );
 		}
 
-		if ( $n < 1 || $n > 5 ) {
+		if ( $n < 1 || $n > 6 ) {
 			throw $notFound(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		}
 
@@ -525,7 +525,10 @@ final class App {
 		}
 		self::allow( $method, array( 'POST' ) );
 
-		return array( 200, $this->db->restoreRevision( $name, $pk, $rid, $viewer ) );
+		$input = self::object( self::parse_body( $body ) );
+		$row   = Wp\Rev::restore( $this->db, $name, $pk, $rid, $viewer, $input, $segments[5] ?? null );
+
+		return array( 200, Wp\Rev::attach( $name, $row ) );
 	}
 
 	public static function allow( string $method, array $allowed ): void {

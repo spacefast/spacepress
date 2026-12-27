@@ -39,6 +39,53 @@ final class Rev {
 		return Staged::enabled( $spec ) || ( isset( $spec['table'] ) && ( $spec['revisions'] ?? false ) );
 	}
 
+	/** A separate path selects a file, so an older runtime cannot mistake it for a whole-row restore. */
+	public static function restore( \SpacePress\Db $db, string $collection, int|string $id, int $revision, Viewer $viewer, array $input, ?string $field ): array {
+		[$extra, $expected, $takeover] = self::split( $input );
+		if ( null === $field ) {
+			return self::guarded( $collection, $id, $expected, $takeover, $viewer, static fn () => $db->restoreRevision( $collection, $id, $revision, $viewer ) );
+		}
+
+		$spec = $db->schema()->collection( $collection );
+		$col  = $spec['columns'][ $field ] ?? null;
+		if ( 'file' !== ( $col['type'] ?? null ) || ( $col['hidden'] ?? false ) || ( $col['readOnly'] ?? false )
+			|| ! self::enabled( $spec ) || Plugin::instance()?->db() !== $db || ! $db->store() instanceof CompositeStore ) {
+			throw HttpError::notFound( 'No such revision file' );
+		}
+		if ( array() !== $extra ) {
+			throw HttpError::invalidInput( 'Send only the revision conditions', HttpError::seg( (string) array_key_first( $extra ) ) );
+		}
+		if ( ! is_string( $expected ) || '' === $expected ) {
+			throw HttpError::invalidInput( 'Send the current row revision to restore a file', '/_rev' );
+		}
+
+		return self::guarded(
+			$collection,
+			$id,
+			$expected,
+			$takeover,
+			$viewer,
+			static function () use ( $db, $collection, $id, $revision, $viewer, $spec, $field, $col ): array {
+				$where   = array( $spec['primaryKey'] => $id );
+				$current = $db->findFirst( $collection, array( 'where' => $where ), $viewer );
+				// Only the same visible field of the same record supplies an id. No client file id is accepted.
+				$file = $db->revision( $collection, $id, $revision, $viewer )[ $field ] ?? null;
+				if ( ! is_int( $file ) || ! array_key_exists( $field, $current ?? array() ) || null === self::live( $collection, $id ) ) {
+					throw HttpError::notFound( 'No such revision file' );
+				}
+				$patch = array( $field => $file );
+				\SpacePress\Media\Files::restore_references( array( $field => $col ), $patch, $viewer, require_read: true );
+				$row = $db->update( $collection, $patch, $where, true, $viewer )[0] ?? throw HttpError::notFound( 'No such record' );
+				if ( ( $row[ $field ] ?? null ) !== $file ) {
+					// A hook may have replaced the patch. Roll back file visibility along with the write.
+					throw new HttpError( 409, 'reference_violation', 'The record did not keep the selected file', HttpError::seg( $field ) );
+				}
+
+				return $row;
+			}
+		);
+	}
+
 	/** Private editing documents have a save ID instead of a collection. Bind it to the exact copy read. */
 	public static function document( \WP_Post $post, string $save ): string {
 		return self::digest( array( $post->ID, $post->post_content, $save ) );
@@ -490,7 +537,7 @@ final class Rev {
 				$collection,
 				array(
 					'where'   => array( $spec['primaryKey'] => $id ),
-					'deleted' => 'include',
+					'deleted' => ( $spec['softDelete'] ?? false ) ? 'include' : 'exclude',
 				)
 			) ?? array() );
 		$read             = static fn ( array $row ): array => null === $viewer ? $row : ( $db->current( static fn () => \SpacePress\Extensions::read( array( $row ), $collection, $viewer ) )[0] ?? array() );

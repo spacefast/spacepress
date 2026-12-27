@@ -265,6 +265,7 @@ function bodyNow(body: RequestInit["body"]): RequestInit["body"] {
  * sent as it is. Before comparing accounts on a cached page, await `session.ready(true)`.
  */
 export function sessionFetch(session: SpacePressSession, send: typeof fetch = (input, init) => globalThis.fetch(input, init)): typeof fetch {
+  let preservesOmit: boolean | undefined;
   return (async (input: Parameters<typeof fetch>[0], given: RequestInit = {}) => {
     // Read before anything is awaited: the caller may change its input once the call returns.
     const request = input instanceof Request ? input : null;
@@ -274,6 +275,12 @@ export function sessionFetch(session: SpacePressSession, send: typeof fetch = (i
     const url = onPageOrigin(address);
     const elsewhere = () => url === null || (session.root !== undefined && !within(url, onPageOrigin(session.root)));
     if (headers.has("authorization") || headers.has("x-wp-nonce") || (init.credentials ?? request?.credentials) === "omit" || elsewhere()) return send(request ?? address, given);
+    // Some fetch implementations report "include" even on a Request created with "omit".
+    // In that case only an explicit mode in the second argument can opt into session headers.
+    if (request && init.credentials !== "same-origin" && init.credentials !== "include") {
+      preservesOmit ??= new Request(address, { credentials: "omit" }).credentials === "omit";
+      if (!preservesOmit) return send(request, given);
+    }
     const kept = request?.clone();
     const method = (init.method ?? request?.method ?? "GET").toUpperCase();
     // WordPress runs a GET as the method these name.

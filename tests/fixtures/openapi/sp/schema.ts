@@ -1,5 +1,7 @@
-import { collection, extend, global, table, query, mutation, f } from "spacepress";
+import { collection, extend, files, global, table, query, mutation, f } from "spacepress";
 import { HttpError } from "spacepress/server";
+
+export const decks = files({ accept: ["text/plain"], maxBytes: 100_000, access: { read: "owner", create: "author", delete: "owner" } });
 
 export const authors = collection({
   name: f.text().max(80),
@@ -19,6 +21,7 @@ export const notes = collection({
   kind: f.select(["memo", "todo"]).default("memo"),
   tags: f.select(["home", "work"]).many().default([]),
   cover: f.media({ accept: "image" }).optional(),
+  deck: f.file(decks).optional(),
   // A ref is the author's id, and the author row once `with` asks for it.
   author: f.ref(authors).optional(),
   seo: f.group({ heading: f.text().max(70).optional(), hidden: f.boolean().default(false) }).optional(),

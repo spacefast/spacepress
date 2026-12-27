@@ -13,7 +13,7 @@ const SCHEMA = {
     globals: { settings: 'settings' },
   },
   collections: {
-    posts: kind('posts'),
+    posts: kind('posts', { files: ['deck'] }),
     // An SQL table with revisions, without an ability of its own: every call uses the REST route.
     logs: kind('logs', { ability: undefined, drafts: false }),
     tags: kind('tags', { ability: undefined, drafts: false, revisions: false }),
@@ -58,18 +58,34 @@ test('ifMatch is sent as the revision, through the ability and the REST route', 
   await client.posts.delete(1, { ifMatch: 'r2' });
   await client.logs.update(1, { title: 'Yo' }, { ifMatch: 'r3' });
   await client.logs.delete(1, { ifMatch: 'r4', takeover: true });
+  await client.posts.revisions.restore(1, 4, { ifMatch: 'r5', takeover: true });
+  await client.logs.revisions.restore(2, 5, { _rev: 'r6' });
   assert.deepEqual(calls.map(({ method, path, input, query }) => [method, path, input ?? query]), [
     ['POST', 'posts-update', { id: 1, patch: { title: 'Yo' }, _rev: 'r1' }],
     ['POST', 'posts-delete', { id: 1, _rev: 'r2' }],
     ['PATCH', '/logs/1', { title: 'Yo', _rev: 'r3' }],
     ['DELETE', '/logs/1', { _rev: 'r4', takeover: '1' }],
+    ['POST', '/posts/1/revisions/4/restore', { _rev: 'r5', takeover: true }],
+    ['POST', '/logs/2/revisions/5/restore', { _rev: 'r6' }],
+  ]);
+});
+
+test('a file restore never falls back to restoring the record', async () => {
+  const { client, calls } = recorded(() => problem(404, 'not_found'));
+  const revisions = client.posts.revisions;
+  await assert.rejects(revisions.restoreFile(1, 4, 'deck', { ifMatch: 'current' }), { status: 404 });
+  await assert.rejects(revisions.restoreFile(1, 4, 'deck'), { status: 422 });
+  await assert.rejects(revisions.restoreFile(1, 4, 'title', { _rev: 'current' }), { status: 422 });
+  await assert.rejects(revisions.restoreFile(1, 4, '', { _rev: 'current' }), { status: 422 });
+  assert.deepEqual(calls.map(({ method, path, input }) => [method, path, input]), [
+    ['POST', '/posts/1/revisions/4/restore/deck', { _rev: 'current' }],
   ]);
 });
 
 test('a stale ifMatch refuses the write instead of overwriting', async () => {
   let current = 'r2';
   const { client } = recorded(({ input }) => (input._rev !== undefined && input._rev !== current ? problem(409, 'stale_revision') : { id: 1 }));
-  for (const write of [client.posts.update(1, { title: 'Old' }, { ifMatch: 'r1' }), client.posts.delete(1, { ifMatch: 'r1' })]) {
+  for (const write of [client.posts.update(1, { title: 'Old' }, { ifMatch: 'r1' }), client.posts.delete(1, { ifMatch: 'r1' }), client.posts.revisions.restore(1, 4, { ifMatch: 'r1' })]) {
     await assert.rejects(write, (error) => error instanceof SpacePressError && error.status === 409 && error.code === 'stale_revision');
   }
 });
@@ -107,6 +123,7 @@ test('a condition that cannot be honoured is refused before anything is sent', a
     'an empty revision': () => client.posts.update(1, {}, { ifMatch: '' }),
     'a kind without revisions': () => client.tags.update(1, {}, { ifMatch: 'r1' }),
     'a kind without _rev': () => client.notes.delete(1, { ifMatch: 'r1' }),
+    'a restore without _rev support': () => client.notes.revisions.restore(1, 4, { ifMatch: 'r1' }),
   };
   for (const [name, write] of Object.entries(refused)) {
     await assert.rejects(write(), (error) => error instanceof SpacePressError && error.status === 422 && error.code === 'invalid_input', name);

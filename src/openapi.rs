@@ -985,21 +985,64 @@ impl Builder<'_> {
                 .ok(200, envelope("The row as it was.", row.clone()))
                 .errors(&[404]),
             );
-            self.paths.add(
-                &format!("{item}/revisions/{{revision}}/restore"),
-                "post",
-                Op::new(
-                    &tag,
-                    format!("{key}.revisions.restore"),
-                    format!("Restore a revision of {table}"),
-                    "Makes the revision the current row, as an update of the row.",
-                )
-                .rule(&update)
-                .note(needs)
-                .params([id.clone(), revision])
-                .ok(200, envelope("The row after the restore.", row.clone()))
-                .errors(&[404, 409, 422]),
-            );
+            let mut restore = Op::new(
+                &tag,
+                format!("{key}.revisions.restore"),
+                format!("Restore a revision of {table}"),
+                "Makes the revision the current row, as an update of the row.",
+            )
+            .rule(&update)
+            .note(needs)
+            .params([id.clone(), revision.clone()])
+            .ok(200, envelope("The row after the restore.", row.clone()))
+            .errors(&[400, 404, 409, 422]);
+            if has_rev {
+                let fields = &self.components[&patch]["properties"];
+                let mut conditions = json!({ "_rev": fields["_rev"] });
+                if staged {
+                    conditions["takeover"] = fields["takeover"].clone();
+                }
+                let files: Vec<_> = c
+                    .columns
+                    .values()
+                    .filter(|col| col.ty == ColType::File && !col.hidden && !col.read_only)
+                    .map(|col| &col.name)
+                    .collect();
+                if !files.is_empty() {
+                    let field = path_param(
+                        "field",
+                        "The file field to restore.",
+                        json!({ "type": "string", "enum": files }),
+                    );
+                    self.paths.add(
+                        &format!("{item}/revisions/{{revision}}/restore/{{field}}"),
+                        "post",
+                        Op::new(
+                            &tag,
+                            format!("{key}.revisions.restoreFile"),
+                            format!("Restore one file of {table}"),
+                            "Restores the selected file from this row's revision. Requires read access to the file and permission to reactivate it if retired.",
+                        )
+                        .rule(&update)
+                        .note(needs)
+                        .params([id.clone(), revision, field])
+                        .body(body(
+                            "The revision token of the current row.",
+                            json!({ "type": "object", "properties": conditions, "required": ["_rev"], "additionalProperties": false }),
+                        ))
+                        .ok(200, envelope("The row after the file restore.", row.clone()))
+                        .errors(&[400, 403, 404, 409, 422]),
+                    );
+                }
+                let mut input = body(
+                    "Conditions on the current row, as for an update.",
+                    json!({ "type": "object", "properties": conditions }),
+                );
+                input["required"] = json!(false);
+                restore = restore.body(input);
+            }
+            self.paths
+                .add(&format!("{item}/revisions/{{revision}}/restore"), "post", restore);
         }
         if staged && c.api.update {
             self.staged(&tag, key, table, &item, &id, &row, &patch, &update);
@@ -2192,7 +2235,8 @@ pub fn document(schema: &Schema) -> Value {
                 "properties": { "records": { "type": "array", "items": {
                     "oneOf": [
                         { "type": "object", "required": ["file", "base", "source"],
-                          "properties": { "file": { "type": "string" }, "base": { "type": ["string", "null"] }, "source": { "type": "string" } } },
+                          "properties": { "file": { "type": "string" }, "base": { "type": ["string", "null"] }, "source": { "type": "string" },
+                            "restored": { "type": "boolean", "const": true, "description": "A revision restored this page to the published content. Its Markdown formatting may differ from the original file." } } },
                         { "type": "object", "required": ["kind", "file", "base", "overrides"],
                           "properties": { "kind": { "enum": ["tsx", "tsx-file"], "description": "A page.tsx file, or a component file that pages import." }, "file": { "type": "string" }, "base": { "type": "string" }, "overrides": { "type": "object" }, "gone": { "type": "boolean", "const": true, "description": "The running build has no text of this file any more." } } }
                     ]

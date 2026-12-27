@@ -237,6 +237,8 @@ test("writes, revisions, globals, actions and auth run their abilities, with the
   await first.posts.delete(1);
   await first.posts.revisions.get(1, 4);
   await first.posts.revisions.restore(1, 4);
+  assert.equal(last().body.byteLength, 0);
+  assert.equal(last().headers["content-type"], undefined);
   await first.posts.stage(1, { title: "Staged" });
   await first.posts.staged(1);
   await first.posts.compare(1);
@@ -3030,8 +3032,9 @@ test("createHooks keeps cached get(id) misses in 404 state and never selects mut
   const clientB = mod.createClient({ url, realtime: { transport: false, pollMs: false } });
 
   // Warm cached 404 miss for get(999) on clientA.
-  const stopMiss = clientA.posts.get(999).subscribe(() => {}, () => {});
-  await tick();
+  const notFound = Promise.withResolvers<unknown>();
+  const stopMiss = clientA.posts.get(999).subscribe(notFound.resolve, notFound.reject);
+  await assert.rejects(notFound.promise, { status: 404 });
   stopMiss();
 
   const hooks = createHooks(makeReact());
@@ -3041,9 +3044,11 @@ test("createHooks keeps cached get(id) misses in 404 state and never selects mut
   assert.equal(miss.error?.status, 404, "cached get(id) miss preserves 404 not-found state on initial render");
 
   // Warm lists on both clientA and clientB; render clientB last.
-  const stopA = clientA.posts.list().subscribe(() => {});
-  const stopB = clientB.posts.list().subscribe(() => {});
-  await tick();
+  let nextA = Promise.withResolvers<unknown>();
+  const firstB = Promise.withResolvers<unknown>();
+  const stopA = clientA.posts.list().subscribe((rows: unknown) => nextA.resolve(rows), (err: unknown) => nextA.reject(err));
+  const stopB = clientB.posts.list().subscribe(firstB.resolve, firstB.reject);
+  await Promise.all([nextA.promise, firstB.promise]);
   hooks.useQuery(clientA.posts.list());
   hooks.useQuery(clientB.posts.list());
 
@@ -3058,6 +3063,7 @@ test("createHooks keeps cached get(id) misses in 404 state and never selects mut
 
   // Passing explicit client targets clientA only, never clientB.
   const boundA = hooks.useMutation(async () => {
+    nextA = Promise.withResolvers<unknown>();
     assert.deepEqual(clientA.cache.get(clientA.posts.list()), [{ id: 42, title: "optimistic-A" }]);
     assert.deepEqual(clientB.cache.get(clientB.posts.list()), [{ id: 1, title: "posts" }]);
     return "ok";
@@ -3068,6 +3074,9 @@ test("createHooks keeps cached get(id) misses in 404 state and never selects mut
     },
   });
   await boundA.mutate();
+  // Settling the optimistic write sends a refresh. Let that response reach this subscriber
+  // before the next test installs a different handler on the shared HTTP server.
+  assert.deepEqual(await nextA.promise, [{ id: 1, title: "posts" }]);
   stopA();
   stopB();
 });
@@ -3081,12 +3090,14 @@ test("pageRead: a page read is keyed apart from every kind read, and asks with {
   const list = client.posts.list();
   assert.notEqual(page.key, list.key);
   assert.notEqual(mod.pageRead(client, "/", "notes", []).key, mod.pageRead(client, "/", "other", []).key, "each region is its own read");
-  const got: unknown[] = [];
-  const stop = page.subscribe((d: unknown) => got.push(d));
-  await tick();
-  assert.deepEqual(server.requests[0], [{ op: "page", args: { url: "/", region: "notes" } }]);
-  assert.deepEqual(got, [{ html: "<p>notes</p>", kinds: ["posts"] }]);
-  stop();
+  const first = Promise.withResolvers<unknown>();
+  const stop = page.subscribe(first.resolve, first.reject);
+  try {
+    assert.deepEqual(await first.promise, { html: "<p>notes</p>", kinds: ["posts"] });
+    assert.deepEqual(server.requests, [[{ op: "page", args: { url: "/", region: "notes" } }]]);
+  } finally {
+    stop();
+  }
   assert.throws(() => mod.pageRead({}, "/", "notes", []), TypeError, "only a client from createClient()");
 });
 
@@ -3751,6 +3762,31 @@ test("another client's `fetch` names the account, renews an expired nonce once a
   }, (path, init) => (path === "/renew" ? new Response("abcdef1234") : answer(path, init)));
 });
 
+test("a prebuilt request only gets session headers with a known credential mode", async () => {
+  const { createSession, sessionFetch } = await import(new URL("./session.ts", import.meta.url).href);
+  await onStaticPage(() => Response.json({ ...signedIn, root: "/wp-json/" }), async () => {
+    const api = `${HERE}/wp-json/spacepress/v1/me`;
+    const session = createSession({ me: () => api, error: () => new Error("refused") });
+    const send = sessionFetch(session, async (input: Request, init?: RequestInit) =>
+      new Response(null, { headers: init?.headers ?? input.headers }));
+    const received = async (request: Request, init?: RequestInit) => {
+      const { headers } = await send(request, init);
+      return ["x-spacepress-user", "x-wp-nonce", "authorization"].map((key) => headers.get(key));
+    };
+    const omitted = new Request(api, { credentials: "omit" });
+    const signed = ["7", "n0nce", null];
+    const anonymous = [null, null, null];
+    assert.deepEqual(await received(omitted), anonymous);
+    assert.deepEqual(await received(new Request(api)), omitted.credentials === "omit" ? signed : anonymous);
+    for (const credentials of ["include", "same-origin"] as const) {
+      assert.deepEqual(await received(omitted, { credentials }), signed);
+      assert.deepEqual(await received(new Request(api, { headers: { authorization: "Bearer t" } }), { credentials }), [null, null, "Bearer t"]);
+      assert.deepEqual(await received(new Request(api, { headers: { "x-wp-nonce": "caller" } }), { credentials }), [null, "caller", null]);
+    }
+    assert.deepEqual(await received(new Request(api, { credentials: "include" }), { credentials: "omit" }), anonymous);
+  });
+});
+
 test("a cached page that says where to ask takes no other answer", async () => {
   for (const status of [400, 403, 404]) {
     await onCachedPage(cachedPage, () => new Response("", { status }), async (sent) => {
@@ -3811,7 +3847,9 @@ test("what a caller does to its request while the account is asked for changes n
       }) as typeof fetch);
       const headers = new Headers({ "x-tag": "first" });
       const request = new Request(`${HERE}${path}`, { method: "POST", body: "read by its caller", headers });
-      const both = [send(`${HERE}${path}`, { method: "POST", body: "text", headers }), send(request)];
+      // Preserve the implicit mode on conforming platforms. A runtime that loses "omit" needs an explicit opt-in.
+      const init = new Request(request.url, { credentials: "omit" }).credentials === "omit" ? undefined : { credentials: "same-origin" } as const;
+      const both = [send(`${HERE}${path}`, { method: "POST", body: "text", headers }), send(request, init)];
       headers.set("x-tag", "second");
       await request.text();
       answer.resolve(Response.json({ ...signedIn, root: "/wp-json/" }));

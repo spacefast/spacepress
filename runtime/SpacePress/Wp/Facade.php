@@ -421,7 +421,7 @@ final class Facade {
 
 			return self::list( $kind, $query );
 		}
-		if ( in_array( $kind['type'], array( 'post', 'table' ), true ) && ( $segments[2] ?? null ) === 'revisions' && count( $segments ) <= 5 ) {
+		if ( in_array( $kind['type'], array( 'post', 'table' ), true ) && ( $segments[2] ?? null ) === 'revisions' && count( $segments ) <= 6 ) {
 			self::gate( $kind, 'update' );
 
 			return self::revisions( $kind, $method, self::id( $kind, $segments[1] ), array_slice( $segments, 3 ), $query, $body );
@@ -1265,7 +1265,7 @@ final class Facade {
 	}
 
 	/**
-	 * `/<kind>/<id>/revisions[/<rid>[/restore]]` over core's `/wp/v2/<type>/<id>/revisions` (core's
+	 * `/<kind>/<id>/revisions[/<rid>[/restore[/<field>]]]` over core's `/wp/v2/<type>/<id>/revisions` (core's
 	 * revisions controller, SpacePress's snapshot and field masks on each one, CoreAccess::prepareChild).
 	 * A restore is the revision's row as an update of the post through its core route, so the update
 	 * rule, validation and hooks decide it exactly as any other edit. Needs SpacePress's update rule.
@@ -1302,6 +1302,29 @@ final class Facade {
 				'id'   => (int) $user->ID,
 				'name' => (string) $user->display_name,
 			) : null;
+		};
+		// Form the response and its token while the write still holds the row lock. After commit,
+		// a second writer could otherwise give the first writer's row a newer revision token.
+		$restore = static function ( int $rid ) use ( $db, $viewer, $collection, $kind, $id, $rest, $method, $body ): array {
+			if ( 'restore' !== $rest[1] || count( $rest ) > 3 ) {
+				throw HttpError::notFound( 'No such revisions route' );
+			}
+			\SpacePress\App::allow( $method, array( 'POST' ) );
+			$input = self::body( $body );
+			$row   = $db->transaction(
+				static function () use ( $db, $viewer, $collection, $kind, $id, $rid, $input, $rest ): mixed {
+					$restored = $db->asActor( $viewer->user, static fn (): array => Rev::restore( $db, $collection, $id, $rid, $viewer, $input, $rest[2] ?? null ) );
+					if ( 'table' === $kind['type'] ) {
+						return self::rev( $kind, PostMeta::row( $collection, $restored ) );
+					}
+					// Core's item read masks the restored post for this viewer.
+					$item = self::dispatch( 'GET', "{$kind['route']}/" . rawurlencode( (string) $id ), self::context( $kind ) );
+
+					return self::rev( $kind, Kinds::row( $kind, $item ) );
+				}
+			);
+
+			return self::json( 200, array( 'data' => $row ) );
 		};
 		if ( 'table' === $kind['type'] ) {
 			if ( array() === $rest ) {
@@ -1346,23 +1369,8 @@ final class Facade {
 
 				return self::json( 200, array( 'data' => $db->revision( $collection, $id, $rid, $viewer ) ) );
 			}
-			if ( 'restore' !== $rest[1] || count( $rest ) !== 2 ) {
-				throw HttpError::notFound( 'No such revisions route' );
-			}
-			\SpacePress\App::allow( $method, array( 'POST' ) );
-			[, $rev, $takeover] = Rev::split( self::body( $body ) );
-			$restored           = Rev::guarded(
-				$collection,
-				$id,
-				$rev,
-				$takeover,
-				$viewer,
-				static fn (): array => $db->transaction(
-					static fn (): array => $db->asActor( $viewer->user, static fn (): array => $db->restoreRevision( $collection, $id, $rid, $viewer ) )
-				)
-			);
 
-			return self::json( 200, array( 'data' => self::rev( $kind, PostMeta::row( $collection, $restored ) ) ) );
+			return $restore( $rid );
 		}
 		if ( array() === $rest ) {
 			\SpacePress\App::allow( $method, array( 'GET', 'HEAD' ) );
@@ -1460,29 +1468,8 @@ final class Facade {
 
 			return self::json( 200, array( 'data' => $row ) );
 		}
-		if ( 'restore' !== $rest[1] || count( $rest ) !== 2 ) {
-			throw HttpError::notFound( 'No such revisions route' );
-		}
-		\SpacePress\App::allow( $method, array( 'POST' ) );
-		// Db::restoreRevision checks field permissions for staged snapshots. Core's item read
-		// masks the restored row for this viewer.
-		// Core has no REST restore route; wp-admin restores with wp_restore_post_revision, and this
-		// write is wp_update_post too (WpPostStore), so WordPress's own save hooks fire as for it.
-		// Under the item's revision token and edit lock, like any other update (Rev::guarded).
-		[, $rev, $takeover] = Rev::split( self::body( $body ) );
-		Rev::guarded(
-			$collection,
-			$id,
-			$rev,
-			$takeover,
-			$viewer,
-			static fn (): mixed => $db->transaction(
-				static fn (): mixed => $db->asActor( $viewer->user, static fn (): mixed => $db->restoreRevision( $collection, $id, $rid, $viewer ) )
-			)
-		);
-		$restored = self::dispatch( 'GET', "{$kind['route']}/" . rawurlencode( (string) $id ), self::context( $kind ) );
 
-		return self::json( 200, array( 'data' => self::rev( $kind, Kinds::row( $kind, $restored ) ) ) );
+		return $restore( $rid );
 	}
 
 	/** @return array{int, int} the `from` and `to` revision versions (or ids) of a revisions diff */

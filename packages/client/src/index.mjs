@@ -819,6 +819,7 @@ function bodyNow(body) {
     ]) : body;
 }
 function sessionFetch(session, send = (input, init)=>globalThis.fetch(input, init)) {
+    let preservesOmit;
     return async (input, given = {})=>{
         const request = input instanceof Request ? input : null;
         const address = request?.url ?? String(input);
@@ -830,6 +831,12 @@ function sessionFetch(session, send = (input, init)=>globalThis.fetch(input, ini
         const url = onPageOrigin(address);
         const elsewhere = ()=>url === null || session.root !== undefined && !within(url, onPageOrigin(session.root));
         if (headers.has("authorization") || headers.has("x-wp-nonce") || (init.credentials ?? request?.credentials) === "omit" || elsewhere()) return send(request ?? address, given);
+        if (request && init.credentials !== "same-origin" && init.credentials !== "include") {
+            preservesOmit ??= new Request(address, {
+                credentials: "omit"
+            }).credentials === "omit";
+            if (!preservesOmit) return send(request, given);
+        }
         const kept = request?.clone();
         const method = (init.method ?? request?.method ?? "GET").toUpperCase();
         const overridden = headers.has("x-http-method-override") || url?.searchParams.has("_method") === true;
@@ -2999,9 +3006,23 @@ export function createClient(SCHEMA, options = {}) {
                             to: String(to)
                         })
                     }),
-                restore: (id, rid)=>wrote((onRevisions)=>request("POST", `${one(id)}/revisions/${seg(rid)}/restore`, {
+                restore: async (id, rid, options)=>{
+                    const only = writeConditions(options, undefined, hasRev);
+                    const json = only._rev !== undefined || only.takeover ? only : undefined;
+                    return wrote((onRevisions)=>request("POST", `${one(id)}/revisions/${seg(rid)}/restore`, {
+                            json,
                             onRevisions
-                        }), key)
+                        }), key);
+                },
+                restoreFile: async (id, rid, field, options)=>{
+                    const json = writeConditions(options, undefined, hasRev);
+                    if (!json._rev) throw invalidInput("Send the current row revision to restore a file", "/_rev");
+                    if (!field || field === "." || field === ".." || !desc.files?.includes(field)) throw invalidInput("Choose a file field on this row", "/field");
+                    return wrote((onRevisions)=>request("POST", `${one(id)}/revisions/${seg(rid)}/restore/${seg(field)}`, {
+                            json,
+                            onRevisions
+                        }), key);
+                }
             },
             stage,
             staged: Object.assign(staged, {

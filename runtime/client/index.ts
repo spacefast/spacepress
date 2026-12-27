@@ -177,7 +177,9 @@ export interface CollectionClient<K extends CollectionKey> {
     /** Diffs two revisions (by version or revision id) as this viewer may read them. */
     diff(id: IdOf<K>, fromVersion: number, toVersion: number): Promise<RevisionDiff<Row<K>>>;
     /** Runs the update pipeline with the revision as the patch; returns the updated row. */
-    restore(id: IdOf<K>, revisionId: number): Promise<Row<K>>;
+    restore(id: IdOf<K>, revisionId: number, conditions?: RevisionConditions): Promise<Row<K>>;
+    /** Restore one file from the revision, preserving the rest of the current row. Requires its live token. */
+    restoreFile(id: IdOf<K>, revisionId: number, field: CollectionDescriptors[K]["files"][number], conditions: RevisionConditions & ({ ifMatch: string } | { _rev: string })): Promise<Row<K>>;
   };
   /**
    * Save `patch` as the item's staged version: the live row stays as it is until `promote`. One
@@ -223,7 +225,7 @@ export interface WriteConditions {
   takeover?: boolean;
 }
 
-/** An update's or delete's conditions: `ifMatch` is another name for `_rev`, the token of the read. */
+/** Conditions for an update, delete or revision restore: `ifMatch` is another name for `_rev`, the token of the read. */
 export interface RevisionConditions extends WriteConditions {
   ifMatch?: string;
 }
@@ -2547,7 +2549,7 @@ export function createClient(options: ClientOptions = {}): Client {
   const destructive: Annotations = { destructive: true };
 
   function collection(key: CollectionKey) {
-    const desc: { path: string; ability?: string; revisions?: boolean; rev?: boolean } = SCHEMA.collections[key];
+    const desc: { path: string; ability?: string; revisions?: boolean; rev?: boolean; files?: readonly string[] } = SCHEMA.collections[key];
     // A schema generated before `rev` says only whether the kind keeps revisions.
     const hasRev = desc.rev ?? desc.revisions !== false;
     // The kind's own REST routes, for what has no ability: soft-delete restore and purge, a revision
@@ -2630,8 +2632,8 @@ export function createClient(options: ClientOptions = {}): Client {
       },
       restore: (id: string | number) => wrote((onRevisions) => request("POST", `${one(id)}/restore`, { onRevisions }), key),
       purge: (id: string | number) => wrote((onRevisions) => request("DELETE", `${one(id)}/purge`, { onRevisions }), key),
-      // Revisions on the app API's routes, which page them, guard a restore against another editor's
-      // lock (`_rev`) and read each one as this viewer may.
+      // Revisions on the app API's routes, which page them, guard a restore against stale reads and edit
+      // locks, and read each one as this viewer may.
       revisions: {
         // Every revision, newest first: the API pages them ({ data, cursor }), this follows the cursor.
         list: async (id: string | number) => {
@@ -2649,7 +2651,17 @@ export function createClient(options: ClientOptions = {}): Client {
         get: (id: string | number, rid: number) => request("GET", `${one(id)}/revisions/${seg(rid)}`),
         diff: (id: string | number, from: number, to: number) =>
           request("GET", `${one(id)}/revisions/diff`, { query: new URLSearchParams({ from: String(from), to: String(to) }) }),
-        restore: (id: string | number, rid: number) => wrote((onRevisions) => request("POST", `${one(id)}/revisions/${seg(rid)}/restore`, { onRevisions }), key),
+        restore: async (id: string | number, rid: number, options?: RevisionConditions) => {
+          const only = writeConditions(options, undefined, hasRev);
+          const json = only._rev !== undefined || only.takeover ? only : undefined;
+          return wrote((onRevisions) => request("POST", `${one(id)}/revisions/${seg(rid)}/restore`, { json, onRevisions }), key);
+        },
+        restoreFile: async (id: string | number, rid: number, field: string, options: RevisionConditions) => {
+          const json = writeConditions(options, undefined, hasRev);
+          if (!json._rev) throw invalidInput("Send the current row revision to restore a file", "/_rev");
+          if (!field || field === "." || field === ".." || !desc.files?.includes(field)) throw invalidInput("Choose a file field on this row", "/field");
+          return wrote((onRevisions) => request("POST", `${one(id)}/revisions/${seg(rid)}/restore/${seg(field)}`, { json, onRevisions }), key);
+        },
       },
       stage,
       staged: Object.assign(staged, { get: staged, save: stage, diff: compare, promote, discard, preview }),

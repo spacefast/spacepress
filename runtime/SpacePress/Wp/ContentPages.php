@@ -48,6 +48,8 @@ final class ContentPages {
 	public const META = '_sp_route';
 	/** On a Page held private for its layouts: written with the status, so neither is ever without the other. */
 	private const HELD = '_sp_held';
+	/** The source a deliberate revision restore returned to, even if it matches the seed. */
+	private const RESTORED = '_sp_restored_page_base';
 	/** File versions and build tables remembered, the last one stored at the end; '' when {@see close()} came after it. On a site that installs on requests, two live builds then never undo each other. */
 	private const HISTORY = 8;
 	/** Builds whose age is remembered: which of two came first, however often each went live again. */
@@ -78,6 +80,22 @@ final class ContentPages {
 		}
 		add_action( 'transition_post_status', array( $self, 'released' ), 10, 3 );
 		add_action( 'wp_after_insert_post', array( $self, 'published' ), 10, 4 );
+		// A client may have pulled a later edit. Returning to the seed must reach it too.
+		add_action(
+			'wp_restore_post_revision',
+			static function ( int $id ) use ( $self ): void {
+				$route = $self->routeOf( $id );
+				if ( null === $route ) {
+					return;
+				}
+				$entry = $self->state()['pages'][ $route ] ?? null;
+				$post  = get_post( $id );
+				if ( isset( $entry['sourceHash'] ) && $post instanceof \WP_Post && self::fingerprint( $post, self::held( $post ) ) === $entry['stored'] ) {
+					update_post_meta( $id, self::RESTORED, $entry['sourceHash'] );
+				}
+			},
+			20
+		);
 		// Preserve the original before the first edit. Core ignores autosaves when
 		// comparing with the latest revision and skips an unchanged document.
 		add_action(
@@ -812,15 +830,28 @@ final class ContentPages {
 		foreach ( array_slice( $self->pages, $after, 50, true ) as $route => $page ) {
 			$entry = $state['pages'][ $route ] ?? null;
 			$post  = null === $entry ? null : get_post( $entry['post'] );
-			if ( ! $post instanceof \WP_Post || ! self::exportable( $page, $post, self::held( $post ) ) || self::fingerprint( $post, self::held( $post ) ) === $entry['stored']
+			if ( ! $post instanceof \WP_Post || ! self::exportable( $page, $post, self::held( $post ) )
 				|| ! current_user_can( 'read_post', $post->ID ) || ! current_user_can( 'edit_post', $post->ID ) ) {
 				continue;
 			}
-			$records[] = $history ? self::history( $post ) : array(
+			$restored = self::fingerprint( $post, self::held( $post ) ) === $entry['stored'];
+			if ( $restored && ( ! isset( $entry['sourceHash'] ) || $entry['sourceHash'] !== get_post_meta( $post->ID, self::RESTORED, true ) ) ) {
+				continue;
+			}
+			if ( $history ) {
+				$records[] = self::history( $post );
+				continue;
+			}
+			$record = array(
 				'file'   => $page['file'],
 				'base'   => $entry['sourceHash'] ?? null,
 				'source' => self::source( $route, $page, $post ),
 			);
+			// Rebuilding Markdown can change the bytes of a restored page, e.g. by quoting its title.
+			if ( $restored ) {
+				$record['restored'] = true;
+			}
+			$records[] = $record;
 		}
 
 		return array(

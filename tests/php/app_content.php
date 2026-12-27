@@ -244,6 +244,19 @@ $out['history autosave']    = $autosave;
 $out['history denied']      = array( $history( null ), $history( 'reader' ) );
 $out['history offset']      = array( $history( 'chief', -1 ), $history( 'chief', 50 ) );
 
+// A pull may already have written the editor's last change to page.md. An explicit
+// restore is another edit even when it brings back exactly what this build seeded.
+$site->actAs( 'chief' );
+if ( wp_restore_post_revision( $out['history original'] ) !== $guide ) {
+	throw new RuntimeException( 'Could not restore the first saved guide.' );
+}
+$restored = \SpacePress\Wp\ContentPages::changes( array() )['records'];
+if ( 1 !== count( $restored ) || $restored[0]['base'] !== $initial_hash
+	|| true !== ( $restored[0]['restored'] ?? null ) || hash( 'sha256', $restored[0]['source'] ) === $initial_hash
+	|| ! str_contains( $restored[0]['source'], 'one per walk' ) || str_contains( $restored[0]['source'], 'Literal' ) ) {
+	throw new RuntimeException( 'A sync missed the restored guide.' );
+}
+
 // A leading editor H1 equal to the Page title must survive title extraction, along with grid settings.
 $blocks = <<<'HTML'
 <!-- wp:heading {"level":1} --><h1 class="wp-block-heading">Field guide</h1><!-- /wp:heading -->
@@ -254,8 +267,11 @@ $blocks = <<<'HTML'
 HTML;
 $edit( 'chief', array( 'ID' => $guide, 'post_content' => $blocks ) );
 $site->actAs( 'chief' );
-$exported = \SpacePress\Wp\ContentPages::changes( array() )['records'][0]['source'];
-$body     = explode( "\n---\n\n", $exported, 2 )[1];
+$exported = \SpacePress\Wp\ContentPages::changes( array() )['records'][0];
+if ( isset( $exported['restored'] ) ) {
+	throw new RuntimeException( 'An edit after a restore is a new change.' );
+}
+$body = explode( "\n---\n\n", $exported['source'], 2 )[1];
 if ( str_starts_with( $body, '# ' ) || \SpacePress\Sync\Markdown::key( \SpacePress\Sync\Markdown::toBlocks( $body ) ) !== \SpacePress\Sync\Markdown::key( $blocks ) ) {
 	throw new RuntimeException( 'Export changed the leading heading or grid settings.' );
 }

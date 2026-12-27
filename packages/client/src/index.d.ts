@@ -300,7 +300,7 @@ export interface SchemaDescriptor {
     readonly drafts?: boolean;
     readonly localized?: boolean;
     readonly revisions?: boolean;
-    /** Whether the kind's rows carry a `_rev`, which an update or delete can be made conditional on. */
+    /** Whether the kind's rows carry a `_rev`, which an update, delete or revision restore can be made conditional on. */
     readonly rev?: boolean;
     readonly media?: readonly string[];
     readonly mediaList?: readonly string[];
@@ -364,7 +364,8 @@ export interface CollectionClient<
     list(id: number | string): Promise<unknown[]>;
     get(id: number | string, revisionId: number): Promise<unknown>;
     diff(id: number | string, fromId: number, toId: number): Promise<unknown>;
-    restore(id: number | string, revisionId: number): Promise<TRow>;
+    restore(id: number | string, revisionId: number, conditions?: WriteConditions): Promise<TRow>;
+    restoreFile(id: number | string, revisionId: number, field: string, conditions: WriteConditions & ({ ifMatch: string } | { _rev: string })): Promise<TRow>;
   };
   staged?: {
     (id: number | string): Promise<unknown>;

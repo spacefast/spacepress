@@ -7205,17 +7205,15 @@ fn the_openapi_document_describes_what_the_api_answers() {
         )["data"]["name"],
         "Ada"
     );
-    assert_eq!(
-        check(
-            "POST",
-            &format!("/authors/{author}/revisions/{first_save}/restore"),
-            Some("editor"),
-            &[],
-            b"",
-            200
-        )["data"]["name"],
-        "Ada"
-    );
+    let current = check("GET", &format!("/authors/{author}"), Some("editor"), &[], b"", 200);
+    let restore = format!("/authors/{author}/revisions/{first_save}/restore");
+    let reviewed = current["data"]["_rev"].as_str().unwrap();
+    let conditions = json(json!({ "_rev": reviewed, "takeover": false }));
+    let restored = check("POST", &restore, Some("editor"), &[], &conditions, 200);
+    assert_eq!(restored["data"]["name"], "Ada");
+    assert_ne!(restored["data"]["_rev"].as_str().unwrap(), reviewed);
+    let refused = check("POST", &restore, Some("editor"), &[], &conditions, 409);
+    assert_eq!(refused["code"], "stale_revision");
     check(
         "PATCH",
         &format!("/authors/{author}"),
@@ -7832,6 +7830,45 @@ fn the_openapi_document_describes_what_the_api_answers() {
         200,
     );
 
+    // A field restore needs the live token and keeps edits made after the file was retired.
+    let attachment = check(
+        "POST",
+        "/files/decks",
+        Some("editor"),
+        &[("Content-Type", &form)],
+        &multipart("slides.txt", "text/plain", b"slides"),
+        201,
+    );
+    let deck = attachment["data"]["id"].as_i64().unwrap();
+    let path = format!("/notes/{id}");
+    check("PATCH", &path, Some("editor"), &[], &json(json!({ "deck": deck })), 200);
+    let history = check("GET", &format!("{path}/revisions"), Some("editor"), &[], b"", 200);
+    let saved = &history["data"][0]["id"];
+    check("DELETE", &format!("/files/decks/{deck}"), Some("editor"), &[], b"", 200);
+    check("PATCH", &path, Some("editor"), &[], &json(json!({ "rating": 4 })), 200);
+    let now = check("GET", &path, Some("editor"), &[], b"", 200);
+    let restore = format!("{path}/revisions/{saved}/restore/deck");
+    let file_input = &document["paths"]["/notes/{id}/revisions/{revision}/restore/{field}"]["post"]["requestBody"];
+    assert_eq!(file_input["required"], true);
+    assert_eq!(
+        file_input["content"]["application/json"]["schema"]["required"],
+        json!(["_rev"])
+    );
+    check("POST", &restore, Some("editor"), &[], b"", 422);
+    let restored = check(
+        "POST",
+        &restore,
+        Some("editor"),
+        &[],
+        &json(json!({ "_rev": now["data"]["_rev"] })),
+        200,
+    );
+    assert_eq!(restored["data"]["deck"], deck);
+    assert_eq!(restored["data"]["rating"], 4);
+    let fresh = check("GET", &path, Some("editor"), &[], b"", 200);
+    assert_ne!(restored["data"]["_rev"], now["data"]["_rev"]);
+    assert_eq!(restored["data"]["_rev"], fresh["data"]["_rev"]);
+
     // An upload in parts, to a bucket and to the media library.
     let text = b"slides in two parts".as_slice();
     let logo = std::fs::read(root().join("tests/fixtures/public-binary/logo.png")).unwrap();
@@ -8279,12 +8316,18 @@ fn the_openapi_document_describes_what_the_api_answers() {
         b"",
         200,
     );
+    let input = &document["paths"]["/tallies/{id}/revisions/{revision}/restore"]["post"]["requestBody"];
+    assert_eq!(input["required"], false);
+    let fields = &input["content"]["application/json"]["schema"]["properties"];
+    assert_eq!(fields["_rev"]["type"], "string");
+    assert!(fields.get("takeover").is_none());
+    let current = check("GET", &format!("/tallies/{tally_id}"), Some("editor"), &[], b"", 200);
     check(
         "POST",
         &format!("/tallies/{tally_id}/revisions/{tally_rev_id}/restore"),
         Some("editor"),
         &[],
-        b"",
+        &json(json!({ "_rev": current["data"]["_rev"].as_str().unwrap() })),
         200,
     );
 

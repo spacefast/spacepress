@@ -255,6 +255,9 @@ an account nor a nonce.
 A client of your own for the same REST API can use the session alone:
 `createSession({ error, me })` asks for the session (`me` returns the address of the API's `/me`), and `sessionFetch(session)` is a `fetch` that keeps
 requests to its REST API to that account. Give it addresses below the REST root. A refused request is answered with 409.
+Some runtimes, including Bun 1.5.0, report the same credential mode on every `Request`. In those runtimes,
+`sessionFetch` forwards a prebuilt request unchanged unless you explicitly pass a mode in the second argument.
+Use `send(request, { credentials: "same-origin" })` to opt in when `send` is the result of `sessionFetch(session)`.
 
 ## Other origins, Node, mobile
 

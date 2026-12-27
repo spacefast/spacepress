@@ -671,6 +671,18 @@ impl Collection {
         self.revisions && (self.editor && self.staged || self.has_table())
     }
 
+    /// Top-level file fields eligible for a revision restore in the API and WordPress abilities.
+    pub(crate) fn restorable_files(&self) -> Vec<&str> {
+        if !self.api.update || !self.carries_rev() {
+            return Vec::new();
+        }
+        self.columns
+            .values()
+            .filter(|col| col.ty == ColType::File && !col.hidden && !col.read_only)
+            .map(|col| col.name.as_str())
+            .collect()
+    }
+
     /// WordPress's Query Loop needs a post type and an address for each item.
     pub fn loopable(&self) -> bool {
         self.editor && self.taxonomy.is_none() && self.commerce.is_none() && self.url.is_some()

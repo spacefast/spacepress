@@ -4912,6 +4912,9 @@ fn wordpress_functions_run_as_the_signed_in_user() {
 /// operation in runtime/SpacePress/Wp/Abilities/Register.php can't go untyped.
 #[test]
 fn wordpress_own_abilities_match_the_registered_ones() {
+    use spacepress::types::Ty;
+    use spacepress::wordpress::abilities::{Catalog, Locked};
+
     let tmp = tempfile::tempdir().unwrap();
     let project = tmp.path().join("own");
     common::copy_tree(&root().join("tests/fixtures/abilities-own"), &project, &[]);
@@ -4940,7 +4943,42 @@ fn wordpress_own_abilities_match_the_registered_ones() {
             && registered["own/guides-stage-block"][1] == serde_json::json!(["_rev", "block", "id", "path"])
             && registered["own/members-create"][0].to_string().contains("password")
     );
+    let required = json!(["_rev", "field", "id", "revision"]);
+    assert_eq!(registered["own/reports-restore-file"], json!([required, required]));
+    assert_eq!(
+        registered["own/guides-restore-file"],
+        json!([["_rev", "field", "id", "revision", "takeover"], required])
+    );
+    assert_eq!(registered["own/papers-restore-file"][1], json!(["original"]));
+    assert!(registered.get("own/drafts-restore-file").is_none());
+    assert!(registered.get("own/notes-restore-file").is_none());
     assert_eq!(compiled, registered);
+
+    // A previous pull of a third-party ability can't override a write the app now owns.
+    let restore = "own/guides-restore-file";
+    let catalog = Catalog::new(
+        &built.schema,
+        &[Locked {
+            name: restore.into(),
+            input: Value::Null,
+            output: Value::Null,
+            readonly: true,
+        }],
+    );
+    assert!(!catalog.readonly.contains(restore));
+    let (Ty::Obj(input), Ty::Obj(output)) = &catalog.abilities[restore] else {
+        panic!("expected a typed file restore");
+    };
+    assert_eq!(
+        input["field"],
+        (
+            Ty::union([Ty::StrLit("deck".into()), Ty::StrLit("handout".into())]),
+            false
+        )
+    );
+    assert_eq!(input["_rev"], (Ty::Str, false));
+    assert_eq!(output["_rev"], (Ty::Str, true));
+    assert_eq!(catalog.abilities["own/guides-get"].1, catalog.abilities[restore].1);
     // openapi_schemas_are_the_registered_ability_schemas holds the ability's schema equal to the document's.
     let written = &built.openapi["components"]["schemas"]["GuideInsert"]["properties"]["content"];
     assert!(

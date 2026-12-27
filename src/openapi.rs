@@ -1002,12 +1002,7 @@ impl Builder<'_> {
                 if staged {
                     conditions["takeover"] = fields["takeover"].clone();
                 }
-                let files: Vec<_> = c
-                    .columns
-                    .values()
-                    .filter(|col| col.ty == ColType::File && !col.hidden && !col.read_only)
-                    .map(|col| &col.name)
-                    .collect();
+                let files = c.restorable_files();
                 if !files.is_empty() {
                     let field = path_param(
                         "field",

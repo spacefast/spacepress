@@ -1034,9 +1034,9 @@ final class Staged {
 
 	/**
 	 * `wp_get_abilities_item_include`: core's abilities list shows every agent ability to anyone
-	 * signed in. A staged ability (`<kind>-stage`, `-staged-*`) is left out for a caller whose update
-	 * rule covers no row of that kind, before core pages the list, so a read-only caller never sees
-	 * it offered. Running one is refused for them as it always was.
+	 * signed in. A staged ability (`<kind>-stage`, `-staged-*`), like `-attest` and `-restore-file`, is
+	 * left out for a caller whose update rule covers no row of that kind, before core pages the list,
+	 * so a read-only caller never sees it offered. Running one is refused for them as it always was.
 	 */
 	public static function listed( mixed $include, mixed $ability ): mixed { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.includeFound -- Preserve the existing PHP parameter name.
 		return $include && $ability instanceof \WP_Ability && get_current_user_id() !== 0 ? self::offered( $ability->get_name() ) : $include;
@@ -1075,7 +1075,7 @@ final class Staged {
 		);
 	}
 
-	/** Is ability $name one this caller is offered: not staged, or on a kind whose update rule may allow them something? */
+	/** Is ability $name one this caller is offered: not one of those, or on a kind whose update rule may allow them something? */
 	private static function offered( string $name ): bool {
 		foreach ( \SpacePress\Wp\Abilities\Register::operations() as $op ) {
 			if ( $op['name'] === $name ) {
@@ -1088,7 +1088,7 @@ final class Staged {
 
 	/** {@see offered()} for one ability operation. */
 	private static function offered_op( array $op ): bool {
-		if ( ! in_array( $op['op'], array( 'stage', 'stage-block', 'stage-markdown', 'staged-get', 'staged-compare', 'staged-promote', 'staged-discard', 'staged-preview', 'attest' ), true ) ) {
+		if ( ! in_array( $op['op'], array( 'stage', 'stage-block', 'stage-markdown', 'staged-get', 'staged-compare', 'staged-promote', 'staged-discard', 'staged-preview', 'attest', 'restore-file' ), true ) ) {
 			return true;
 		}
 		$plugin     = Plugin::instance();

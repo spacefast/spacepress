@@ -72,6 +72,10 @@ impl Catalog {
         }
         let mut readonly: BTreeSet<String> = locked.iter().filter(|a| a.readonly).map(|a| a.name.clone()).collect();
         let own = own(schema);
+        // A stale lock must not turn a write the app registers into a query-safe call.
+        for (name, _) in &own.abilities {
+            readonly.remove(name);
+        }
         readonly.extend(own_readonly(schema, &own));
         abilities.extend(own.abilities);
         Catalog {
@@ -381,6 +385,17 @@ fn own_readonly(schema: &Schema, own: &Own) -> Vec<String> {
         .collect()
 }
 
+/// Guarded live rows expose the token used by writes. A staged version carries its own token.
+fn live_row(c: &crate::schema::Collection) -> Ty {
+    let mut row = types::row_of(c);
+    if c.carries_rev()
+        && let Ty::Obj(fields) = &mut row
+    {
+        fields.insert("_rev".into(), (Ty::Str, true));
+    }
+    row
+}
+
 /// The app's own abilities, typed from the schema: one entry per operation
 /// `runtime/SpacePress/Wp/Abilities/Register::build` registers, with the same names and input properties
 /// (`wordpress_own_abilities_match_the_registered_ones` in tests/compiler_contracts.rs runs both and
@@ -424,7 +439,7 @@ fn own(schema: &Schema) -> Own {
             extra.push(("locale", Ty::Str, true));
         }
         let k = kebab(&c.table);
-        let row = types::row_of(c);
+        let row = live_row(c);
         let pk = types::pk_ty(c);
         let rows = opt(&[("rows", Ty::Array(Box::new(row.clone())), false)]);
         let id = || opt(&[("id", pk.clone(), false)]);
@@ -467,7 +482,7 @@ fn own(schema: &Schema) -> Own {
         }
         // As Register::collection: kinds with staged versions or table revisions take `_rev` (and `takeover` for posts).
         let staged = c.editor && c.revisions && c.staged;
-        let has_rev = staged || (!c.editor && !c.auth && c.revisions);
+        let has_rev = c.carries_rev();
         let conditions = |mut fields: Vec<(&'static str, Ty, bool)>| {
             if staged {
                 fields.extend([("_rev", Ty::Str, true), ("takeover", Ty::Bool, true)]);
@@ -510,7 +525,7 @@ fn own(schema: &Schema) -> Own {
         if c.api.delete {
             out.push((
                 format!("{app}/{k}-delete"),
-                (conditions(vec![("id", pk.clone(), false)]), row.clone()),
+                (conditions(vec![("id", pk.clone(), false)]), types::row_of(c)),
             ));
         }
         if c.revisions {
@@ -544,7 +559,7 @@ fn own(schema: &Schema) -> Own {
                 ("_rev", Ty::Str, false),
             ];
             let mut version = vec![
-                ("row", row.clone(), false),
+                ("row", types::row_of(c), false),
                 ("fields", Ty::Array(Box::new(Ty::Str)), false),
             ];
             version.extend(record.iter().cloned());
@@ -576,7 +591,7 @@ fn own(schema: &Schema) -> Own {
                     md_stage_in.push(("title", Ty::Str, true));
                 }
                 let mut md_version = vec![
-                    ("row", row.clone(), false),
+                    ("row", types::row_of(c), false),
                     ("fields", Ty::Array(Box::new(Ty::Str)), false),
                     ("format", Ty::StrLit("markdown".into()), false),
                     ("lossless", Ty::Bool, false),
@@ -728,6 +743,34 @@ fn own(schema: &Schema) -> Own {
                 ]),
             ),
         ));
+    }
+    // Register adds file restores last so an authored operation keeps its name and contract.
+    for c in schema.collections.values().filter(|c| c.taxonomy.is_none()) {
+        let files = c.restorable_files();
+        if files.is_empty() {
+            continue;
+        }
+        let name = format!("{app}/{}-restore-file", kebab(&c.table));
+        if out.iter().any(|(existing, _)| existing == &name) {
+            continue;
+        }
+        let mut input = vec![
+            ("id", types::pk_ty(c), false),
+            ("revision", Ty::Num, false),
+            (
+                "field",
+                Ty::union(files.into_iter().map(|f| Ty::StrLit(f.into()))),
+                false,
+            ),
+            ("_rev", Ty::Str, false),
+        ];
+        if c.editor {
+            input.push(("takeover", Ty::Bool, true));
+        }
+        if c.commerce.as_deref() == Some("order") {
+            personal.insert(name.clone());
+        }
+        out.push((name, (opt(&input), live_row(c))));
     }
     Own {
         abilities: out,

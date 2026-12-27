@@ -18,7 +18,8 @@ use SpacePress\Wp\Runtime;
  *   name, op, label, description, input, output, annotations, agents, first (meta),
  *   rule [rule, op, what], data? (input → rule data), defer? (rule needs the pipeline),
  *   call (input → [method, path, query, body]) and result? (data → output), or run (input → output).
- * A post kind with revisions also gets one ability per staged-version step ({@see staged()}).
+ * A post kind with revisions also gets one ability per staged-version step ({@see staged()}), and a
+ * kind with revisions and file fields one that restores a single file ({@see restore_file()}).
  * `agents: false` keeps the ability registered (PHP, `wp spacepress run`) but out of core REST
  * discovery and MCP; core's run route still serves an operation of the app's own schema to its typed
  * client ({@see running()}).
@@ -546,10 +547,18 @@ final class Register {
 			}
 		}
 
-		// Preserve authored operations with the same name on an existing installation.
+		// Preserve authored operations with the same name on an existing installation, here and below.
 		if ( ! in_array( "$app/editing-describe", array_column( $ops, 'name' ), true ) ) {
 			$ops[]                                   = \SpacePress\Wp\Editing::operation( $app );
 			self::$client[ "$app/editing-describe" ] = true;
+		}
+		$taken = array_column( $ops, 'name' );
+		foreach ( $schema->kinds() as $name => $spec ) {
+			$op = self::restore_file( $app, $label, (string) $name, $spec );
+			if ( null !== $op && ! in_array( $op['name'], $taken, true ) ) {
+				$ops[]                       = $op;
+				self::$client[ $op['name'] ] = true;
+			}
 		}
 
 		foreach ( $ops as &$op ) {
@@ -565,7 +574,7 @@ final class Register {
 				$columns     = $schema->collection( $collection )['columns'];
 				$op['shape'] = match ( $op['op'] ) {
 					'stage-block' => array( 'path' => array( 'type' => 'repeater' ) ),
-					'read-markdown', 'attest' => array(),
+					'read-markdown', 'attest', 'restore-file' => array(),
 					'stage-markdown' => array( 'fields' => $columns ),
 					'create' => $columns,
 					'update', 'stage' => array(
@@ -923,6 +932,77 @@ final class Register {
 		}
 
 		return $ops;
+	}
+
+	/**
+	 * Put one file field back to what a saved revision of the same row held, through the API's own
+	 * `/revisions/<revision>/restore/<field>`. Null for a kind with no file field that it takes.
+	 */
+	private static function restore_file( string $app, string $app_label, string $name, array $spec ): ?array {
+		$fields = array_values(
+			array_map(
+				'strval',
+				array_keys( array_filter( $spec['columns'], static fn ( array $c ): bool => 'file' === $c['type'] && ! ( $c['hidden'] ?? false ) && ! ( $c['readOnly'] ?? false ) ) )
+			)
+		);
+		if ( array() === $fields || ! ( $spec['api']['update'] ?? true ) || ! \SpacePress\Wp\Rev::enabled( $spec ) ) {
+			return null;
+		}
+		$k                         = self::kebab( $name );
+		$rev                       = \SpacePress\Wp\Rev::FIELD;
+		$row                       = JsonSchema::row( $spec );
+		$row['properties'][ $rev ] = array( 'type' => 'string' );
+		$input                     = array(
+			'id'       => array( 'type' => 'integer' === $spec['columns'][ $spec['primaryKey'] ]['type'] ? 'integer' : 'string' ),
+			'revision' => array(
+				'type'    => 'integer',
+				'minimum' => 1,
+			),
+			'field'    => array(
+				'type' => 'string',
+				'enum' => $fields,
+			),
+			$rev       => array( 'type' => 'string' ),
+		) + ( \SpacePress\Wp\Staged::enabled( $spec ) ? array( \SpacePress\Wp\Rev::TAKEOVER => array( 'type' => 'boolean' ) ) : array() );
+
+		return array(
+			'name'        => "$app/$k-restore-file",
+			'op'          => 'restore-file',
+			'agents'      => (bool) ( $spec['agents'] ?? true ),
+			'spacepress'  => array( 'collection' => $name ),
+			'label'       => "Restore one file of $name",
+			'description' => "Put one file field of a live $name row of the $app_label app back to the file a saved revision held; every other field keeps its current value."
+				. " Take `revision` from the `id` of a $app/$k-revisions entry, and send the `_rev` of the row you reviewed: a row that changed since is refused.",
+			'input'       => JsonSchema::input( $input, array( 'id', 'revision', 'field', $rev ) ),
+			'output'      => $row,
+			'annotations' => array(),
+			'rule'        => array( Access::collectionRules( $spec )['update'], 'update', "update $name rows" ),
+			'call'        => static function ( array $in ) use ( $name, $fields ): array {
+				$id       = Invoke::id( $in );
+				$revision = $in['revision'] ?? null;
+				if ( ! is_int( $revision ) || $revision < 1 ) {
+					throw HttpError::invalidInput( 'revision must be the id of a saved revision', '/revision' );
+				}
+				// Without a field the path would restore the whole row.
+				if ( ! in_array( $in['field'] ?? null, $fields, true ) ) {
+					throw HttpError::invalidInput( 'field must be one of: ' . implode( ', ', $fields ), '/field' );
+				}
+
+				return array(
+					'POST',
+					"/$name/$id/revisions/$revision/restore/" . rawurlencode( $in['field'] ),
+					array(),
+					array_diff_key(
+						$in,
+						array(
+							'id'       => 1,
+							'revision' => 1,
+							'field'    => 1,
+						)
+					),
+				);
+			},
+		);
 	}
 
 	/**

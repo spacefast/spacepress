@@ -68,4 +68,7 @@ export async function signIn( page: Page, role: string ): Promise< void > {
 	await page.goto( `${ site }/wp-login.php` );
 	await submitSignIn( page, role, `spacepress-test-${ role }` );
 	await expect( page ).toHaveURL( adminAt( site, '/' ) );
+	// Navigating away before WordPress loads its scripts can leave inline initializers
+	// without their dependencies and report page errors in the next journey step.
+	await page.waitForLoadState( 'load' );
 }

@@ -1,5 +1,5 @@
 import { test, expect, type Page, type Response } from '@playwright/test';
-import { authHeaders as auth, harness, site, submitSignIn } from './sign-in';
+import { authHeaders as auth, harness, site, signIn } from './sign-in';
 import { map, object } from '../packages/schema/src/model';
 
 const apiUrl = `${site}/wp-json/spacepress/v1`;
@@ -13,8 +13,7 @@ const paragraph = (page: Page) => page.frameLocator('iframe[name="editor-canvas"
 	.locator('[data-type="core/paragraph"][contenteditable="true"]');
 
 async function open(page: Page, role: 'admin' | 'editor', id: number) {
-	await page.goto(`${site}/wp-login.php`);
-	await submitSignIn(page, role, `spacepress-test-${role}`);
+	await signIn(page, role);
 	await page.goto(`${site}/wp-admin/new/collections/documents/${id}`);
 	await expect(title(page)).toBeVisible();
 	const fields = page.getByRole('button', { name: 'Fields', exact: true });
@@ -167,8 +166,7 @@ test('a taxonomy without core REST keeps its assignments through the SpacePress 
 	expect(created.status(), await created.text()).toBe(201);
 	const article = object(object(await created.json()).data);
 	if (typeof article.id !== 'number') throw new Error('Expected a fixture article id.');
-	await page.goto(`${site}/wp-login.php`);
-	await submitSignIn(page, 'admin', 'spacepress-test-admin');
+	await signIn(page, 'admin');
 	await page.goto(`${site}/wp-admin/new/collections/articles/${article.id}`);
 	await expect(page.getByRole('textbox', { name: 'Title', exact: true })).toHaveValue(`Taxonomy ${run}`);
 	const result = await page.evaluate(async ({ id, replacement }) => {

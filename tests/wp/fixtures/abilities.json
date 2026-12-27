@@ -10738,7 +10738,8 @@
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "WordPress block markup, stored as sent: `<!-- wp:paragraph --><p>Text</p><!-- /wp:paragraph -->`. HTML or text without block comments becomes one Classic block, which Markdown sync refuses."
         },
         "excerpt": {
           "type": [
@@ -11174,7 +11175,8 @@
               "type": [
                 "string",
                 "null"
-              ]
+              ],
+              "description": "WordPress block markup, stored as sent: `<!-- wp:paragraph --><p>Text</p><!-- /wp:paragraph -->`. HTML or text without block comments becomes one Classic block, which Markdown sync refuses."
             },
             "excerpt": {
               "type": [
@@ -11963,7 +11965,8 @@
               "type": [
                 "string",
                 "null"
-              ]
+              ],
+              "description": "WordPress block markup, stored as sent: `<!-- wp:paragraph --><p>Text</p><!-- /wp:paragraph -->`. HTML or text without block comments becomes one Classic block, which Markdown sync refuses."
             },
             "excerpt": {
               "type": [
@@ -12461,7 +12464,8 @@
               "type": [
                 "string",
                 "null"
-              ]
+              ],
+              "description": "WordPress block markup, stored as sent: `<!-- wp:paragraph --><p>Text</p><!-- /wp:paragraph -->`. HTML or text without block comments becomes one Classic block, which Markdown sync refuses."
             },
             "excerpt": {
               "type": [

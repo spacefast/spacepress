@@ -124,6 +124,9 @@ PINS
   local url="$origin"
   compose up -d --wait >/dev/null 2>&1 || compose up -d --wait
   if [[ ${SP_WP_S3:-0} == 1 ]]; then
+    # Docker creates the parent of the S3 plugin bind mount as root. The CLI installs
+    # the remaining test plugins beside it as the host user.
+    compose exec -T wordpress chown "$SP_WP_UID:$SP_WP_GID" /var/www/html/wp-content/mu-plugins
     s3_setup
   fi
   if [[ -n $subdir ]]; then

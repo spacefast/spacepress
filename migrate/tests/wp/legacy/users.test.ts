@@ -46,10 +46,10 @@ function child(args: string[]) {
   };
 }
 
-/** Whether another connection is running a statement that starts with `prefix` (the test user sees its own). */
-const running = (prefix: string) =>
+/** Whether another connection is running a statement containing `sql` (the test user sees its own). */
+const running = (sql: string) =>
   Number(
-    execFileSync(harnessPath, ["sql", `SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID <> CONNECTION_ID() AND INFO LIKE '${prefix}%'`], { encoding: "utf8", timeout: 10_000 })
+    execFileSync(harnessPath, ["sql", `SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID <> CONNECTION_ID() AND INFO LIKE '%${sql}%'`], { encoding: "utf8", timeout: 10_000 })
       .trim()
       .split("\n")[1],
   ) > 0;
@@ -57,7 +57,7 @@ const running = (prefix: string) =>
 /**
  * Another writer racing the move: `body` runs in its own WordPress process and transaction, which
  * stays open (its locks held, its writes uncommitted, so invisible to the move's planning reads)
- * until the move's statement starting `blockedOn` waits on it; then it commits and the move goes on.
+ * until the move's statement containing `blockedOn` waits on it; then it commits and the move goes on.
  */
 async function race(body: string, blockedOn: string) {
   const writer = child(["wp", "eval", `global $wpdb; $wpdb->query('START TRANSACTION'); ${body} fwrite(STDOUT, "ready\\n"); fflush(STDOUT); fgets(STDIN); $wpdb->query('COMMIT');`]);

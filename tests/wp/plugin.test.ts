@@ -163,6 +163,25 @@ function copyUpdate(migration: string) {
   };
 }
 
+test("a busy search rebuild leaves WordPress serving and retries when the lock is free", async () => {
+  const shape = () => sql("SELECT option_value FROM wp_options WHERE option_name = 'sp_search_shape'")[0]?.option_value;
+  const installed = shape();
+  assert.ok(installed);
+  const holder = holdLock("sp_search_shape", "update_option('sp_search_shape', ['pending' => []], false);");
+  try {
+    await holder.held();
+    const pending = shape();
+    assert.notEqual(pending, installed);
+    assert.equal((await fetch(`${api}/guest_notes?limit=1`, { signal: AbortSignal.timeout(10000) })).status, 200);
+    assert.equal(shape(), pending, "the reader leaves the rebuild to the holder");
+    await holder.release();
+    assert.equal((await fetch(`${api}/guest_notes?limit=1`)).status, 200);
+    assert.equal(shape(), installed, "the next request finishes the abandoned rebuild");
+  } finally {
+    holder.kill();
+  }
+});
+
 test("concurrent first requests create each Polylang language once, and each stores its language", async () => {
   const configured = languages();
   // Another WordPress process takes the provisioning lock, then leaves the site with no languages and

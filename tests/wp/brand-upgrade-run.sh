@@ -37,6 +37,8 @@ first="${CARGO_TARGET_DIR:-$repo/target}/legacy-$old/debug/typedpress"
 "$first" build "$work/legacy/examples/pantry" --out "$work/site" --quiet
 cd "$work/legacy"
 export TP_WP_PROJECT=$SP_WP_PROJECT TP_WP_PORT=$SP_WP_PORT
+# The legacy harness defaults to WordPress 7.1, below the current plugins' activation floor.
+export TP_WP_IMAGE="${SP_WP_IMAGE:-wordpress:7.2.0-php8.5-apache}"
 receipt=$(tests/wp/harness.sh up --wp-content "$work/site" | tail -1)
 admin="admin:$(jq -r .users.admin.appPassword <<<"$receipt")"
 url=$(jq -r .url <<<"$receipt")

@@ -51,7 +51,9 @@ test('the host-compiled full site serves its first/app pages, hydrates its clien
   assert.equal(home.status, 200);
   assert.match(home.text, /<title>Home · Field Notes<\/title>/);
   assert.match(home.text, /<h1>Notes from the field<\/h1>/);
-  assert.match(home.text, new RegExp(`<a href="${base}/notes/hosted-light/"[^>]*>Hosted light</a>`), 'a <Link> to the note, at its one address');
+  const noteHref = /<a href="([^"]+)"[^>]*>Hosted light<\/a>/.exec(home.text)?.[1];
+  assert.ok(noteHref, 'a <Link> to the note');
+  assert.equal(new URL(noteHref, base).href, `${base}/notes/hosted-light/`, 'the note has one address');
   assert.doesNotMatch(home.text, /Hidden draft/);
   assert.equal(home.headers.get('cache-control'), 'public, max-age=0, s-maxage=300, must-revalidate', "an anonymous visitor's page is shared");
   // The layout's stylesheet is under 4 KB, so it is inlined in <head> (SpacePress\Assets::INLINE_LIMIT);

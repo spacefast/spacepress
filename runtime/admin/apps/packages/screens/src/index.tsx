@@ -192,6 +192,7 @@ function ScreenList( {
 		if ( action.confirm || action.destructive ) setConfirming( { action, item } );
 		else void run( action, item );
 	}, [ run ] );
+	const key = declared.id ?? 'id';
 	const actions: Action< Item >[] = useMemo(
 		() =>
 			screen.actions.map( ( action ) => ( {
@@ -199,10 +200,16 @@ function ScreenList( {
 				label: action.label,
 				isDestructive: action.destructive,
 				callback: ( selected: Item[] ) => {
-					if ( selected[ 0 ] ) request( action, selected[ 0 ] );
+					// DataViews can return a copy. Resolve it against this render's rows so
+					// request still rejects stale selections after a refresh.
+					if ( state.kind !== 'ready' || ! selected[ 0 ] ) return;
+					const id = at( selected[ 0 ], key );
+					if ( id == null ) return;
+					const row = state.value.find( ( item ) => at( item, key ) === id );
+					if ( row ) request( action, row );
 				},
 			} ) ),
-		[ screen.actions, request ]
+		[ screen.actions, request, state, key ]
 	);
 	const textFields = useMemo(
 		() => declared.fields.filter( ( f ) => f.type === undefined || f.type === 'text' ),
@@ -230,7 +237,6 @@ function ScreenList( {
 	}
 	const perPage = view.perPage ?? 20;
 	const page = view.page ?? 1;
-	const key = declared.id ?? 'id';
 	const builtIn = (
 			<DataViews< Item >
 				data={ filtered.slice( ( page - 1 ) * perPage, page * perPage ) }

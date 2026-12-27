@@ -7,6 +7,7 @@ import { useDispatch, useSelect } from '@wordpress/data';
 import { __, sprintf } from '@wordpress/i18n';
 import { dragHandle } from '@wordpress/icons';
 import { destination, type BlockSelectors } from '../block-placement';
+import { frameOf, onScreen } from './canvas-frame';
 import { blockName, wordsIn } from './names';
 import { clearRoom } from './use-clear';
 
@@ -95,7 +96,7 @@ export function DragHandle( { body, index, clientId, label }: { body: HTMLElemen
 	const handle = useRef< HTMLButtonElement >( null );
 	const pointer = useRef< { id: number; x: number; y: number; from: { x: number; y: number } } | null >( null );
 	const landing = useRef< Place | null >( null );
-	const frame = body.ownerDocument.defaultView?.frameElement as HTMLElement | null | undefined;
+	const frame = frameOf( body );
 	const show = ( next: Place | null ) => {
 		landing.current = next;
 		setPlace( next );
@@ -148,8 +149,7 @@ export function DragHandle( { body, index, clientId, label }: { body: HTMLElemen
 		let turn = requestAnimationFrame( function follow( time ) {
 			const now = pointer.current;
 			if ( ! now ) return;
-			const outer = frame.getBoundingClientRect();
-			const scale = outer.width / ( frame.offsetWidth || 1 );
+			const { outer, scale } = onScreen( frame );
 			if ( time - read > 300 ) { places = placesFor( blocks, body, clientId ); read = time; }
 			const y = ( now.y - outer.top ) / scale;
 			const next = nearest( overNeighbor( blocks, body, clientId, y ) ? places.filter( ( { to } ) => to ) : places, ( now.x - outer.left ) / scale, y );
@@ -217,8 +217,7 @@ export function DragHandle( { body, index, clientId, label }: { body: HTMLElemen
 	function reveal( { line }: Place ) {
 		const stage = document.querySelector< HTMLElement >( '.studio-stage' );
 		if ( ! stage || ! frame ) return;
-		const outer = frame.getBoundingClientRect();
-		const scale = outer.width / ( frame.offsetWidth || 1 );
+		const { outer, scale } = onScreen( frame );
 		const { top, bottom } = clearRoom( stage, { left: outer.left, right: outer.right }, !! stage.closest( '[data-narrow]' ) );
 		const y = outer.top + line.y * scale;
 		if ( y < top + 20 || y > bottom - 20 ) stage.scrollBy( { top: y - ( top + bottom ) / 2, behavior: 'instant' } );

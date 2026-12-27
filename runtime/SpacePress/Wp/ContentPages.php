@@ -987,7 +987,7 @@ final class ContentPages {
 		if ( null === $route ) {
 			return;
 		}
-		$here  = Address::here() ?? Address::of( '/' );
+		$here  = Address::here_or_home();
 		$same  = trim( rawurldecode( $here->path ), '/' ) === trim( rawurldecode( Address::from( $this->url( $route ) )?->path ?? '' ), '/' );
 		$query = wp_unslash( array_filter( $_GET, 'is_string' ) );
 		$own   = array_intersect_key(

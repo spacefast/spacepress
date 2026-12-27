@@ -21,6 +21,9 @@ const WITH_OTHERS = 5000;
 
 export const connectionOf = ( core: unknown, name: string, id: number | string ) => ( unlock( core ) as { getEntitySyncConnectionStatus?: ( kind: string, name: string, id: number | string ) => { status: Connection } | undefined } ).getEntitySyncConnectionStatus?.( 'postType', name, id )?.status;
 
+/** Says which page is open in this tab, or 0 for none. */
+const tell = ( post: number, keepalive = false ) => apiFetch< Answer >( { path: '/spacepress-admin/v1/together', method: 'POST', data: { tab: TAB, post }, keepalive } );
+
 const statusOf = ( error: unknown ) => ( error as { data?: { status?: number } } | null )?.data?.status;
 
 /**
@@ -57,7 +60,6 @@ export function usePeople( { on, postType, postId, onVersions }: { on: boolean; 
 		if ( ! enabled || ! Number( postId ) ) return setKnown( [] );
 		let timer = 0;
 		let live = true;
-		const tell = ( post: number, keepalive = false ) => apiFetch< Answer >( { path: '/spacepress-admin/v1/together', method: 'POST', data: { tab: TAB, post }, keepalive } );
 		const ask = async () => {
 			clearTimeout( timer );
 			let next = latest.current.busy ? WITH_OTHERS : ALONE;
@@ -93,7 +95,7 @@ export function usePeople( { on, postType, postId, onVersions }: { on: boolean; 
 			window.removeEventListener( 'pagehide', leave );
 		};
 	}, [ enabled, postId, page ] );
-	useEffect( () => enabled ? () => void apiFetch( { path: '/spacepress-admin/v1/together', method: 'POST', data: { tab: TAB, post: 0 } } ).catch( () => {} ) : undefined, [ enabled ] );
+	useEffect( () => enabled ? () => void tell( 0 ).catch( () => {} ) : undefined, [ enabled ] );
 
 	// Without a connection nobody knows where the others are now.
 	const reachable = enabled && access && connection === 'connected';

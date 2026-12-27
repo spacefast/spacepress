@@ -392,7 +392,7 @@ final class MarkdownTwins {
 		}
 		if ( null !== self::$twin ) {
 			// A `sp/app/` page renders its own twin, from its compiled output (rendering.md §5).
-			$app = AppRouter::instance()?->twin( Address::here() ?? Address::of( '/' ), $reads, $also, $search, true );
+			$app = AppRouter::instance()?->twin( Address::here_or_home(), $reads, $also, $search, true );
 			if ( null === $app ) {
 				// What its blocks list ({@see Listings}): a write to those rows changes this copy too.
 				[$status, $body] = \SpacePress\Render\Reads::during(
@@ -445,7 +445,7 @@ final class MarkdownTwins {
 		if ( ! $feed && ( AppRouter::instance()?->serves( Address::here() ) || self::kind() !== null ) ) {
 			// Sent before the router untags the request (AppRouter::untag): a tagged link's page is
 			// shared as the untagged one, so this header must not carry one visitor's tags either.
-			$here = Address::here() ?? Address::of( '/' );
+			$here = Address::here_or_home();
 			$url  = self::url( AppRouter::instance()?->untagged( $here ) ?? $here );
 			header( 'Link: <' . self::twin( $url ) . '>; rel="alternate"; type="text/markdown"', false );
 		}
@@ -546,7 +546,7 @@ final class MarkdownTwins {
 		if ( ! AppRouter::instance()?->serves( Address::here() ) && self::kind() === null ) {
 			return;
 		}
-		printf( '<link rel="alternate" type="text/markdown" href="%s" />' . "\n", esc_url( self::twin( self::url( Address::here() ?? Address::of( '/' ) ) ) ) );
+		printf( '<link rel="alternate" type="text/markdown" href="%s" />' . "\n", esc_url( self::twin( self::url( Address::here_or_home() ) ) ) );
 	}
 
 	/** @return array{int, string} the status and twin of the main query */
@@ -574,7 +574,7 @@ final class MarkdownTwins {
 		$post   = is_singular() ? get_queried_object() : null;
 		$router = AppRouter::instance();
 		if ( null !== $router ) {
-			$here = Address::here() ?? Address::of( '/' );
+			$here = Address::here_or_home();
 			// The home route owns the front page. WordPress still owns queries such as /?p=123 or /?s=term.
 			if ( ( '/' !== $here->path || is_home() || is_front_page() ) && $router->guarded( $here, $post instanceof \WP_Post ? $post->post_type : '' ) ) {
 				return null;
@@ -879,7 +879,7 @@ final class MarkdownTwins {
 		if ( is_singular() && ( $object = get_queried_object() ) instanceof \WP_Post ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			return (string) get_permalink( $object );
 		}
-		$here = Address::here() ?? Address::of( '/' );
+		$here = Address::here_or_home();
 
 		return self::url( $here->at( '/' === $here->sent ? '/' : user_trailingslashit( $here->sent ) ) );
 	}

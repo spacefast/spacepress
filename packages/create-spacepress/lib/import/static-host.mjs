@@ -51,12 +51,15 @@ function overlap(a, b) {
 /** Whether a pattern names addresses WordPress keeps. One that starts with a value is about the app's own. */
 const reserved = ({ parts: [, first] }) => !/^(\*|:\w+)$/.test(first) && OWN.some((name) => new RegExp(`^${first.split(/\*|:\w+/).map(escaped).join('.*')}$`, 'i').test(name));
 
+const weigh = (part) => part.startsWith('[[') ? 3 : part.startsWith('[...') ? 2 : part.startsWith('[') ? 1 : 0;
+const weight = (path) => path.split('/').map(weigh).join('');
+/** Sorts route paths, most exact first. */
+export const byExactness = (a, b) => weight(a).localeCompare(weight(b));
+/** What a route path such as `/posts/[slug]` matches. */
+export const pathPattern = (path) => new RegExp(`^${path.split('/').slice(1).map((part) => ['/' + escaped(part), '/[^/]+', '/.+', '(/.*)?'][weigh(part)]).join('')}$`);
 /** The route that answers a path, as SpacePress picks it: fixed parts before values, and one value before many. */
 function routeAt(routes, path) {
-  const weigh = (part) => part.startsWith('[[') ? 3 : part.startsWith('[...') ? 2 : part.startsWith('[') ? 1 : 0;
-  const weight = (route) => route.path.split('/').map(weigh).join('');
-  const fits = (route) => new RegExp(`^${route.path.split('/').slice(1).map((part) => ['/' + escaped(part), '/[^/]+', '/.+', '(/.*)?'][weigh(part)]).join('')}$`).test(path);
-  return routes.filter(fits).sort((a, b) => weight(a).localeCompare(weight(b)))[0];
+  return routes.filter((route) => pathPattern(route.path).test(path)).sort((a, b) => byExactness(a.path, b.path))[0];
 }
 
 /** The lines of a file that say something, with their numbers. */

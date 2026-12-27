@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace SpacePress\Wp;
 
+use SpacePress\Js;
 use SpacePress\JsUrl;
 use SpacePress\QueryString;
 
@@ -79,6 +80,11 @@ final class Address {
 			self::$here = array( array( $uri, $quoted, addslashes( $uri ), addslashes( $quoted ) ), self::read( $uri, true ) );
 		}
 		return self::$here[1];
+	}
+
+	/** The same, or the home page's outside that folder. */
+	public static function here_or_home(): self {
+		return self::here() ?? self::of( '/' );
 	}
 
 	/** Makes the rest of the request see this address, as if the visitor had asked for it. */
@@ -170,15 +176,7 @@ final class Address {
 
 	/** `encodeURIComponent`, and `'`, which a URL's query doesn't keep. */
 	private static function encode( string $text ): string {
-		return strtr(
-			rawurlencode( $text ),
-			array(
-				'%21' => '!',
-				'%28' => '(',
-				'%29' => ')',
-				'%2A' => '*',
-			)
-		);
+		return str_replace( "'", '%27', strtr( rawurlencode( $text ), Js::URI_MARKS ) );
 	}
 
 	/**

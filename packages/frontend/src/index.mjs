@@ -1359,6 +1359,38 @@ function builtUrls(root, manifest) {
 }
 
 /** For a project written by hand: each island's fixed props, in this process. */
+/** The server that loads components to draw their HTML. React is Node's own instance in the project, which `req` finds. */
+const drawingServer = (root, req, { plugins, ...options }) => createServer({
+  root,
+  configFile: false,
+  logLevel: 'silent',
+  publicDir: false,
+  // The same variables as the bundle, or the HTML would differ from what the browser draws.
+  mode: 'production',
+  envPrefix: 'PUBLIC_',
+  appType: 'custom',
+  ssr: {
+    external: ['react', 'react-dom'],
+    // A linked spacepress package can live outside the project's React dependency tree.
+    noExternal: ['spacepress'],
+  },
+  // After the others: a name in the project's own `paths` comes first.
+  plugins: [...plugins, {
+    name: 'spacepress:ssr-external-react',
+    enforce: 'pre',
+    resolveId(id) {
+      if (!/^react(?:-dom)?(?:\/|$)/.test(id)) return null;
+      try {
+        return { id: pathToFileURL(req.resolve(id)).href, external: true };
+      } catch {
+        return null;
+      }
+    },
+  }],
+  server: { middlewareMode: true, hmr: false, watch: null },
+  ...options,
+});
+
 async function renderStaticSsr(root, islands, { manifest, assets, logLevel }) {
   const withSsr = islands.filter((island) => Array.isArray(island.ssrCases) && island.ssrCases.length > 0);
   if (!withSsr.length) return new Map();
@@ -1375,44 +1407,15 @@ async function renderStaticSsr(root, islands, { manifest, assets, logLevel }) {
   if (typeof React?.createElement !== 'function' || typeof ReactDOMServer?.renderToString !== 'function') {
     return ssrByNamespace;
   }
-  const server = await createServer({
-    root,
-    configFile: false,
-    logLevel: 'silent',
-    publicDir: false,
-    // The same variables as the bundle, or the HTML would differ from what the browser draws.
-    mode: 'production',
-    envPrefix: 'PUBLIC_',
-    appType: 'custom',
+  const server = await drawingServer(root, req, {
     oxc: { jsx: { runtime: 'automatic' } },
     css: cssModules(root),
-    // The SSR plugin below resolves React to Node's instance in the project.
     resolve: frontendResolve(root, { react: false }),
-    ssr: {
-      external: ['react', 'react-dom'],
-      // A linked spacepress package can live outside the project's React dependency tree.
-      noExternal: ['spacepress'],
-    },
     plugins: [
       tailwind(),
       reactJsx(),
       builtAssets(root, manifest, assets),
-      {
-        name: 'spacepress:ssr-external-react',
-        enforce: 'pre',
-        resolveId(id) {
-          if (/^react(?:-dom)?(?:\/|$)/.test(id)) {
-            try {
-              return { id: pathToFileURL(req.resolve(id)).href, external: true };
-            } catch {
-              return null;
-            }
-          }
-          return null;
-        },
-      },
     ],
-    server: { middlewareMode: true, hmr: false, watch: null },
   });
   // Vite has read the .env files by now, with the shell's own values filled in.
   const restore = hidePrivateVariables();
@@ -1485,25 +1488,11 @@ async function drawAppPages(root, islands, { appDir, manifest, assets, shared, p
   const ownApp = resolve.alias.find(({ find }) => find.test('spacepress/app'));
   const linkModule = ownApp?.replacement ?? req.resolve('spacepress/app');
   const modules = new Set();
-  const server = await createServer({
-    root,
-    configFile: false,
-    logLevel: 'silent',
-    publicDir: false,
-    // The same variables as the bundle, or the HTML would differ from what the browser draws.
-    mode: 'production',
-    envPrefix: 'PUBLIC_',
-    appType: 'custom',
+  const server = await drawingServer(root, req, {
     // The drawings run React's production build, which has no runtime for development's JSX.
     oxc: { jsx: { runtime: 'automatic', development: false }, ...reactTypes() },
     css: cssModules(root, shared),
-    // The SSR plugin below resolves React to Node's instance in the project.
     resolve: { ...resolve, alias: resolve.alias.filter((item) => item !== ownApp) },
-    ssr: {
-      external: ['react', 'react-dom'],
-      // A linked spacepress package can live outside the project's React dependency tree.
-      noExternal: ['spacepress'],
-    },
     plugins: [
       tailwind(),
       projectNames(root, appDir),
@@ -1513,23 +1502,8 @@ async function drawAppPages(root, islands, { appDir, manifest, assets, shared, p
       pageModules(linkModule),
       // This server reads a file only to run it, so these are the parts whose HTML was drawn.
       { name: 'spacepress:drawn-modules', transform(_code, id) { modules.add(id); } },
-      {
-        name: 'spacepress:ssr-external-react',
-        enforce: 'pre',
-        resolveId(id) {
-          if (/^react(?:-dom)?(?:\/|$)/.test(id)) {
-            try {
-              return { id: pathToFileURL(req.resolve(id)).href, external: true };
-            } catch {
-              return null;
-            }
-          }
-          return null;
-        },
-      },
       commonjsPackages(async (url) => { const child = startChild({ root, env: drawingEnv() }); try { return await child.call('exportsOf', url); } finally { child.stop(); } }),
     ],
-    server: { middlewareMode: true, hmr: false, watch: null },
   });
   try {
     const drawn = await drawPages({ server, root, env: drawingEnv(), islands, pages: pages ?? [], sitemaps, built: new Set(Object.values(manifest).flatMap(({ file, assets: more = [] }) => [file, ...more]).map((file) => `/${islandDirectory}/${file}`)), unreadable, warn: (text, broken) => { if (broken || logLevel !== 'silent') console.warn(text); } });

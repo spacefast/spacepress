@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { Edits, attribute, evaluate, line, source, unwrap, walk } from './ast.mjs';
 import { bundleFont } from './fonts.mjs';
-import { GOOGLE, GOOGLE_SHIM, PAGES, PAGES_SHIM } from './pages-shim.mjs';
+import { GOOGLE, GOOGLE_SHIM, PAGES, PAGES_SHIM, template } from './pages-shim.mjs';
 import { isCode, isImage, isScript, isStyle, manifestAt, relativeImport } from './project.mjs';
 import { styledJsx } from './styled.mjs';
 import { inlineActions } from './next-actions.mjs';
@@ -13,8 +13,6 @@ import { HOSTS, hosted } from './serverjs.mjs';
 
 export const SHIM = 'src/spacepress/browser.tsx';
 export const SERVER_CALL_HELP = 'Set the server code and its calls aside before importing. After import, port reads to query() and writes to mutation() in sp/server.ts. Preserve input validation and access rules. In React, import { createClient } from sp/_generated/client, set const client = createClient() and call client.actions.<name>(input)';
-/** A file the import adds to the project, kept as real source beside this one. */
-const template = (name) => readFileSync(new URL(`./files/${name}`, import.meta.url), 'utf8');
 const NEXT = {
   'next/link': { default: 'default' },
   'next/image': { default: 'default', getImageProps: 'getImageProps' },

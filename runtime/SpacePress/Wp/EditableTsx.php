@@ -670,8 +670,8 @@ final class EditableTsx {
 			}
 			return null !== $texts;
 		}
-		$route = get_post_meta( $id, self::ROUTE_META, true );
-		if ( self::POST_TYPE !== $type || ! is_string( $route ) || self::post_id( $route ) !== $id ) {
+		$route = self::route_of( $id );
+		if ( self::POST_TYPE !== $type || null === $route ) {
 			return false;
 		}
 		$page  = $self->pages[ $route ];
@@ -701,6 +701,13 @@ final class EditableTsx {
 
 		return null !== $id && self::current( $self->pages[ $route ], $entry ) && null === $self->revived( $route )
 			&& self::can_access( $route, $id ) ? $id : null;
+	}
+
+	/** The route whose document this is now. */
+	private static function route_of( int $id ): ?string {
+		$route = get_post_meta( $id, self::ROUTE_META, true );
+
+		return is_string( $route ) && self::post_id( $route ) === $id ? $route : null;
 	}
 
 	private static function route_document( string $route, int $id ): ?\WP_Post {

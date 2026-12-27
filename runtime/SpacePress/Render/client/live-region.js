@@ -635,7 +635,7 @@ async function hydrateViaRouter(id, liveTarget, regionHtml, plain) {
     const dialogs = [...region.querySelectorAll("dialog")];
     copy.querySelectorAll("dialog").forEach((el, i) => { if (dialogs[i].matches(":modal")) el.removeAttribute("open"); });
     if (region === hostRegion) {
-      const targetCopy = copy.querySelector(`[data-sp-live="${CSS.escape(id)}"]`);
+      const targetCopy = regionIn(copy, id);
       if (!targetCopy) return false;
       // Preserve live form values outside the updated `<Live>` region.
       const nowFields = [...region.querySelectorAll("input, textarea, option")];
@@ -693,7 +693,7 @@ function parse(region) {
 
 // Shows the answer `region`. `last` is its entry in `waiting` when it is shown once more: a newer one wins.
 async function apply(id, region, again, last = undefined) {
-  const find = () => document.querySelector(`[data-sp-live="${CSS.escape(id)}"]`);
+  const find = () => regionIn(document, id);
   const template = parse(region);
   const { pathname, search } = window.location;
   // Loaded before the forms are read, so nobody types in one while it loads.

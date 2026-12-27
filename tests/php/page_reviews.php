@@ -10,6 +10,7 @@ declare(strict_types=1);
 require __DIR__ . '/wp.php';
 require __DIR__ . '/harness.php';
 
+use SpacePress\Wp\Address;
 use SpacePress\Wp\AppRouter;
 use SpacePress\Wp\EditableTsx;
 use SpacePress\Wp\EditorPresence;
@@ -55,7 +56,7 @@ $site->actAs( 'admin' );
 $ferry = $make( 'Ferry', '<p>Two boats</p>' );
 $tides = $make( 'Tides', '<p>Low at noon</p>' );
 $site->actAs( 'editor' );
-$home  = EditableTsx::ensure_post( AppRouter::instance()->editable_tsx_route( '/' ) );
+$home  = EditableTsx::ensure_post( AppRouter::instance()->editable_tsx_route( Address::of( '/' ) ) );
 $read  = static fn (): array => $rest( 'GET', "/wp/v2/sp-tsx-pages/$home", array( 'context' => 'edit' ) )->get_data();
 $given = $read();
 $banner = array_values( array_filter( $given['tsxShared'], static fn ( array $shared ): bool => 'Closing banner' === $shared['title']['raw'] ) )[0];
@@ -189,7 +190,7 @@ eq( 'A published review still tells what it changed', array( $after['state'], ar
 eq( 'Each page keeps its own revision', array_values( wp_get_post_revisions( $ferry ) )[0]->post_content, '<p>Three boats</p>' );
 
 // A React page, and text that its publisher is not shown.
-$tale  = EditableTsx::ensure_post( AppRouter::instance()->editable_tsx_route( '/story/' ) );
+$tale  = EditableTsx::ensure_post( AppRouter::instance()->editable_tsx_route( Address::of( '/story/' ) ) );
 $story = static fn (): array => $rest( 'GET', "/wp/v2/sp-tsx-pages/$tale", array( 'context' => 'edit' ) )->get_data();
 $texts = static fn ( array $data ): array => array_filter( $data['tsxFields'], static fn ( array $field ): bool => ! isset( $field['record'] ) && 'text' === $field['kind'] );
 $block = static fn ( array $data ): array => parse_blocks( $data['content']['raw'] )[0];

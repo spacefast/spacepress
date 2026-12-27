@@ -2,6 +2,7 @@ import apiFetch from '@wordpress/api-fetch';
 import { parse, serialize } from '@wordpress/blocks';
 import { store as coreStore } from '@wordpress/core-data';
 import type { useRegistry } from '@wordpress/data';
+import { pageKey } from '../pages/workspace';
 
 type Registry = ReturnType< typeof useRegistry >;
 type Params = Record< string, unknown >;
@@ -18,15 +19,16 @@ export const DOCUMENT = '_crdt_document';
 const TEXTS = [ 'title', 'content', 'excerpt' ];
 
 const held = new Map< string, HeldItem >();
-export const heldKey = ( name: string, id: number | string ) => name + '/' + id;
 export const heldItems = () => Array.from( held.values() );
 export const nameOf = ( item: HeldItem ) => NAMES[ item.rest ];
 
+/** A field as it was written, whether the record or an edit of it has it. */
+export const rawOf = ( value: unknown ) => value && typeof value === 'object' && 'raw' in value ? value.raw : value;
 /** A React page's block names the copy that its text was read from. */
 export const withToken = ( content: string, token: unknown ) => typeof token === 'string' ? content.replace( TOKEN, () => '"_rev":' + JSON.stringify( token ) ) : content;
 
 function overlay< Value extends Row >( name: string, row: Value ): Value {
-	const item = row && typeof row === 'object' && row.id !== undefined ? held.get( heldKey( name, row.id ) ) : undefined;
+	const item = row && typeof row === 'object' && row.id !== undefined ? held.get( pageKey( name, row.id ) ) : undefined;
 	const next: Row = { ...row };
 	// A React page brings the texts it shares with other pages.
 	if ( name === 'sp_tsx_page' && Array.isArray( row?.tsxShared ) ) next.tsxShared = ( row.tsxShared as Row[] ).map( ( shared ) => overlay( 'sp_tsx_text', shared ) );
@@ -52,8 +54,8 @@ function settle( name: string, item: HeldItem, sent: Params, saved: Row ) {
 	const params = Object.fromEntries( Object.entries( item.params ?? {} ).filter( ( [ key ] ) => ! ( key in sent ) ) );
 	if ( '_rev' in saved ) params._rev = saved._rev;
 	if ( Object.keys( params ).some( ( key ) => TEXTS.includes( key ) || key.startsWith( 'c_' ) ) ) {
-		held.set( heldKey( name, item.id ), { ...item, params, base: typeof saved.sp_base === 'string' ? saved.sp_base : item.base } );
-	} else held.delete( heldKey( name, item.id ) );
+		held.set( pageKey( name, item.id ), { ...item, params, base: typeof saved.sp_base === 'string' ? saved.sp_base : item.base } );
+	} else held.delete( pageKey( name, item.id ) );
 }
 
 // While the studio is open, a page is read with the text of its saved version. Text goes out only when
@@ -72,7 +74,7 @@ apiFetch.use( ( options, next ) => {
 		} );
 	}
 	let data = ( options.data ?? {} ) as Params;
-	const item = match[ 2 ] ? held.get( heldKey( name, match[ 2 ] ) ) : undefined;
+	const item = match[ 2 ] ? held.get( pageKey( name, match[ 2 ] ) ) : undefined;
 	if ( ! item || data.sp_review || ! [ 'POST', 'PUT', 'PATCH' ].includes( method ) ) return next( options );
 	// Gutenberg sends the whole text with a change of the settings alone. That text is still the version's.
 	if ( sameText( data.content, item.params?.content ) ) {
@@ -94,7 +96,7 @@ export function hold( registry: Registry, items: HeldItem[] ) {
 	for ( const item of items ) {
 		if ( ! item.params || item.stale ) continue;
 		const name = nameOf( item );
-		held.set( heldKey( name, item.id ), item );
+		held.set( pageKey( name, item.id ), item );
 		const record = core.hasEntityRecord( 'postType', name, item.id ) && core.getEntityRecord( 'postType', name, item.id ) as Row | undefined;
 		if ( record ) void registry.dispatch( coreStore ).receiveEntityRecords( 'postType', name, [ overlay( name, record ) ] );
 	}

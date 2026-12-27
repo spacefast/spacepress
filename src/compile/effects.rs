@@ -1357,6 +1357,14 @@ enum EffectSet {
 
 type Names = Vec<IndexMap<String, Place>>;
 
+/// The entries of `map` but for those whose key `skip` names.
+fn without<V: Clone>(map: &IndexMap<Span, V>, skip: &dyn Fn(&Span) -> bool) -> IndexMap<Span, V> {
+    map.iter()
+        .filter(|(span, _)| !skip(span))
+        .map(|(span, value)| (*span, value.clone()))
+        .collect()
+}
+
 impl Graph {
     /// Adds a place to one of the numbered effect sets.
     fn record(&mut self, set: EffectSet, key: Span, place: Place) {
@@ -3036,12 +3044,7 @@ impl Graph {
                 .filter(|(class, base)| !owned(class) && !owned(base))
                 .map(|(a, b)| (*a, *b))
                 .collect(),
-            class_origins: self
-                .class_origins
-                .iter()
-                .filter(|(class, _)| !owned(class))
-                .map(|(a, b)| (*a, b.clone()))
-                .collect(),
+            class_origins: without(&self.class_origins, &owned),
             methods: kept(&self.methods),
             captured: kept(&self.captured),
             roots: self.roots.iter().map(|root| owner(*root)).collect(),
@@ -3061,31 +3064,11 @@ impl Graph {
                 .collect(),
             expression_events: histories(&self.expression_events, &foreign_event),
             loop_events: histories(&self.loop_events, &foreign_event),
-            functions: self
-                .functions
-                .iter()
-                .filter(|(f, _)| !foreign_function(f))
-                .map(|(f, params)| (*f, params.clone()))
-                .collect(),
-            argument_values: self
-                .argument_values
-                .iter()
-                .filter(|(f, _)| !foreign_function(f))
-                .map(|(f, p)| (*f, p.clone()))
-                .collect(),
+            functions: without(&self.functions, &foreign_function),
+            argument_values: without(&self.argument_values, &foreign_function),
             argument_reads: kept(&self.argument_reads),
-            rest_parameters: self
-                .rest_parameters
-                .iter()
-                .filter(|(f, _)| !foreign_function(f))
-                .map(|(f, at)| (*f, *at))
-                .collect(),
-            field_initializers: self
-                .field_initializers
-                .iter()
-                .filter(|(f, _)| !foreign_function(f))
-                .map(|(f, step)| (*f, step.clone()))
-                .collect(),
+            rest_parameters: without(&self.rest_parameters, &foreign_function),
+            field_initializers: without(&self.field_initializers, &foreign_function),
             values: self.values.iter().map(|(p, f)| (place(p), owner(*f))).collect(),
             slice_methods: all(&self.slice_methods),
             copies: self
@@ -3123,12 +3106,7 @@ impl Graph {
                 .filter(|(span, _)| !owned(span))
                 .map(|(span, by)| (*span, owner(*by)))
                 .collect(),
-            parameter_views: self
-                .parameter_views
-                .iter()
-                .filter(|(span, _)| !owned(span))
-                .map(|(span, p)| (*span, p.clone()))
-                .collect(),
+            parameter_views: without(&self.parameter_views, &owned),
             ..Graph::default()
         };
         for (key, (src, dest)) in self.class_copy_kinds.iter().map(|(key, kind)| (key, (kind, &key.1))) {

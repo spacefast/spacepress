@@ -144,6 +144,27 @@ fn parse(source: &str, delimiters: &str) -> Result<Vec<Token>, String> {
             ((unnamed - 1).to_string(), true)
         }
     };
+    let take_name = |at: &mut usize| match lexemes.get(*at) {
+        Some(Lexeme::Name(name)) => {
+            *at += 1;
+            Some(name.clone())
+        }
+        _ => None,
+    };
+    let take_pattern = |at: &mut usize| match lexemes.get(*at) {
+        Some(Lexeme::Pattern(pattern)) => {
+            *at += 1;
+            Some(pattern.clone())
+        }
+        _ => None,
+    };
+    let modifier = |at: &mut usize| match lexemes.get(*at) {
+        Some(Lexeme::Modifier(c)) => {
+            *at += 1;
+            Some(*c)
+        }
+        _ => None,
+    };
     while at < lexemes.len() {
         let char_at = match &lexemes[at] {
             Lexeme::Char(c) => {
@@ -152,27 +173,8 @@ fn parse(source: &str, delimiters: &str) -> Result<Vec<Token>, String> {
             }
             _ => None,
         };
-        let name = match lexemes.get(at) {
-            Some(Lexeme::Name(name)) => {
-                at += 1;
-                Some(name.clone())
-            }
-            _ => None,
-        };
-        let pattern = match lexemes.get(at) {
-            Some(Lexeme::Pattern(pattern)) => {
-                at += 1;
-                Some(pattern.clone())
-            }
-            _ => None,
-        };
-        let modifier = |at: &mut usize| match lexemes.get(*at) {
-            Some(Lexeme::Modifier(c)) => {
-                *at += 1;
-                Some(*c)
-            }
-            _ => None,
-        };
+        let name = take_name(&mut at);
+        let pattern = take_pattern(&mut at);
         if name.is_some() || pattern.is_some() {
             let mut prefix = char_at.map(String::from).unwrap_or_default();
             if prefix != "." && prefix != "/" {
@@ -220,20 +222,8 @@ fn parse(source: &str, delimiters: &str) -> Result<Vec<Token>, String> {
                     found
                 };
                 let prefix = plain(&mut at);
-                let name = match lexemes.get(at) {
-                    Some(Lexeme::Name(name)) => {
-                        at += 1;
-                        Some(name.clone())
-                    }
-                    _ => None,
-                };
-                let pattern = match lexemes.get(at) {
-                    Some(Lexeme::Pattern(pattern)) => {
-                        at += 1;
-                        Some(pattern.clone())
-                    }
-                    _ => None,
-                };
+                let name = take_name(&mut at);
+                let pattern = take_pattern(&mut at);
                 let suffix = plain(&mut at);
                 if lexemes.get(at) != Some(&Lexeme::Close) {
                     return Err("has a `{` that isn't closed after one parameter".into());
@@ -562,11 +552,22 @@ fn destination(text: &str, given: &BTreeSet<String>) -> Result<Json, String> {
     Ok(out.into())
 }
 
-fn list<'a>(value: &'a Json, what: &str) -> Result<&'a Vec<Json>, String> {
-    value.as_array().ok_or_else(|| format!("`{what}` is a list of rules"))
+fn each(value: &Json, what: &str, compile: impl Fn(&Json) -> Result<Json, String>) -> Result<Vec<Json>, String> {
+    let list = value.as_array().ok_or_else(|| format!("`{what}` is a list of rules"))?;
+    list.iter().map(compile).collect()
 }
 
-fn rule(value: &Json, what: &str, keys: &[&str]) -> Result<(Map<String, Json>, BTreeSet<String>), String> {
+fn leads_to<'a>(value: &'a Json, what: &str, source: &str) -> Result<&'a str, String> {
+    value
+        .get("destination")
+        .and_then(Json::as_str)
+        .ok_or_else(|| format!("`{what}` rule for `{source}` needs a `destination`"))
+}
+
+/// What the start of a rule gives: its fields so far, the names its destination can use, and its `source`.
+type Start<'a> = (Map<String, Json>, BTreeSet<String>, &'a str);
+
+fn rule<'a>(value: &'a Json, what: &str, keys: &[&str]) -> Result<Start<'a>, String> {
     let rule = value
         .as_object()
         .ok_or_else(|| format!("each rule in `{what}` is an object"))?;
@@ -580,16 +581,15 @@ fn rule(value: &Json, what: &str, keys: &[&str]) -> Result<(Map<String, Json>, B
     let (mut out, tokens) = matcher(source).map_err(|e| format!("`{what}`: `{source}` {e}"))?;
     let mut given: BTreeSet<String> = names(&tokens).into_iter().collect();
     given.extend(conditions(rule, &mut out).map_err(named)?);
-    Ok((out, given))
+    Ok((out, given, source))
 }
 
 fn redirect(value: &Json) -> Result<Json, String> {
-    let (mut out, given) = rule(
+    let (mut out, given, source) = rule(
         value,
         "redirects",
         &["source", "destination", "permanent", "statusCode", "has", "missing"],
     )?;
-    let source = value["source"].as_str().unwrap_or_default();
     let status = match (value.get("statusCode"), value.get("permanent")) {
         (Some(code), None) if [301, 302, 303, 307, 308].iter().any(|known| code == known) => code.clone(),
         (None, Some(Json::Bool(permanent))) => json!(if *permanent { 308 } else { 307 }),
@@ -599,11 +599,8 @@ fn redirect(value: &Json) -> Result<Json, String> {
             ));
         }
     };
-    let to = value
-        .get("destination")
-        .and_then(Json::as_str)
-        .ok_or_else(|| format!("`redirects` rule for `{source}` needs a `destination`"))?;
-    let to = destination(to, &given).map_err(|e| format!("`redirects` rule for `{source}`: {e}"))?;
+    let to = destination(leads_to(value, "redirects", source)?, &given)
+        .map_err(|e| format!("`redirects` rule for `{source}`: {e}"))?;
     if to
         .get("scheme")
         .is_some_and(|scheme| scheme != "http" && scheme != "https")
@@ -617,31 +614,21 @@ fn redirect(value: &Json) -> Result<Json, String> {
     Ok(out.into())
 }
 
-fn rewrites(value: &Json) -> Result<Vec<Json>, String> {
-    list(value, "rewrites")?
-        .iter()
-        .map(|value| {
-            let (mut out, given) = rule(value, "rewrites", &["source", "destination", "has", "missing"])?;
-            let source = value["source"].as_str().unwrap_or_default();
-            let to = value
-                .get("destination")
-                .and_then(Json::as_str)
-                .ok_or_else(|| format!("`rewrites` rule for `{source}` needs a `destination`"))?;
-            if !to.starts_with('/') {
-                return Err(format!(
-                    "`rewrites` rule for `{source}` shows another site, `{to}`. A rewrite stays on this site: use a redirect, or a route.ts that fetches it"
-                ));
-            }
-            let to = destination(to, &given).map_err(|e| format!("`rewrites` rule for `{source}`: {e}"))?;
-            out.insert("to".into(), to);
-            Ok(out.into())
-        })
-        .collect()
+fn rewrite(value: &Json) -> Result<Json, String> {
+    let (mut out, given, source) = rule(value, "rewrites", &["source", "destination", "has", "missing"])?;
+    let to = leads_to(value, "rewrites", source)?;
+    if !to.starts_with('/') {
+        return Err(format!(
+            "`rewrites` rule for `{source}` shows another site, `{to}`. A rewrite stays on this site: use a redirect, or a route.ts that fetches it"
+        ));
+    }
+    let to = destination(to, &given).map_err(|e| format!("`rewrites` rule for `{source}`: {e}"))?;
+    out.insert("to".into(), to);
+    Ok(out.into())
 }
 
 fn header(value: &Json) -> Result<Json, String> {
-    let (mut out, _) = rule(value, "headers", &["source", "headers", "has", "missing"])?;
-    let source = value["source"].as_str().unwrap_or_default();
+    let (mut out, _, source) = rule(value, "headers", &["source", "headers", "has", "missing"])?;
     let shape = || format!("`headers` rule for `{source}` needs `headers`, a list of {{ key, value }}");
     let headers = value
         .get("headers")
@@ -697,13 +684,12 @@ pub fn compile(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| ("trailingSlash", e))?;
     if let Some(value) = redirects {
-        let more = list(value, "redirects").and_then(|list| list.iter().map(redirect).collect::<Result<Vec<_>, _>>());
-        moves.extend(more.map_err(|e| ("redirects", e))?);
+        moves.extend(each(value, "redirects", redirect).map_err(|e| ("redirects", e))?);
     }
     let fail = |e| ("rewrites", e);
     if let Some(value) = headers {
-        let rules = list(value, "headers").and_then(|list| list.iter().map(header).collect::<Result<Vec<_>, _>>());
-        out.insert("headers".into(), rules.map_err(|e| ("headers", e))?.into());
+        let rules = each(value, "headers", header).map_err(|e| ("headers", e))?;
+        out.insert("headers".into(), rules.into());
     }
     out.insert("redirects".into(), moves.into());
     match rewritten {
@@ -711,11 +697,14 @@ pub fn compile(
         Some(Json::Object(groups)) => {
             known(groups, &["beforeFiles", "afterFiles", "fallback"]).map_err(|e| fail(format!("`rewrites` {e}")))?;
             for (name, value) in groups.iter().filter(|(_, value)| !value.is_null()) {
-                out.insert(name.clone(), rewrites(value).map_err(fail)?.into());
+                out.insert(name.clone(), each(value, "rewrites", rewrite).map_err(fail)?.into());
             }
         }
         Some(value) => {
-            out.insert("afterFiles".into(), rewrites(value).map_err(fail)?.into());
+            out.insert(
+                "afterFiles".into(),
+                each(value, "rewrites", rewrite).map_err(fail)?.into(),
+            );
         }
     }
     out.retain(|_, rules| rules.as_array().is_none_or(|rules| !rules.is_empty()));

@@ -1,13 +1,12 @@
 // Astro endpoints run at request time only when they opt out of prerendering.
 // Keep the original handler body and translate its context to a RouteRequest.
 import { posix } from 'node:path';
-import { ImportError, isFunction, keyOf, references, shadowed, walk } from './ast.mjs';
+import { bad, isFunction, keyOf, references, shadowed, walk } from './ast.mjs';
 import { exportedConst } from './astro-paths.mjs';
 import { claimServerRoute, serverRoute } from './astro-server.mjs';
 import { paramsType, requestBody } from './route.mjs';
 import { serverModule } from './server.mjs';
 
-const bad = (message) => { throw new ImportError(message); };
 const globals = new Set(['Response', 'URL', 'JSON', 'String', 'Number', 'Boolean', 'undefined']);
 const redirectStatus = new Set([301, 302, 303, 307, 308]);
 

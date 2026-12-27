@@ -1,17 +1,16 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { store as blockStore } from '@wordpress/block-editor';
-import { privateApis as editorPrivateApis } from '@wordpress/editor';
 import { useMediaQuery, useViewportMatch } from '@wordpress/compose';
 import { store as coreStore } from '@wordpress/core-data';
 import { useDispatch, useRegistry, useSelect } from '@wordpress/data';
 import { addFilter, removeFilter } from '@wordpress/hooks';
 import { __, sprintf } from '@wordpress/i18n';
 import { lineSolid, pages as pagesIcon, plus } from '@wordpress/icons';
-import { unlock } from '@spacepress-admin/admin-toolkit';
 import { ShareReview } from '../pages/share-review';
 import { slashed } from '../pages/use-pages';
 import { usePageSwitcher } from '../pages/use-page-switcher';
 import { onSaveAll, snapshotOf, updateSession, useSession, visits, type Page } from '../pages/workspace';
+import { openSidebar, sidebarActions } from '../sidebar';
 import { Back } from './back';
 import { BlockTools } from './block-tools';
 import { Boards } from './boards';
@@ -41,11 +40,6 @@ import { DESKTOP, GAP, PHONE, TOP, useStage } from './use-stage';
 import { useVersions } from './use-versions';
 import { useVisits } from './use-visits';
 import './style.scss';
-
-// eslint-disable-next-line @typescript-eslint/no-unsafe-assignment -- unlock() returns untyped private APIs
-const { interfaceStore } = unlock( editorPrivateApis );
-type Sidebar = { getActiveComplementaryArea: ( scope: string ) => string | null | undefined };
-type SidebarActions = { enableComplementaryArea: ( scope: string, area: string ) => void; disableComplementaryArea: ( scope: string ) => void };
 
 /**
  * The pages of the site around Gutenberg's own editor. The editor keeps its place in the tree and stands
@@ -133,26 +127,25 @@ export function Studio( { postType, postId, isPreview, entityEditorPath, childre
 	}, [ on, narrow ] );
 	// A block's fields have one place, which is the last sidebar that asks. Gutenberg opens its own each
 	// time an editor mounts, and gets it back when the studio closes.
-	const sidebar = useSelect( ( select ) => ( select( interfaceStore ) as unknown as Sidebar ).getActiveComplementaryArea( 'core' ), [] );
+	const sidebar = useSelect( ( select ) => openSidebar( select ), [] );
 	const closed = useRef< string | null >( null );
 	useLayoutEffect( () => {
 		if ( ! on || ! sidebar || sidebar === NOTES ) return;
 		closed.current = sidebar;
-		( registry.dispatch( interfaceStore ) as unknown as SidebarActions ).disableComplementaryArea( 'core' );
+		sidebarActions( registry ).disableComplementaryArea( 'core' );
 	}, [ on, sidebar, registry ] );
 	useEffect( () => {
 		if ( ! on ) return;
 		return () => {
-			if ( closed.current ) ( registry.dispatch( interfaceStore ) as unknown as SidebarActions ).enableComplementaryArea( 'core', closed.current );
+			if ( closed.current ) sidebarActions( registry ).enableComplementaryArea( 'core', closed.current );
 			closed.current = null;
 		};
 	}, [ on, registry ] );
-	const { enableComplementaryArea } = useDispatch( interfaceStore );
 	/** Gutenberg's own tools, at the selected block or at the page's settings. */
 	const openTools = ( area: 'edit-post/block' | 'edit-post/document' ) => {
 		setPreviewing( null );
 		setTools( true );
-		if ( ! small ) setTimeout( () => void enableComplementaryArea( 'core', area ) );
+		if ( ! small ) setTimeout( () => sidebarActions( registry ).enableComplementaryArea( 'core', area ) );
 	};
 	const { reload, save } = versions;
 	useRecovery( { ready: on && versions.ready, build: versions.build, draft: versions.draft, collect: versions.collect } );

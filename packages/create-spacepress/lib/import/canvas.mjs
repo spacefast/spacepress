@@ -1,7 +1,7 @@
 // An explicit route and source folder opt in to Space Canvas. Keep request data in
 // the layout. Only authored JSX text becomes part of the editable Page.
 import { posix } from 'node:path';
-import { Edits, keyOf, parseModule, property, tagName, unwrap, walk } from './ast.mjs';
+import { Edits, escapeHtml, keyOf, parseModule, property, tagName, unwrap, walk } from './ast.mjs';
 import { claimRoute } from './claim.mjs';
 import { place } from './client.mjs';
 import { relativeImport, slug } from './project.mjs';
@@ -18,7 +18,6 @@ export function CanvasText({ name, fallback }: { name: string; fallback: string 
 }
 `;
 const words = (value) => slug(value).split('-').map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join('');
-const escape = (text) => text.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
 // Follow only the modules the importer has already checked for the browser.
 function sources(state, target, folder) {
@@ -126,7 +125,7 @@ function page(state, route, folder, lifted, keys) {
   state.origins.delete(output);
   state.origins.set(md, source);
   const excerpt = description ? `description: ${JSON.stringify(description)}\n` : '';
-  state.files.set(md, `---\ntitle: ${JSON.stringify(title || name)}\n${excerpt}---\n\n<${block} ${fields.map(({ key, value }) => `${key}="${escape(value)}"`).join(' ')} />\n`);
+  state.files.set(md, `---\ntitle: ${JSON.stringify(title || name)}\n${excerpt}---\n\n<${block} ${fields.map(({ key, value }) => `${key}="${escapeHtml(value)}"`).join(' ')} />\n`);
   const runtime = `export const islandRuntime = "react";\n${state.moves ? 'export const islandRouter = true;\n' : ''}`;
   if (!direct) {
     const layout = group + '/layout.tsx';

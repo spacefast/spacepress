@@ -2,12 +2,12 @@ import { __unstableSerializeAndClean as serializeAndClean, parse, type Block } f
 import { store as coreStore } from '@wordpress/core-data';
 import type { useRegistry } from '@wordpress/data';
 import isEqual from 'fast-deep-equal';
-import { DOCUMENT, withToken } from '../studio/held';
+import { pageKey } from '../pages/workspace';
+import { DOCUMENT, rawOf, withToken } from '../studio/held';
 
 type Registry = ReturnType< typeof useRegistry >;
 type Row = Record< string, unknown >;
 
-const raw = ( value: unknown ) => value && typeof value === 'object' && 'raw' in value ? value.raw : value;
 const own = ( value: unknown ) => {
 	if ( ! value || typeof value !== 'object' ) return value;
 	const { [ DOCUMENT ]: _document, ...rest } = value as Row;
@@ -43,14 +43,14 @@ export function settle( registry: Registry, name: string, id: number | string ) 
 	const row = core.getEntityRecord( 'postType', name, id ) as Row | undefined;
 	const edits = core.getEntityRecordNonTransientEdits( 'postType', name, id ) as Row;
 	if ( ! row || ! Object.keys( edits ).length || core.isSavingEntityRecord( 'postType', name, id ) ) return;
-	const key = `${ name }/${ id }`;
+	const key = pageKey( name, id );
 	const { blocks } = core.getEditedEntityRecord( 'postType', name, id ) as { blocks?: unknown };
 	const now = [ row, blocks, ...Object.values( edits ) ];
 	const before = looked.get( key );
 	if ( before && before.length === now.length && before.every( ( value, at ) => value === now[ at ] ) ) return;
 	looked.set( key, now );
 	const same = Object.entries( edits ).filter( ( [ field, value ] ) => {
-		const saved = raw( row[ field ] );
+		const saved = rawOf( row[ field ] );
 		if ( field !== 'content' ) return isEqual( own( saved ), own( value ) );
 		const text = textOf( registry, name, id, value, true );
 		return typeof saved === 'string' && typeof text === 'string' && plain( text ) === asWritten( key, saved );

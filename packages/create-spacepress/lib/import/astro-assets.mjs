@@ -1,10 +1,9 @@
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { ImportError } from './ast.mjs';
+import { bad } from './ast.mjs';
 import { asset, claim } from './claim.mjs';
 
 const require = createRequire(import.meta.url);
-const bad = (message) => { throw new ImportError(message); };
 
 // Even /sync returns a Promise for transform. Keep the planner synchronous
 // and pass only the style elements to the importer's own compiler.

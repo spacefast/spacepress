@@ -5,6 +5,14 @@ export const WINDOW = 640;
 const TALLEST = 20000;
 const UNIT = /(-?\d*\.?\d+)[sld]?vh\b/g;
 
+/** The frame that a canvas is in. */
+export const frameOf = ( body: HTMLElement | null ) => body?.ownerDocument.defaultView?.frameElement as HTMLElement | null | undefined;
+/** Where a frame is on the screen, and how large a pixel of its page is there. */
+export function onScreen( frame: HTMLElement ) {
+	const outer = frame.getBoundingClientRect();
+	return { outer, scale: outer.width / ( frame.offsetWidth || 1 ) };
+}
+
 /** A page as tall as its frame would grow with it for ever. Give its viewport heights a fixed length. */
 export function pinViewportHeights( doc: Document, undo: ( () => void )[] = [] ) {
 	const visit = ( rules: CSSRuleList ) => {

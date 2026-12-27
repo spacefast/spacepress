@@ -142,15 +142,15 @@ final class SavedChanges {
 			}
 		};
 		foreach ( $blocks as $block ) {
-			$component = isset( $block['blockName'] ) && ! str_starts_with( $block['blockName'], 'core/' );
-			if ( $component ) {
+			if ( isset( $block['blockName'] ) && ! str_starts_with( $block['blockName'], 'core/' ) ) {
 				// How a section looks is not what it says.
 				$attrs = array_diff_key( $block['attrs'] ?? array(), array_flip( \SpacePress\Content\Blocks::looks_of( $block['blockName'] ) ) );
 				array_walk_recursive( $attrs, $walk );
-			} elseif ( is_string( $block['attrs']['url'] ?? null ) ) {
-				$texts[] = $block['attrs']['url'];
-			}
-			if ( ! $component ) {
+				array_push( $texts, ...self::texts( $block['innerBlocks'] ?? array() ) );
+			} else {
+				if ( is_string( $block['attrs']['url'] ?? null ) ) {
+					$texts[] = $block['attrs']['url'];
+				}
 				// Text after an inner block belongs after it.
 				$inner = array_values( $block['innerBlocks'] ?? array() );
 				foreach ( $block['innerContent'] ?? array() as $part ) {
@@ -160,8 +160,6 @@ final class SavedChanges {
 						array_push( $texts, ...self::pictures( $part ), ...array( $part ) );
 					}
 				}
-			} else {
-				array_push( $texts, ...self::texts( $block['innerBlocks'] ?? array() ) );
 			}
 		}
 

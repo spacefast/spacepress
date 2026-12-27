@@ -5,10 +5,10 @@ import { useDispatch, useRegistry, useSelect } from '@wordpress/data';
 import { addAction } from '@wordpress/hooks';
 import { __, sprintf } from '@wordpress/i18n';
 import { store as noticesStore } from '@wordpress/notices';
-import { seenRecords } from '../pages/workspace';
+import { pageKey, seenRecords } from '../pages/workspace';
 import { coedited } from '../together/rooms';
 import { textOf } from '../together/settle';
-import { heldKey, NAMES, sameText, withToken } from './held';
+import { NAMES, rawOf, sameText, withToken } from './held';
 import type { Change } from './use-versions';
 
 const NOTICE = 'studio-recovery';
@@ -47,12 +47,11 @@ function write( key: string, backup: Backup | null ) {
 	}
 }
 
-const raw = ( value: unknown ) => value && typeof value === 'object' && 'raw' in value ? value.raw : value;
-const keyOf = ( { name, id }: Kept ) => heldKey( name, id );
+const keyOf = ( { name, id }: Kept ) => pageKey( name, id );
 const titles = ( records: Kept[] ) => records.map( ( { title } ) => `“${ title }”` ).join( ', ' );
 
 /** Whether the document already says all of this, as after a save whose answer never came. */
-const says = ( row: Row, data: Kept[ 'data' ] ) => Object.entries( data ).every( ( [ key, value ] ) => key === 'content' ? sameText( raw( row.content ), value ) : JSON.stringify( raw( row[ key ] ) ) === JSON.stringify( value ) );
+const says = ( row: Row, data: Kept[ 'data' ] ) => Object.entries( data ).every( ( [ key, value ] ) => key === 'content' ? sameText( rawOf( row.content ), value ) : JSON.stringify( rawOf( row[ key ] ) ) === JSON.stringify( value ) );
 
 /** Whether the page that people edit together has these words. They come back over its own channel, a moment later. */
 async function returned( registry: Registry, { name, id, data }: Kept ) {
@@ -119,7 +118,7 @@ export function useRecovery( { ready, build, draft, collect }: {
 	latest.current = { build, draft, collect };
 	const versionOf = useCallback( ( at: string ) => {
 		const { draft: held } = latest.current;
-		return held?.items.some( ( item ) => heldKey( NAMES[ item.rest ], item.id ) === at ) ? held.id : null;
+		return held?.items.some( ( item ) => pageKey( NAMES[ item.rest ], item.id ) === at ) ? held.id : null;
 	}, [] );
 
 	const keep = useCallback( () => {
@@ -128,11 +127,11 @@ export function useRecovery( { ready, build, draft, collect }: {
 		const core = registry.select( coreStore );
 		const records = latest.current.collect().flatMap( ( { name, id, data } ): Kept[] => {
 			if ( ! Number( id ) ) return [];
-			const at = heldKey( name, id );
+			const at = pageKey( name, id );
 			const origin = name === 'sp_tsx_text' ? window.spComponentText?.origin?.( Number( id ) ) : undefined;
 			const row = core.getEditedEntityRecord( 'postType', name, id ) as { title?: unknown } | false;
 			return [ {
-				name, id: Number( id ), title: String( raw( row && row.title ) || __( '(no title)', 'spacepress-admin' ) ), version: versionOf( at ), data,
+				name, id: Number( id ), title: String( rawOf( row && row.title ) || __( '(no title)', 'spacepress-admin' ) ), version: versionOf( at ), data,
 				base: ( name === 'sp_tsx_text' ? origin?.rev : seenRecords.get( at )?.base ) ?? null, ...( origin?.page !== undefined && { page: Number( origin.page ) } ),
 			} ];
 		} );

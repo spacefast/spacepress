@@ -357,7 +357,14 @@ const turns = async () => {
     await page.locator(".names [name=name]").nth(1).focus();
     await remove(a);
     await count(page, 2);
-    await page.keyboard.press("End");
+    // The update left the cursor in B's name. Its place there is set by hand: on macOS the End key only scrolls.
+    const cursor = await page.evaluate(() => {
+      const el = document.activeElement;
+      if (!el.matches(".names [name=name]")) return `the focus is in ${el.tagName}`;
+      el.setSelectionRange(el.value.length, el.value.length);
+      return `${el.value} ${el.selectionStart}-${el.selectionEnd}`;
+    });
+    if (cursor !== "B 1-1") throw new Error(`the cursor should be at the end of B: ${cursor}`);
     await page.keyboard.type("x");
     const at = await page.locator(".names form").evaluateAll((all) => all.findIndex((f) => f.elements.name.value.endsWith("x")));
     return saved(page, page.locator(".names form").nth(at));

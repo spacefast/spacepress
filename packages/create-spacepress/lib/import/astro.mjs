@@ -3,7 +3,7 @@
 import { createRequire } from 'node:module';
 import { posix } from 'node:path';
 import { decodeHTML } from 'entities';
-import { Code, ImportError, keyOf, parseModule, source, unwrap } from './ast.mjs';
+import { Code, ImportError, bad, escapeHtml, keyOf, parseModule, source, unwrap } from './ast.mjs';
 import { checkIcon, stylesheet, svgAsset } from './astro-assets.mjs';
 import { astroPageFile, astroPaths, exportedConst } from './astro-paths.mjs';
 import { serverPage, serverRoute } from './astro-server.mjs';
@@ -13,9 +13,7 @@ import { claim } from './claim.mjs';
 import { relativeImport, slug } from './project.mjs';
 
 const require = createRequire(import.meta.url);
-const bad = (message) => { throw new ImportError(message); };
 const text = (node) => node.type === 'text';
-const escape = (value) => value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
 // WordPress preserves existing character references in head tags. Astro
 // component props can intentionally contain the literal text "&amp;".
@@ -273,7 +271,7 @@ function writePage(plan, file, { parts, server }, { body, metadata }, styles) {
   const { title = fields.get('heading') || words, description, ...head } = metadata;
   const output = astroPageFile(plan, file, parts, { head });
   plan.files.set(component, `${imports(component)}\nexport function ${block}(copy: {\n${[...fields.keys()].map((key) => `  ${key}: string;`).join('\n')}\n}) {\n  return (<>\n    ${markup}\n  </>);\n}\n`);
-  const values = [...fields].map(([key, value]) => `${key}="${escape(value)}"`).join(' ');
+  const values = [...fields].map(([key, value]) => `${key}="${escapeHtml(value)}"`).join(' ');
   plan.files.set(output, `---\ntitle: ${headText(title)}\n${description ? `description: ${headText(description)}\n` : ''}---\n\n<${block} ${values} />\n`);
   plan.origins.set(output, file);
   plan.origins.set(component, file);

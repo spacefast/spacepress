@@ -249,7 +249,7 @@ final class PageReviews {
 			$db,
 			'page_versions',
 			static function () use ( $db, $id, $after ): void {
-				if ( null !== $after && ( self::latest()[0] ?? 0 ) !== $after ) {
+				if ( null !== $after && self::latest() !== $after ) {
 					throw new HttpError( 409, 'version_moved', __( 'Someone saved another version first.' ) );
 				}
 				$meta = $db->wpdb()->postmeta;
@@ -308,10 +308,10 @@ final class PageReviews {
 		);
 	}
 
-	/** @return list<\WP_Post> The latest versions, newest first. */
-	private static function numbered(): array {
+	/** @return list<\WP_Post> The latest versions, newest first. `$only` narrows the query. */
+	private static function numbered( array $only = array() ): array {
 		return get_posts(
-			array(
+			$only + array(
 				'post_type'        => self::TYPE,
 				'post_status'      => 'private',
 				'posts_per_page'   => self::VERSIONS,
@@ -323,21 +323,18 @@ final class PageReviews {
 		);
 	}
 
-	/** The versions that wait to be published, newest first, as far as this person may open them. */
-	private static function latest(): array {
-		$found = array();
+	/** The newest version that waits to be published and that this person may open, or 0. */
+	private static function latest(): int {
 		foreach ( self::numbered() as $post ) {
 			$state = self::info( $post->ID )['state'];
 			if ( ! in_array( $state, array( 'ready', 'published' ), true ) || ! self::may_open( $post->ID ) ) {
 				continue;
 			}
-			if ( 'published' === $state ) {
-				break;
-			}
-			$found[] = $post->ID;
+
+			return 'ready' === $state ? $post->ID : 0;
 		}
 
-		return $found;
+		return 0;
 	}
 
 	/** Changes when somebody saves, publishes or closes a version, and says nothing about it. */
@@ -378,16 +375,10 @@ final class PageReviews {
 		if ( ! is_user_logged_in() || null !== AgentScope::current() || ! current_user_can( 'edit_pages' ) ) {
 			return null;
 		}
-		$found = get_posts(
+		$found = self::numbered(
 			array(
-				'post_type'        => self::TYPE,
-				'post_status'      => 'private',
-				'author'           => get_current_user_id(),
-				'posts_per_page'   => 1,
-				'meta_key'         => self::NUMBER, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- One row of a private type.
-				'orderby'          => 'meta_value_num',
-				'order'            => 'DESC',
-				'suppress_filters' => true, // phpcs:ignore WordPressVIPMinimum.Performance.WPQueryParams.SuppressFilters_suppress_filters -- A private record of this class.
+				'author'         => get_current_user_id(),
+				'posts_per_page' => 1,
 			)
 		)[0] ?? null;
 		$info  = null === $found ? null : self::info( $found->ID );
@@ -746,6 +737,10 @@ final class PageReviews {
 		}
 	}
 
+	private static function missing(): HttpError {
+		return new HttpError( 404, 'review_not_found', __( 'This review does not exist, or you cannot edit all of its pages.' ) );
+	}
+
 	private static function closed(): HttpError {
 		return new HttpError( 409, 'review_closed', __( 'This review is not open any more.' ) );
 	}
@@ -754,7 +749,7 @@ final class PageReviews {
 	private static function opened( int $id ): array {
 		$info = is_user_logged_in() && null === AgentScope::current() ? self::info( $id ) : null;
 		if ( null === $info || 'open' === $info['state'] || ! self::may_open( $id ) ) {
-			throw new HttpError( 404, 'review_not_found', __( 'This review does not exist, or you cannot edit all of its pages.' ) );
+			throw self::missing();
 		}
 
 		return $info;
@@ -776,7 +771,7 @@ final class PageReviews {
 		$post = $id > 0 ? get_post( $id ) : null;
 		$info = self::TYPE === $post?->post_type ? get_post_meta( $id, self::STATE, true ) : null;
 		if ( ! is_array( $info ) ) {
-			throw new HttpError( 404, 'review_not_found', __( 'This review does not exist, or you cannot edit all of its pages.' ) );
+			throw self::missing();
 		}
 		$author = get_userdata( (int) $post->post_author );
 

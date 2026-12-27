@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { useRegistry } from '@wordpress/data';
+import { frameOf, onScreen } from '../studio/canvas-frame';
 import { anchorOf, FIELD } from './anchor';
 import { roomOf, share, type Anchor } from './rooms';
 
@@ -14,7 +15,7 @@ export function usePointer( { on, page, body, stage }: { on: boolean; page: stri
 	useEffect( () => {
 		const doc = body?.ownerDocument;
 		const view = doc?.defaultView;
-		const frame = view?.frameElement as HTMLElement | null | undefined;
+		const frame = frameOf( body );
 		if ( ! on || ! doc || ! view || ! frame || ! stage ) return;
 		/** Where the pointer is on the screen. The page moves under it when someone scrolls or zooms. */
 		let at: { x: number; y: number } | null = null;
@@ -30,8 +31,7 @@ export function usePointer( { on, page, body, stage }: { on: boolean; page: stri
 		};
 		const inside = ( x: number, y: number ) => {
 			const room = roomOf( page );
-			const outer = frame.getBoundingClientRect();
-			const scale = outer.width / ( frame.offsetWidth || 1 );
+			const { outer, scale } = onScreen( frame );
 			const point = { x: ( x - outer.left ) / scale, y: ( y - outer.top ) / scale };
 			return room ? anchorOf( registry, room, doc.elementFromPoint( point.x, point.y ), point.x, point.y ) : null;
 		};
@@ -46,8 +46,7 @@ export function usePointer( { on, page, body, stage }: { on: boolean; page: stri
 		const point = () => { timer = 0; tell( 'pointer', at && near( at.x, at.y ), tapped > 0 ); };
 		const soon = () => { timer ||= window.setTimeout( point, EVERY ); };
 		const move = ( event: PointerEvent ) => {
-			const outer = frame.getBoundingClientRect();
-			const scale = outer.width / ( frame.offsetWidth || 1 );
+			const { outer, scale } = onScreen( frame );
 			const touch = event.pointerType === 'touch';
 			if ( touch && event.type === 'pointermove' ) return;
 			at = { x: outer.left + event.clientX * scale, y: outer.top + event.clientY * scale };

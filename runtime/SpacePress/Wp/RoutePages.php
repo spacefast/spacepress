@@ -528,7 +528,7 @@ final class RoutePages {
 		if ( null === $route ) {
 			return;
 		}
-		$here  = Address::here() ?? Address::of( '/' );
+		$here  = Address::here_or_home();
 		$asked = $here->at( rtrim( $here->path, '/' ) ?: '/' ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
 		$query = wp_unslash( array_filter( $_GET, 'is_string' ) );
 		// The front page can declare one of these names for itself.

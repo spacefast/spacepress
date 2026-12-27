@@ -11,7 +11,7 @@ import { bound, declared, liveNames, reachable, units, uses } from './scope.mjs'
 import { Loads } from './load.mjs';
 import { atLoad, environment, mayMatter } from './serverjs.mjs';
 import { enumMembers } from './types.mjs';
-import { GOOGLE, GOOGLE_SHIM, PAGES_SHIM } from './pages-shim.mjs';
+import { GOOGLE, GOOGLE_SHIM, PAGES_SHIM, template } from './pages-shim.mjs';
 import { mdxComponent } from './mdx.mjs';
 import { native } from './native.mjs';
 import { nextActions } from './next-actions.mjs';
@@ -50,10 +50,10 @@ function nextHref(url) {
 const FILL = 'position: "absolute", inset: 0, width: "100%", height: "100%"';
 /** `getImageProps()` for server code. */
 const IMAGE_HELPER = 'sp/components/image-props.ts';
-const imagePropsSource = readFileSync(new URL('./files/image-props.ts', import.meta.url), 'utf8');
+const imagePropsSource = template('image-props.ts');
 /** What robots.ts, sitemap.ts and manifest.ts return, and how it is sent. */
 const METADATA_FILES = 'sp/components/metadata-files.ts';
-const metadataSource = readFileSync(new URL('./files/metadata-files.ts', import.meta.url), 'utf8');
+const metadataSource = template('metadata-files.ts');
 export function metadataFiles(plan, from) {
   plan.files.set(METADATA_FILES, metadataSource);
   return relativeImport(from, METADATA_FILES);

@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { useRegistry } from '@wordpress/data';
+import { frameOf, onScreen } from '../studio/canvas-frame';
 import { blockElement, elementOf, selectedBlock } from './anchor';
 import { onRooms, othersIn, roomOf, type Anchor } from './rooms';
 import { colorOf, inkOn } from './use-people';
@@ -62,7 +63,7 @@ export function Pointers( { page, body, stage, me }: { page: string; body: HTMLE
 	const registry = useRegistry();
 	useEffect( () => {
 		const root = layer.current;
-		const frame = body.ownerDocument.defaultView?.frameElement as HTMLElement | null | undefined;
+		const frame = frameOf( body );
 		if ( ! root || ! frame ) return;
 		const marks = new Map< number, Mark >();
 		const still = window.matchMedia( '(prefers-reduced-motion: reduce)' );
@@ -96,8 +97,7 @@ export function Pointers( { page, body, stage, me }: { page: string; body: HTMLE
 			const step = Math.min( 0.05, last ? ( time - last ) / 1000 : 0.016 );
 			last = time;
 			const base = root!.getBoundingClientRect();
-			const outer = frame!.getBoundingClientRect();
-			const scale = outer.width / ( frame!.offsetWidth || 1 );
+			const { outer, scale } = onScreen( frame! );
 			const area = stage.getBoundingClientRect();
 			// Controls beside the page keep their place. A face goes there only where they leave room.
 			const panels = Array.from( stage.parentElement?.querySelectorAll( '.studio-inspector, .studio-notes' ) ?? [], ( panel ) => panel.getBoundingClientRect() ).filter( ( box ) => box.width && box.top < area.top + 200 );

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { store as blockStore } from '@wordpress/block-editor';
 import { useSelect } from '@wordpress/data';
+import { frameOf, onScreen } from './canvas-frame';
 
 type Box = { left: number; top: number; right: number; bottom: number };
 type Mode = 'caret' | 'block' | 'pointer' | 'field';
@@ -64,18 +65,17 @@ export function useClear( { on, stage, body, narrow, makeRoom }: {
 	const reveal = useCallback( () => {
 		const state = now.current;
 		const { clientId: id, narrow: small } = latest.current;
-		const frame = body?.ownerDocument.defaultView?.frameElement as HTMLElement | null | undefined;
+		const frame = frameOf( body );
 		const block = id && body?.querySelector( `[data-block="${ id }"]` );
 		// A part of a component can have been chosen, and not all of it.
 		const element = block && ( block.querySelector( '[data-studio-chosen]' ) ?? block );
 		if ( ! body || ! stage || ! frame || ! element || state.down || stage.hasAttribute( 'inert' ) || stage.parentElement?.hasAttribute( 'data-dragging' ) ) return;
-		const outer = frame.getBoundingClientRect();
-		const scale = outer.width / ( frame.offsetWidth || 1 );
-		const onScreen = ( { left, right, top, bottom }: Box ): Box => ( { left: outer.left + left * scale, right: outer.left + right * scale, top: outer.top + top * scale, bottom: outer.top + bottom * scale } );
-		const chosen = onScreen( element.getBoundingClientRect() );
+		const { outer, scale } = onScreen( frame );
+		const placed = ( { left, right, top, bottom }: Box ): Box => ( { left: outer.left + left * scale, right: outer.left + right * scale, top: outer.top + top * scale, bottom: outer.top + bottom * scale } );
+		const chosen = placed( element.getBoundingClientRect() );
 		const caret = caretBox( body, block );
 		const { x, y } = state.point;
-		const line = caret ? onScreen( caret ) : state.mode === 'pointer' ? onScreen( { left: x - 2, right: x + 2, top: y - 12, bottom: y + 12 } ) : null;
+		const line = caret ? placed( caret ) : state.mode === 'pointer' ? placed( { left: x - 2, right: x + 2, top: y - 12, bottom: y + 12 } ) : null;
 		// Its controls count too: beside the block, or above it where the page has no room.
 		const tools = boxesOf( '.studio-block-tools', stage );
 		const whole: Box = { left: Math.min( chosen.left, ...tools.map( ( { left } ) => left ) ), right: chosen.right, top: Math.min( chosen.top, ...tools.filter( ( { bottom } ) => bottom <= chosen.top + 2 ).map( ( { top } ) => top ) ), bottom: chosen.bottom };

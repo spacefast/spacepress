@@ -7,11 +7,12 @@ import { store as editorStore } from '@wordpress/editor';
 import { __, sprintf } from '@wordpress/i18n';
 import { store as noticesStore } from '@wordpress/notices';
 import { errorMessage } from '@spacepress-admin/admin-toolkit';
+import { pageKey } from '../pages/workspace';
 import { announceVersions, coedited, documentOf, quiet, together } from '../together/rooms';
 import { settle, textOf } from '../together/settle';
 import { theirs } from '../together/steps';
 import { connectionOf } from '../together/use-people';
-import { REST, heldItems, heldKey, hold, liveRow, nameOf, release, withToken, type HeldItem } from './held';
+import { REST, heldItems, hold, liveRow, nameOf, release, withToken, type HeldItem } from './held';
 
 const BASE = '/spacepress-admin/v1';
 
@@ -43,12 +44,21 @@ const paramsOf = ( item: HeldItem | undefined ) => {
 	return JSON.stringify( rest );
 };
 
+const readVersions = () => apiFetch< Versions >( { path: BASE + '/versions' } );
+
 const NONE: Versions = { draft: null, live: null, versions: [] };
 
 declare global {
 	interface Window {
 		spPageCopies?: { became: ( from: string, to: string ) => void };
 	}
+}
+
+/** Whoever has a document on the canvas goes on from its new copy. */
+function goOn( item: HeldItem, before: Row | undefined, after: Row ) {
+	if ( typeof before?._rev !== 'string' || typeof after._rev !== 'string' ) return;
+	if ( nameOf( item ) === 'sp_tsx_page' ) window.spPageCopies?.became( before._rev, after._rev );
+	else window.spComponentText?.became?.( item.id, after._rev );
 }
 
 /**
@@ -104,7 +114,7 @@ export function useVersions( active: boolean, { page, access, others: company }:
 	const told = useRef( new Set< number >() );
 
 	const read = useCallback( async () => {
-		const next = await apiFetch< Versions >( { path: BASE + '/versions' } );
+		const next = await readVersions();
 		// An answer that comes after the studio closed must not bring the version's text back.
 		if ( ! mounted.current ) return next;
 		if ( next.draft ) hold( registry, next.draft.items );
@@ -170,8 +180,8 @@ export function useVersions( active: boolean, { page, access, others: company }:
 	const adopt = useCallback( async ( next: Versions, mine: 'theirs' | 'ours' | null = null ) => {
 		const core = registry.select( coreStore );
 		const before = latest.current.found?.draft ?? null;
-		const earlier = new Map( heldItems().map( ( item ) => [ heldKey( nameOf( item ), item.id ), item ] ) );
-		const after = new Map( ( next.draft?.items ?? [] ).map( ( item ) => [ heldKey( nameOf( item ), item.id ), item ] ) );
+		const earlier = new Map( heldItems().map( ( item ) => [ pageKey( nameOf( item ), item.id ), item ] ) );
+		const after = new Map( ( next.draft?.items ?? [] ).map( ( item ) => [ pageKey( nameOf( item ), item.id ), item ] ) );
 		const both = Array.from( after ).filter( ( [ key, item ] ) => ! coedited( nameOf( item ) ) && paramsOf( item ) !== paramsOf( earlier.get( key ) ) && core.hasEditsForEntityRecord( 'postType', nameOf( item ), item.id ) );
 		if ( both.length && ! mine ) {
 			const version = next.versions.find( ( { id } ) => id === next.draft!.id )!;
@@ -189,10 +199,7 @@ export function useVersions( active: boolean, { page, access, others: company }:
 				const name = nameOf( item );
 				const last = core.getEntityRecord( 'postType', name, item.id ) as Row | undefined;
 				// Whoever had the version on the canvas goes on from the copy that publishing it made.
-				if ( published && typeof last?._rev === 'string' && typeof row._rev === 'string' ) {
-					if ( name === 'sp_tsx_page' ) window.spPageCopies?.became( last._rev, row._rev );
-					else window.spComponentText?.became?.( item.id, row._rev );
-				}
+				if ( published ) goOn( item, last, row );
 				void registry.dispatch( coreStore ).receiveEntityRecords( 'postType', name, [ row ] );
 			}
 			if ( next.draft ) hold( registry, next.draft.items );
@@ -218,7 +225,7 @@ export function useVersions( active: boolean, { page, access, others: company }:
 	const sync = useCallback( async (): Promise< boolean > => {
 		if ( ! shared || ! latest.current.found ) return true;
 		if ( running.current ) { again.current = true; return true; }
-		const next = await apiFetch< Versions >( { path: BASE + '/versions' } );
+		const next = await readVersions();
 		if ( ! mounted.current || running.current ) return true;
 		const last = latest.current.found;
 		const states = ( { versions }: Versions ) => versions.map( ( { id, state } ) => id + state ).join();
@@ -232,7 +239,7 @@ export function useVersions( active: boolean, { page, access, others: company }:
 	}, [ shared, adopt, createInfoNotice ] );
 	const current = useCallback( async () => {
 		if ( ! shared ) return;
-		const next = await apiFetch< Versions >( { path: BASE + '/versions' } );
+		const next = await readVersions();
 		if ( next.draft?.id !== latest.current.found?.draft?.id && ! await adopt( next ) ) throw new Error( __( 'Someone else saved a change to the same page. Choose which one to go on with first.', 'spacepress-admin' ) );
 	}, [ shared, adopt ] );
 
@@ -249,9 +256,9 @@ export function useVersions( active: boolean, { page, access, others: company }:
 		const documents = !! latest.current.found?.documents;
 		const changed = collect().map( ( change ) => {
 			const row = coedited( change.name ) ? core.getEntityRecord( 'postType', change.name, change.id ) as Row | undefined : undefined;
-			return { ...change, extra: { ...( typeof row?.sp_base === 'string' && { sp_base: row.sp_base } ), ...( row && documents && { sp_document: documentOf( heldKey( change.name, change.id ) ) } ) } };
+			return { ...change, extra: { ...( typeof row?.sp_base === 'string' && { sp_base: row.sp_base } ), ...( row && documents && { sp_document: documentOf( pageKey( change.name, change.id ) ) } ) } };
 		} );
-		const known = new Set( changed.map( ( { name, id } ) => heldKey( name, id ) ) );
+		const known = new Set( changed.map( ( { name, id } ) => pageKey( name, id ) ) );
 		const earlier = heldItems();
 		const { id } = await apiFetch< { id: number } >( { path: BASE + '/reviews', method: 'POST', data: { version: true, ...( shared && { together: latest.current.company } ) } } );
 		const send = ( name: string, record: number | string, data: Row ) =>
@@ -259,21 +266,21 @@ export function useVersions( active: boolean, { page, access, others: company }:
 		let count = 0;
 		for ( const item of earlier ) {
 			const name = nameOf( item );
-			if ( known.has( heldKey( name, item.id ) ) ) continue;
+			if ( known.has( pageKey( name, item.id ) ) ) continue;
 			const { content, _rev, ...rest } = item.params!;
 			await send( name, item.id, { ...rest, ...( name === 'page' && { sp_base: item.base } ), ...( _rev !== undefined && { _rev } ), ...( content !== undefined && { content: withToken( String( content ), _rev ) } ), ...( documents && item.document && { sp_document: item.document } ) } );
 			count++;
 		}
 		for ( const { name, id: record, data, extra } of changed ) {
 			// The version before this one can have changed another part of the page.
-			const before = earlier.find( ( item ) => heldKey( nameOf( item ), item.id ) === heldKey( name, record ) )?.params;
+			const before = earlier.find( ( item ) => pageKey( nameOf( item ), item.id ) === pageKey( name, record ) )?.params;
 			await send( name, record, { ...before, ...data, ...extra } );
 			count++;
 		}
 		ensure();
 		await apiFetch( { path: `${ BASE }/reviews/${ id }/seal`, method: 'POST', data: { count, ...( shared && { after: latest.current.found?.draft?.id ?? 0 } ) } } );
 		if ( shared ) announceVersions();
-		const next = await apiFetch< Versions >( { path: BASE + '/versions' } );
+		const next = await readVersions();
 		const { draft } = next;
 		if ( draft?.id !== id ) throw new Error( __( 'The version was saved, but could not be read back. Reload the page.', 'spacepress-admin' ) );
 		// As after any save: the records have the saved text, and typing done meanwhile is still unsaved.
@@ -315,10 +322,7 @@ export function useVersions( active: boolean, { page, access, others: company }:
 			const before = core.getEntityRecord( 'postType', name, item.id ) as Row | undefined;
 			if ( ! before ) continue;
 			const row = await apiFetch< Row >( { path: `/wp/v2/${ item.rest }/${ item.id }?context=edit` } );
-			if ( typeof before._rev === 'string' && typeof row._rev === 'string' ) {
-				if ( name === 'sp_tsx_page' ) window.spPageCopies?.became( before._rev, row._rev );
-				else window.spComponentText?.became?.( item.id, row._rev );
-			}
+			goOn( item, before, row );
 			void registry.dispatch( coreStore ).receiveEntityRecords( 'postType', name, [ row ] );
 		}
 	}, [ registry ] );
@@ -372,7 +376,7 @@ export function useVersions( active: boolean, { page, access, others: company }:
 			return;
 		}
 		let draft = found?.draft ?? null;
-		const now = await apiFetch< Versions >( { path: BASE + '/versions' } );
+		const now = await readVersions();
 		const newer = now.draft && now.draft.id !== draft?.id ? now.versions.find( ( { id } ) => id === now.draft!.id ) : undefined;
 		if ( newer && ! told.current.has( newer.id ) ) {
 			told.current.add( newer.id );
@@ -406,7 +410,7 @@ export function useVersions( active: boolean, { page, access, others: company }:
 			let refusal: unknown;
 			await apiFetch( { path: `${ BASE }/reviews/${ id }/publish`, method: 'POST' } ).catch( ( error: unknown ) => { refusal = error; } );
 			// An answer can get lost after the work is done. Only the server knows what visitors see.
-			const next = await apiFetch< Versions >( { path: BASE + '/versions' } );
+			const next = await readVersions();
 			// A newer version of someone else is listed, and opened with the pages next time. Until its text is on
 			// the canvas it is not this one's draft, or Publish would send out what nobody here has seen.
 			const waiting = next.versions.find( ( version ) => version.id === id )?.state === 'ready';

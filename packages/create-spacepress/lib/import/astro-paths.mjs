@@ -1,10 +1,8 @@
 // Turn only a finite literal list into pages. Never call the site's generator.
 import { posix } from 'node:path';
-import { ImportError, isFunction, keyOf, source, unwrap } from './ast.mjs';
+import { bad, isFunction, keyOf, source, unwrap } from './ast.mjs';
 import { claimRoute } from './claim.mjs';
 import { relativeImport } from './project.mjs';
-
-const bad = (message) => { throw new ImportError(message); };
 
 export function validatePath(parts) {
   if (parts.some((name) => !/^[a-zA-Z0-9][\w-]*$/.test(name)) || /^(404|500|wp-admin|wp-json|wp-content)$/i.test(parts[0])) bad('choose a fixed, non-reserved page path before importing');

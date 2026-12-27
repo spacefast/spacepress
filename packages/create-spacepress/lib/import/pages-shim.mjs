@@ -1,7 +1,8 @@
 // Names of the Pages Router stand-ins in files/, and what each replaces.
 import { readFileSync } from 'node:fs';
 
-const template = (name) => readFileSync(new URL(`./files/${name}`, import.meta.url), 'utf8');
+/** A file the import adds to the project, kept as real source in files/. */
+export const template = (name) => readFileSync(new URL(`./files/${name}`, import.meta.url), 'utf8');
 export const PAGES_SHIM = 'src/spacepress/pages.tsx';
 export const PAGES = {
   'next/router': { default: 'Router', useRouter: 'usePagesRouter', withRouter: 'withRouter' },

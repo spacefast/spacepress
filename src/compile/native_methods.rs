@@ -5,6 +5,12 @@ use super::*;
 use crate::ir::{ClassFieldKey, JsxKind, StmtChild};
 use crate::value::Scope;
 
+/// Whether JavaScript's values of the type `surface` have a method `name` that SpacePress doesn't.
+fn lacks(surface: &str, name: &str) -> bool {
+    !matches!(surface, "global" | "constructor")
+        && crate::builtins::contract(surface, name).is_some_and(|c| c.runtime.is_none())
+}
+
 impl Compiler<'_, '_> {
     /// The installed package whose code is compiling.
     fn package(&self) -> Option<String> {
@@ -31,9 +37,7 @@ impl Compiler<'_, '_> {
     /// Whether package code calls `surface.name`, which SpacePress doesn't have. A package can hold code the
     /// app never reaches, so the call stays and is only warned about.
     pub(super) fn missing_in_package(&mut self, surface: &str, name: &str, span: Span) -> bool {
-        if matches!(surface, "global" | "constructor")
-            || crate::builtins::contract(surface, name).is_none_or(|c| c.runtime.is_some())
-        {
+        if !lacks(surface, name) {
             return false;
         }
         let Some(package) = self.package() else { return false };
@@ -57,9 +61,7 @@ impl Compiler<'_, '_> {
     /// `"text".bold()`: a method of a value whose type the build knows, in the app's own code. True when
     /// SpacePress lacks it and the call stays.
     pub(super) fn missing_known_call(&mut self, surface: &str, name: &str, span: Span) -> Result<bool> {
-        if matches!(surface, "global" | "constructor")
-            || crate::builtins::contract(surface, name).is_none_or(|c| c.runtime.is_some())
-        {
+        if !lacks(surface, name) {
             return Ok(false);
         }
         self.missing_call(

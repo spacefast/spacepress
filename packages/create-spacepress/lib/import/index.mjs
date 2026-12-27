@@ -23,12 +23,18 @@ import { noteHostHeaders } from './proxy.mjs';
 import { Project, isCode, isScript, isStyle, manifestAt, relativeImport, workspaceRoot } from './project.mjs';
 import { ACTIVE_LINKS, finishDocument } from './route.mjs';
 import { references } from './styles.mjs';
+import { byExactness, pathPattern } from './static-host.mjs';
 import { clientRouter } from './client-router.mjs';
 import { isTanStack, planTanStack } from './tanstack.mjs';
 
 const exec = promisify(execFile);
 const routerPackage = /^@tanstack\/(?:history|(?:react-)?(?:router|start)(?:-.+)?)$/;
 const FRAMEWORK_PACKAGES = /^(next|@next\/(?!eslint-plugin-next).*|@tanstack\/(react-router|react-start|react-router-devtools|react-devtools|router-.*|start-.*|react-router-ssr-query|devtools-vite)|nitro|vinxi|vite|@vitejs\/.*|vite-tsconfig-paths|babel-plugin-react-compiler|server-only|geist|tailwindcss|@tailwindcss\/(postcss|vite)|postcss|autoprefixer)$/;
+
+/** The first names of a list, for a message. */
+const few = (names) => `${[...names].slice(0, 4).join(', ')}${[...names].length > 4 ? ', …' : ''}`;
+/** Files that name no other file of the project. */
+const NAMES_NONE = /\.(mdx?|txt|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|pdf|mp4|lock|map|tsbuildinfo)$/;
 
 /** `still` holds the pages whose getStaticProps only runs before the build, and why PHP can't run it. */
 export function plan(root, options = {}) {
@@ -76,7 +82,7 @@ function planOnce(root, {
   finishDocument(state);
   references(state);
   sharedStyles(state);
-  if (state.unrendered.size) state.note('sp/components/islands/', `${state.unrendered.size} browser component${state.unrendered.size === 1 ? '' : 's'} with data from the request (${[...state.unrendered].slice(0, 4).join(', ')}${state.unrendered.size > 4 ? ', …' : ''}) run as React. The build draws the ones on pages whose addresses it finds, in generateStaticParams, links and the sitemap. One that gets data known only at request time appears once its JavaScript runs, and the build names those pages. A component that uses only useState, useEffect and useRef is compiled to PHP instead and is in the HTML. Props travel as JSON, so a Date arrives as text`);
+  if (state.unrendered.size) state.note('sp/components/islands/', `${state.unrendered.size} browser component${state.unrendered.size === 1 ? '' : 's'} with data from the request (${few(state.unrendered)}) run as React. The build draws the ones on pages whose addresses it finds, in generateStaticParams, links and the sitemap. One that gets data known only at request time appears once its JavaScript runs, and the build names those pages. A component that uses only useState, useEffect and useRef is compiled to PHP instead and is in the HTML. Props travel as JSON, so a Date arrives as text`);
   if (state.native.size) state.note([...state.native.values()][0].file, `${state.native.size} browser component${state.native.size === 1 ? '' : 's'} (${[...state.native.values()].slice(0, 4).map((item) => item.id).join(', ')}${state.native.size > 4 ? ', …' : ''}) now compile${state.native.size === 1 ? 's' : ''} to PHP and WordPress's Interactivity API, so ${state.native.size === 1 ? 'its' : 'their'} HTML has the request's data and needs no React`);
   if (state.env.size) state.note('.env', `browser code reads renamed variables: ${[...state.env].join(', ')}. Rename them where you set them`);
   output(state, canvas);
@@ -106,11 +112,9 @@ function sharedStyles(state) {
 /** The routes with a part that changes, most exact first, and a fixed one only when it would match them too. */
 function changing(routes) {
   const paths = [...new Set(routes.map(({ path }) => path))];
-  const weight = (path) => path.split('/').map((part) => /^\[\[/.test(part) ? 3 : /^\[\.\.\./.test(part) ? 2 : /^\[/.test(part) ? 1 : 0).join('');
-  const matches = (path) => new RegExp(`^${path.split('/').slice(1).map((part) => /^\[\[/.test(part) ? '(/.*)?' : /^\[\.\.\./.test(part) ? '/.+' : /^\[/.test(part) ? '/[^/]+' : `/${part.replace(/[^\w/]/g, '\\$&')}`).join('')}$`);
   const moving = paths.filter((path) => path.includes('['));
-  const tests = moving.map(matches);
-  return [...paths.filter((path) => !path.includes('[') && tests.some((test) => test.test(path))), ...moving].sort((a, b) => weight(a).localeCompare(weight(b)));
+  const tests = moving.map(pathPattern);
+  return [...paths.filter((path) => !path.includes('[') && tests.some((test) => test.test(path))), ...moving].sort(byExactness);
 }
 
 function output(state, canvas) {
@@ -215,7 +219,7 @@ function mentions(state, file) {
   const found = [];
   if (!isScript(file)) {
     // A .cjs script, a shell script or a config can load a file by its own relative path.
-    if (isStyle(file) || /\.(mdx?|txt|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|pdf|mp4|lock|map|tsbuildinfo)$/.test(file)) return found;
+    if (isStyle(file) || NAMES_NONE.test(file)) return found;
     const text = project.read(file);
     if (text.length < 1_000_000 && !text.includes('\0')) for (const [, path] of text.matchAll(/["'`\s](\.{1,2}\/[^"'`\s)]+)/g)) { const target = project.locate(file, path); if (target) found.push(target); }
     return found;
@@ -256,7 +260,7 @@ function removable(state) {
 const READS_ALL = /^(\.|tsconfig|jsconfig|eslint|tailwind|postcss|prettier|biome|components\.json|(vitest|jest|playwright|cypress|next|vite|app|tsr)\.|package-lock|npm-shrinkwrap|CODEOWNERS|knip|turbo)/;
 /** Paths and globs to converted files, written in any other text file: a config, a shell script. */
 function named({ project }, file, candidates) {
-  if (!candidates.size || isStyle(file) || /\.(mdx?|txt|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|pdf|mp4|lock|map|tsbuildinfo)$|(^|\/)(pnpm-lock\.yaml|package\.json)$/.test(file) || READS_ALL.test(basename(file))) return [];
+  if (!candidates.size || isStyle(file) || NAMES_NONE.test(file) || /(^|\/)(pnpm-lock\.yaml|package\.json)$/.test(file) || READS_ALL.test(basename(file))) return [];
   let text = project.read(file);
   if (text.length > 1_000_000 || text.includes('\0')) return [];
   // A regex like /n{2,}/g can look like a glob for files starting with "n".
@@ -578,12 +582,12 @@ async function check(root, bin, scratch, version, canvas, clientRouting, tempora
     // The app's own files are checked by its own settings, so what they report was there before.
     const mine = problems.filter((item) => item.typed && [...state.browser.keys()].some((name) => place(state, name) === item.file));
     for (const item of mine) problems.splice(problems.indexOf(item), 1);
-    if (mine.length) { const own = [...new Set(mine.map((item) => item.file))]; state.notes.push({ at: own[0], reason: `spacepress check reports ${mine.length} type error${mine.length === 1 ? '' : 's'} in ${own.length} browser file${own.length === 1 ? '' : 's'} (${own.slice(0, 4).join(', ')}${own.length > 4 ? ', …' : ''}), by your own ${state.project.settings?.file ?? 'tsconfig.json'}. The build isn't affected, but a script that runs spacepress check fails until you fix them` }); }
+    if (mine.length) { const own = [...new Set(mine.map((item) => item.file))]; state.notes.push({ at: own[0], reason: `spacepress check reports ${mine.length} type error${mine.length === 1 ? '' : 's'} in ${own.length} browser file${own.length === 1 ? '' : 's'} (${few(own)}), by your own ${state.project.settings?.file ?? 'tsconfig.json'}. The build isn't affected, but a script that runs spacepress check fails until you fix them` }); }
     // The same for a server file that runs as JavaScript: only the compiler decides whether it works.
     const untyped = problems.filter((item) => item.typed && loose.has(item.file));
     for (const item of untyped) problems.splice(problems.indexOf(item), 1);
-    if (untyped.length) { const own = [...new Set(untyped.map((item) => state.origins.get(item.file) ?? item.file))]; state.notes.push({ at: own[0], reason: `spacepress check reports ${untyped.length} type error${untyped.length === 1 ? '' : 's'} in ${own.length} server file${own.length === 1 ? '' : 's'} (${own.slice(0, 4).join(', ')}${own.length > 4 ? ', …' : ''}). The build isn't affected, but a script that runs spacepress check fails until you fix them` }); }
-    if (loose.size) state.notes.push({ at: [...loose][0], reason: `${loose.size} server file${loose.size === 1 ? '' : 's'} (${[...loose].slice(0, 4).join(', ')}${loose.size > 4 ? ', …' : ''}) start${loose.size === 1 ? 's' : ''} with "use javascript", because the types there don't say enough to compile by. Values are checked when the code runs, as in Node` });
+    if (untyped.length) { const own = [...new Set(untyped.map((item) => state.origins.get(item.file) ?? item.file))]; state.notes.push({ at: own[0], reason: `spacepress check reports ${untyped.length} type error${untyped.length === 1 ? '' : 's'} in ${own.length} server file${own.length === 1 ? '' : 's'} (${few(own)}). The build isn't affected, but a script that runs spacepress check fails until you fix them` }); }
+    if (loose.size) state.notes.push({ at: [...loose][0], reason: `${loose.size} server file${loose.size === 1 ? '' : 's'} (${few(loose)}) start${loose.size === 1 ? 's' : ''} with "use javascript", because the types there don't say enough to compile by. Values are checked when the code runs, as in Node` });
     // Keep compiler patterns (including :param and *rest) and output files together.
     // Earlier compilers don't report ownership. Never guess from a file extension.
     if (result.routePlan?.length && result.routePlan.every((entry) => entry.type && entry.editing)) {

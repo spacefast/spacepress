@@ -2850,16 +2850,18 @@ mod tests {
         assert_eq!(std::fs::read_to_string(project.join("outside.tsx")).unwrap(), text);
     }
 
+    fn write_in(project: &Path, file: &str, text: &str) -> PathBuf {
+        let path = project.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
     #[test]
     fn edits_are_checked_together_and_only_those_at_fault_are_refused() {
         let dir = tempfile::tempdir().unwrap();
         let project = &dir.path().canonicalize().unwrap();
-        let write = |file: &str, text: &str| {
-            let path = project.join(file);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, text).unwrap();
-            path
-        };
+        let write = |file: &str, text: &str| write_in(project, file, text);
         write(
             "spacepress.config.ts",
             "import { defineConfig } from \"spacepress\"; export default defineConfig({ name: \"types\" });",
@@ -3073,12 +3075,7 @@ mod tests {
         use std::io::{BufRead, BufReader, Write};
         let dir = tempfile::tempdir().unwrap();
         let project = &dir.path().canonicalize().unwrap();
-        let write = |file: &str, text: &str| {
-            let path = project.join(file);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, text).unwrap();
-            path
-        };
+        let write = |file: &str, text: &str| write_in(project, file, text);
         let code = |heading: &str, text: &str| {
             format!(
                 "export const editable = true;\nexport default function Story() {{ return <main><h1>{heading}</h1><p>{text}</p></main>; }}\n"
@@ -3130,12 +3127,7 @@ mod tests {
     fn the_same_edits_are_checked_again_only_after_a_change() {
         let dir = tempfile::tempdir().unwrap();
         let project = &dir.path().canonicalize().unwrap();
-        let write = |file: &str, text: &str| {
-            let path = project.join(file);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, text).unwrap();
-            path
-        };
+        let write = |file: &str, text: &str| write_in(project, file, text);
         write(
             "spacepress.config.ts",
             "import { defineConfig } from \"spacepress\"; export default defineConfig({ name: \"again\" });",

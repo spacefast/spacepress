@@ -7,6 +7,7 @@ namespace SpacePress\Wp;
 use SpacePress\App;
 use SpacePress\FetchHeaders;
 use SpacePress\FetchResponse;
+use SpacePress\Js;
 use SpacePress\JsArray;
 use SpacePress\JsJobs;
 use SpacePress\JsObject;
@@ -125,15 +126,21 @@ final class RequestRules {
 		}
 	}
 
+	/** What the proxy answered when it lets the request go on as it is. */
+	private const ONWARD = array(
+		'status'  => null,
+		'headers' => array(),
+		'body'    => '',
+		'rewrite' => null,
+		'request' => null,
+		'cookies' => null,
+	);
 	/** What an address without one clear meaning gets, and one the proxy would read as another. */
 	private const BAD = array(
 		'status'  => 400,
 		'headers' => array( array( 'content-type', 'text/plain' ) ),
 		'body'    => 'Bad Request',
-		'rewrite' => null,
-		'request' => null,
-		'cookies' => null,
-	);
+	) + self::ONWARD;
 
 	/**
 	 * Whether rules can decide about an address: it reads one way, and on a host with a name. `/__/<secret>` is a share
@@ -172,16 +179,8 @@ final class RequestRules {
 		$address = $plain ? $address->shared() : $address->asked();
 		$key     = ( $plain ? '' : ' ' ) . ( $address->clear ? '' : '!' ) . $address->uri();
 		if ( ! isset( self::$hides[ $key ] ) ) {
-			$before = array( self::$plain, self::$moved, self::$answer, self::$seen, self::$asking );
-			$asked  = $address->at( AppRouter::address( $address->path ) );
-			try {
-				self::$plain         = $plain;
-				self::$asking        = true;
-				self::$seen          = null;
-				self::$hides[ $key ] = true !== self::resolve( $rules, $router, $asked )?->same( $asked );
-			} finally {
-				[self::$plain, self::$moved, self::$answer, self::$seen, self::$asking] = $before;
-			}
+			$asked               = $address->at( AppRouter::address( $address->path ) );
+			self::$hides[ $key ] = self::apart( $plain, static fn (): bool => true !== self::resolve( $rules, $router, $asked )?->same( $asked ) );
 		}
 		return self::$hides[ $key ];
 	}
@@ -207,21 +206,31 @@ final class RequestRules {
 		if ( array() === $rules && ! $plain ) {
 			return $render();
 		}
+		return self::apart(
+			$plain,
+			static function () use ( $rules, $router, $address, $plain, $render ): mixed {
+				$address = $plain ? $address->shared() : $address->asked();
+				$asked   = $address->at( AppRouter::address( $address->path ) );
+				if ( array() !== $rules && true !== self::resolve( $rules, $router, $asked )?->same( $asked ) ) {
+					throw \SpacePress\HttpError::notFound( 'Nothing is shown at ' . $address->path );
+				}
+				if ( null !== self::$answer ) {
+					self::pass_on( self::$answer );
+				}
+				return $render();
+			}
+		);
+	}
+
+	/** Runs `$work` about another address than this request's, which goes on afterwards as it was. */
+	private static function apart( bool $plain, \Closure $work ): mixed {
 		$before = array( self::$plain, self::$moved, self::$answer, self::$seen, self::$asking );
 		try {
 			self::$plain  = $plain;
 			self::$asking = true;
 			self::$seen   = null;
 			self::$answer = null;
-			$address      = $plain ? $address->shared() : $address->asked();
-			$asked        = $address->at( AppRouter::address( $address->path ) );
-			if ( array() !== $rules && true !== self::resolve( $rules, $router, $asked )?->same( $asked ) ) {
-				throw \SpacePress\HttpError::notFound( 'Nothing is shown at ' . $address->path );
-			}
-			if ( null !== self::$answer ) {
-				self::pass_on( self::$answer );
-			}
-			return $render();
+			return $work();
 		} finally {
 			[self::$plain, self::$moved, self::$answer, self::$seen, self::$asking] = $before;
 		}
@@ -282,17 +291,12 @@ final class RequestRules {
 			$address = $address->with( explode( '#', self::build( $rule['to']['path'], $params ), 2 )[0], array_replace( $address->pairs(), $added ) );
 			return true;
 		};
-		$found   = null;
 		foreach ( $rules['beforeFiles'] ?? array() as $rule ) {
 			$rewrite( $rule );
 		}
-		if ( $router->has( $address, false ) ) {
-			$found = $address;
-		}
-		foreach ( null === $found ? array( 'afterFiles', 'fallback' ) : array() as $group ) {
+		foreach ( $router->has( $address, false ) ? array() : array( 'afterFiles', 'fallback' ) as $group ) {
 			foreach ( $rules[ $group ] ?? array() as $rule ) {
 				if ( $rewrite( $rule ) && $router->has( $address ) ) {
-					$found = $address;
 					break 2;
 				}
 			}
@@ -373,15 +377,26 @@ final class RequestRules {
 		return $params;
 	}
 
+	/** @var array{string, bool, array<int, string>} the path that {@see spellings()} was last asked about, and its answer */
+	private static array $spelled = array( '', false, array( '' ) );
+
+	/** @return array<int, string> how a rule may spell a path. Each rule asks about the same one. */
+	private static function spellings( string $path ): array {
+		if ( array( $path, self::$either ) !== array( self::$spelled[0], self::$spelled[1] ) ) {
+			$spellings = array( $path );
+			if ( self::$either && '/' !== $path ) {
+				$spellings[] = rtrim( $path, '/' );
+			}
+			// `/a%2Bb.pdf` and `/a+b.pdf` are one file.
+			$spellings[]   = (string) preg_replace_callback( '/%(?:2[124678ABC]|3[A-E]|40|5E|60|7[BD])/i', static fn ( array $m ): string => rawurldecode( $m[0] ), $path );
+			self::$spelled = array( $path, self::$either, array_unique( $spellings ) );
+		}
+		return self::$spelled[2];
+	}
+
 	/** @return ?array<string, string|list<string>> the values in the path, or null when the pattern doesn't fit */
 	private static function values( array $rule, string $path ): ?array {
-		$spellings = array( $path );
-		if ( self::$either && '/' !== $path ) {
-			$spellings[] = rtrim( $path, '/' );
-		}
-		// `/a%2Bb.pdf` and `/a+b.pdf` are one file.
-		$spellings[] = (string) preg_replace_callback( '/%(?:2[124678ABC]|3[A-E]|40|5E|60|7[BD])/i', static fn ( array $m ): string => rawurldecode( $m[0] ), $path );
-		$spellings   = array_unique( $spellings );
+		$spellings = self::spellings( $path );
 		if ( isset( $rule['path'] ) ) {
 			return in_array( $rule['path'], array_map( strtolower( ... ), $spellings ), true ) ? array() : null;
 		}
@@ -540,23 +555,13 @@ final class RequestRules {
 				'status'  => 500,
 				'headers' => array( array( 'content-type', 'text/plain' ) ),
 				'body'    => 'Internal Server Error',
-				'rewrite' => null,
-				'request' => null,
-				'cookies' => null,
-			);
+			) + self::ONWARD;
 		}
 	}
 
 	/** What the proxy returned, checked. */
 	private static function result( mixed $value, string $host ): array {
-		$out = array(
-			'status'  => null,
-			'headers' => array(),
-			'body'    => '',
-			'rewrite' => null,
-			'request' => null,
-			'cookies' => null,
-		);
+		$out = self::ONWARD;
 		if ( null === $value || JsUndefined::Value === $value ) {
 			return $out;
 		}
@@ -838,16 +843,7 @@ final class RequestRules {
 
 	/** `encodeURIComponent` */
 	private static function encode( string $text ): string {
-		return strtr(
-			rawurlencode( $text ),
-			array(
-				'%21' => '!',
-				'%27' => "'",
-				'%28' => '(',
-				'%29' => ')',
-				'%2A' => '*',
-			)
-		);
+		return strtr( rawurlencode( $text ), Js::URI_MARKS );
 	}
 
 	// ------------------------------------------------------------------ answering

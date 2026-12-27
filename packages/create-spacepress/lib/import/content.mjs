@@ -1,10 +1,10 @@
 // Content read from the project's own files with node:fs, and route handlers that only ever answered from the build.
 // Neither can run in PHP, so data/content.mjs runs them before each build and writes their answers as data. Here the
 // functions that read files are found, and replaced by ones that look the answer up.
-import { readFileSync } from 'node:fs';
 import { posix } from 'node:path';
 import { Edits, isFunction, line, source, unwrap, walk } from './ast.mjs';
 import { claim, claimRoute } from './claim.mjs';
+import { template } from './pages-shim.mjs';
 import { Project, isScript, relativeImport } from './project.mjs';
 import { bound, declared, isType, reachable, units, uses } from './scope.mjs';
 import { serverScript, writeScripts } from './serverjs.mjs';
@@ -15,7 +15,6 @@ const GETTERS = 'data/getters.mjs';
 const FILES = /^(node:)?fs(\/promises)?$/;
 /** Node's own modules PHP has too. */
 const SHARED = /^(node:)?(path|url|util|buffer|crypto|querystring|events|string_decoder)$/;
-const template = (name) => readFileSync(new URL(`./files/${name}`, import.meta.url), 'utf8');
 
 /** The app as written, for code that Node runs. The rest of the import sees getters that look their answer up. */
 function original(plan) {

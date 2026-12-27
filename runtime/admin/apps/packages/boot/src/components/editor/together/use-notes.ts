@@ -3,10 +3,11 @@ import apiFetch from '@wordpress/api-fetch';
 import { store as blockStore } from '@wordpress/block-editor';
 import { store as coreStore } from '@wordpress/core-data';
 import { useDispatch, useRegistry, useSelect } from '@wordpress/data';
-import { store as editorStore, privateApis as editorPrivateApis } from '@wordpress/editor';
+import { store as editorStore } from '@wordpress/editor';
 import { __ } from '@wordpress/i18n';
 import { store as noticesStore } from '@wordpress/notices';
 import { errorMessage, unlock } from '@spacepress-admin/admin-toolkit';
+import { openSidebar, sidebarActions } from '../sidebar';
 import { FIELD, fieldIn, fieldPath, findTarget, itemOf, lengthOf, wordsOf, type Target } from './anchor';
 import { announceNotes, onRooms, othersIn } from './rooms';
 import { settle } from './settle';
@@ -15,13 +16,11 @@ import { settle } from './settle';
 export const NOTES = 'edit-post/collab-history-sidebar';
 const REACT = 'sp_tsx_page';
 
-// eslint-disable-next-line @typescript-eslint/no-unsafe-assignment -- unlock() returns untyped private APIs
-const { interfaceStore } = unlock( editorPrivateApis );
-type Sidebar = { getActiveComplementaryArea: ( scope: string ) => string | null | undefined };
-type SidebarActions = { enableComplementaryArea: ( scope: string, area: string ) => void; disableComplementaryArea: ( scope: string ) => void };
-
 type Note = { id: number; parent: number; status: string; meta?: { _sp_note_target?: Target } };
 type Attributes = Record< string, unknown > & { metadata?: Record< string, unknown > & { noteId?: unknown } };
+
+/** The same question that Gutenberg asks, so there is one answer. */
+const notesQuery = ( postId: string ) => ( { post: Number( postId ), type: 'note', status: 'all', per_page: -1 } );
 
 const idsOf = ( attributes: Attributes | null | undefined ) => {
 	const given = attributes?.metadata?.noteId;
@@ -70,9 +69,8 @@ export function useNotes( { on, postType, postId, body }: { on: boolean; postTyp
 		const supports = on && ( select( coreStore ).getPostType( postType ) as { supports?: { editor?: unknown } } | undefined )?.supports?.editor;
 		return Array.isArray( supports ) && supports.some( ( entry: { notes?: boolean } ) => entry.notes );
 	}, [ on, postType ] );
-	const open = useSelect( ( select ) => ( select( interfaceStore ) as unknown as Sidebar ).getActiveComplementaryArea( 'core' ) === NOTES, [] ) && on && supported;
-	// The same question that Gutenberg asks, so there is one answer.
-	const records = useSelect( ( select ) => supported && Number( postId ) ? select( coreStore ).getEntityRecords( 'root', 'comment', { post: Number( postId ), type: 'note', status: 'all', per_page: -1 } as never ) as Note[] | null : null, [ supported, postId ] );
+	const open = useSelect( ( select ) => openSidebar( select ) === NOTES, [] ) && on && supported;
+	const records = useSelect( ( select ) => supported && Number( postId ) ? select( coreStore ).getEntityRecords( 'root', 'comment', notesQuery( postId ) as never ) as Note[] | null : null, [ supported, postId ] );
 	useEffect( () => {
 		if ( ! supported || ! Number( postId ) ) return;
 		const page = `${ postType }/${ postId }`;
@@ -85,7 +83,7 @@ export function useNotes( { on, postType, postId, body }: { on: boolean; postTyp
 				heard.set( client, shared?.notes );
 			}
 			first = false;
-			if ( news ) void registry.dispatch( coreStore ).invalidateResolution( 'getEntityRecords', [ 'root', 'comment', { post: Number( postId ), type: 'note', status: 'all', per_page: -1 } ] );
+			if ( news ) void registry.dispatch( coreStore ).invalidateResolution( 'getEntityRecords', [ 'root', 'comment', notesQuery( postId ) ] );
 		};
 		listen();
 		return onRooms( listen );
@@ -95,7 +93,7 @@ export function useNotes( { on, postType, postId, body }: { on: boolean; postTyp
 	const selected = useSelect( ( select ) => ( unlock( select( editorStore ) ) as { getSelectedNote?: () => number | 'new' | undefined } ).getSelectedNote?.(), [] );
 
 	const setOpen = useCallback( ( next: boolean ) => {
-		const actions = registry.dispatch( interfaceStore ) as unknown as SidebarActions;
+		const actions = sidebarActions( registry );
 		if ( next ) actions.enableComplementaryArea( 'core', NOTES );
 		else actions.disableComplementaryArea( 'core' );
 	}, [ registry ] );

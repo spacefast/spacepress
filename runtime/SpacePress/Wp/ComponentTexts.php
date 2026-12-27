@@ -1329,9 +1329,9 @@ trait ComponentTexts {
 	 */
 	public static function shared_documents( int $page_id ): array {
 		$self  = self::$instance;
-		$route = get_post_meta( $page_id, self::ROUTE_META, true );
+		$route = null === $self ? null : self::route_of( $page_id );
 		$found = array();
-		if ( null === $self || ! is_string( $route ) || self::post_id( $route ) !== $page_id ) {
+		if ( null === $route ) {
 			return $found;
 		}
 		foreach ( array_unique( array_column( $self->component_fields( $self->pages[ $route ], true ), 0 ) ) as $file ) {
@@ -1355,9 +1355,9 @@ trait ComponentTexts {
 
 	/** The text a revision of a page holds for components only that page shows, as this viewer may see it. */
 	public static function component_words( int $page_id, \WP_Post $revision ): array {
-		$route = get_post_meta( $page_id, self::ROUTE_META, true );
+		$route = null === self::$instance ? null : self::route_of( $page_id );
 
-		return null === self::$instance || ! is_string( $route ) || self::post_id( $route ) !== $page_id ? array()
+		return null === $route ? array()
 			: self::flat( self::$instance->given_texts( $route, $revision ) );
 	}
 
@@ -1370,12 +1370,12 @@ trait ComponentTexts {
 	public static function shown_on( int $id, int $page_id, array $before, array $after ): array {
 		$self  = self::$instance;
 		$file  = get_post_meta( $id, self::FILE_META, true );
-		$route = get_post_meta( $page_id, self::ROUTE_META, true );
+		$route = null === $self ? null : self::route_of( $page_id );
 		$where = array(
 			'pages' => array(),
 			'more'  => false,
 		);
-		if ( null === $self || ! $self->is_record( $file, $id ) || ! is_string( $route ) || self::post_id( $route ) !== $page_id ) {
+		if ( null === $route || ! $self->is_record( $file, $id ) ) {
 			return array( 'more' => true ) + $where;
 		}
 		$fields = $self->component_fields( $self->pages[ $route ], true );

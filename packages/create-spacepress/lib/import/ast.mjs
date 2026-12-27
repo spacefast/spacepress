@@ -3,6 +3,7 @@ import { parse } from '@babel/parser';
 import { bound, declared, isType, reachable, units, uses } from './scope.mjs';
 
 export class ImportError extends Error {}
+export const bad = (message) => { throw new ImportError(message); };
 
 export function parseModule(text, file, extra = []) {
   try {
@@ -58,6 +59,8 @@ export class Edits {
   }
 }
 
+/** Text for an attribute or between tags. */
+export const escapeHtml = (text) => text.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 export const line = (text, at) => text.slice(0, at).split('\n').length;
 export const keyOf = (property) => property.computed ? undefined : property.key?.name ?? property.key?.value;
 // Written twice, the last one counts.

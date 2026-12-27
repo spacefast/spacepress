@@ -1,12 +1,12 @@
 // middleware.ts and proxy.ts: they run before every request, and often decide who sees a page. The app's own code
 // keeps running, against files/next-proxy.js in place of next/server. Whatever that file lacks is refused here.
-import { readFileSync } from 'node:fs';
 import { evaluate, line, walk } from './ast.mjs';
+import { template } from './pages-shim.mjs';
 import { relativeImport } from './project.mjs';
 import { origin, serverScript } from './serverjs.mjs';
 
 export const PROXY = 'sp/components/data/next-proxy.js';
-const proxySource = readFileSync(new URL('./files/next-proxy.js', import.meta.url), 'utf8');
+const proxySource = template('next-proxy.js');
 /** What next/server gives a proxy that the stand-in has too. */
 export const PROXY_NAMES = new Set(['NextResponse', 'NextRequest', 'NextURL']);
 /** Settings of the old host, which say nothing about which requests the file runs for. */

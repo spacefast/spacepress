@@ -835,7 +835,7 @@ final class ContentPages {
 				continue;
 			}
 			$restored = self::fingerprint( $post, self::held( $post ) ) === $entry['stored'];
-			if ( $restored && ( ! isset( $entry['sourceHash'] ) || $entry['sourceHash'] !== get_post_meta( $post->ID, self::RESTORED, true ) ) ) {
+			if ( $restored && ( ! isset( $entry['sourceHash'] ) || get_post_meta( $post->ID, self::RESTORED, true ) !== $entry['sourceHash'] ) ) {
 				continue;
 			}
 			if ( $history ) {

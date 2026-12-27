@@ -754,12 +754,12 @@ final class EditableTsx {
 		// Another editor may have created the post while we waited for the lease.
 		wp_cache_delete( 'alloptions', 'options' );
 		$this->require_readable( $this->option( $route ) );
-		$page     = $this->pages[ $route ];
-		$entry    = $this->stored( $route );
-		$revived  = $this->revived( $route );
-		$older    = array() === $entry ? self::older_document( self::POST_TYPE, self::ROUTE_META, $route ) : 0;
-		$id       = $entry['post'] ?? $older;
-		$current  = false;
+		$page    = $this->pages[ $route ];
+		$entry   = $this->stored( $route );
+		$revived = $this->revived( $route );
+		$older   = array() === $entry ? self::older_document( self::POST_TYPE, self::ROUTE_META, $route ) : 0;
+		$id      = $entry['post'] ?? $older;
+		$current = false;
 		if ( $id && ( self::POST_TYPE !== get_post_type( $id ) || get_post_meta( $id, self::ROUTE_META, true ) !== $route ) ) {
 			// A deleted or unrelated document does not erase the edits in the entry.
 			$id = 0;

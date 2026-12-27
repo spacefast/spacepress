@@ -725,7 +725,11 @@ trait ComponentTexts {
 		// Another document can take over edits that stay live. Those aren't an earlier edit.
 		$revived = $this->revived( self::FILE . $file );
 		$kept    = array() !== $overrides && null === $revived ? array_intersect_key( $entry, array_fill_keys( array( 'save', 'before' ), true ) ) : $this->succession( $this->files[ $file ], $entry, $revived );
-		$this->store( self::FILE . $file, $post, $overrides, null, array_filter( array( 'record' => $record, 'older' => $older ) ) + $kept );
+		$links   = array(
+			'record' => $record,
+			'older'  => $older,
+		);
+		$this->store( self::FILE . $file, $post, $overrides, null, array_filter( $links ) + $kept );
 		// A publish that changed the code is a step in the record's history, as it is in a page's. So is text
 		// that a page kept while it alone showed the file: any later write makes the record's copy live.
 		if ( $post === $record && $overrides !== $this->stored_texts( $file, get_post( $record )->post_content, $record ) ) {

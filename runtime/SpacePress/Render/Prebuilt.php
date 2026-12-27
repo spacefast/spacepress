@@ -242,6 +242,7 @@ final class Prebuilt {
 	 */
 	private static function build_id(): string {
 		static $id = null, $of = null;
+
 		$edits = null === self::$plugin ? '' : \SpacePress\Wp\EditableTsx::list_id();
 		if ( ( null !== $id && $of === $edits ) || null === self::$plugin ) {
 			return (string) $id;
@@ -418,7 +419,7 @@ final class Prebuilt {
 			return $render();
 		}
 		// A render inside this one (a page's Markdown copy, asked for by a plugin) leaves the check on.
-		$outer                    = \SpacePress\Js::$varying;
+		$outer                   = \SpacePress\Js::$varying;
 		\SpacePress\Js::$varying = self::refuse( ... );
 		try {
 			return $render();

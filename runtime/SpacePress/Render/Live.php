@@ -52,7 +52,7 @@ final class Live {
 		}
 		// Rows with a component in the region stay in their place, as without a key: only the component knows what
 		// the visitor did with it. A region inside this one has decided for itself already.
-		$html = self::hasComponent( $html )
+		$html  = self::has_component( $html )
 			? ( preg_replace( '~' . self::ROW_KEY . '[0-9a-f]{16}"~', '', $html ) ?? $html )
 			: str_replace( self::ROW_KEY, ' data-wp-key="', $html );
 		$attrs = array( 'data-sp-live' => $id );
@@ -79,7 +79,7 @@ final class Live {
 	}
 
 	/** Whether $html has a component in it, by the rule of client/live-region.js. A link or a form is none. */
-	private static function hasComponent( string $html ): bool {
+	private static function has_component( string $html ): bool {
 		if ( 1 !== preg_match( '~ data-(?:sp-react-island\b|wp-interactive(?!="sp/router"))~', $html ) ) {
 			return false;
 		}

@@ -2,19 +2,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { cp, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { compiler, editingTools, expect, root, serveApp, signIn } from './serve-app.mjs';
+import { compiler, editingTools, expect, root, signIn, temporaryApp } from './serve-app.mjs';
 
 test('edit text of a shared component beside the page and sync it into its file', async (t) => {
-  const temp = await mkdtemp(join(tmpdir(), 'sp-component-text-'));
-  t.after(() => rm(temp, { recursive: true, force: true }));
+  const { directory: temp, serveApp } = await temporaryApp(t, 'sp-component-text-');
   const app = join(temp, 'project');
   await cp(join(root, 'tests/fixtures/component-text'), app, { recursive: true });
   // The PHP suite uses the same app without SpacePress Admin.
   await writeFile(join(app, 'spacepress.config.ts'), 'import { defineConfig } from "spacepress";\nexport default defineConfig({ name: "words" });\n');
-  const { url, users, browser } = await serveApp(t, app,
+  const { url, users, browser } = await serveApp(app,
     "<?php add_filter('pre_http_request', static fn () => new WP_Error('offline'));");
   const context = await browser.newContext({ viewport: { width: 1360, height: 910 } });
   const page = await context.newPage();

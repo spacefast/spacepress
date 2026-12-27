@@ -2,14 +2,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { compiler, editingTools, expect, root, serveApp, signIn, toggleView } from './serve-app.mjs';
+import { compiler, editingTools, expect, root, signIn, temporaryApp, toggleView } from './serve-app.mjs';
 
 test('edit the visible block, insert content, review revisions and return to the page', async (t) => {
-  const app = await mkdtemp(join(tmpdir(), 'sp-inplace-'));
-  t.after(() => rm(app, { recursive: true, force: true }));
+  const { directory: app, serveApp } = await temporaryApp(t, 'sp-inplace-');
   await mkdir(join(app, 'sp/app/about'), { recursive: true });
   await mkdir(join(app, 'sp/components'));
   await writeFile(join(app, 'spacepress.config.ts'), 'export default { name: "canvas" };');
@@ -128,7 +126,7 @@ title: Grid example
 <!-- /wp:group -->
 `);
   // On a hosted site, the editor's bar also has the version history.
-  const { url, users, browser } = await serveApp(t, app,
+  const { url, users, browser } = await serveApp(app,
     "<?php $GLOBALS['SPACEFAST_SPACEPRESS_CONTEXT']['version_id'] = 'build-A'; add_filter('pre_http_request', static fn () => new WP_Error('offline'));");
 
   async function visit(name) {

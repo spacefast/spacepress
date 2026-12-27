@@ -2,14 +2,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { cp, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { compiler, editingTools, expect, root, serveApp, signIn } from './serve-app.mjs';
+import { compiler, editingTools, expect, root, signIn, temporaryApp } from './serve-app.mjs';
 
 test('import a React page, edit the mounted component and sync content without state', async (t) => {
-  const temp = await mkdtemp(join(tmpdir(), 'sp-react-edit-'));
-  t.after(() => rm(temp, { recursive: true, force: true }));
+  const { directory: temp, serveApp } = await temporaryApp(t, 'sp-react-edit-');
   const app = join(temp, 'project');
   const entry = join(temp, 'Report.tsx');
   await writeFile(entry, `
@@ -42,7 +40,7 @@ test('import a React page, edit the mounted component and sync content without s
   const original = await readFile(source, 'utf8');
   await writeFile(source, original.replace('<Report ', '<Panel tone="dark">\n<Report ') + '</Panel>\n');
   await symlink(join(root, 'packages/frontend/node_modules'), join(app, 'node_modules'), 'dir');
-  const { url, users, browser } = await serveApp(t, app,
+  const { url, users, browser } = await serveApp(app,
     "<?php $GLOBALS['SPACEFAST_SPACEPRESS_CONTEXT']['version_id'] = 'build-A'; add_filter('pre_http_request', static fn () => new WP_Error('offline'));");
 
   const page = await browser.newPage();
@@ -108,7 +106,7 @@ test('import a React page, edit the mounted component and sync content without s
 });
 
 test('Space Canvas edits one imported route without changing a shared React view on another', async (t) => {
-  const app = await mkdtemp(join(tmpdir(), 'sp-import-edit-'));
+  const { directory: app, serveApp } = await temporaryApp(t, 'sp-import-edit-');
   await mkdir(join(app, 'app/other'), { recursive: true });
   await mkdir(join(app, 'node_modules/@types'), { recursive: true });
   for (const dep of ['react', 'react-dom']) {
@@ -135,14 +133,12 @@ test('Space Canvas edits one imported route without changing a shared React view
   assert.deepEqual(report.canvas[0].fields, ['introParagraph']);
   // An imported page and an app-defined queue share the editor, but only page changes are staged.
   await cp(join(root, 'tests/fixtures/copy-checks'), app, { recursive: true });
-  const { url, browser, users } = await serveApp(t, app, `<?php
+  const { url, browser, users } = await serveApp(app, `<?php
     add_filter('pre_http_request', static fn () => new WP_Error('offline'));
     add_action('sp_admin_init', static function () {
       wp_register_script_module('review-queue', plugins_url('spacepress-admin/review-queue.js'), array('@spacepress-admin/screens'));
       sp_admin_register_init_module('review-queue');
     });`, [['review-queue.js', join(app, 'review-queue.js')]]);
-  // The PHP shutdown hooks still read the built plugin when the server stops.
-  t.after(() => rm(app, { recursive: true, force: true }));
   const guest = await browser.newPage();
   const visit = async (path, text, count) => {
     await guest.goto(url + path);

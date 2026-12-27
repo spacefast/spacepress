@@ -1,9 +1,8 @@
 // Space Canvas on tests/fixtures/visual-editor.
 import assert from 'node:assert/strict';
-import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { cp, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { expect as playwrightExpect, root, serveApp, signIn } from './serve-app.mjs';
+import { expect as playwrightExpect, root, signIn, temporaryApp } from './serve-app.mjs';
 
 const expect = playwrightExpect.configure({ timeout: 20000 });
 export const PHONE = { viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true };
@@ -13,12 +12,11 @@ export const picture = (src, alt) => `<!-- wp:image --><figure class="wp-block-i
 
 /** Serves the fixture and signs in. `extra` is PHP for the site's offline plugin, and `config` the app's own. */
 export async function openStudio(t, extra = '', config = null) {
-  const temp = await mkdtemp(join(tmpdir(), 'sp-visual-editor-'));
-  t.after(() => rm(temp, { recursive: true, force: true }));
+  const { directory: temp, serveApp } = await temporaryApp(t, 'sp-visual-editor-');
   const app = join(temp, 'project');
   await cp(join(root, 'tests/fixtures/visual-editor'), app, { recursive: true });
   if (config) await writeFile(join(app, 'spacepress.config.ts'), config);
-  const { url, browser } = await serveApp(t, app,
+  const { url, browser } = await serveApp(app,
     "<?php add_filter('pre_http_request', static fn () => new WP_Error('offline'));" + extra);
   const setup = await browser.newContext();
   const login = await setup.newPage();

@@ -129,6 +129,7 @@ final class PageReviews {
 					if ( 'open' !== $info['state'] || get_current_user_id() !== $info['author'] || self::TYPES[ $save[1] ] !== $post?->post_type ) {
 						throw self::closed();
 					}
+					self::require_build( $info['version'] );
 					if ( count( self::items( (int) $review ) ) >= self::ITEMS ) {
 						throw new HttpError( 422, 'review_full', __( 'A review can hold 50 pages. Save some of these changes first.' ) );
 					}
@@ -231,6 +232,7 @@ final class PageReviews {
 				if ( 'open' !== $info['state'] || get_current_user_id() !== $info['author'] ) {
 					throw self::closed();
 				}
+				self::require_build( $info['version'] );
 				if ( $count < 1 || count( self::items( $id ) ) !== $count ) {
 					throw new HttpError( 409, 'review_incomplete', __( 'Some changes did not reach the review. Share them again.' ) );
 				}
@@ -588,9 +590,7 @@ final class PageReviews {
 					if ( 'ready' !== $info['state'] ) {
 						throw self::closed();
 					}
-					if ( RevisionVersions::current() !== $info['version'] ) {
-						throw new HttpError( 409, 'review_outdated', __( 'A new version of the site went live after this review was made. Open the pages and share the changes again.' ) );
-					}
+					self::require_build( $info['version'] );
 					foreach ( $items as $item ) {
 						$post = get_post( $item['id'] );
 						if ( ! $post instanceof \WP_Post || Rev::page( $post ) !== $item['base'] ) {
@@ -739,6 +739,13 @@ final class PageReviews {
 
 	private static function missing(): HttpError {
 		return new HttpError( 404, 'review_not_found', __( 'This review does not exist, or you cannot edit all of its pages.' ) );
+	}
+
+	/** Each save, the seal and publication can reach a different serving build. */
+	private static function require_build( ?string $version ): void {
+		if ( RevisionVersions::current() !== $version ) {
+			throw new HttpError( 409, 'review_outdated', __( 'A new version of the site went live after this review was made. Open the pages and share the changes again.' ) );
+		}
 	}
 
 	private static function closed(): HttpError {

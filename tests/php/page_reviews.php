@@ -166,7 +166,12 @@ check( 'And keeps what it held', count( get_post_meta( $late, '_sp_review_item' 
 
 // Another build.
 $again = $share( array( array( "/wp/v2/pages/$ferry", array( 'content' => '<p>Three boats</p><script>steal()</script>' ) ), $shared( 'See you there' ) ) );
+$filling = $rest( 'POST', $mine, array( 'version' => true ) )->get_data()['id'];
+eq( 'The first page is held on the original build', $rest( 'POST', "/wp/v2/pages/$ferry", array( 'content' => 'Original', 'sp_review' => $filling ) )->get_status(), 200 );
 $GLOBALS['SPACEFAST_SPACEPRESS_CONTEXT']['version_id'] = 'build-B';
+eq( 'Another build cannot replace the held page', $told( $rest( 'POST', "/wp/v2/pages/$ferry", array( 'content' => 'Replacement', 'sp_review' => $filling ) ) ), array( 409, 'review_outdated' ) );
+eq( 'Another build cannot number the version', $told( $rest( 'POST', "$mine/$filling/seal", array( 'count' => 1 ) ) ), array( 409, 'review_outdated' ) );
+eq( 'Only the original save is held', array_column( get_post_meta( $filling, '_sp_review_item' ), 'shown' ), array( array( 'post_content' => 'Original' ) ) );
 eq( 'A review made for another build is not published', $told( $rest( 'POST', "$mine/$again/publish" ) ), array( 409, 'review_outdated' ) );
 $GLOBALS['SPACEFAST_SPACEPRESS_CONTEXT']['version_id'] = 'build-A';
 

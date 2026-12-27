@@ -1,8 +1,9 @@
-use crate::config::{Failure, fail, io};
+use crate::config::{Entry, Failure, Report, fail, io};
 use spacepress::{diag, loader, pipeline, wasm};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
+use std::process::ExitCode;
 
 /// The `spacepress.config.ts` of a candidate whose app lives under `sp/` alone.
 pub const EMPTY_CONFIG: &str = "import { defineConfig } from \"spacepress\";\nexport default defineConfig({});\n";
@@ -23,6 +24,24 @@ pub fn check(files: &BTreeMap<PathBuf, String>) -> Result<pipeline::Built, Failu
         .map_err(|mut errors| diagnostic(errors.remove(0)))?;
     pipeline::build(root, &program, || Ok(pipeline::Previous::none()))
         .map_err(|mut errors| diagnostic(errors.remove(0)))
+}
+
+/// Converts into a new directory, or only checks that it would, and prints the report.
+pub(crate) fn convert(
+    source: &str,
+    out: &Path,
+    dry_run: bool,
+    candidate: impl FnOnce(&mut Vec<Entry>) -> Result<BTreeMap<String, Vec<u8>>, Failure>,
+) -> ExitCode {
+    let mut report = Report::new(source);
+    match unused_output(out)
+        .and_then(|()| candidate(&mut report.entries))
+        .and_then(|files| if dry_run { Ok(()) } else { write(out, &files) })
+    {
+        Ok(()) => report.status = if dry_run { "dry-run" } else { "written" },
+        Err(error) => report.errors.push(error),
+    }
+    report.emit()
 }
 
 pub fn unused_output(out: &Path) -> Result<(), Failure> {

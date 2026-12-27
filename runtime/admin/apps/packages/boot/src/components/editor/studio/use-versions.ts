@@ -9,7 +9,7 @@ import { store as noticesStore } from '@wordpress/notices';
 import { errorMessage } from '@spacepress-admin/admin-toolkit';
 import { pageKey } from '../pages/workspace';
 import { announceVersions, coedited, documentOf, quiet, together } from '../together/rooms';
-import { settle, textOf } from '../together/settle';
+import { changeOf, settle } from '../together/settle';
 import { theirs } from '../together/steps';
 import { connectionOf } from '../together/use-people';
 import { REST, heldItems, hold, liveRow, nameOf, release, withToken, type HeldItem } from './held';
@@ -38,6 +38,8 @@ export type Change = { name: string; id: number | string; edits: Edits; data: Ed
 
 /** The pages of a version that somebody saved since. */
 const staleIn = ( draft: Draft | null ) => draft?.items.filter( ( { stale } ) => stale ).map( ( { title } ) => `“${ title }”` ).join( ', ' ) ?? '';
+
+const tooOld = ( stale: string, { number }: Draft ) => new Error( sprintf( /* translators: 1: page titles, 2: version number. */ __( '%1$s was saved elsewhere since Version %2$d, so it cannot be published. Make the change again and save a new version.', 'spacepress-admin' ), stale, number ) );
 
 const paramsOf = ( item: HeldItem | undefined ) => {
 	const { _rev: _copy, ...rest } = item?.params ?? {};
@@ -145,14 +147,10 @@ export function useVersions( active: boolean, { page, access, others: company }:
 
 	/** What each unsaved record would send. */
 	const collect = useCallback( (): Change[] => {
-		const core = registry.select( coreStore );
-		return core.__experimentalGetDirtyEntityRecords().flatMap( ( { kind, name, key } ) => {
+		return registry.select( coreStore ).__experimentalGetDirtyEntityRecords().flatMap( ( { kind, name, key } ) => {
 			if ( kind !== 'postType' || key === undefined || ! Object.hasOwn( REST, name ) ) return [];
-			const edits = core.getEntityRecordNonTransientEdits( 'postType', name, key ) as Edits;
-			if ( ! Object.keys( edits ).length ) return [];
-			// Gutenberg writes blocks out as text only when they are sent.
-			const data = 'content' in edits ? { ...edits, content: textOf( registry, name, key, edits.content, coedited( name ) ) } : edits;
-			return [ { name, id: key, edits, data } ];
+			const change = changeOf( registry, name, key );
+			return Object.keys( change.edits ).length ? [ { name, id: key, ...change } ] : [];
 		} );
 	}, [ registry ] );
 
@@ -368,7 +366,7 @@ export function useVersions( active: boolean, { page, access, others: company }:
 			settleAll();
 			let draft = latest.current.found?.draft ?? null;
 			const stale = staleIn( draft );
-			if ( stale && ! collect().length ) throw new Error( sprintf( /* translators: 1: page titles, 2: version number. */ __( '%1$s was saved elsewhere since Version %2$d, so it cannot be published. Make the change again and save a new version.', 'spacepress-admin' ), stale, draft!.number ) );
+			if ( stale && ! collect().length ) throw tooOld( stale, draft! );
 			if ( collect().length || draft?.outdated ) draft = await keep();
 			if ( ! draft ) throw new Error( __( 'There is nothing to publish. Visitors see these pages.', 'spacepress-admin' ) );
 			void removeNotice( 'studio-stale' );
@@ -392,7 +390,7 @@ export function useVersions( active: boolean, { page, access, others: company }:
 		}
 		const stale = staleIn( draft );
 		// Publishing the rest alone would leave out a change that this person saved.
-		if ( stale ) throw new Error( sprintf( /* translators: 1: page titles, 2: version number. */ __( '%1$s was saved elsewhere since Version %2$d, so it cannot be published. Make the change again and save a new version.', 'spacepress-admin' ), stale, draft!.number ) );
+		if ( stale ) throw tooOld( stale, draft! );
 		if ( ! draft || draft.outdated || collect().length ) draft = await keep();
 		void removeNotice( 'studio-stale' );
 		setReviewing( draft );

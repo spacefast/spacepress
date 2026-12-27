@@ -242,7 +242,7 @@ final class HeadFields {
 		) as $field => $attribute ) {
 			foreach ( self::fields( $alternates[ $field ] ?? null ) as $key => $list ) {
 				foreach ( self::items( $list ) as $item ) {
-					$item = is_array( $item ) ? $item : array( 'url' => $item );
+					$item = self::entry( $item );
 					$out .= self::link(
 						'alternate',
 						self::address( $item['url'] ?? null, $base ),
@@ -307,7 +307,7 @@ final class HeadFields {
 		$out  = Js::truthy( $app['capable'] ?? true ) ? self::meta( 'name', 'mobile-web-app-capable', 'yes' ) : '';
 		$out .= self::meta( 'name', 'apple-mobile-web-app-title', $app['title'] ?? null );
 		foreach ( self::items( $app['startupImage'] ?? null ) as $image ) {
-			$image = is_array( $image ) ? $image : array( 'url' => $image );
+			$image = self::entry( $image );
 			$out  .= self::link( 'apple-touch-startup-image', self::local( $image['url'] ?? null ), array( 'media' => $image['media'] ?? null ) );
 		}
 		return $out . self::meta( 'name', 'apple-mobile-web-app-status-bar-style', $app['statusBarStyle'] ?? 'default' );
@@ -324,7 +324,7 @@ final class HeadFields {
 			'other'    => 'icon',
 		) as $group => $rel ) {
 			foreach ( self::items( $groups[ $group ] ?? null ) as $icon ) {
-				$icon  = is_array( $icon ) ? $icon : array( 'url' => $icon );
+				$icon  = self::entry( $icon );
 				$own   = self::text( $icon['rel'] ?? null );
 				$out[] = array( '' === $own ? $rel : $own, $icon );
 			}
@@ -351,7 +351,7 @@ final class HeadFields {
 	private static function listed( string $property, mixed $values, ?JsUrl $base, bool $media ): string {
 		$out = '';
 		foreach ( self::items( $values ) as $value ) {
-			$item = is_array( $value ) ? $value : array( 'url' => $value );
+			$item = self::entry( $value );
 			$out .= self::meta( 'property', $property, $media ? self::picture( $item['url'] ?? null, $base ) : $item['url'] ?? null );
 			foreach ( self::DETAILS as $field => $name ) {
 				$out .= self::meta( 'property', "$property:$name", $item[ $field ] ?? null );
@@ -374,7 +374,7 @@ final class HeadFields {
 			$out .= self::meta( 'name', "twitter:$name", $card[ $field ] ?? null );
 		}
 		foreach ( self::items( $card['images'] ?? null ) as $image ) {
-			$image = is_array( $image ) ? $image : array( 'url' => $image );
+			$image = self::entry( $image );
 			$out  .= self::meta( 'name', 'twitter:image', self::picture( $image['url'] ?? null, $base ) );
 			foreach ( array(
 				'alt'       => 'alt',
@@ -527,7 +527,7 @@ final class HeadFields {
 	private static function settled( string $group, array $value, ?JsUrl $base, string $path ): array {
 		$images = array();
 		foreach ( self::items( $value['images'] ?? null ) as $image ) {
-			$image  = is_array( $image ) ? $image : array( 'url' => $image );
+			$image  = self::entry( $image );
 			$url    = self::picture( $image['url'] ?? null, $base );
 			$images = '' === $url ? $images : array( ...$images, array( 'url' => $url ) + $image );
 		}
@@ -620,6 +620,11 @@ final class HeadFields {
 	/** One value or a list of them, as a list. */
 	private static function items( mixed $value ): array {
 		return null === $value || JsUndefined::Value === $value ? array() : ( is_array( $value ) && array_is_list( $value ) ? $value : array( $value ) );
+	}
+
+	/** One entry of a list, which can be only its address. */
+	private static function entry( mixed $value ): array {
+		return is_array( $value ) ? $value : array( 'url' => $value );
 	}
 
 	/** An object's fields. */

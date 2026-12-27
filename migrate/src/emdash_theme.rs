@@ -1,5 +1,5 @@
 //! Prepare a separate Astro frontend without executing the source project's config or scripts.
-use crate::config::{Entry, Failure, Report, entry, fail, io};
+use crate::config::{Entry, Failure, entry, fail, io};
 use crate::project;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -25,21 +25,9 @@ pub fn cli(args: &[String]) -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     }
-    let out = Path::new(output);
-    let mut report = Report::new("emdash");
-    match project::unused_output(out)
-        .and_then(|()| candidate(Path::new(source), name, Path::new(archive), &mut report.entries))
-        .and_then(|files| {
-            if options.is_empty() {
-                project::write(out, &files)
-            } else {
-                Ok(())
-            }
-        }) {
-        Ok(()) => report.status = if options.is_empty() { "written" } else { "dry-run" },
-        Err(error) => report.errors.push(error),
-    }
-    report.emit()
+    project::convert("emdash", Path::new(output), !options.is_empty(), |entries| {
+        candidate(Path::new(source), name, Path::new(archive), entries)
+    })
 }
 
 // Use the same reviewed configurations as the official-source builds. Never take

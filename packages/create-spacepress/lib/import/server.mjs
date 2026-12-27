@@ -60,6 +60,7 @@ export function metadataFiles(plan, from) {
 }
 const pascal = (text) => text.replace(/(^|[^A-Za-z0-9]+)([A-Za-z0-9])/g, (_, _sep, char) => char.toUpperCase());
 
+const importAs = (name, local) => name === local ? name : `${name} as ${local}`;
 const nameOf = (part) => part.type === 'ImportDefaultSpecifier' ? 'default' : part.imported.name ?? part.imported.value;
 
 export const serverPath = (file) => `sp/components/${file.replace(/^src\//, '').replace(/\.(jsx?|mjs|mts)$/, (ext) => ext.endsWith('x') ? '.tsx' : '.ts')}`;
@@ -404,7 +405,7 @@ export function serverModule(plan, file, out = serverPath(file), prepare, part) 
       const types = target ? specifiers.filter((part) => part.type !== 'ImportNamespaceSpecifier' && !live.has(part.local.name) && typed(part.local.name)) : [];
       const from = types.length ? importLocal(target, new Set(types.map(nameOf))) : undefined;
       if (types.length) head.push(`import type { ${types.map((part) => `${nameOf(part)} as ${part.local.name}`).join(', ')} } from ${JSON.stringify(from)};`);
-      const names = kept.map(([item, name]) => name === item.local.name ? name : `${name} as ${item.local.name}`);
+      const names = kept.map(([item, name]) => importAs(name, item.local.name));
       // One import that became several: each writes its own line, and the first takes the place of the old one.
       if (item.first === false) edits.insert(node.end, () => `\n${islandImports(node)}`);
       else edits.replace(node.start, node.end, () => [...(names.length && !target ? [`import { ${names.join(', ')} } from ${JSON.stringify(spec)};`] : []), islandImports(node)].filter(Boolean).join('\n'));
@@ -421,7 +422,7 @@ export function serverModule(plan, file, out = serverPath(file), prepare, part) 
       // Only what this file uses of it counts. The rest may be hooks.
       const taken = specifiers.filter((part) => live.has(part.local.name) || typed(part.local.name));
       const from = JSON.stringify(importLocal(target, new Set(taken.map(nameOf))));
-      const names = (list) => list.map((part) => nameOf(part) === part.local.name ? part.local.name : `${nameOf(part)} as ${part.local.name}`).join(', ');
+      const names = (list) => list.map((part) => importAs(nameOf(part), part.local.name)).join(', ');
       const [values, types] = [taken.filter((part) => live.has(part.local.name)), taken.filter((part) => !live.has(part.local.name))];
       edits.replace(node.start, node.end, [values.length ? `import { ${names(values)} } from ${from};` : '', types.length ? `import type { ${names(types)} } from ${from};` : ''].filter(Boolean).join('\n'));
       continue;
@@ -532,7 +533,7 @@ export function serverModule(plan, file, out = serverPath(file), prepare, part) 
       if (spec === 'next/image' && specifier.imported?.name === 'StaticImageData') { head.push(IMAGE_DATA.replace('StaticImageData', specifier.local.name)); continue; }
       if (spec === 'next/image' && specifier.imported?.name === 'getImageProps') {
         plan.files.set(IMAGE_HELPER, imagePropsSource);
-        head.push(`import { getImageProps${specifier.local.name === 'getImageProps' ? '' : ` as ${specifier.local.name}`} } from ${JSON.stringify(relativeImport(out, IMAGE_HELPER))};`);
+        head.push(`import { ${importAs('getImageProps', specifier.local.name)} } from ${JSON.stringify(relativeImport(out, IMAGE_HELPER))};`);
         continue;
       }
       if (spec === 'next/image' && specifier.imported?.name === 'ImageProps') { head.push(IMAGE_PROPS.replace('ImageProps', specifier.local.name)); continue; }
@@ -543,7 +544,7 @@ export function serverModule(plan, file, out = serverPath(file), prepare, part) 
       if (specifier.importKind === 'type') continue;
       if (known) names[known] = local;
       // The same two functions. What sets a cookie or reads one as a whole is refused by the compiler.
-      else if (spec === 'next/headers' && ['headers', 'cookies'].includes(name)) { (names.request ??= new Set()).add(local); head.push(`import { ${name === local ? name : `${name} as ${local}`} } from "spacepress/server";`); }
+      else if (spec === 'next/headers' && ['headers', 'cookies'].includes(name)) { (names.request ??= new Set()).add(local); head.push(`import { ${importAs(name, local)} } from "spacepress/server";`); }
       else if (['next/navigation:notFound', 'next/navigation:redirect', 'next/navigation:permanentRedirect', '@tanstack/react-router:notFound', '@tanstack/react-router:redirect'].includes(`${spec}:${name}`)) names[name] = local;
       else if (/^next\/font\/(google|local)$/.test(spec) || /^geist\/font/.test(spec)) (names.fonts ??= new Map()).set(local, spec.startsWith('geist') ? { geist: local } : { family: name === 'default' ? null : name.replaceAll('_', ' ') });
       else if (['HeadContent', 'Scripts', 'ScrollRestoration', 'TanStackRouterDevtools', 'TanStackRouterDevtoolsPanel'].includes(name)) (names.empty ??= new Set()).add(local);

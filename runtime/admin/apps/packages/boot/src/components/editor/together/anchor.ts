@@ -95,7 +95,7 @@ export function selectedBlock( registry: Registry, room: Room, selection: NonNul
 export type Target = { field?: string; label?: string; words?: string; length?: number };
 export const wordsOf = ( element: Element | null ) => ( element?.textContent ?? element?.getAttribute( 'alt' ) ?? '' ).replace( /\s+/g, ' ' ).trim().slice( 0, 200 );
 export const itemOf = ( path: string ) => /^(.*)\.(\d+)(\..*)?$/.exec( path );
-export const lengthOf = ( body: HTMLElement, list: string ) => new Set( Array.from( body.querySelectorAll( '[data-sp-edit], [data-sp-edit-media], [data-sp-edit-url]' ), ( element ) => fieldPath( element ) ).filter( ( path ) => path.startsWith( list + '.' ) ).map( ( path ) => path.slice( list.length + 1 ).split( '.' )[ 0 ] ) ).size;
+export const lengthOf = ( body: HTMLElement, list: string ) => new Set( Array.from( body.querySelectorAll( FIELD ), ( element ) => fieldPath( element ) ).filter( ( path ) => path.startsWith( list + '.' ) ).map( ( path ) => path.slice( list.length + 1 ).split( '.' )[ 0 ] ) ).size;
 
 /** The field a note is about, as the page is now. An item of a list can have moved, and another can stand in its place. */
 export function findTarget( body: HTMLElement, { field, words, length }: Target ): Element | null {

@@ -1,6 +1,6 @@
 mod templates;
 
-use crate::config::{Entry, Failure, Report, entry, fail, io};
+use crate::config::{Entry, Failure, entry, fail, io};
 use crate::project;
 use crate::zero::unlinked;
 use oxc_allocator::Allocator;
@@ -35,15 +35,9 @@ pub fn cli(args: &[String]) -> ExitCode {
     }
     let dry_run = options.iter().any(|s| s == "--dry-run");
     let reviewed_integrations = options.iter().any(|s| s == "--reviewed-integrations");
-    let root = Path::new(input);
-    let out = Path::new(output);
-    let mut report = Report::new("astro");
-    let result = project::unused_output(out).and_then(|()| candidate(root, reviewed_integrations, &mut report.entries));
-    match result.and_then(|files| if dry_run { Ok(()) } else { project::write(out, &files) }) {
-        Ok(()) => report.status = if dry_run { "dry-run" } else { "written" },
-        Err(error) => report.errors.push(error),
-    }
-    report.emit()
+    project::convert("astro", Path::new(output), dry_run, |entries| {
+        candidate(Path::new(input), reviewed_integrations, entries)
+    })
 }
 
 fn candidate(

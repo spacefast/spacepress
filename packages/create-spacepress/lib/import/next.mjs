@@ -1,7 +1,7 @@
 // Reads a Next.js App Router project.
 import { existsSync } from 'node:fs';
 import { join, posix } from 'node:path';
-import { Edits, effects, evaluate, isFunction, keyOf, parseModule, references, shake, source, tagName, unwrap, walk } from './ast.mjs';
+import { Edits, effects, evaluate, exportedName, isFunction, keyOf, parseModule, references, shake, source, tagName, unwrap, walk } from './ast.mjs';
 import { browserModule } from './client.mjs';
 import { builtHandler, readContent, writeContent } from './content.mjs';
 import { layoutGuard } from './guard.mjs';
@@ -139,7 +139,7 @@ function metadataFile(plan, file, name, out) {
   let run;
   serverModule(plan, file, at, (edits, _module, api) => {
     settings(plan, api);
-    const several = module.program.body.find((item) => item.type === 'ExportNamedDeclaration' && /^generate(Sitemaps|ImageMetadata)$/.test(item.declaration?.id?.name ?? item.declaration?.declarations?.[0].id.name ?? item.specifiers.map((part) => part.exported.name).find((one) => /^generate/.test(one)) ?? ''));
+    const several = module.program.body.find((item) => item.type === 'ExportNamedDeclaration' && /^generate(Sitemaps|ImageMetadata)$/.test(exportedName(item) ?? item.specifiers.map((part) => part.exported.name).find((one) => /^generate/.test(one)) ?? ''));
     if (several) { api.block(several, 'this makes several sitemaps, each at an address of its own. Send each one from a route.ts'); return; }
     const found = component(plan, api);
     if (!found?.node) { if (found) api.block(found.statement, `write this function in ${name}.ts itself`); return; }
@@ -381,7 +381,7 @@ function metadata(plan, api, type, { root = false } = {}) {
         const own = unused(module.text, kind === 'metadata' ? 'ownMetadata' : 'ownViewport');
         edits.replace(statement.start, node.start, '');
         edits.replace(item.id.start, item.id.start + kind.length, own);
-if (!fixed) parts[kind] = { call: own };
+        if (!fixed) parts[kind] = { call: own };
         for (const { node: name, parent } of reads) edits.replace(name.start, name.start + kind.length, parent?.type === 'ObjectProperty' && parent.shorthand ? `${kind}: ${own}` : own);
       } else if (fixed) edits.remove(statement);
       else {
@@ -395,7 +395,7 @@ if (!fixed) parts[kind] = { call: own };
     if (fn.params.length > 1) api.block(fn.params[1], `${item.id.name} can't read what the layouts above it set. Import that value from the file it comes from`);
     const queries = fn.params.length && /searchParams/.test(module.text.slice(fn.start, fn.end)) ? searchKeys(plan, api, fn) : [];
     for (const key of queries) keys.add(key);
-    settle(api, fn, `{ params: ${own}${queries.length ? `; searchParams: { ${queries.map((key) => `${JSON.stringify(key)}?: string`).join('; ')} }` : ''} }`);
+    settle(api, fn, `{ params: ${own}${queries.length ? `; searchParams: ${queryType(queries)}` : ''} }`);
     api.types.add(Type);
     const returns = `: ${fn.async ? `Promise<${Type}>` : Type}`;
     if (fn.returnType) edits.replace(fn.returnType.start, fn.returnType.end, returns);
@@ -410,7 +410,7 @@ if (!fixed) parts[kind] = { call: own };
       if (part.argument?.type === 'CallExpression' && ['notFound', 'redirect', 'permanentRedirect'].includes(part.argument.callee.name)) edits.replace(part.start, part.argument.start, '');
       else if (!part.argument) edits.replace(part.start, part.end, 'return {};');
     });
-    const passes = [...(fn.params.length ? [given(api.route)] : []), ...(queries.length ? [`searchParams: { ${queries.map((key) => `${JSON.stringify(key)}: search[${JSON.stringify(key)}] ?? undefined`).join(', ')} }`] : [])];
+    const passes = [...(fn.params.length ? [given(api.route)] : []), ...(queries.length ? [`searchParams: ${queryValues(queries)}`] : [])];
     parts[kind] = { call: `${fn.async ? 'await ' : ''}${item.id.name}(${passes.length ? `{ ${passes.join(', ')} }` : ''})`, params: fn.params.length > 0, search: queries.length > 0 };
   }
   /** Written once every other change is known. */
@@ -432,6 +432,9 @@ if (!fixed) parts[kind] = { call: own };
 /** What generateMetadata and generateViewport get. */
 const given = (route) => { const params = nextParams(route, false); return params === 'params' ? params : `params: ${params}`; };
 const searchType = (keys) => `{ ${keys.map((key) => `${JSON.stringify(key)}: string | null`).join('; ')} }`;
+/** The `searchParams` Next.js gives, as a type and as values from SpacePress's `search`. */
+const queryType = (keys) => `{ ${keys.map((key) => `${JSON.stringify(key)}?: string`).join('; ')} }`;
+const queryValues = (keys) => `{ ${keys.map((key) => `${JSON.stringify(key)}: search[${JSON.stringify(key)}] ?? undefined`).join(', ')} }`;
 const searchExport = (keys) => `\nexport const search = { ${keys.map((key) => `${JSON.stringify(key)}: f.text().optional()`).join(', ')} };`;
 
 /** Tags a layout wrote itself. Next.js prints them beside the ones from its metadata. */
@@ -480,10 +483,9 @@ function documentParts(plan, api) {
 /** `out` is the page or layout this file becomes. */
 function settings(plan, api, out) {
   for (const statement of api.module.program.body) {
-    const node = statement.type === 'ExportNamedDeclaration' && statement.declaration;
-    const name = node && (node.id?.name ?? node.declarations?.[0].id.name);
+    const name = exportedName(statement);
     if (!SETTINGS.has(name)) continue;
-    const value = node.declarations?.[0].init;
+    const value = statement.declaration.declarations?.[0].init;
     const only = name === 'dynamicParams' ? evaluate(value, plan.project.scopeAt(api.module.file, statement)) !== true : name === 'generateStaticParams' && plan.exported;
     if (only) api.block(statement, 'this page answers only the addresses it lists, and SpacePress would answer any. Call notFound() for the others, then remove this line');
     else if (name === 'dynamic' && out && evaluate(value, plan.project.scopeAt(api.module.file, statement)) === 'force-dynamic') (plan.windows ??= new Map()).set(out, 0);
@@ -518,7 +520,7 @@ function page(plan, file, route, out) {
     if (!node) drawPassed(plan, api, found, type, false); else hoisted(plan, api, node);
     const reads = node?.params.length && /searchParams/.test(module.text.slice(node.start, node.end));
     const keys = reads ? searchKeys(plan, api, node) : [];
-    if (node) settle(api, node, `{ params: ${nextParamsType(route)}${reads ? `; searchParams: { ${keys.map((key) => `${JSON.stringify(key)}?: string`).join('; ')} }` : ''} }`);
+    if (node) settle(api, node, `{ params: ${nextParamsType(route)}${reads ? `; searchParams: ${queryType(keys)}` : ''} }`);
     if (node?.returnType) edits.replace(node.returnType.start, node.returnType.end, '');
     if (reads || head.keys.length) api.head.push('import { f } from "spacepress";', searchExport([...new Set([...keys, ...head.keys])]));
     if (reads || (node && readsParams(api, node))) {
@@ -527,7 +529,7 @@ function page(plan, file, route, out) {
       let answers = node.body.type !== 'BlockStatement';
       walk(node.body, (part) => { if (isFunction(part)) return false; if (part.type === 'ReturnStatement' && part.argument) answers = true; });
       if (!answers) edits.insert(node.body.end - 1, 'return null;\n');
-      const query = reads ? ` searchParams={{ ${keys.map((key) => `${JSON.stringify(key)}: search[${JSON.stringify(key)}] ?? undefined`).join(', ')} }}` : '';
+      const query = reads ? ` searchParams={${queryValues(keys)}}` : '';
       tail = `\nexport default function ${unused(module.text, 'RoutePage')}({ params${reads ? ', search' : ''} }: { params: ${type}${reads ? `; search: ${searchType(keys)}` : ''} }) {\n  return <${name} params={${nextParams(route)}}${query} />;\n}\n`;
     }
   });
@@ -546,7 +548,7 @@ function inner({ edits }, { statement, node, name }, other) {
 /** The addresses Next.js built this page for, in a file only the build reads: it draws their components ahead of time. */
 function addresses(plan, file, out) {
   const module = plan.project.module(file);
-  const statement = module.program.body.find((item) => item.type === 'ExportNamedDeclaration' && (item.declaration?.id?.name ?? item.declaration?.declarations?.[0].id.name) === 'generateStaticParams');
+  const statement = module.program.body.find((item) => exportedName(item) === 'generateStaticParams');
   if (!statement) return;
   // Leaving it out costs nothing but that HTML, so nothing in it stops the import.
   const { block } = plan;
@@ -595,7 +597,7 @@ function layout(plan, file, route, out) {
     plainExports(api, found.passed && found.statement);
     settings(plan, api, `${out}/layout.tsx`);
     const views = found.node ? [found.node] : found.client ? [] : [{ type: 'Identifier', name: found.passed.name, from: found.passed }];
-    layoutGuard(plan, file, module.program.body.filter((item) => item.type === 'ExportNamedDeclaration' && item.declaration && !/^(TS|undefined)/.test(String(item.declaration.type)) && (item.declaration.id?.name ?? item.declaration.declarations?.[0].id.name) !== 'generateStaticParams'), views);
+    layoutGuard(plan, file, module.program.body.filter((item) => item.type === 'ExportNamedDeclaration' && item.declaration && !/^(TS|undefined)/.test(String(item.declaration.type)) && exportedName(item) !== 'generateStaticParams'), views);
     const head = metadata(plan, api, type, { root: !route });
     if (head.keys.length) api.block(module.program, 'a layout has no searchParams, in Next.js either');
     api.used = shake(module, [...(found.node ? [found.statement] : []), ...head.roots], edits, api.dropped, { refuse: api.block });

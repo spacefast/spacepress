@@ -62,7 +62,7 @@ export function Studio( { postType, postId, isPreview, entityEditorPath, childre
 	const switcher = usePageSwitcher( { postType, postId }, body, !! mounted?.layout, isPreview, entityEditorPath );
 	const news = useRef< () => void >( () => {} );
 	const presence = usePeople( { on: switcher.enabled, postType, postId, onVersions: useCallback( () => news.current(), [] ) } );
-	const { people } = presence;
+	const { people, me } = presence;
 	const versions = useVersions( switcher.enabled, { page: { postType, postId }, access: presence.access, others: people.length > 0 } );
 	const { sync } = versions;
 	news.current = () => void sync().catch( () => {} );
@@ -260,7 +260,6 @@ export function Studio( { postType, postId, isPreview, entityEditorPath, childre
 		return spec && Object.keys( spec.fields ).length ? id : null;
 	}, [] );
 	const [ dataBlock, setDataBlock ] = useState< string | null >( null );
-	const me = useSelect( ( select ) => ( select( coreStore ).getCurrentUser() as { id?: number } | undefined )?.id, [] );
 	const notes = useNotes( { on: on && ! previewing, postType, postId, body: live ? body : null } );
 	const data = !! dataBlock && dataBlock === component && chosen && editing && ! notes.open;
 	useEffect( () => { if ( ! data ) setDataBlock( null ); }, [ data ] );

@@ -4,6 +4,13 @@ import { bad, isFunction, keyOf, source, unwrap } from './ast.mjs';
 import { claimRoute } from './claim.mjs';
 import { relativeImport } from './project.mjs';
 
+/** The folders of a page's address, from its file below src/pages/. */
+export function pageParts(file) {
+  const parts = file.slice('src/pages/'.length, -posix.extname(file).length).split('/');
+  if (parts.at(-1) === 'index') parts.pop();
+  return parts;
+}
+
 export function validatePath(parts) {
   if (parts.some((name) => !/^[a-zA-Z0-9][\w-]*$/.test(name)) || /^(404|500|wp-admin|wp-json|wp-content)$/i.test(parts[0])) bad('choose a fixed, non-reserved page path before importing');
 }
@@ -49,8 +56,7 @@ function generator(statement) {
 }
 
 export function astroPaths(file, statements) {
-  const pattern = file.slice('src/pages/'.length, -'.astro'.length).split('/');
-  if (pattern.at(-1) === 'index') pattern.pop();
+  const pattern = pageParts(file);
   const segments = pattern.map((name) => /^\[(\.\.\.)?([a-zA-Z_][\w-]*)\]$/.exec(name));
   const keys = segments.filter(Boolean).map((match) => match[2]);
   if (!keys.length) {

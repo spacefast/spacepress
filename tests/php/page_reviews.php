@@ -354,4 +354,31 @@ $site->actAs( 'editor' );
 eq( 'A closed editor is gone', EditorPresence::here( 'tab-of-editor', $slip )['people'], array() );
 $site->actAs( 'admin' );
 
+// Only the shared page's own REST write may tell the host to keep its editors connected.
+// This fixture runs core without the Gutenberg plugin. Supply its two eligibility checks.
+if ( ! function_exists( 'wp_is_collaboration_enabled' ) ) {
+	function wp_is_collaboration_enabled(): bool {
+		return true;
+	}
+}
+if ( ! function_exists( 'wp_is_post_type_collaboration_disabled' ) ) {
+	function wp_is_post_type_collaboration_disabled( string $type ): bool {
+		return 'page' !== $type;
+	}
+}
+$shared_page    = $make( 'Harbor', '<p>High</p>' );
+$document       = wp_json_encode( array( 'document' => 'AAA=' ) );
+$shared_version = $version( array( array( "/wp/v2/pages/$shared_page", array( 'content' => '<p>Low</p>', 'sp_document' => $document ) ) ) );
+$observed       = array();
+add_action(
+	'rest_after_insert_page',
+	static function ( WP_Post $post ) use ( &$observed, $pier ): void {
+		$observed[ $post->ID ] = array( PageReviews::saves_live_document( $post->ID ), PageReviews::saves_live_document( $pier ) );
+	}
+);
+eq( 'Publish the version made together', $rest( 'POST', "$mine/$shared_version/publish" )->get_status(), 200 );
+eq( 'Only this page continues its open document', $observed, array( $shared_page => array( true, false ) ) );
+eq( 'The next save is independent', PageReviews::saves_live_document( $shared_page ), false );
+eq( 'The published page carries the reviewed document', get_post_meta( $shared_page, SpacePress\Wp\Coediting::DOCUMENT, true ), $document );
+
 finish( 'page_reviews' );

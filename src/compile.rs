@@ -7468,7 +7468,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
 
     /// The type of the elements a `filter` or `find` callback keeps: those its test holds for, so
     /// `(item) => item !== null` leaves no null.
-    fn kept_elements(&mut self, args: &[ArrEl], element: &Ty) -> Ty {
+    fn kept_elements(&mut self, callback: &Ty, args: &[ArrEl], element: &Ty) -> Ty {
+        if let Ty::Fn(_, result) = callback
+            && let Ty::Predicate(0, target) = &**result
+        {
+            return (**target).clone();
+        }
         let Some(ArrEl::Item(Expr {
             kind: ExprKind::Func(f),
             ..
@@ -13941,15 +13946,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
             "filter" => {
                 let f = cb(self, &[])?;
-                let narrowed = match &f.ty {
-                    Ty::Fn(_, result) if matches!(**result, Ty::Predicate(0, _)) => {
-                        let Ty::Predicate(_, target) = result.as_ref() else {
-                            unreachable!()
-                        };
-                        (**target).clone()
-                    }
-                    _ => self.kept_elements(args, &el),
-                };
+                let narrowed = self.kept_elements(&f.ty, args, &el);
                 Out::atom(
                     format!("\\SpacePress\\Js::filter({}, {})", a.php, f.php),
                     Ty::Array(Box::new(narrowed)),
@@ -13957,15 +13954,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
             "find" | "findLast" => {
                 let f = cb(self, &[])?;
-                let narrowed = match &f.ty {
-                    Ty::Fn(_, result) if matches!(**result, Ty::Predicate(0, _)) => {
-                        let Ty::Predicate(_, target) = result.as_ref() else {
-                            unreachable!()
-                        };
-                        (**target).clone()
-                    }
-                    _ => self.kept_elements(args, &el),
-                };
+                let narrowed = self.kept_elements(&f.ty, args, &el);
                 Out::atom(
                     format!("\\SpacePress\\Js::{m}({}, {})", a.php, f.php),
                     Ty::union([narrowed, Ty::Undefined]),

@@ -522,7 +522,7 @@ final class RequestRules {
 			// It may answer the next visitor otherwise.
 			Cache::ask();
 		}
-		$headers = self::given( self::$plain ? self::plain_headers() : self::sent() );
+		$headers = self::given( self::received() );
 		$text    = RouteRequest::query( Address::text( $address->pairs() ) );
 		$host    = $address->host();
 		$url     = 'https://' . $host . $address->path . ( '' === $text ? '' : '?' . $text );
@@ -649,9 +649,9 @@ final class RequestRules {
 		return $headers;
 	}
 
-	/** What a visitor with no cookies sends. */
-	private static function plain_headers(): array {
-		return array(
+	/** The headers of this request, or what a visitor with no cookies sends. */
+	private static function received(): array {
+		return ! self::$plain ? self::sent() : array(
 			'accept' => 'text/html',
 			'host'   => (string) wp_parse_url( home_url( '/' ), PHP_URL_HOST ),
 		);
@@ -659,7 +659,7 @@ final class RequestRules {
 
 	/** Gives the rest of the request what the proxy changed. */
 	private static function pass_on( array $answer ): void {
-		$headers = $answer['request'] ?? self::given( self::$plain ? self::plain_headers() : self::sent() );
+		$headers = $answer['request'] ?? self::given( self::received() );
 		$made    = array();
 		foreach ( $answer['headers'] as [$name, $line] ) {
 			if ( 'set-cookie' === $name ) {
@@ -734,7 +734,7 @@ final class RequestRules {
 
 	/** The request's headers as the app reads them. @return array<string, string> */
 	public static function seen(): array {
-		return self::$seen[0] ?? ( self::$plain ? self::plain_headers() : self::sent() );
+		return self::$seen[0] ?? self::received();
 	}
 
 	/** `headers()` in compiled code. */

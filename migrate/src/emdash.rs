@@ -6,7 +6,7 @@ mod schema;
 #[cfg(test)]
 mod tests;
 
-use crate::config::{Entry, Failure, Report, Source, entry, fail, input, io, pointer};
+use crate::config::{Entry, Failure, Source, entry, fail, input, io, pointer};
 use crate::project;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -47,16 +47,9 @@ pub fn cli(args: &[String]) -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     }
-    let out = Path::new(output);
-    let mut report = Report::new("emdash");
-    match project::unused_output(out)
-        .and_then(|()| candidate(Path::new(source), media, frontend, &mut report.entries))
-        .and_then(|files| if dry { Ok(()) } else { project::write(out, &files) })
-    {
-        Ok(()) => report.status = if dry { "dry-run" } else { "written" },
-        Err(error) => report.errors.push(error),
-    }
-    report.emit()
+    project::convert("emdash", Path::new(output), dry, |entries| {
+        candidate(Path::new(source), media, frontend, entries)
+    })
 }
 
 fn text<'a>(item: &'a Value, key: &str, at: &str) -> Result<&'a str, Failure> {

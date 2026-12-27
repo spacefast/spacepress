@@ -1088,15 +1088,8 @@ final class PublicFiles {
 		if ( in_array( strtolower( $segments[1] ), self::WELL_KNOWN, true ) ) {
 			return null;
 		}
-		if ( $index ) {
-			$segments[] = 'index.html';
-		}
-		$name = (string) end( $segments );
-		if ( self::is_refused_name( $name ) ) {
-			return null;
-		}
 
-		return implode( '/', $segments );
+		return self::joined( $segments, $index );
 	}
 
 	/**
@@ -1138,15 +1131,17 @@ final class PublicFiles {
 		if ( in_array( $first, $reserved, true ) || str_starts_with( $first, 'wp-' ) ) {
 			return null;
 		}
+
+		return self::joined( $segments, $index );
+	}
+
+	/** @param list<string> $segments */
+	private static function joined( array $segments, bool $index ): ?string {
 		if ( $index ) {
 			$segments[] = 'index.html';
 		}
-		$name = (string) end( $segments );
-		if ( self::is_refused_name( $name ) ) {
-			return null;
-		}
 
-		return implode( '/', $segments );
+		return self::is_refused_name( (string) end( $segments ) ) ? null : implode( '/', $segments );
 	}
 
 	/** @return ?list<string> */

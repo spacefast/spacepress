@@ -132,7 +132,5 @@ export function usePeople( { on, postType, postId, onVersions }: { on: boolean; 
 			if ( user !== me && ! people.some( ( person ) => person.user === user ) ) people.push( { user, name, avatar, color: colorOf( user ), page: at, here: false } );
 		}
 	}
-	return { enabled, access, connection, people, page };
+	return { access, people, me };
 }
-
-export type People = ReturnType< typeof usePeople >;

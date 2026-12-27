@@ -1,7 +1,7 @@
 // Markdown routes are native WordPress Pages. Leave the body and YAML text to
 // the page.md compiler, which turns a leading heading into the Page title.
 import { ImportError } from './ast.mjs';
-import { astroPageFile, validatePath } from './astro-paths.mjs';
+import { astroPageFile, pageParts, validatePath } from './astro-paths.mjs';
 import { mdxRuns } from './mdx.mjs';
 
 function markdown(text) {
@@ -40,8 +40,7 @@ function markdown(text) {
 }
 
 export function markdownPage(plan, file) {
-  const parts = file.slice('src/pages/'.length, -'.md'.length).split('/');
-  if (parts.at(-1) === 'index') parts.pop();
+  const parts = pageParts(file);
   validatePath(parts);
   const { content, hideTitle } = markdown(plan.project.read(file));
   const output = astroPageFile(plan, file, parts, { hideTitle });

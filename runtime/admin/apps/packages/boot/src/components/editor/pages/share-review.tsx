@@ -8,13 +8,12 @@ import { store as noticesStore } from '@wordpress/notices';
 import { useNavigate } from '@wordpress/route';
 import { errorMessage } from '@spacepress-admin/admin-toolkit';
 import { coedited } from '../together/rooms';
-import { textOf } from '../together/settle';
+import { REST } from '../studio/held';
+import { changeOf } from '../together/settle';
 import { seenRecords } from './workspace';
 
 type Change = { name: string; key: number | string; title: string };
-type Edits = Record< string, unknown > & { content?: unknown };
 
-const PATHS: Record< string, string > = { page: 'pages', sp_tsx_page: 'sp-tsx-pages', sp_tsx_text: 'sp-tsx-text' };
 const REVIEWS = '/spacepress-admin/v1/reviews';
 
 /** Sends the saves that Save would send, to be kept in a review instead. Edits stay until every one is there. */
@@ -25,7 +24,7 @@ export function ShareReview( { close }: { close: () => void } ) {
 	const { clearEntityRecordEdits } = useDispatch( coreStore );
 	const dirty = useSelect( ( select ) => select( coreStore ).__experimentalGetDirtyEntityRecords(), [] );
 	const changes: Change[] = dirty.flatMap( ( { kind, name, key, title } ) =>
-		kind === 'postType' && key !== undefined && Object.hasOwn( PATHS, name ) ? [ { name, key, title: title || __( '(no title)', 'spacepress-admin' ) } ] : [] );
+		kind === 'postType' && key !== undefined && Object.hasOwn( REST, name ) ? [ { name, key, title: title || __( '(no title)', 'spacepress-admin' ) } ] : [] );
 	const others = dirty.length - changes.length;
 	const [ title, setTitle ] = useState( '' );
 	const [ sharing, setSharing ] = useState( false );
@@ -36,13 +35,10 @@ export function ShareReview( { close }: { close: () => void } ) {
 		setSharing( true );
 		setError( '' );
 		try {
-			const core = registry.select( coreStore );
 			const { id } = await apiFetch< { id: number } >( { path: REVIEWS, method: 'POST', data: { title: title.trim() } } );
 			for ( const { name, key } of changes ) {
-				const edits = core.getEntityRecordNonTransientEdits( 'postType', name, key ) as Edits;
-				// Gutenberg writes blocks out as text only when they are sent.
-				const data = 'content' in edits ? { ...edits, content: textOf( registry, name, key, edits.content, coedited( name ) ) } : edits;
-				await apiFetch( { path: `/wp/v2/${ PATHS[ name ] }/${ key }`, method: 'POST', data: { ...data, sp_review: id } } );
+				const { data } = changeOf( registry, name, key );
+				await apiFetch( { path: `/wp/v2/${ REST[ name ] }/${ key }`, method: 'POST', data: { ...data, sp_review: id } } );
 			}
 			await apiFetch( { path: `${ REVIEWS }/${ id }/seal`, method: 'POST', data: { count: changes.length } } );
 			// In one step, and not one that Undo could have made.

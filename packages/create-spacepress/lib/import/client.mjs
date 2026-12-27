@@ -196,6 +196,7 @@ export function browserModule(plan, file, { prepare } = {}) {
     }
     const table = { ...NEXT, ...PAGES, ...GOOGLE, ...TANSTACK }[spec];
     const lines = new Map();
+    const take = (from, name, local, type = '') => (lines.get(from) ?? lines.set(from, []).get(from)).push(`${type}${name}${name === local ? '' : ` as ${local}`}`);
     const missing = [];
     const stand = STANDS[spec];
     if (item.source === 'tailwindcss/tailwind.css') missing.push(item.source);
@@ -207,13 +208,13 @@ export function browserModule(plan, file, { prepare } = {}) {
         if (from === GOOGLE_SHIM) plan.googleShim = true;
         if (spec === 'next/link' || MOVES.has(table[name])) plan.moves = true;
         if (from === PAGES_SHIM) plan.pagesShim = true;
-        (lines.get(from) ?? lines.set(from, []).get(from)).push(table[name] === local ? local : `${table[name]} as ${local}`);
+        take(from, table[name], local);
       } else if (runs(specifier)) missing.push(name ?? '*');
       else if (spec === 'next/router' && name === 'NextRouter') {
         plan.pagesShim = true;
-        (lines.get(PAGES_SHIM) ?? lines.set(PAGES_SHIM, []).get(PAGES_SHIM)).push(local === name ? 'type NextRouter' : `type NextRouter as ${local}`);
-      } else if (OWN_TYPES[spec]?.includes(name)) (lines.get(stand) ?? lines.set(stand, []).get(stand)).push(`type ${name}${name === local ? '' : ` as ${local}`}`);
-      else if (TYPES.has(name)) (lines.get(SHIM) ?? lines.set(SHIM, []).get(SHIM)).push(`type ${name}${name === local ? '' : ` as ${local}`}`);
+        take(PAGES_SHIM, name, local, 'type ');
+      } else if (OWN_TYPES[spec]?.includes(name)) take(stand, name, local, 'type ');
+      else if (TYPES.has(name)) take(SHIM, name, local, 'type ');
     }
     if (item.dynamic || item.node.type !== 'ImportDeclaration' || missing.length) {
       plan.block(at(node), `browser code uses ${missing.join(', ') || 'an import'} from ${item.source}, which has no equivalent in a SpacePress island`);

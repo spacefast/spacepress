@@ -2,13 +2,12 @@
 // [param] segment can become a runtime expression, never source frontmatter.
 import { posix } from 'node:path';
 import { Code, ImportError, source } from './ast.mjs';
-import { validatePath } from './astro-paths.mjs';
+import { pageParts, validatePath } from './astro-paths.mjs';
 import { claimRoute } from './claim.mjs';
 import { paramsType } from './route.mjs';
 
 export function serverRoute(file, statement) {
-  const parts = file.slice('src/pages/'.length, -posix.extname(file).length).split('/');
-  if (parts.at(-1) === 'index') parts.pop();
+  const parts = pageParts(file);
   const params = Object.create(null);
   validatePath(parts.map((part) => {
     if (!/[\[\]]/.test(part)) return part;

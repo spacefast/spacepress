@@ -70,6 +70,8 @@ export const unwrap = (node) => {
   return node;
 };
 export const isFunction = (node) => ['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'].includes(node?.type);
+/** The name that `export const x`, `export function x` or `export type x` declares. */
+export const exportedName = (statement) => statement.type === 'ExportNamedDeclaration' ? statement.declaration?.id?.name ?? statement.declaration?.declarations?.[0].id.name : undefined;
 export const attribute = (element, name) => element.openingElement.attributes.find((item) => item.name?.name === name);
 export const tagName = (element) => {
   const { name } = element.openingElement;

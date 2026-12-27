@@ -144,35 +144,26 @@ export function useClear( { on, stage, body, narrow, makeRoom }: {
 			ask( 'caret', 0 );
 		};
 		const typed = () => { type(); follow(); };
-		window.addEventListener( 'pointerdown', grab, true );
-		doc.addEventListener( 'pointerdown', press, true );
+		const events = new AbortController();
+		const { signal } = events;
+		const early = { capture: true, signal };
+		window.addEventListener( 'pointerdown', grab, early );
+		doc.addEventListener( 'pointerdown', press, early );
 		// The settings can come up under the pointer before it is lifted, and get the rest of the press.
 		for ( const target of [ doc, window ] ) {
-			target.addEventListener( 'pointerup', lift, true );
-			target.addEventListener( 'pointercancel', cancel, true );
+			target.addEventListener( 'pointerup', lift, early );
+			target.addEventListener( 'pointercancel', cancel, early );
 		}
-		doc.addEventListener( 'keydown', type, true );
-		doc.addEventListener( 'input', typed, true );
-		doc.addEventListener( 'selectionchange', follow );
-		doc.addEventListener( 'touchmove', cancel, { passive: true } );
-		stage.addEventListener( 'touchmove', cancel, { passive: true } );
-		doc.addEventListener( 'wheel', cancel, { passive: true } );
-		stage.addEventListener( 'wheel', cancel, { passive: true } );
+		doc.addEventListener( 'keydown', type, early );
+		doc.addEventListener( 'input', typed, early );
+		doc.addEventListener( 'selectionchange', follow, { signal } );
+		for ( const target of [ doc, stage ] ) {
+			target.addEventListener( 'touchmove', cancel, { passive: true, signal } );
+			target.addEventListener( 'wheel', cancel, { passive: true, signal } );
+		}
 		return () => {
 			clearTimeout( state.timer );
-			window.removeEventListener( 'pointerdown', grab, true );
-			doc.removeEventListener( 'pointerdown', press, true );
-			for ( const target of [ doc, window ] ) {
-				target.removeEventListener( 'pointerup', lift, true );
-				target.removeEventListener( 'pointercancel', cancel, true );
-			}
-			doc.removeEventListener( 'keydown', type, true );
-			doc.removeEventListener( 'input', typed, true );
-			doc.removeEventListener( 'selectionchange', follow );
-			doc.removeEventListener( 'touchmove', cancel );
-			stage.removeEventListener( 'touchmove', cancel );
-			doc.removeEventListener( 'wheel', cancel );
-			stage.removeEventListener( 'wheel', cancel );
+			events.abort();
 		};
 	}, [ on, body, stage, ask ] );
 

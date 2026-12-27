@@ -4,6 +4,7 @@ import type { useRegistry } from '@wordpress/data';
 import isEqual from 'fast-deep-equal';
 import { pageKey } from '../pages/workspace';
 import { DOCUMENT, rawOf, withToken } from '../studio/held';
+import { coedited } from './rooms';
 
 type Registry = ReturnType< typeof useRegistry >;
 type Row = Record< string, unknown >;
@@ -34,6 +35,14 @@ export function textOf( registry: Registry, name: string, id: number | string, c
 	const record = registry.select( coreStore ).getEditedEntityRecord( 'postType', name, id ) as { blocks?: Block[] } | false;
 	if ( shared && record && record.blocks ) return serializeAndClean( record.blocks );
 	return typeof content === 'function' ? ( content as ( record: unknown ) => string )( record ) : content;
+}
+
+/** What a record's unsaved edits are, and what a save would send of them. */
+export function changeOf( registry: Registry, name: string, id: number | string ) {
+	const edits = registry.select( coreStore ).getEntityRecordNonTransientEdits( 'postType', name, id ) as Row & { content?: unknown };
+	// Gutenberg writes blocks out as text only when they are sent.
+	const data: typeof edits = 'content' in edits ? { ...edits, content: textOf( registry, name, id, edits.content, coedited( name ) ) } : edits;
+	return { edits, data };
 }
 
 const looked = new Map< string, unknown[] >();

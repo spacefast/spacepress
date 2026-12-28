@@ -1,7 +1,10 @@
 // Stylesheets and static assets that components and pages import (docs/pages.md, "Assets").
 // `spacepress build` copies each one into `sp/app/assets/` under a content-hashed name served from `wp-content/`.
 
-/** A CSS module: each class selector, renamed `<file stem>_<class>`. */
+/**
+ * A CSS module: each class selector, renamed `<file stem>_<class>`. A class that `composes` others
+ * is all of their names, separated by spaces.
+ */
 declare module "*.module.css" {
   const classes: { readonly [className: string]: string };
   export default classes;

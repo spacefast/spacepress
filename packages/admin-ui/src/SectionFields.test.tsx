@@ -90,6 +90,13 @@ describe("content that other pages show too", () => {
     expect(within(group).getByRole("button", { name: "History of Closing banner 11" })).toBeInTheDocument();
   });
 
+  it("keeps two of the same name apart", () => {
+    const named = (id: number) => ({ ...shared, id });
+    const two = { ...mixed, link_url_1: { ...mixed.link_url_1, shared: named(11) }, link_text_1: { ...mixed.link_text_1, shared: named(12) } };
+    render(<SectionFields {...props} fields={two} active={{ path: "heading_1" }} renderShared={({ id }) => <button type="button">{`History ${id}`}</button>} />);
+    expect(screen.getAllByRole("region", { name: "Closing banner" }).map((group) => within(group).getByRole("button", { name: /^History/ }).textContent)).toEqual(["History 11", "History 12"]);
+  });
+
   it("is marked in the outline where it is a whole section", () => {
     render(<SectionFields {...props} fields={{ ...mixed, heading_2: { ...fields.heading_2!, shared }, plans: { ...fields.plans!, shared } }} />);
     const [own, whole] = within(screen.getByRole("list", { name: "Page sections" })).getAllByRole("button");

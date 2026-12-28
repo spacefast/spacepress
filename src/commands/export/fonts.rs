@@ -16,6 +16,19 @@ use super::{asset_file, write};
 
 type Edit = (usize, usize, String);
 
+/// Splices non-overlapping byte edits, in ascending order, into `text`.
+fn rewrite_ranges(text: &str, edits: &[Edit]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for (start, end, replacement) in edits {
+        out.push_str(&text[at..*start]);
+        out.push_str(replacement);
+        at = *end;
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
 struct Link {
     url: Url,
     range: Range<usize>,
@@ -203,7 +216,7 @@ pub(super) fn optimize(
         }
         if !edits.is_empty() {
             edits.sort_by_key(|e| e.0);
-            write(&path, crate::css::rewrite_ranges(&html, &edits).as_bytes())?;
+            write(&path, rewrite_ranges(&html, &edits).as_bytes())?;
         }
     }
     Ok(export.emitted.len())
@@ -280,7 +293,7 @@ impl Export<'_> {
         let mut originals = BTreeSet::new();
         self.visit(sheet.statements, css, base, &mut edits, &mut originals)?;
         Ok(Sheet {
-            css: format!("{bom}{}", crate::css::rewrite_ranges(css, &edits)),
+            css: format!("{bom}{}", rewrite_ranges(css, &edits)),
             originals,
         })
     }

@@ -15,7 +15,7 @@
 	const { BlockControls, InnerBlocks, InspectorControls, LinkControl, MediaUpload, MediaUploadCheck, useBlockProps } = wp.blockEditor;
 	const { BaseControl, Button, Notice, PanelBody, Popover, SelectControl, Spinner, TextControl, ToggleControl, ToolbarButton, ToolbarDropdownMenu, ToolbarGroup, __experimentalVStack: VStack } = wp.components;
 	const { resolveSelect, select, useSelect } = wp.data;
-	const { __ } = wp.i18n;
+	const { __, sprintf } = wp.i18n;
 
 	// A page's block names the copy it was read from (`_rev`), and keeps that name after a save. A save
 	// goes out as that copy, or as what this tab's own saves made of it. The record can't tell: it may
@@ -155,11 +155,15 @@
 		const grouped = wp.hooks.applyFilters('spacepress.blockFields', null, {
 			fields: spec.fields, sections: spec.sections, required: spec.required, held: spec.held, values: attributes, createItem: inline.empty, ...view,
 		});
+		const held = spec.held?.map((name) => el('p', { key: 'held:' + name }, sprintf(
+			/* translators: %s: Name of shared content, such as Closing banner. */
+			__("Saved edits to %s aren't shown, because its code changed before they were synced. Run spacepress sync to review them."), name
+		)));
 		return el(
 			Fragment,
 			null,
 			toolbar.length ? el(BlockControls, null, el(ToolbarGroup, null, toolbar)) : null,
-			el(InspectorControls, null, grouped ?? el(PanelBody, { title: blockTitle(spec.tag) }, el(VStack, { spacing: 4 }, controls)))
+			el(InspectorControls, null, grouped ?? el(PanelBody, { title: blockTitle(spec.tag) }, el(VStack, { spacing: 4 }, held, controls)))
 		);
 	}
 

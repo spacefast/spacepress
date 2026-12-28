@@ -1,5 +1,5 @@
 [workspace]
-members = ["migrate"]
+members = ["crates/spacepress-css", "migrate"]
 default-members = ["."]
 resolver = "3"
 
@@ -26,7 +26,8 @@ http-body-util = { version = "0.1", optional = true }
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp"], optional = true }
 imagesize = "0.15.0"
 indexmap = "2.15.0"
-oxc-css-parser = "0.0.29"
+# Finds the exact bytes of `@font-face` rules for the static exporter (src/commands/export/fonts.rs).
+oxc-css-parser = { version = "0.0.29", optional = true }
 oxc_allocator = "=0.162.0"
 oxc_ast = "=0.162.0"
 oxc_ast_visit = "=0.162.0"
@@ -43,6 +44,8 @@ ryu-js = "1.0.4"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 sha2 = "0.11.3"
+# The stylesheets components and pages import.
+spacepress-css = { path = "crates/spacepress-css" }
 # The Open Graph card renderer (`spacepress::og`, the `og` feature): native only, never in the wasm build.
 takumi = { version = "=2.23.2", default-features = false, features = ["raster-backend", "svg-source", "woff2", "png", "jpeg", "webp"], optional = true }
 flate2 = { version = "1.1.11", optional = true }
@@ -103,7 +106,7 @@ minify = ["dep:oxc_minifier", "dep:oxc_codegen"]
 typecheck = ["host", "dep:flate2", "dep:tsrs_ast", "dep:tsrs_compiler", "dep:tsrs_core", "dep:tsrs_module", "dep:tsrs_scanner", "dep:tsrs_tsoptions", "dep:tsrs_vfs"]
 # Renders Open Graph cards with takumi (`spacepress::og`).
 og = ["dep:takumi", "dep:html5gum"]
-cli = ["dep:tokio", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "host", "typecheck", "dep:flate2", "dep:oxc_semantic", "dep:tempfile", "dep:ureq", "dep:zip", "dep:skera", "skrifa/default", "dep:ttf2woff2", "wuff/z"]
+cli = ["dep:oxc-css-parser", "dep:tokio", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "host", "typecheck", "dep:flate2", "dep:oxc_semantic", "dep:tempfile", "dep:ureq", "dep:zip", "dep:skera", "skrifa/default", "dep:ttf2woff2", "wuff/z"]
 
 # oxc_transformer reaches oxc-browserslist through oxc_compat; its wasm32 build imports js-sys and
 # wasm-bindgen functions no SpacePress wasm host provides. SpacePress never resolves a browserslist query, so

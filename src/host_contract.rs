@@ -81,7 +81,7 @@ pub const HOOKS: &[(&str, &str, &str)] = &[
     (
         "sp_purge_urls",
         "action",
-        "the root-relative URLs a committed content write changed, for a host's page cache, each with the query string a page was cached under (only parameters the page declares as `search`; a request with any other parameter is answered `private, no-store` and never named here); `/*` after a new build goes live",
+        "the root-relative URLs a committed content write changed, for a host's page cache, each with the query string a page was cached under (only parameters the page declares as `search`; a request with any other parameter is answered `private, no-store` and never named here); `/*` after a new build goes live, when every page may have changed, and in place of more than 200 paths. A second argument has the paths that changed when `/*` only stands for too many of them",
     ),
     (
         "sp_private_probe_url",
@@ -117,6 +117,11 @@ pub const HOOKS: &[(&str, &str, &str)] = &[
         "sp_host_label",
         "filter",
         "optional: the host's name as the Users screen and its refusals show it (\"Managed by %s\", \"Space members are managed in %s.\"), as plain text; defaults to the `SP_HOST_LABEL` constant, and without either the screen says \"the host\" and `sp_account.managed_by` is `null`",
+    ),
+    (
+        "sp_sync_command",
+        "filter",
+        "the command that pulls edits to pages and their text into the project, as SpacePress names it when such edits stop a sync or a push. Defaults to `spacepress sync`; a host with a CLI of its own returns that CLI's command as plain text",
     ),
     (
         "sp_members_url",

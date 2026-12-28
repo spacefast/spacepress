@@ -108,7 +108,7 @@ and withdrawing the asset pool, so the prebuild skips its own asset copy.
 | `sp_image_allowed` | filter | veto a managed card with `false` when the source page or image is restricted. Receives the current decision and the page and image paths, including any home subdirectory |
 | `sp_image_cache_dir` | filter | a dedicated private directory for revocable generated images, isolated by site and preview. It must never be directly web-accessible |
 | `sp_mail_transport` | filter | Receives the current result and a normalized `mail.send` message. Optional `attachments` contain `{ filename, contentType, contentBase64 }` with standard padded base64. Return `true` after sending the entire message including attachments, `false` or throw to retry, or return `null` to let WordPress send it through `wp_mail()`. |
-| `sp_purge_urls` | action | the root-relative URLs a committed content write changed, for a host's page cache, each with the query string a page was cached under (only parameters the page declares as `search`; a request with any other parameter is answered `private, no-store` and never named here); `/*` after a new build goes live |
+| `sp_purge_urls` | action | the root-relative URLs a committed content write changed, for a host's page cache, each with the query string a page was cached under (only parameters the page declares as `search`; a request with any other parameter is answered `private, no-store` and never named here); `/*` after a new build goes live, when every page may have changed, and in place of more than 200 paths. A second argument has the paths that changed when `/*` only stands for too many of them |
 | `sp_private_probe_url` | filter | the URL the private-files probe fetches, when the public URL is not reachable from the server |
 | `sp_private_dir` | filter | optional: the directory private files (`files()` buckets with local uploads) are kept in, outside anything the web server serves. Returning one replaces `wp-content/uploads/spacepress-private`, its `.htaccess` and the probe: the host vouches that the directory is never served directly. Set it before a site stores any private file; files already under the default directory are not moved |
 | `sp_prebuild_url` | filter | the URL a prebuilt page is rendered from, when the site cannot reach its own address (`output: "server"` with `prerender`) |
@@ -116,6 +116,7 @@ and withdrawing the asset pool, so the prebuild skips its own asset copy.
 | `sp_identity_provider_account` | filter | the WordPress user an external identity signs in to the first time, with `($userId, $issuer, $subject, $provider)`: return a user the host already keeps for that person (a Space member), or `0` to let SpacePress Identity create an app user; never matched by email |
 | `sp_member_role` | filter | a Space member's role as the host names it, with `($role, $userId)`, shown read-only on the Users screen; members are the `wp_users` rows with `_spacefast_principal_kind` user meta (`_spacefast_principal_avatar_url` is their avatar) |
 | `sp_host_label` | filter | optional: the host's name as the Users screen and its refusals show it ("Managed by %s", "Space members are managed in %s."), as plain text; defaults to the `SP_HOST_LABEL` constant, and without either the screen says "the host" and `sp_account.managed_by` is `null` |
+| `sp_sync_command` | filter | the command that pulls edits to pages and their text into the project, as SpacePress names it when such edits stop a sync or a push. Defaults to `spacepress sync`; a host with a CLI of its own returns that CLI's command as plain text |
 | `sp_members_url` | filter | where the host manages the Space's members, with `($url, $userId)`, linked from a member's row |
 | `sp_admin_frame_ancestors` | filter | the `frame-ancestors` sources SpacePress Admin sends (default `'self'`; none on a managed build, where the host's own policy applies); the admin never sends `X-Frame-Options` |
 | `sp_identity_rest_cookie_auth` | filter | lets the identity session cookie authenticate the app's REST API (a host serving its own frontend) |
@@ -191,6 +192,7 @@ the ordinary 35-character limit shown below.
     "sp_identity_provider_account",
     "sp_member_role",
     "sp_host_label",
+    "sp_sync_command",
     "sp_members_url",
     "sp_admin_frame_ancestors",
     "sp_identity_rest_cookie_auth",

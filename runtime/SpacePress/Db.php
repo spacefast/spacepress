@@ -886,6 +886,7 @@ final class Db {
 	 * Evaluate the rule once and return reusable access helpers without executing SQL:
 	 * - `guards`: the evaluated filter/predicate guards
 	 * - `check`: exact-ID check (`WHERE pk = ?`), never materializes the full table
+	 * - `among`: the ids of a list that the guards cover, in one query; an id left out may still pass `check`
 	 * - `hasAny`: existence check (`LIMIT 1`), never materializes the full table
 	 * - `clauses`: SQL JOIN/WHERE clauses against an external root alias (`WP_Query`, `WP_Term_Query`, `WP_User_Query`)
 	 * - `all`: full key list (only for explicit `CoreAccess::keys()` callers)
@@ -895,6 +896,7 @@ final class Db {
 	 * @return ?array{
 	 *   guards: list<array|SqlPredicate>,
 	 *   check: \Closure(int|string): bool,
+	 *   among: \Closure(list<int|string>): list<int|string>,
 	 *   hasAny: \Closure(): bool,
 	 *   clauses: \Closure(string, bool=): array{joins: string, where: string, orderBy: list<string>, params: list<int|float|string|null>, joinPrefix: string},
 	 *   all: \Closure(): list<int|string>
@@ -943,6 +945,7 @@ final class Db {
 
 				return $this->keys_matching( $collection, array( $pk => $id ), array( ...$rule_guards, ...$store_guards ) ) !== array();
 			},
+			'among'   => fn ( array $ids ): array => $this->keys_matching( $collection, array( $pk => array( 'in' => $ids ) ), $guards ),
 			'hasAny'  => fn (): bool => $this->keys_matching_limit( $collection, $guards, 1 ) !== array(),
 			'clauses' => fn ( string $root_alias, bool $include_base_where = true ): array => $this->current(
 				fn (): array => Sql::clauses( $this->schema, $this->store, $collection, $root_alias, array(), '', $guards, null, $include_base_where )

@@ -15,7 +15,7 @@ export async function archive({ binary, target, output, revision, workingTree = 
   const version = await releaseVersion();
   await assertReleaseSources({
     revision, workingTree, label: 'Compiler/runtime',
-    inputs: ['types', 'src', 'runtime', 'scripts', 'packages/frontend', 'build.rs', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain', 'LICENSE', 'LICENSING.md', 'licenses'],
+    inputs: ['types', 'src', 'crates', 'runtime', 'scripts', 'packages/frontend', 'build.rs', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain', 'LICENSE', 'LICENSING.md', 'licenses'],
   });
   if (!(await lstat(binary)).isFile()) throw new Error('Release binary must be a regular file.');
   const name = assetName({ version, target });

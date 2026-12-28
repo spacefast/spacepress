@@ -6,25 +6,6 @@
  */
 
 /**
- * Add delete warning labels to taxonomy objects.
- *
- * @param object $labels    Taxonomy labels object.
- * @return object Modified labels object.
- */
-function sp_admin_add_category_labels( $labels ) {
-	$labels->delete_warning = sprintf(
-		/* translators: %s: Default category. */
-		__( 'Deleting a category does not delete the posts in that category. Instead, posts that were only assigned to the deleted category are set to the default category %s. The default category cannot be deleted.', 'spacepress-admin' ),
-		/** This filter is documented in wp-includes/category-template.php */
-		// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
-		'<strong>' . apply_filters( 'the_category', get_cat_name( get_option( 'default_category' ) ), '', '' ) . '</strong>'
-	);
-
-	return $labels;
-}
-add_filter( 'taxonomy_labels_category', 'sp_admin_add_category_labels', 10, 1 );
-
-/**
  * Automatically ensure unique slugs when creating terms via the REST API.
  *
  * The Gutenberg data store sends the slug provided in the form straight to the REST API.

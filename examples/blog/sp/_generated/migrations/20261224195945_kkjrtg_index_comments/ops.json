@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "id": "20261224195945_kkjrtg_index_comments",
+  "ops": [
+    {
+      "op": "addIndex",
+      "table": "comments",
+      "index": {
+        "name": "postId_ref_idx",
+        "unique": false,
+        "columns": [
+          "postId"
+        ]
+      }
+    },
+    {
+      "op": "updateTableMeta",
+      "table": "comments",
+      "meta": {
+        "addRefIndexed": [
+          "postId"
+        ]
+      }
+    }
+  ]
+}

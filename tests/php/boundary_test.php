@@ -95,12 +95,16 @@ $root    = realpath( __DIR__ . '/../../runtime' );
 // The offline WP-CLI runner and the host-configured image renderer each
 // have one launch site. Keep every other process and engine call forbidden.
 $runners = array( 'SpacePress/Deployment/Local.php', 'SpacePress/Render/ImageRenderer.php' );
-$files   = new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $root, FilesystemIterator::SKIP_DOTS ) );
+$files   = new AppendIterator();
+// The app plugin's own two PHP files are the compiler's templates.
+foreach ( array( $root, dirname( $root ) . '/src/app_plugin' ) as $folder ) {
+	$files->append( new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $folder, FilesystemIterator::SKIP_DOTS ) ) );
+}
 foreach ( $files as $file ) {
 	if ( ! $file->isFile() || $file->getExtension() !== 'php' ) {
 		continue;
 	}
-	$relative = substr( $file->getPathname(), strlen( $root ) + 1 );
+	$relative = str_replace( array( $root . '/', dirname( $root ) . '/' ), '', $file->getPathname() );
 	$tokens   = token_get_all( file_get_contents( $file->getPathname() ) );
 	eq( $relative . ' process boundary', processCalls( $tokens ), in_array( $relative, $runners, true ) ? array( 'proc_open' ) : array() );
 	$engines = array_filter(

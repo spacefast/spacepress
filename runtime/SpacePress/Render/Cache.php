@@ -46,6 +46,8 @@ final class Cache {
 
 	/** The edge window for a cacheable page, in seconds; `sp_app_cache_window` changes it. */
 	public const WINDOW = 300;
+	/** Seconds a page that shows a private file's link may be shared: the link works for `Files::TTL`. */
+	private const EXPIRING = 60;
 	/** Rows recorded per render; a page that reads more records its kinds as listings. */
 	public const MAX_IDS = 500;
 	/**
@@ -127,6 +129,23 @@ final class Cache {
 	/** What the page shows is out of date at $until: no shared cache may keep this response longer, whatever a filter says. */
 	public static function limit( int $until ): void {
 		self::$until = min( $until, self::$until ?? $until );
+	}
+
+	/**
+	 * The page shows a link that works for a few minutes ({@see \SpacePress\Media\Files::present()}). Batcache
+	 * may keep it for one of them. The WP Cloud edge may not, as it can serve a copy past its `s-maxage`
+	 * (`Wp\PageCaches`), and nor may a prebuilt file. A feed that shows one is not shared at all.
+	 */
+	public static function expiring(): void {
+		self::limit( time() + self::EXPIRING );
+		headers_sent() || header( self::EDGE_HEADER . ': no-cache' );
+		self::feeding() && self::guard( self::PRIVATE, false );
+		Prebuilt::unrecorded( Prebuilt::EXPIRING );
+	}
+
+	/** Whether WordPress is printing a feed that shared caches may keep: its open answer has no policy of ours ({@see guard()}). */
+	public static function feeding(): bool {
+		return null !== self::$answer && null === self::$answer[1];
 	}
 
 	public static function limited(): bool {
@@ -477,7 +496,7 @@ final class Cache {
 	 * its key and Batcache keys a page without its query, so the untagged URL's purge reaches them;
 	 * a cache that keys on the whole query keeps a tagged copy for one window at most.
 	 */
-	private const TRACKING = array( 'fbclid', 'gclid', 'gbraid', 'wbraid', 'dclid', 'msclkid', 'ttclid', 'twclid', 'li_fat_id', 'igshid', 'yclid', 'mc_cid', 'mc_eid', '_ga', '_gl' );
+	private const TRACKING = array( 'fbclid', 'gclid', 'gbraid', 'wbraid', 'dclid', 'msclkid', 'ttclid', 'twclid', 'li_fat_id', 'igshid', 'igsh', 'yclid', 'mc_cid', 'mc_eid', '_ga', '_gl', 'gad_source', 'gad_campaignid', 'gclsrc', 'srsltid', 'rdt_cid', 'epik', 'ScCid', '_hsenc', '_hsmi' );
 
 	/**
 	 * `$uri` without the tracking tags ({@see TRACKING}, `utm_*`) the page doesn't declare: the
@@ -753,20 +772,25 @@ final class Cache {
 	 * of failing it.
 	 */
 	private static function changed( string $key, string $item ): void {
-		$limit = \SpacePress\Wp\Purges::PURGE_LIMIT + 1;
 		\SpacePress\Wp\Purges::recorded(
-			static function () use ( $key, $item, $limit ): array {
-				$found = self::run(
-					'SELECT DISTINCT "url" FROM {reads} WHERE "kind" = ? AND ("item" = ? OR "item" = ?) LIMIT ' . $limit,
-					array( $key, '*', $item ),
-					true
-				);
-				return array(
-					...RoutePlan::urls( Plugin::instance(), $key ),
-					...array_map( static fn ( array $r ): string => self::address( (string) $r['url'] ), $found ),
-				);
-			}
+			static fn ( int $limit ): array => array(
+				...RoutePlan::urls( Plugin::instance(), $key ),
+				...self::readers( '"kind" = ? AND ("item" = ? OR "item" = ?)', array( $key, '*', $item ), $limit, true ),
+			)
 		);
+	}
+
+	/**
+	 * The recorded URLs that match, absolute, and `/*` after $limit of them: which others changed isn't known.
+	 *
+	 * @param list<string> $params
+	 * @return list<string>
+	 */
+	private static function readers( string $where, array $params, int $limit, bool $on_primary = false ): array {
+		$found = self::run( 'SELECT DISTINCT "url" FROM {reads} WHERE ' . $where . ' LIMIT ' . ( $limit + 1 ), $params, $on_primary );
+		$urls  = array_map( static fn ( array $r ): string => self::address( (string) $r['url'] ), $found );
+
+		return count( $found ) > $limit ? array( ...$urls, '/*' ) : $urls;
 	}
 
 	/**
@@ -774,16 +798,14 @@ final class Cache {
 	 * pages that listed the kind (`*`). For a change that only shows where the item is shown (its
 	 * thread), not in a listing.
 	 *
-	 * @return list<string> absolute URLs, each recorded page at its one address
+	 * @return list<string> absolute URLs, each recorded page at its one address ({@see readers()})
 	 */
 	public static function itemUrls( string $collection, int|string $id ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( ! self::listening() ) {
 			return array();
 		}
-		$limit = \SpacePress\Wp\Purges::PURGE_LIMIT + 1;
-		$found = self::run( 'SELECT DISTINCT "url" FROM {reads} WHERE "kind" = ? AND "item" = ? LIMIT ' . $limit, array( $collection, (string) $id ) );
 
-		return array_map( static fn ( array $r ): string => self::address( (string) $r['url'] ), $found );
+		return self::readers( '"kind" = ? AND "item" = ?', array( $collection, (string) $id ), \SpacePress\Wp\Purges::PURGE_LIMIT );
 	}
 
 	/**

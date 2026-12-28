@@ -17,7 +17,7 @@ final class JsObject {
 	 * spl_object_id(symbol) => [symbol, value, enumerable, writable, configurable]
 	 */
 	public array $symbols = array();
-	/** @var ?array{string, array<string, string>} The component file its texts are literals of, and their fields by property. */
+	/** @var ?array<string, array{string, string}> The component file and the field of each property that is a literal of one. */
 	public ?array $copy = null;
 	/** The Symbol.toStringTag of a built-in class, which its objects inherit. */
 	public ?string $tag = null;

@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "id": "20261224200810_72dt1w_update",
+  "ops": [
+    {
+      "op": "addIndex",
+      "table": "registrations",
+      "index": {
+        "name": "memberId_ref_idx",
+        "unique": false,
+        "columns": [
+          "memberId"
+        ]
+      }
+    },
+    {
+      "op": "updateTableMeta",
+      "table": "registrations",
+      "meta": {
+        "addRefIndexed": [
+          "memberId"
+        ]
+      }
+    },
+    {
+      "op": "addIndex",
+      "table": "activity",
+      "index": {
+        "name": "eventId_ref_idx",
+        "unique": false,
+        "columns": [
+          "eventId"
+        ]
+      }
+    },
+    {
+      "op": "updateTableMeta",
+      "table": "activity",
+      "meta": {
+        "addRefIndexed": [
+          "eventId"
+        ]
+      }
+    }
+  ]
+}

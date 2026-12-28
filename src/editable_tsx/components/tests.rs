@@ -93,6 +93,14 @@ fn a_text_that_a_type_names_stays_in_code() {
         ),
         ("export const kind = f.select(['New', 'Sale']);", "New"),
         ("export type A = `${number}-${number}`;", "12-24"),
+        (
+            "export type A = `${number}-${number}`;",
+            "123456789012345678901234567890123-24",
+        ),
+        (
+            "export type A = `${number}-${number}`;",
+            "12-123456789012345678901234567890123",
+        ),
         ("export type A = `${string}x${number}`;", "Box x4"),
     ] {
         assert!(!offered(types, text), "{types}");
@@ -103,6 +111,7 @@ fn a_text_that_a_type_names_stays_in_code() {
         "export type A = `${string}`;",
         "export type A = `${number}-${number}-${number}`;",
         "export type A = `${number}x${number}`;",
+        "export type A = `${number}`;",
         "export type A = `${string}-${string}`;",
         "export const a = { New: 'New' };",
     ] {
@@ -282,13 +291,13 @@ fn writeback_changes_one_literal_of_a_component() {
 fn only_files_a_page_imports_can_be_named() {
     let dir = tempfile::tempdir().unwrap();
     let write = |file: &str, source: &str| {
-        let path = dir.path().join(file);
+        let path = dir.path().join("sp").join(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, source).unwrap();
     };
     write(
         "app/page.tsx",
-        "import { A } from \"../components/a\"; export default () => <A />;",
+        "import { A } from \"../components/a\"; import { O } from \"../../outside\"; export default () => <A />;",
     );
     write(
         "components/a.tsx",
@@ -296,9 +305,20 @@ fn only_files_a_page_imports_can_be_named() {
     );
     write("lib/words.ts", "export const WORDS = { a: \"Text\" };");
     write("components/unused.tsx", "export function U() { return <p>Text</p>; }");
-    let imported = |file: &str| imported_by_page(dir.path(), file);
+    // Next to the source root, so it is no file of the app.
+    write("../outside.tsx", "export { U } from \"./sp/components/unused\";");
+    let root = dir.path().join("sp");
+    let files = imported_by_pages(&crate::loader::Disk, &root);
+    let imported = |file: &str| files.contains(Path::new(file));
     assert!(imported("components/a.tsx") && imported("lib/words.ts"));
     assert!(!imported("components/unused.tsx") && !imported("components/none.tsx"));
+    assert_eq!(files.len(), 3);
+    // A root behind a link has the same files.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&root, dir.path().join("link")).unwrap();
+        assert_eq!(imported_by_pages(&crate::loader::Disk, &dir.path().join("link")), files);
+    }
 }
 
 #[test]
@@ -306,6 +326,7 @@ fn text_a_component_takes_is_checked_and_never_a_field_of_the_page() {
     let source = r#"export default () => <>
       <Hero id="hero" title={<>{"Publish from the AI "}<Accent>{"you already use"}</Accent>{" "}</>}
         lede="Connect once." subtitle="Own" tone={{ name: "dark" }} beneath={ok && <p>Private</p>} />
+      <Notes items={[{ intro: "First", tagline: "One" }, { intro: "Second", tagline: "Two" }]} />
       <Steps steps={[{ title: "Connect", body: "It takes a minute." }, { title: 'Publish', body: "Done." }]} />
       <Tiles entries={[...marks.map((mark) => <b>Mark</b>), { id: "one", title: "Two", footer: <a href="/a">Guide</a> }]} />
       <h1>Last</h1>{ok ? <p>One</p> : null}
@@ -326,6 +347,7 @@ fn text_a_component_takes_is_checked_and_never_a_field_of_the_page() {
         pair("text_2", "Heading"),
         pair("hero__lede_1", "Introduction"),
         pair("text_3", "Paragraph"),
+        pair("notes__items_1", "Items"),
         pair("steps__steps_1", "Steps"),
         pair("text_4", "Text"),
         pair("link_url_1", "Link address"),

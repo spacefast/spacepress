@@ -141,6 +141,32 @@ final class CoreAccess {
 		}
 	}
 
+	/**
+	 * Asks the read rule about several rows in one statement, so covers() answers for the ones it
+	 * covers without its own. A row left out keeps that check. With a post password cookie every row
+	 * does: covers() tries the password of the post it is asked about first.
+	 *
+	 * @param list<int> $ids
+	 */
+	public static function prime( string $collection, array $ids, Viewer $viewer ): void {
+		$key = self::key( $collection, 'read', $viewer );
+		$ids = array_values( array_filter( $ids, static fn ( int $id ): bool => ! isset( self::$readable[ $key ][ $id ] ) && ! isset( self::$checked[ $key ][ $id ] ) ) );
+		if ( count( $ids ) < 2 || array_key_exists( $key, self::$keys ) || WpPostStore::hasPostPassCookie() ) {
+			return;
+		}
+		$scope = self::scope( $collection, 'read', $viewer );
+		if ( ! is_array( $scope ) ) {
+			return;
+		}
+		try {
+			foreach ( array_chunk( $ids, 500 ) as $chunk ) {
+				self::readable( $collection, ( $scope['among'] )( $chunk ), $viewer );
+			}
+		} catch ( HttpError ) {
+			return; // covers() meets the same refusal and denies the row
+		}
+	}
+
 	private static function key( string $collection, string $op, Viewer $viewer ): string {
 		return serialize( array( $collection, $op, $viewer->user, $_COOKIE[ 'wp-postpass_' . COOKIEHASH ] ?? null ) );
 	}

@@ -7,6 +7,7 @@ on:
     paths:
       - 'runtime/SpacePress/**'
       - 'runtime/wp-plugin/**'
+      - 'src/app_plugin/**'
       - 'runtime/identity/**'
       - 'runtime/spacepress-plugin/**'
       - 'runtime/admin/**/*.php'
@@ -22,6 +23,7 @@ on:
     paths:
       - 'runtime/SpacePress/**'
       - 'runtime/wp-plugin/**'
+      - 'src/app_plugin/**'
       - 'runtime/identity/**'
       - 'runtime/spacepress-plugin/**'
       - 'runtime/admin/**/*.php'
@@ -87,7 +89,7 @@ jobs:
         id: php_diff
         if: github.event_name == 'pull_request'
         run: |
-          if git diff --quiet --no-renames --diff-filter=AMT HEAD^1 HEAD -- ':(glob)runtime/**/*.php'; then
+          if git diff --quiet --no-renames --diff-filter=AMT HEAD^1 HEAD -- ':(glob)runtime/**/*.php' ':(glob)src/app_plugin/*.php'; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"

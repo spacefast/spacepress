@@ -893,6 +893,32 @@ export default async function Home() {{
     assert!(!calls[0].1.contains("'body'"), "{calls:?}");
 }
 
+/// Every object in a constant gets a function of its own. Finding a free name for each one once tried
+/// every name before it, so the work grew with the square of the data.
+#[test]
+fn a_large_constant_compiles_in_linear_time() {
+    let rows: String = (0..3000)
+        .map(|i| format!("{{ title: \"Title {i}\", tags: [\"a\", \"b\"] }},\n"))
+        .collect();
+    let page = format!(
+        "const DATA = [\n{rows}];\nexport default function Home() {{\n  return <main>{{DATA.map((d) => <p>{{d.title}}</p>)}}</main>;\n}}\n"
+    );
+    let (done, built) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(move || {
+            let _ = done.send(build_php(&[
+                ("spacepress.config.ts", BASE_CONFIG),
+                ("sp/app/page.tsx", &page),
+            ]));
+        })
+        .unwrap();
+    let php = built
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("a constant with 3000 rows compiles");
+    assert!(php.contains("function captured_6001()"));
+}
+
 /// A helper called through its own method runs after the arguments, so it can read rows one of
 /// them has just stored. Those queries must keep every column the helper reads.
 #[test]

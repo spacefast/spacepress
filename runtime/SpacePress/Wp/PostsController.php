@@ -324,6 +324,9 @@ final class PostsController extends \WP_REST_Posts_Controller {
 				$page['ids']        = array();
 				$page['generation'] = CoreAccess::generation();
 				$page['rows']       = $db?->editorRows( $this->collection, $ids ) ?? array();
+				if ( rest_is_field_included( 'acf', $this->get_fields_for_response( $request ) ) ) {
+					$this->prime_references( array_filter( $page['rows'] ) );
+				}
 			}
 			if ( $page['generation'] === CoreAccess::generation() && isset( $page['rows'][ $id ] ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
 				return $page['rows'][ $id ];
@@ -332,8 +335,38 @@ final class PostsController extends \WP_REST_Posts_Controller {
 		return $db?->editorRow( $this->collection, $id );
 	}
 
+	/**
+	 * The page's references, checked together per kind: for `acf`, SCF asks check_read_permission() of
+	 * every post an item references, one by one.
+	 *
+	 * @param array<int, array> $rows
+	 */
+	private function prime_references( array $rows ): void {
+		$schema = Plugin::instance()?->schema;
+		$viewer = CoreAccess::viewer();
+		if ( null === $schema || null === $viewer ) {
+			return;
+		}
+		$ids = array();
+		foreach ( $schema->collection( $this->collection )['columns'] as $name => $column ) {
+			$target = $column['references']['collection'] ?? null;
+			if ( null === $target || ! CompositeStore::postBackedSpec( $schema->collection( $target ) ) ) {
+				continue;
+			}
+			foreach ( array_column( $rows, $name ) as $value ) {
+				foreach ( (array) $value as $id ) {
+					$ids[ $target ][ (int) $id ] = (int) $id;
+				}
+			}
+		}
+		foreach ( $ids as $target => $referenced ) {
+			CoreAccess::prime( $target, array_values( $referenced ), $viewer );
+		}
+	}
+
 	public function prepare_item_for_response( $item, $request ) {
-		$stored   = $this->stored_row( (int) $item->ID, $request );
+		// The API's own answer is Facade::spRow(), below: nothing it asks core for is made from this row.
+		$stored   = Facade::dispatching() && Facade::ITEM_FIELDS === $request['_fields'] ? null : $this->stored_row( (int) $item->ID, $request );
 		$response = $this->meta instanceof PostMeta ? $this->meta->with( (int) $item->ID, $stored, fn () => parent::prepare_item_for_response( $item, $request ) )
 			: parent::prepare_item_for_response( $item, $request );
 		// For the facade's own dispatches, SpacePress's row as this viewer reads it (field masks, system

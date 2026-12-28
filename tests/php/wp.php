@@ -345,8 +345,8 @@ PHP
 	private function appPlugin( string $repo, string $name, array $fixture ): void {
 		$plugin = "$this->content/plugins/spacepress-app-$name";
 		mkdir( "$plugin/sp/app/migrations", 0777, true );
-		file_put_contents( "$plugin/spacepress-app-$name.php", wpTemplate( "$repo/runtime/wp-plugin/spacepress-app.php", $fixture ) );
-		file_put_contents( "$plugin/uninstall.php", wpTemplate( "$repo/runtime/wp-plugin/spacepress-app-uninstall.php", $fixture ) );
+		file_put_contents( "$plugin/spacepress-app-$name.php", wpTemplate( "$repo/src/app_plugin/bootstrap.php", $fixture ) );
+		file_put_contents( "$plugin/uninstall.php", wpTemplate( "$repo/src/app_plugin/uninstall.php", $fixture ) );
 		$this->writeSchema( $fixture['schema'] );
 		$functions = $fixture['functions'] ?? '';
 		if ( ! str_starts_with( ltrim( $functions ), '<?php' ) ) {
@@ -1392,6 +1392,7 @@ function wpTemplate( string $file, array $fixture ): string {
 		'version'         => $version,
 		'schemaHash'      => substr( hash( 'sha256', json_encode( $fixture['schema'] ) ), 0, 16 ),
 		'runtimeHash'     => 'tests',
+		'license'         => '',
 	);
 	$map             = array();
 	foreach ( $vars as $k => $v ) {

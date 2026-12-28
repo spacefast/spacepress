@@ -1,3 +1,7 @@
 # Locales are turned off for apps; the test suite still exercises them.
 [env]
 SPACEPRESS_LOCALES = "1"
+
+# The browser compiler has no random source; crates/spacepress-css gives getrandom a fixed seed.
+[target.wasm32-unknown-unknown]
+rustflags = ["--cfg", 'getrandom_backend="custom"']

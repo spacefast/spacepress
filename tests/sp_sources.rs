@@ -12,6 +12,9 @@ use std::{
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/spacepress-sources");
 
+/// Stands for the planning time in plan.json, as capture.sh writes it.
+const MIGRATION_TIME: &str = "YYYYMMDDhhmmss";
+
 /// Every `<label>/<app>/` with a `sources/` capture.
 fn fixtures() -> Vec<PathBuf> {
     let mut out = Vec::new();
@@ -83,7 +86,11 @@ fn every_kept_source_compiles_against_its_baseline_with_its_committed_plan() {
         let planned: Vec<serde_json::Value> = after
             .iter()
             .filter(|(file, _)| !before.contains_key(*file))
-            .map(|(file, sql)| serde_json::json!({ "file": file, "sql": sql }))
+            .map(|(file, sql)| {
+                // A migration's ID starts with the time it was planned, which plan.json leaves out.
+                let (time, file) = file.split_at(MIGRATION_TIME.len());
+                serde_json::json!({ "file": format!("{MIGRATION_TIME}{file}"), "sql": sql.replace(time, MIGRATION_TIME) })
+            })
             .collect();
         assert_eq!(
             serde_json::Value::Array(planned.clone()),

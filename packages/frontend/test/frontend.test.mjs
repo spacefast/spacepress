@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
@@ -469,4 +469,26 @@ test('a broken file in a package stops only the pages that use it', async (t) =>
 
   await file('browser/index.ts', 'import { text } from "kit"; document.title = text();');
   await assert.rejects(buildFrontend({ root, entries, logLevel: 'silent' }), /"gone" is not exported/);
+});
+
+test("the dev server gives React files React's JSX beside the starter's tsconfig.json", async (t) => {
+  const root = await fixture(t);
+  await cp(fileURLToPath(new URL('../../create-spacepress/template/tsconfig.json', import.meta.url)), path.join(root, 'tsconfig.json'));
+  await mkdir(path.join(root, 'sp/components'));
+  // The starter's settings cover sp/ only.
+  await writeFile(path.join(root, 'sp/components/main.tsx'), 'export function Main(rest: { id: string }) { return <><b>one</b><i {...rest} key="k">two</i></>; }\n');
+  const said = [];
+  for (const method of ['log', 'warn', 'error']) t.mock.method(console, method, (...words) => said.push(words.join(' ')));
+  const dev = await serveFrontend({
+    root, entries: { main: { source: 'sp/components/main.tsx' } }, host: '127.0.0.1', site: 'http://127.0.0.1:8881',
+    reach: async ({ port }) => `http://127.0.0.1:${port}`,
+  });
+  t.after(() => dev.close());
+  const { origin, pathname } = new URL(dev.paths.main);
+  const response = await fetch(`${origin}${pathname.slice(0, pathname.indexOf('/@spacepress/'))}/sp/components/main.tsx`);
+  const text = await response.text();
+  assert.equal(response.status, 200, text);
+  assert.match(text, /react(?:_|\/)jsx-(?:dev-)?runtime/);
+  assert.doesNotMatch(text, /["']spacepress/);
+  assert.deepEqual(said.filter((line) => /dependency scan/.test(line)), []);
 });

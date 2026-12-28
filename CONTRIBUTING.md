@@ -295,7 +295,8 @@ See [Installation & Setup](www/content/docs/getting-started/installation.md) for
 | `runtime/SpacePress/` | the PHP runtime (`Wp/` is the WordPress binding) |
 | `runtime/identity/` | the `spacepress-identity` plugin and its screens |
 | `runtime/admin/` | the `spacepress-admin` plugin and its screens, emitted unless `admin: false` |
-| `runtime/wp-plugin/` | the `spacepress-runtime` and `spacepress-app` plugin templates |
+| `src/app_plugin.rs`, `src/app_plugin/` | the `spacepress-app-<name>` plugin and its PHP templates |
+| `runtime/wp-plugin/` | the `spacepress-runtime`, loader and commerce templates |
 | `runtime/client/` | the handwritten half of the typed client |
 | `types/spacepress/` | TypeScript declarations for `"spacepress"` |
 | `examples/` | todo, drive-store, docs-site, full-site, tauri-notes-with-signin, astro-garden, garden, kitchen-sink, blog, pantry, docs |

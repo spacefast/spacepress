@@ -1,4 +1,3 @@
-/** @jsxImportSource react */
 "use client";
 import { useContext } from "react";
 import { Total } from "./store";

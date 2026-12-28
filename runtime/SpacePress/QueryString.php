@@ -33,16 +33,9 @@ final class QueryString {
 		if ( false === strpbrk( $part, '%+' ) && preg_match( '/[\x80-\xff]/', $part ) !== 1 ) {
 			return $part;
 		}
-		$bytes = preg_replace_callback( '/%([0-9A-Fa-f]{2})/', static fn ( array $m ): string => chr( (int) hexdec( $m[1] ) ), str_replace( '+', ' ', $part ) );
 
-		// U+FFFD for each invalid sequence, as the URL Standard's UTF-8 decode without BOM does.
-		$previous = mb_substitute_character();
-		mb_substitute_character( 0xFFFD );
-		try {
-			return mb_scrub( (string) $bytes, 'UTF-8' );
-		} finally {
-			mb_substitute_character( $previous );
-		}
+		// UTF-8 decode without BOM: a leading byte order mark stays.
+		return JsText::scrub( urldecode( $part ) );
 	}
 
 	/**

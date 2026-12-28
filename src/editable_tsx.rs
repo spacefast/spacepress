@@ -370,7 +370,7 @@ impl Extractor {
                 && self.uses.bindings.get(id.name.as_str()) == Some(&1)
                 && self.uses.reads.get(id.name.as_str()) == Some(&1)
                 && let Some(init) = &d.init
-                && let Some(arr) = extract_literal_array(id.name.as_str(), init)
+                && let Some(arr) = extract_literal_array(id.name.as_str(), init, is_editable_object_prop)
             {
                 self.arrays.insert(id.name.to_string(), arr);
             }
@@ -592,7 +592,10 @@ fn mapped_array(
     };
     let (candidate, span) = match &method.object {
         a::Expression::Identifier(id) => (arrays.remove(id.name.as_str()), id.span),
-        a::Expression::ArrayExpression(arr) => (extract_literal_array("items", &method.object), arr.span),
+        a::Expression::ArrayExpression(arr) => (
+            extract_literal_array("items", &method.object, is_editable_object_prop),
+            arr.span,
+        ),
         _ => return None,
     };
     let mut arr = candidate?;
@@ -759,7 +762,7 @@ impl<'a> Visit<'a> for Displayed<'_> {
     }
 }
 
-fn extract_literal_array(name: &str, expr: &a::Expression<'_>) -> Option<ArrayCandidate> {
+fn extract_literal_array(name: &str, expr: &a::Expression<'_>, editable: fn(&str) -> bool) -> Option<ArrayCandidate> {
     let a::Expression::ArrayExpression(arr) = expr.get_inner_expression() else {
         return None;
     };
@@ -789,7 +792,7 @@ fn extract_literal_array(name: &str, expr: &a::Expression<'_>) -> Option<ArrayCa
                     }
                     let name = p.key.static_name()?;
                     let key = name.as_str()?;
-                    if !is_editable_object_prop(key) || record.contains_key(key) {
+                    if !editable(key) || record.contains_key(key) {
                         return None;
                     }
                     values.push((key.to_owned(), v.span));
@@ -1026,6 +1029,21 @@ fn humanize_label(raw: &str) -> String {
     words
 }
 
+/// Whether `file`, below the source root, can be a page whose edits come back: TSX only without a dynamic segment.
+pub fn is_page_path(file: &str, tsx: bool) -> bool {
+    use crate::app::{Segment, parse_segment};
+    file.starts_with("app/")
+        && file.ends_with(if tsx { "/page.tsx" } else { "/page.md" })
+        && !file.split('/').any(|part| {
+            part.is_empty()
+                || part.starts_with('.')
+                || part == "node_modules"
+                || part.contains(['\\', ':'])
+                || (tsx && !matches!(parse_segment(part), Ok(None | Some(Segment::Literal(_)))))
+                || part.chars().any(char::is_control)
+        })
+}
+
 /// Apply edits in descending byte order. The caller verifies the deployed
 /// source hash or last-pull receipt before writing a changed file.
 pub fn apply_overrides(source: &str, overrides: &Map<String, Value>) -> Result<WritebackResult, String> {
@@ -1039,11 +1057,12 @@ fn patch(
 ) -> Result<WritebackResult, String> {
     let extracted = extract(source);
     let mut edits = Vec::new();
+    let mut missing = None;
     for (key, value) in overrides {
         let Some(field) = extracted.fields.iter().find(|f| f.key == *key) else {
-            return Ok(WritebackResult::Conflict(format!(
-                "editable field `{key}` no longer exists in the local TSX file"
-            )));
+            // The remaining values must still be valid.
+            missing.get_or_insert(key);
+            continue;
         };
         if field.default_value == *value {
             continue;
@@ -1070,6 +1089,11 @@ fn patch(
         };
         edits.push((start, end, replacement));
     }
+    if let Some(key) = missing {
+        return Ok(WritebackResult::Conflict(format!(
+            "editable field `{key}` no longer exists in the local TSX file"
+        )));
+    }
     if edits.is_empty() {
         return Ok(WritebackResult::Unchanged);
     }
@@ -1081,7 +1105,9 @@ fn patch(
             return Err("invalid or overlapping byte spans while patching TSX".into());
         }
         if extracted.comments.iter().any(|c| start < c.end && c.start < end) {
-            return Err("removing list items would discard comments; left the file unchanged".into());
+            return Ok(WritebackResult::Conflict(
+                "removing list items would discard comments".into(),
+            ));
         }
         out.replace_range(start as usize..end as usize, &replacement);
         limit = start;
@@ -1616,5 +1642,18 @@ export default function Home() { return <nav>{links.map(l => <a href={l.href}>{l
         ] {
             assert!(apply_overrides(&source, values.as_object().unwrap()).is_err());
         }
+        let conflict = |source: &str, values: Value| {
+            matches!(
+                apply_overrides(source, values.as_object().unwrap()),
+                Ok(WritebackResult::Conflict(_))
+            )
+        };
+        assert!(conflict(
+            &source.replace("  { title: 'Help'", "  // Keep\r\n  { title: 'Help'"),
+            serde_json::json!({"links":[first]})
+        ));
+        assert!(conflict(&source, serde_json::json!({"gone_1":"x"})));
+        let unsafe_too = serde_json::json!({"gone_1":"x","links":[{"title":"x","href":"//other.example"}]});
+        assert!(apply_overrides(&source, unsafe_too.as_object().unwrap()).is_err());
     }
 }

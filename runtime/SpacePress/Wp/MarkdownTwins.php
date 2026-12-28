@@ -423,11 +423,11 @@ final class MarkdownTwins {
 			// the twin's own URL, apart from the page's record.
 			// A twin URL that can't be recorded (a query parameter its page doesn't declare) can't be
 			// purged, so no shared cache may keep it. Nor is one whose page asked for no caching recorded.
-			if ( 200 === $status && ( null !== $app || array() !== $reads || array() !== $also ) && ( \SpacePress\Render\Cache::asked() || ! \SpacePress\Render\Cache::record( self::$twin, $reads, $also, $search ) ) ) {
+			if ( 200 === $status && ( null !== $app || array() !== $reads || array() !== $also || \SpacePress\Render\Cache::limited() ) && ( \SpacePress\Render\Cache::asked() || ! \SpacePress\Render\Cache::record( self::$twin, $reads, $also, $search ) ) ) {
 				$headers['Cache-Control'] = \SpacePress\Render\Cache::PRIVATE;
 				// Nor a prebuilt twin file, which no write would know to rebuild.
 				\SpacePress\Render\Prebuilt::unrecorded();
-			} elseif ( null !== $app && 200 === $status && \SpacePress\Render\Cache::limited() ) {
+			} elseif ( 200 === $status && \SpacePress\Render\Cache::limited() ) {
 				// Without a header, a host would keep it for a time of its own.
 				$headers['Cache-Control'] = \SpacePress\Render\Cache::policy( 200, \SpacePress\Render\RoutePlan::requestAllowsSharing( Plugin::required() ), false )[0];
 			}

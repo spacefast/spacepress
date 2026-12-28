@@ -1,5 +1,5 @@
 // Prebuilt pages next to server-rendered ones (docs/decisions/2026-11-13-static-output.md): /about and
-// each note are prebuilt; / and /live render per request.
+// each note are prebuilt; / and /live render per request, and so does /paper, which shows a private file's link.
 import { defineConfig, collection, f } from "spacepress";
 
 export const notes = collection({

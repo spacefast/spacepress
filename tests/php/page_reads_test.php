@@ -417,6 +417,11 @@ foreach ( array(
 	array( '/notes/', array(), '/notes/' ),
 	array( '/notes/?utm_source=x', array(), '/notes/' ),
 	array( '/notes/?utm_source=x&utm_medium=social&fbclid=a&gclid=b', array(), '/notes/' ),
+	// What Google Ads, Google Shopping, Instagram, Reddit, Pinterest, Snapchat and HubSpot add to a link.
+	array( '/notes/?gad_source=1&gad_campaignid=2&gclsrc=aw.ds&gclid=a', array(), '/notes/' ),
+	array( '/notes/?srsltid=a', array(), '/notes/' ),
+	array( '/notes/?igsh=a&rdt_cid=b&epik=c&ScCid=d&_hsenc=e&_hsmi=f', array(), '/notes/' ),
+	array( '/notes/?epik=a&srsltid=b', array( 'epik' ), '/notes/?epik=a' ),
 	array( '/notes/?page=2&utm_source=x', array( 'page' ), '/notes/?page=2' ),
 	array( '/notes/?utm_source=x&junk=1', array(), '/notes/?junk=1' ),
 	array( '/notes/?utm_source=x', array( 'utm_source' ), '/notes/?utm_source=x' ),

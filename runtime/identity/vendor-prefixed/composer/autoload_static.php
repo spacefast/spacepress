@@ -174,7 +174,6 @@ class ComposerStaticInitSpacePressIdentity
     );
 
     public static $classMap = array (
-        'SpacePress\\Identity\\Vendor\\Composer\\InstalledVersions' => __DIR__ . '/..' . '/composer/InstalledVersions.php',
         'Normalizer' => __DIR__ . '/..' . '/symfony/polyfill-intl-normalizer/Resources/stubs/Normalizer.php',
         'SpacePress\\Identity\\Vendor\\AESKW\\A128KW' => __DIR__ . '/..' . '/spomky-labs/aes-key-wrap/src/A128KW.php',
         'SpacePress\\Identity\\Vendor\\AESKW\\A192KW' => __DIR__ . '/..' . '/spomky-labs/aes-key-wrap/src/A192KW.php',

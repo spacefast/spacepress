@@ -43,11 +43,17 @@ final class Prebuilt {
 	/** REFUSED's value for a prerender the page cache's read index couldn't record ({@see unrecorded()}). */
 	public const UNRECORDED = 'unrecorded';
 	/** REFUSED's value for a prerender whose code asked for no caching (Cache::asked()). */
-	public const ASKED  = 'no-caching';
-	public const ACTION = 'sp_prebuild';
-	public const ROUTE  = 'prerender';
+	public const ASKED = 'no-caching';
+	/** REFUSED's value for a prerender that shows a link which stops working (Cache::expiring()). */
+	public const EXPIRING = 'expiring-link';
+	public const ACTION   = 'sp_prebuild';
+	public const ROUTE    = 'prerender';
 	/** URLs one action renders; the rest go to a following action. */
 	public const BATCH = 50;
+	/** Changed paths one action rebuilds: Action Scheduler refuses more than 8000 characters of arguments. */
+	private const QUEUED = 20;
+	/** Changed paths remembered by name. A write that changes more prebuilt pages than this drops every file for one full build. */
+	private const MARKED = 500;
 	/**
 	 * A file older than this is not served; the next full build replaces it. What a page shows that
 	 * no write announces (an option, a menu, another plugin's data, the time) is never older.
@@ -256,7 +262,7 @@ final class Prebuilt {
 			get_bloginfo( 'version' ),
 			get_option( 'stylesheet' ),
 			get_option( 'active_plugins' ),
-			get_site_option( 'active_sitewide_plugins' ),
+			is_multisite() ? get_site_option( 'active_sitewide_plugins' ) : false,
 			$mu_plugins,
 			false === $mu_stat ? false : array( (int) $mu_stat['mtime'], (int) $mu_stat['ctime'], (int) $mu_stat['ino'] ),
 		);
@@ -292,7 +298,8 @@ final class Prebuilt {
 	/** @return list<string> the compiled app's chunk files, sorted */
 	private static function compiled_chunks(): array {
 		$glob   = glob( self::$plugin->dir . '/sp/app/chunks/*.php' );
-		$chunks = is_array( $glob ) ? $glob : array();
+		// A chunk's line map (`<chunk>.map.php`) is read only for `error.stack`, as `functions.map.php` is.
+		$chunks = array_filter( is_array( $glob ) ? $glob : array(), static fn ( string $file ): bool => ! str_ends_with( $file, '.map.php' ) );
 		sort( $chunks );
 
 		return $chunks;
@@ -320,7 +327,7 @@ final class Prebuilt {
 		// WordPress, the theme and the active plugins write the document's head and assets.
 		hash_update( $hash, 'wp:' . get_bloginfo( 'version' ) . ':' . get_option( 'stylesheet' ) . ':' . (string) wp_get_theme()->get( 'Version' ) . "\n" );
 		// Network-activated plugins, must-use plugins and drop-ins write page heads too.
-		$plugins = array( ...(array) get_option( 'active_plugins', array() ), ...array_keys( (array) get_site_option( 'active_sitewide_plugins', array() ) ) );
+		$plugins = array( ...(array) get_option( 'active_plugins', array() ), ...( is_multisite() ? array_keys( (array) get_site_option( 'active_sitewide_plugins', array() ) ) : array() ) );
 		$plugins = array_values( array_unique( $plugins ) );
 		sort( $plugins );
 		foreach ( $mu_plugins as $mu ) {
@@ -377,7 +384,7 @@ final class Prebuilt {
 	 * The read index couldn't record this prerender (Cache::record said no, as for an address longer
 	 * than the index holds), so no write would mark its file stale. In `output: "server"` no file is
 	 * written and the URL renders per request; a static export keeps no index, so it is not refused.
-	 * The same for a render whose code asked for no caching, or that stopped before its end ($why).
+	 * The same for a render whose code asked for no caching, that stopped before its end, or that shows an expiring link ($why).
 	 */
 	public static function unrecorded( ?string $why = null ): void {
 		if ( self::prerendering() && ( ( self::$plugin?->schema->app()['output'] ?? 'server' ) === 'server' ) ) {
@@ -805,7 +812,8 @@ final class Prebuilt {
 	 * write their files. More than BATCH paths continue in another action.
 	 *
 	 * @param list<string> $paths
-	 * @param ?array{scope: string, began: float} $continuation A full build's next batch.
+	 * @param ?array{scope: string, began: float, after: string} $continuation A full build's next batch: the paths after the
+	 *        last one built. All of their names can be more than one action's arguments hold ({@see QUEUED}).
 	 */
 	public static function build( array $paths = array(), ?array $continuation = null ): void {
 		$plugin = self::$plugin;
@@ -813,6 +821,7 @@ final class Prebuilt {
 			return;
 		}
 		$all   = array() === $paths || null !== $continuation;
+		$after = $continuation['after'] ?? '';
 		$began = $continuation['began'] ?? microtime( true );
 		$fence = \SpacePress\Wp\NginxStatic::fenceToken();
 		// A continuation may run after a deploy, a host generation switch or revocation.
@@ -828,10 +837,13 @@ final class Prebuilt {
 			);
 		}
 		$listed = array_column( self::list_urls( $plugin )['urls'], 'path' );
-		if ( array() === $paths ) {
-			self::sweep( self::dir() );
-			self::prune( $listed );
-			$paths = $listed;
+		if ( $all ) {
+			if ( '' === $after ) {
+				self::sweep( self::dir() );
+				self::prune( $listed );
+			}
+			sort( $listed, SORT_STRING );
+			$paths = array_values( array_filter( $listed, static fn ( string $path ): bool => strcmp( $path, $after ) > 0 ) );
 		} else {
 			// A path no longer listed (an unpublished item, a value staticParams dropped) loses
 			// its files and is not built again.
@@ -860,7 +872,7 @@ final class Prebuilt {
 		// could publish an unfinished mirror or mark a failed build complete.
 		$rest = array_slice( $paths, self::BATCH );
 		if ( array() !== $rest ) {
-			$args = $all ? array( $rest, $continuation ) : array( $rest );
+			$args = $all ? array( array(), $continuation + array( 'after' => $paths[ self::BATCH - 1 ] ) ) : array( $rest );
 			if ( ! as_enqueue_async_action( self::ACTION, $args, 'spacepress' ) ) {
 				self::save_schedule( 'failed', 60 );
 			}
@@ -870,6 +882,11 @@ final class Prebuilt {
 		// completed full build can switch the live link and publish the asset pool.
 		if ( ! $all || self::forgotten() >= $began ) {
 			return;
+		}
+		if ( '' !== $after ) {
+			// A page dropped since the first batch, which nothing announced, keeps no file from before. Listed
+			// again, so a page added during this batch keeps its file.
+			self::prune( array_column( self::list_urls( $plugin )['urls'], 'path' ) );
 		}
 		if ( \SpacePress\Wp\NginxStatic::activateBuild( self::build_id(), $fence, $plugin ) ) {
 			\SpacePress\Wp\NginxStatic::publishAssetPool( $plugin );
@@ -923,6 +940,8 @@ final class Prebuilt {
 				// queued to rebuild it; the next build asks again.
 				self::invalidate( array( self::full( $path ) ) );
 				error_log( "SpacePress: $path is prebuilt, but its code asked for no caching; it renders per request instead" );
+			} elseif ( self::EXPIRING === $refused ) {
+				error_log( "SpacePress: $path is prebuilt, but it shows a private file's link, which stops working after a few minutes; it renders per request instead" );
 			} elseif ( '' !== $refused ) {
 				error_log( "SpacePress: $path is prebuilt, and its render called $refused; it renders per request instead" );
 			}
@@ -1100,7 +1119,7 @@ final class Prebuilt {
 				$hit[ $path ] = true;
 			}
 		}
-		if ( $all ) {
+		if ( $all || count( $hit ) > self::MARKED ) {
 			self::forget();
 			return array();
 		}
@@ -1118,9 +1137,9 @@ final class Prebuilt {
 				}
 				// Remember the newest evicted timestamp. A slow render of an evicted
 				// path must still be rejected, even during a large bulk edit.
-				if ( count( $marks ) > 500 ) {
-					$floor = max( array_slice( $marks, 0, -499, true ) );
-					$marks = array( '' => $floor ) + array_slice( $marks, -499, null, true );
+				if ( count( $marks ) > self::MARKED ) {
+					$floor = max( array_slice( $marks, 0, 1 - self::MARKED, true ) );
+					$marks = array( '' => $floor ) + array_slice( $marks, 1 - self::MARKED, null, true );
 				}
 				update_option( self::MARKS, $marks, false );
 				foreach ( $files as $pair ) {
@@ -1140,9 +1159,16 @@ final class Prebuilt {
 		if ( array() === $batch || ! function_exists( 'as_enqueue_async_action' ) ) {
 			return;
 		}
+		sort( $batch, SORT_STRING );
+		foreach ( array_chunk( $batch, self::QUEUED ) as $paths ) {
+			self::schedule_paths( $paths );
+		}
+	}
+
+	/** @param list<string> $batch at most QUEUED paths, sorted */
+	private static function schedule_paths( array $batch ): void {
 		// A pending batch will read the latest data. A running one may already have
 		// rendered an older value, so it must not suppress the next rebuild.
-		sort( $batch, SORT_STRING );
 		$args    = array( $batch );
 		$pending = as_get_scheduled_actions(
 			array(

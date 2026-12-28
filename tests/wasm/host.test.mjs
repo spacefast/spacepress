@@ -44,6 +44,18 @@ test('host imports capture pantry byte for byte like native sources', () => {
   });
 });
 
+test('a host brings edits back into a file on disk that a page imports', () => {
+  withTemp('spacepress-wasm-writeback-', (project) => {
+    const source = 'export const editable = true;\nexport function A() { return <p>Text</p>; }\n';
+    fs.mkdirSync(path.join(project, 'sp/app'), { recursive: true });
+    fs.writeFileSync(path.join(project, 'sp/app/page.tsx'), "import { A } from '../a'; export default () => <A />;");
+    for (const file of ['a.tsx', 'unused.tsx']) fs.writeFileSync(path.join(project, 'sp', file), source);
+    const run = (file) => call(exports, 'sp_writeback', { project, root: 'sp', file, source, component: true, overrides: { text_1: 'New' } });
+    assert.deepEqual(run('a.tsx'), { status: 'updated', source: source.replace('Text', 'New') });
+    assert.equal(run('unused.tsx').status, 'conflict');
+  });
+});
+
 test('host capture gives npm imports an actionable stable diagnostic', () => {
   const response = call(exports, 'sp_sources', { project: '/project', packages: false, files: {
     'spacepress.config.ts': 'import thing from "some-npm-package"; export default thing;',

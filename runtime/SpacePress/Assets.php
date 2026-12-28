@@ -247,6 +247,16 @@ final class Assets {
 		);
 	}
 
+	/**
+	 * The action that prints `<link rel="modulepreload">`, at priority 11: WordPress prints the import map
+	 * there at 10, in the head with a block theme and in the footer with another one. Firefox, and Chromium
+	 * before 133, ignore an import map that comes after a preload of a module, and then no module that
+	 * imports `@wordpress/interactivity` runs.
+	 */
+	public static function module_preload_hook(): string {
+		return false === has_action( 'wp_head', array( wp_script_modules(), 'print_import_map' ) ) ? 'wp_footer' : 'wp_head';
+	}
+
 	private static function hook_preloads(): void {
 		if ( self::$preload_hooked || ! function_exists( 'add_action' ) ) {
 			return;

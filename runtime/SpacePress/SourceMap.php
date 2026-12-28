@@ -5,8 +5,9 @@ declare(strict_types=1);
 namespace SpacePress;
 
 /**
- * Rewrites PHP stack frames from compiled `sp/app/functions.php` into original
- * TypeScript locations (`sp/.../*.ts:line`) using the sibling `functions.map.php`.
+ * Rewrites PHP stack frames from compiled `sp/app/functions.php`, or its chunks in
+ * `sp/app/chunks/`, into original TypeScript locations (`sp/.../*.ts:line`) using the
+ * `<file>.map.php` beside each.
  *
  * Unmapped PHP runtime frames are omitted so internal host paths never leak into
  * JavaScript `error.stack` values.

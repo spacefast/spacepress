@@ -134,6 +134,77 @@ try {
     return location.pathname + location.search;
   });
 
+  // Two pages with the same components at the same places, by link, Back and Forward. A layout's
+  // components keep their state. A page's start again, and a click counts on from what shows.
+  const errorsBefore = errors.length;
+  const texts = () => page.$$eval("#shared, #bar, #kept, #own, #item, #same, #mine, #words, #inner", (all) => all.map((one) => one.textContent));
+  const ids = ["shared", "bar", "kept", "own", "item", "same", "mine", "inner"];
+  const clicked = async (heading) => {
+    await shows("h1", heading);
+    for (const id of ids) await starts(`#${id}`);
+    // The router can draw once more in the frame after a page is in.
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const before = await texts();
+    for (const id of ids) await page.click(`#${id}`);
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    return [before.join(", "), (await texts()).join(", ")];
+  };
+  await page.goto(`${url}/start/3/`);
+  await mark();
+  out.start = [await clicked("Start 3")];
+  await page.click("#to-10");
+  out.start.push(await clicked("Start 10"));
+  await page.goBack();
+  out.start.push(await clicked("Start 3"));
+  await page.goForward();
+  out.start.push(await clicked("Start 10"));
+  out.startKept = [await page.evaluate(() => window.mark), await page.$$eval("[data-sp-react-island]", (all) => all.length), errors.length - errorsBefore];
+
+  // A closed part's server text, plain elements where an island was, and a query change. An older runtime
+  // prints no key, so WordPress's router then keeps every element.
+  const panel = async () => {
+    const seen = [];
+    const see = async (heading) => {
+      await shows("h1", heading);
+      await starts("#stays");
+      await starts("#toggle");
+      if (await page.$("#told")) await starts("#remark");
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      seen.push(await page.$eval("h1", (h1) => [...h1.parentElement.children].slice(1, -3).map((one) => one.textContent).join(", ")));
+    };
+    await page.goto(`${url}/panel/1/`);
+    await mark();
+    await starts("#built");
+    await see("Panel 1");
+    for (const id of ["drawn", "built", "stays", "toggle", "toggle"]) await page.click(`#${id}`);
+    await see("Panel 1");
+    await page.click("#to-2");
+    await see("Panel 2");
+    for (const id of ["stays", "toggle"]) await page.click(`#${id}`);
+    await page.click("#to-note");
+    await at("/panel/2?note=!");
+    await shows("#stays", "stays 5!");
+    await see("Panel 2");
+    await page.click("#to-1");
+    await see("Panel 1");
+    seen.push(await page.evaluate(() => window.mark));
+    // Closed before the first link.
+    await page.goto(`${url}/panel/1/`);
+    await see("Panel 1");
+    await page.click("#toggle");
+    await page.click("#to-2");
+    await see("Panel 2");
+    return seen;
+  };
+  out.panel = await panel();
+  const isPage = (address) => address.pathname.startsWith("/panel/");
+  await page.route(isPage, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: (await response.text()).replace(/ data-wp-key="[^"]*"/g, "") });
+  });
+  out.panelWithoutKeys = await panel();
+  await page.unroute(isPage);
+
   // An address with a handler is asked for once, by the browser.
   await page.goto(`${url}/`);
   const gets = [];

@@ -184,20 +184,20 @@ fn drive_store_reads_stay_within_budget() {
     let report = measure("drive-store", &content, None);
     // The drives are native Woo products, so like the shop each request also runs WooCommerce's
     // own statements. Measured anonymously: the catalog is 4 through $wpdb and 1 of SpacePress's
-    // own, a product page 4 and 4, an API list of the 4 drives 5 and 4.
+    // own, a product page 4 and 4, an API list of the 4 drives 3 and 4.
     // The API list is a /wp-json/ request since #561, and on one WooCommerce loads its admin
     // features: three more option reads with no persistent cache (Analytics' two refund-data checks
-    // and the onboarding task list), 68 then, now 71.
+    // and the onboarding task list).
     hold(
         "drive-store",
         &report,
         &[
-            ("catalog/anonymous", 5, 68, 83),
-            ("catalog/signed-in", 7, 73, 90),
-            ("product/anonymous", 8, 66, 67),
-            ("product/signed-in", 10, 72, 75),
-            ("api-list/anonymous", 9, 71, 73),
-            ("api-list/signed-in", 9, 73, 76),
+            ("catalog/anonymous", 5, 62, 80),
+            ("catalog/signed-in", 7, 68, 86),
+            ("product/anonymous", 8, 62, 65),
+            ("product/signed-in", 10, 69, 72),
+            ("api-list/anonymous", 7, 66, 72),
+            ("api-list/signed-in", 7, 68, 75),
         ],
     );
     assert_eq!(report["api-list/anonymous"]["rows"], 4, "{report:#}");
@@ -219,13 +219,13 @@ fn website_reads_stay_within_budget() {
         "www",
         &report,
         &[
-            ("doc/anonymous", 2, 29, 32),
-            ("doc/signed-in", 2, 30, 36),
-            ("route-handler/anonymous", 1, 16, 18),
-            ("route-handler/signed-in", 1, 18, 21),
+            ("doc/anonymous", 2, 23, 27),
+            ("doc/signed-in", 2, 25, 30),
+            ("route-handler/anonymous", 1, 13, 16),
+            ("route-handler/signed-in", 1, 15, 19),
             // Listing stored docs must not render each post or highlight its code blocks.
-            ("api-list/anonymous", 5, 32, 27),
-            ("api-list/signed-in", 5, 35, 30),
+            ("api-list/anonymous", 4, 28, 26),
+            ("api-list/signed-in", 4, 31, 29),
         ],
     );
     assert_eq!(report["api-list/anonymous"]["rows"], 24, "{report:#}");
@@ -237,11 +237,7 @@ fn website_reads_stay_within_budget() {
 fn shop_reads_stay_within_budget() {
     let work = tempfile::tempdir().unwrap();
     let (content, _) = build(work.path(), false, add_shop);
-    // Of the catalog's 9 statements, 4 are the page's own (the count, the products, their
-    // categories and their tags) and 5 are WooCommerce's on every request: three Action Scheduler
-    // lookups for its variation-gallery migration, `ID IN (-1)` from its cache helper, and its
-    // download-directory check. The two this budget removed were SpacePress's own order-storage
-    // check, which now runs with the install checks.
+    // Of the catalog's 7 statements, 5 go through $wpdb and 2 are SpacePress's own.
     // With no persistent cache, Woo's cart, checkout and my-account page ids are read with the other
     // three of its page ids in one statement (Module::shopperPageIds, before Woo's own priming in
     // WC_Cache_Helper::prevent_caching): 3 fewer than when each was read on its own.
@@ -255,23 +251,22 @@ fn shop_reads_stay_within_budget() {
         "shop",
         &report,
         &[
-            ("catalog/anonymous", 9, 74, 74),
-            ("catalog/signed-in", 11, 79, 79),
-            ("product/anonymous", 7, 63, 64),
-            ("product/signed-in", 9, 66, 69),
+            ("catalog/anonymous", 7, 63, 70),
+            ("catalog/signed-in", 9, 67, 74),
+            ("product/anonymous", 5, 56, 62),
+            ("product/signed-in", 7, 60, 66),
         ],
     );
     // A full page of 24 products: with no persistent cache, the posts, terms and meta of the page
-    // are read together (100 statements; one product at a time it was 125), and with one, each
-    // group is asked for once (171 round trips; it was 236).
+    // are read together, not one product at a time, and with one, each group is asked for once.
     hold(
         "shop (24 products)",
         &report24,
         &[
-            ("catalog/anonymous", 9, 100, 171),
-            ("catalog/signed-in", 11, 105, 176),
-            ("product/anonymous", 7, 63, 64),
-            ("product/signed-in", 9, 66, 69),
+            ("catalog/anonymous", 7, 85, 158),
+            ("catalog/signed-in", 9, 89, 162),
+            ("product/anonymous", 5, 56, 62),
+            ("product/signed-in", 7, 60, 66),
         ],
     );
 }

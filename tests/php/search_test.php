@@ -309,6 +309,40 @@ wp_set_current_user( 0 );
 eq( 'two touching paragraphs are two words: the second one is found', $list( 'posts', 'sencha', 'ed' ), array( $touching['id'] ) );
 wp_set_current_user( 1 );
 $db->delete( 'posts', array( 'id' => $touching['id'] ) );
+// A restore brings back the entries the delete removed: a post kind, a table kind deleted on its own,
+// and one that was deleted and comes back with the item it references.
+$db->restore( 'posts', array( 'id' => $touching['id'] ) );
+eq( 'a restored post is found again', $list( 'posts', 'sencha', 'ed' ), array( $touching['id'] ) );
+$reply = $db->insert(
+	'comments',
+	array(
+		'postId'   => $touching['id'],
+		'name'     => 'Ana',
+		'body'     => 'Zebra cups',
+		'approved' => true,
+	),
+	true
+)[0];
+$db->delete( 'comments', array( 'id' => $reply['id'] ) );
+eq( 'a deleted table row is not found', $list( 'comments', 'zebra', 'sub' ), array() );
+$db->restore( 'comments', array( 'id' => $reply['id'] ) );
+eq( 'a restored table row is found again', $list( 'comments', 'zebra', 'sub' ), array( $reply['id'] ) );
+$db->delete( 'posts', array( 'id' => $touching['id'] ) );
+eq( 'a delete takes the referencing row out of search too', $list( 'comments', 'zebra', 'sub' ), array() );
+$db->restore( 'posts', array( 'id' => $touching['id'] ) );
+eq( 'and restoring the item brings both back', array( $list( 'posts', 'sencha', 'ed' ), $list( 'comments', 'zebra', 'sub' ) ), array( array( $touching['id'] ), array( $reply['id'] ) ) );
+// A rebuild drops the entries of a post in WordPress's trash; the untrash writes them again, also when
+// the post comes back as a draft.
+wp_trash_post( $touching['id'] );
+\SpacePress\Search\Index::rebuild(
+	array(
+		'kind'  => 'posts',
+		'after' => null,
+	)
+);
+wp_untrash_post( $touching['id'] );
+eq( 'a post rebuilt while in the trash is found after an untrash', $list( 'posts', 'sencha', 'ed' ), array( $touching['id'] ) );
+$db->delete( 'posts', array( 'id' => $touching['id'] ) );
 wp_set_current_user( 0 );
 eq( 'the case of the query does not matter', $list( 'posts', 'GREEN', null ), array( $public['id'] ) );
 eq( 'every word must match', $list( 'posts', 'green coffee', null ), array() );
@@ -779,6 +813,17 @@ $before = count( $jobs() );
 );
 $next = array_values( array_filter( array_map( static fn ( array $j ): array => json_decode( $j['input'], true ), $jobs() ), static fn ( array $i ): bool => 'comments' === $i['kind'] && null !== $i['after'] ) );
 eq( 'a full batch queues the next run, after its last row', array( count( $jobs() ) - $before, count( $next ) ), array( 1, 1 ) );
+// The next run of an older runtime's rebuild, at the same row and still running: its key has no revision.
+$older = $bytes( substr( hash( 'sha256', $next[0]['generation'] . ':' . $next[0]['after'] ), 0, 40 ) );
+$wp->exec( "UPDATE `{$prefix}sp__jobs` SET `state` = 'running', `key` = ?, `dedupe` = ? WHERE `job` = ? AND `state` = 'pending' AND `input` LIKE '%\"comments\"%'", array( $older, $older, \SpacePress\Search\Index::JOB ) );
+$left = count( $jobs() );
+\SpacePress\Search\Index::rebuild(
+	array(
+		'kind'  => 'comments',
+		'after' => null,
+	)
+);
+eq( 'and queues it while an older runtime rebuilds from the same row', count( $jobs() ) - $left, 1 );
 $bulk = $list( 'comments', 'bulk', 'sub' );
 eq( 'the first run re-indexed the row whose entry was missing', $bulk !== array() && in_array( $many[0], $bulk, true ), true );
 check( 'rows not yet reached stay searchable: nothing was cleared first', in_array( 'body:Orphan tea', $index( 'comments' ), true ) && count( $bulk ) === count( $many ), count( $bulk ) );
@@ -832,6 +877,31 @@ foreach ( $ledger as $row ) {
 }
 \SpacePress\Search\Index::reindexChanged();
 check( 'once migrated, the check runs and records the shape', $plugin->migrated() && is_array( get_option( 'sp_search_shape', null ) ) );
+
+// The shape an older runtime recorded, before a restore wrote entries: each kind is rebuilt once.
+$recorded = get_option( 'sp_search_shape' );
+update_option( 'sp_search_shape', array_map( static fn ( array $kind ): array => $kind['fields'], $recorded ), false );
+$wp->exec( 'DELETE FROM `{prefix}sp__jobs` WHERE `job` = ?', array( \SpacePress\Search\Index::JOB ) );
+// That runtime's own rebuild of posts may still be running: its key is the generation alone.
+$older = substr( hash( 'sha256', 'posts:' . implode( ',', $recorded['posts']['fields'] ) ), 0, 32 );
+\SpacePress\Jobs\Jobs::enqueue(
+	\SpacePress\Search\Index::JOB,
+	array(
+		'kind'       => 'posts',
+		'after'      => null,
+		'generation' => $older,
+	),
+	array( 'key' => $older )
+);
+$wp->exec( "UPDATE `{prefix}sp__jobs` SET `state` = 'running' WHERE `job` = ?", array( \SpacePress\Search\Index::JOB ) );
+\SpacePress\Search\Index::reindexChanged();
+$queued = array_column( array_map( static fn ( array $j ): array => json_decode( $j['input'], true ), $jobs() ), 'kind' );
+sort( $queued );
+check( 'an upgrade from a runtime that lost restored rows rebuilds the kinds that have rows, even while that runtime rebuilds one', array( 'authors', 'comments', 'posts' ) === array_values( array_intersect( $queued, array( 'authors', 'comments', 'posts' ) ) ), $queued );
+eq( 'and that runtime accepts the new job when it runs it', array_column( array_map( static fn ( array $j ): array => json_decode( $j['input'], true ), $jobs() ), 'generation', 'kind' )['posts'] ?? null, $older );
+$wp->exec( 'DELETE FROM `{prefix}sp__jobs` WHERE `job` = ?', array( \SpacePress\Search\Index::JOB ) );
+\SpacePress\Search\Index::reindexChanged();
+eq( 'and only once', $jobs(), array() );
 
 // A fresh system table uses byte keys. Reapplying its DDL keeps its data.
 $wp->exec( "DROP TABLE `{$prefix}sp__search`" );

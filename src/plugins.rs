@@ -168,6 +168,20 @@ fn import_spans(program: &Program, module: usize) -> Vec<(String, Span)> {
         .collect()
 }
 
+/// The modules `module` reaches directly, with what names each: its imports, and for a CSS module
+/// the files it composes classes from.
+fn direct_dependencies(program: &Program, module: usize) -> Vec<(String, Span, usize)> {
+    let imported = import_spans(program, module).into_iter().filter_map(|(spec, span)| {
+        let target = *program.resolved.get(&(module, spec.clone()))?;
+        Some((spec, span, target))
+    });
+    let assets = program.assets.get(&module).into_iter();
+    let composed = assets
+        .flat_map(|asset| &asset.composes_from)
+        .map(|((_, href), composes)| (href.clone(), composes.span, composes.module));
+    imported.chain(composed).collect()
+}
+
 /// Identifies the package that called `definePlugin` at `span`. The call must come from an
 /// installed package, not from the app's own sources.
 pub fn identify(program: &Program, name: &str, span: Span) -> Result<Plugin> {
@@ -223,18 +237,28 @@ pub fn isolate(program: &Program, plugins: &mut [Plugin]) -> Result<()> {
             .collect();
         let mut queue: Vec<usize> = seen.iter().copied().collect();
         while let Some(m) = queue.pop() {
-            for (spec, span) in import_spans(program, m) {
-                let Some(&target) = program.resolved.get(&(m, spec.clone())) else {
-                    continue;
-                };
-                let path = &program.modules[target].path;
+            // An inlined stylesheet has no module, so only its path is checked.
+            let inlined = program.assets.get(&m).into_iter().flat_map(|asset| &asset.inlined);
+            let inlined =
+                inlined.map(|(href, span, path)| (href.clone(), *span, path, package_root(program, path), None));
+            let reached = direct_dependencies(program, m);
+            let modules = reached.into_iter().map(|(spec, span, target)| {
+                (
+                    spec,
+                    span,
+                    &program.modules[target].path,
+                    roots[target].clone(),
+                    Some(target),
+                )
+            });
+            for (spec, span, path, root, target) in modules.chain(inlined) {
                 let other = plugins
                     .iter()
                     .enumerate()
                     .find(|(j, p)| *j != i && path.starts_with(&p.root) && !p.root.starts_with(&own));
                 let reason = if let Some((_, p)) = other {
                     Some(format!("it belongs to plugin \"{}\" ({})", p.name, p.package))
-                } else if !path.starts_with(&own) && roots[target] == app {
+                } else if !path.starts_with(&own) && root == app {
                     Some("it is one of the app's own modules".to_string())
                 } else {
                     None
@@ -247,7 +271,9 @@ pub fn isolate(program: &Program, plugins: &mut [Plugin]) -> Result<()> {
                     .code(Code::PluginIsolation)
                     .help("a plugin imports its own modules, \"spacepress\" and ordinary npm packages; take app values as plugin options"));
                 }
-                if seen.insert(target) {
+                if let Some(target) = target
+                    && seen.insert(target)
+                {
                     queue.push(target);
                 }
             }
@@ -327,10 +353,8 @@ fn browser_digest(program: &Program, island: usize) -> String {
     let mut reached = BTreeSet::from([island]);
     let mut queue = vec![island];
     while let Some(m) = queue.pop() {
-        for (spec, _) in import_spans(program, m) {
-            if let Some(&target) = program.resolved.get(&(m, spec))
-                && reached.insert(target)
-            {
+        for (_, _, target) in direct_dependencies(program, m) {
+            if reached.insert(target) {
                 queue.push(target);
             }
         }
@@ -753,7 +777,18 @@ pub fn settle(
                         // show that, a line of its own names them.
                         let mut next = inferred.clone();
                         let http = next.get_mut("http").expect("every kind");
-                        let kept = !granted["http"].contains("*") && !granted["http"].is_empty() && http.remove("*");
+                        // An approved island whose code changed is no new capability: that alone, which a
+                        // new compiler can cause too, doesn't lift an empty list.
+                        let path = |island: &str| island.rsplit_once('@').map(|(path, _)| path.to_string());
+                        let only_islands = uses
+                            .iter()
+                            .filter(|u| u.plugin == i && !covers(granted, u.kind, &u.value))
+                            .all(|u| {
+                                u.kind == "browser" && granted["browser"].iter().any(|b| path(b) == path(&u.value))
+                            });
+                        let kept = !granted["http"].contains("*")
+                            && (only_islands || !granted["http"].is_empty())
+                            && http.remove("*");
                         if kept {
                             http.extend(granted["http"].iter().cloned());
                         }
@@ -764,10 +799,12 @@ pub fn settle(
                         changes.extend(diff(granted, &next).into_iter().map(|l| format!("  {l}")));
                         if kept {
                             let hosts: Vec<_> = next["http"].iter().cloned().collect();
-                            changes.push(format!(
-                                "  http: URLs it builds at run time may reach only {}",
-                                hosts.join(", ")
-                            ));
+                            let reach = if hosts.is_empty() {
+                                "no host".to_string()
+                            } else {
+                                format!("only {}", hosts.join(", "))
+                            };
+                            changes.push(format!("  http: URLs it builds at run time may reach {reach}"));
                         }
                         ("updated", next)
                     }

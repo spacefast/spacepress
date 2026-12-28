@@ -1,4 +1,3 @@
-/** @jsxImportSource react */
 "use client";
 import { useState } from "react";
 import type { ReactNode as Rendered } from "react";

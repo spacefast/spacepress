@@ -1,1 +1,10 @@
-[]
+[
+ {
+  "file": "YYYYMMDDhhmmss_kkjrtg_index_comments/migration.sql",
+  "sql": "ALTER TABLE `{prefix}sp_comments` ADD INDEX `postId_ref_idx` (`postId`), ALGORITHM=INPLACE, LOCK=NONE;\n"
+ },
+ {
+  "file": "YYYYMMDDhhmmss_kkjrtg_index_comments/ops.json",
+  "sql": "{\n  \"version\": 1,\n  \"id\": \"YYYYMMDDhhmmss_kkjrtg_index_comments\",\n  \"ops\": [\n    {\n      \"op\": \"addIndex\",\n      \"table\": \"comments\",\n      \"index\": {\n        \"name\": \"postId_ref_idx\",\n        \"unique\": false,\n        \"columns\": [\n          \"postId\"\n        ]\n      }\n    },\n    {\n      \"op\": \"updateTableMeta\",\n      \"table\": \"comments\",\n      \"meta\": {\n        \"addRefIndexed\": [\n          \"postId\"\n        ]\n      }\n    }\n  ]\n}\n"
+ }
+]

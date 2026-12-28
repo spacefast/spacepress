@@ -2119,6 +2119,7 @@ pub fn document(schema: &Schema) -> Value {
             "version": "v1",
             "description": description,
         },
+        // `SpacePress\OpenApi::SERVERS` is this member's text: the site puts its own address there.
         "servers": [{ "url": PREFIX, "description": "The app's WordPress site." }],
         // An operation that also answers without signing in, or that reads no sign-in at all, says so itself.
         "security": security(false),

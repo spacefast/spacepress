@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "id": "20261224202118_0qa5rj_update",
+  "ops": [
+    {
+      "op": "addIndex",
+      "table": "comments",
+      "index": {
+        "name": "postId_ref_idx",
+        "unique": false,
+        "columns": [
+          "postId"
+        ]
+      }
+    },
+    {
+      "op": "updateTableMeta",
+      "table": "comments",
+      "meta": {
+        "addRefIndexed": [
+          "postId"
+        ]
+      }
+    },
+    {
+      "op": "addIndex",
+      "table": "subscribers",
+      "index": {
+        "name": "postId_ref_idx",
+        "unique": false,
+        "columns": [
+          "postId"
+        ]
+      }
+    },
+    {
+      "op": "updateTableMeta",
+      "table": "subscribers",
+      "meta": {
+        "addRefIndexed": [
+          "postId"
+        ]
+      }
+    },
+    {
+      "op": "addIndex",
+      "table": "announcements",
+      "index": {
+        "name": "postId_ref_idx",
+        "unique": false,
+        "columns": [
+          "postId"
+        ]
+      }
+    },
+    {
+      "op": "updateTableMeta",
+      "table": "announcements",
+      "meta": {
+        "addRefIndexed": [
+          "postId"
+        ]
+      }
+    }
+  ]
+}

@@ -693,7 +693,7 @@ export function Navigation(): ReactNode {
     let page = r#"import "./boot.client.tsx"; import { Navigation } from "../components/Navigation";
 import { Link } from "spacepress/app";
 import { Pulse } from "@acme/pulse";
-function NativeLink() { return <Link href="/" requireAuth>Home</Link>; }
+function NativeLink() { return <Link href="/" requireAuth aria-label="Home page">Home</Link>; }
 export default async function Home() { return <main><NativeLink /><Navigation /><Pulse /></main>; }"#;
     // A hoisted Interactivity component still needs the shim's zero-argument useRef.
     let package = tmp.path().join("node_modules/@acme/pulse");
@@ -797,9 +797,10 @@ export function Navigation() {
     write(
         root,
         "sp/app/page.tsx",
-        &page
+        &(page
             .replace("<NativeLink />", "")
-            .replace("href=\"/\"", "href=\"/\" onClick={() => 0}"),
+            .replace("href=\"/\"", "href=\"/\" onClick={() => 0}")
+            + "\nfunction NamedLink() { return <Link href=\"/\" aria-label={12}>Home</Link>; }"),
     );
     let invalid = check();
     assert_eq!(invalid.status.code(), Some(1));
@@ -820,12 +821,13 @@ export function Navigation() {
         locations,
         [
             ("sp/app/page.tsx", 4, 47, "TS2322"),
+            ("sp/app/page.tsx", 6, 32, "TS2322"),
             (component, 6, 24, "TS2322"),
             (component, 6, 75, "TS2339")
         ],
         "{errors:?}"
     );
-    assert!(errors[2]["message"].as_str().unwrap().contains("HTMLAnchorElement"));
+    assert!(errors[3]["message"].as_str().unwrap().contains("HTMLAnchorElement"));
 }
 
 #[test]
@@ -1538,6 +1540,90 @@ Inline <Example text="As prose" />.
     assert_eq!(pricing.fields["plans"]["item"]["fields"]["image"]["kind"], "media");
 }
 
+/// The browser starts a page's island again on the next page and keeps a layout's, so the build says who renders
+/// each one, also through a server component or a file that only passes components on.
+#[test]
+fn an_island_knows_whether_pages_or_layouts_render_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(
+        root,
+        "spacepress.config.ts",
+        r#"import { defineConfig } from "spacepress"; export default defineConfig({ name: "used" });"#,
+    );
+    let block = "export const blocks = [\"Note\"];";
+    let names = ["Bar", "Both", "Card", "Menu", "Tile", "Typed", "Star"];
+    for (name, blocks) in names.map(|name| (name, "")).into_iter().chain([("Note", block)]) {
+        write(
+            root,
+            &format!("sp/components/{name}.tsx"),
+            &format!(
+                "\"use client\";\nexport const islandRuntime = \"react\";\n{blocks}\nexport function {name}() {{ return <p>{name}</p>; }}\n"
+            ),
+        );
+    }
+    write(
+        root,
+        "sp/components/index.ts",
+        r#"import { Tile } from "./Tile"; export { Menu, Menu as Other } from "./Menu"; export { Tile }; export * from "./Star"; export * from "./Typed";"#,
+    );
+    // One component under two exports, and files whose default export is something else than their names.
+    write(
+        root,
+        "sp/components/Twin.tsx",
+        "\"use client\";\nexport const islandRuntime = \"react\";\nfunction Twin() { return <p>Twin</p>; }\nexport { Twin };\nexport default Twin;\n",
+    );
+    write(
+        root,
+        "sp/components/Only.tsx",
+        "\"use client\";\nexport const islandRuntime = \"react\";\nexport default function Only() { return <p>Only</p>; }\n",
+    );
+    write(
+        root,
+        "sp/components/mixed.ts",
+        r#"import { Card } from "./Card"; import { Menu } from "./Menu"; export { Menu }; export default Card;"#,
+    );
+    write(
+        root,
+        "sp/components/named.ts",
+        r#"export { Bar } from "./Bar"; export * from "./Only";"#,
+    );
+    write(
+        root,
+        "sp/components/Header.tsx",
+        r#"import { Bar } from "./Bar"; import { Both } from "./Both"; import { Note } from "./Note"; export function Header() { return <header><Bar /><Both /><Note /></header>; }"#,
+    );
+    write(
+        root,
+        "sp/app/layout.tsx",
+        r#"import type { ReactNode } from "spacepress/app"; import { Header } from "../components/Header"; import { Other } from "../components"; import { Twin } from "../components/Twin"; import * as named from "../components/named"; import type { Card } from "../components/Card";
+export type Shown = typeof Card;
+export default function Layout({ children }: { children: ReactNode }) { return <div><Header /><Other /><Twin /><named.Bar />{children}</div>; }"#,
+    );
+    write(
+        root,
+        "sp/app/page.tsx",
+        r#"import { Both } from "../components/Both"; import { Card } from "../components/Card"; import { Star, Tile } from "../components"; import * as all from "../components/Typed"; import Mixed from "../components/mixed"; import Only from "../components/Only";
+export default function Page() { return <main><Both /><Card /><Star /><Tile /><all.Typed /><Mixed /><Only /></main>; }"#,
+    );
+    let inputs = loader::react_island_inputs(root).unwrap();
+    let used_by = |name: &str| inputs.iter().find(|i| i.export_name == name).unwrap().used_by;
+    assert_eq!(
+        (used_by("Bar"), used_by("Both"), used_by("Card")),
+        ("layouts", "both", "pages")
+    );
+    assert_eq!(used_by("Menu"), "layouts");
+    assert_eq!(["Star", "Tile", "Typed"].map(used_by), ["pages"; 3]);
+    // An editor can put a block on any page.
+    assert_eq!(used_by("Note"), "both");
+    let of = |namespace: &str| -> Vec<_> {
+        let inputs = inputs.iter().filter(|i| i.namespace == namespace);
+        inputs.map(|i| i.used_by).collect()
+    };
+    assert_eq!(of("used/Twin"), ["layouts"; 2]);
+    assert_eq!(of("used/Only"), ["pages"]);
+}
+
 #[test]
 fn explicit_block_lists_win_and_ambiguous_page_components_need_an_owner() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1856,7 +1942,7 @@ fn a_react_component_the_server_renders_as_nothing_gets_a_hint() {
 
     // No hint for one the server renders, or one only a React component's bundle needs, though the
     // file between them compiles for the server too.
-    let apple = "/** @jsxImportSource react */\nimport Zebra from \"./Zebra\";\nexport function Apple() { return <div><Zebra /></div>; }\n";
+    let apple = "import Zebra from \"./Zebra\";\nexport function Apple() { return <div><Zebra /></div>; }\n";
     let stage = |import: &str, child: &str| {
         format!(
             "\"use client\";\nimport React from \"react\";\n{import}\nexport function Stage() {{ return <section>{child}</section>; }}\n"

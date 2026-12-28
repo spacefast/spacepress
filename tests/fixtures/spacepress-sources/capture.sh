@@ -40,7 +40,9 @@ def walk(root):
             res[rel] = open(full).read()
     return res
 before = walk(sys.argv[1]); after = walk(sys.argv[2])
-print(json.dumps([{"file":f,"sql":after[f]} for f in sorted(after) if f not in before], indent=1))
+# A migration's ID starts with the time it was planned: the same plan has another one on every run.
+time = "YYYYMMDDhhmmss"
+print(json.dumps([{"file": time + f[len(time):], "sql": after[f].replace(f[:len(time)], time)} for f in sorted(after) if f not in before], indent=1))
 PY
 done
 echo "captured $label at $(git rev-parse --short HEAD)"

@@ -123,7 +123,7 @@ export default function Links() {
   return <main>
     <Link href="/?s=drives" prefetch={undefined} requireAuth={undefined}>Search</Link>
     <Link href="/?p=1#article" prefetch>Post</Link>
-    <Link href="/?feed=rss2" prefetch>Feed</Link>
+    <Link href="/?feed=rss2" prefetch aria-label="Subscribe to the feed">Feed</Link>
     <Link href="/?view=compact#section" prefetch>App</Link>
     <Link href="/links?view=compact#section" prefetch reloadDocument>Reload</Link>
     <Link href="/" requireAuth={false} reloadDocument>Reload home</Link>
@@ -1322,7 +1322,7 @@ fn refuses_stylesheets_it_cannot_copy_with_a_fix() {
             ("sp/app/page.tsx", &styled),
             ("sp/app/x.css", "@import \"normalize.css\";\n.a {}\n"),
         ],
-        "`@import \"normalize.css\"` isn't a local relative stylesheet",
+        "can't import \"normalize.css\": package is not installed in node_modules",
         "sp/app/x.css:1:1",
     );
     rejects(
@@ -1357,21 +1357,46 @@ fn refuses_stylesheets_it_cannot_copy_with_a_fix() {
     rejects(
         &dir,
         &[
-            ("sp/app/page.tsx", &module),
-            ("sp/app/x.module.css", ":global(.a) {}\n"),
+            ("sp/app/page.tsx", &styled),
+            ("sp/app/x.css", "@import \"tailwindcss\";\n"),
         ],
-        "`:global` isn't supported in CSS modules",
-        "sp/app/x.module.css:1:1",
+        "sp/app/x.css needs the frontend build to compile Tailwind",
+        "sp/app/x.css:1:1",
     );
-    rejects(
-        &dir,
-        &[
-            ("sp/app/page.tsx", &module),
-            ("sp/app/x.module.css", ".a { composes: b; }\n"),
-        ],
-        "`composes` isn't supported in CSS modules",
-        "sp/app/x.module.css:1:6",
-    );
+    for (css, message, at) in [
+        (
+            ".a { composes: b; }\n",
+            "`composes: b` names a class this module doesn't define",
+            "sp/app/x.module.css:1:16",
+        ),
+        (
+            ".a { composes: b from \"./y.module.css\"; }\n",
+            "\"./y.module.css\" doesn't define the class `b`",
+            "sp/app/x.module.css:1:16",
+        ),
+        (
+            ".a { composes: b from \"./y.css\"; }\n",
+            "`composes` can't read \"./y.css\"",
+            "sp/app/x.module.css:1:16",
+        ),
+        (
+            "@value brand: red;\n",
+            "`@value` isn't supported in CSS modules",
+            "sp/app/x.module.css:1:1",
+        ),
+    ] {
+        rejects(
+            &dir,
+            &[
+                ("sp/app/page.tsx", &module),
+                ("sp/app/x.module.css", css),
+                ("sp/app/y.module.css", ".other {}\n"),
+                ("sp/app/y.css", ".b {}\n"),
+            ],
+            message,
+            at,
+        );
+    }
     rejects(
         &dir,
         &[
@@ -2421,7 +2446,10 @@ fn prebuilt_pages_serve_before_wordpress_and_rebuild_after_writes() {
     // The URLs: the literal route, each published note (the draft is not one), each staticParams entry.
     assert_eq!(
         seen["list"],
-        json!([200, ["/notes/hello", "/tags/field", "/tags/lab%20notes", "/about"]])
+        json!([
+            200,
+            ["/notes/hello", "/tags/field", "/tags/lab%20notes", "/about", "/paper"]
+        ])
     );
     assert_eq!(
         (&seen["list anonymous"], &seen["list subscriber"]),
@@ -2460,6 +2488,27 @@ fn prebuilt_pages_serve_before_wordpress_and_rebuild_after_writes() {
     );
     assert_eq!(seen["note"], json!([true, "<h1>Hello"]));
     assert_eq!(seen["tag"], json!([true, "lab notes"]));
+    // A page with a private file's link, its twin, and WordPress's own page with one.
+    let signed = json!([200, false, "A private paper.", true, "no-cache"]);
+    assert_eq!(seen["signed links"], json!(vec![signed; 6]));
+    // A WordPress feed with one is never shared: as it is, for one visitor, cut short or failed. One without it is as before.
+    let feeds = seen["signed feeds"].as_object().unwrap();
+    assert_eq!(feeds.len(), 9);
+    for (case, feed) in feeds {
+        let status = if case == "error" { 500 } else { 200 };
+        assert_eq!(
+            *feed,
+            json!([
+                status,
+                "A private paper.",
+                ["private, no-store, max-age=0"],
+                ["no-cache"],
+                true
+            ]),
+            "{case}"
+        );
+    }
+    assert_eq!(seen["plain feed"], json!([200, true, null, null, false]));
     // Pages that don't say prerender render per request; a draft stays a 404.
     assert_eq!((&seen["home"], &seen["live"]), (&json!(false), &json!(false)));
     assert_eq!(seen["draft"], json!([404, false]));
@@ -2468,7 +2517,7 @@ fn prebuilt_pages_serve_before_wordpress_and_rebuild_after_writes() {
         assert_eq!(seen[key], false, "{key}");
     }
     // Tracking tags alone are no query of the page's: the page's file and its twin's answer.
-    assert_eq!(seen["tagged"], json!([true, true]));
+    assert_eq!(seen["tagged"], json!([true, true, true]));
     // An edit: the note renders per request with the new title at once, other prebuilt pages keep
     // their files, and the action writes the new file.
     assert_eq!(seen["queued edits"], 1);
@@ -2536,6 +2585,7 @@ fn prebuilt_pages_serve_before_wordpress_and_rebuild_after_writes() {
     assert_eq!(seen["revoked batch"], false);
     assert_eq!(seen["staged withdrawal"], json!([false, false]));
     assert_eq!(seen["withdrawn after activation"], json!([false, false]));
+    assert_eq!(seen["dropped between batches"], json!([false, false]));
     assert_eq!(seen["after last batch"], json!([true, true]));
     assert_eq!(seen["targeted batch"], json!([true, true]));
     assert_eq!(seen["warm generation"], false);
@@ -6257,6 +6307,45 @@ fn react_islands_survive_navigation() {
         serde_json::json!({
             "kept": "total 1", "pushed": "#label", "document": "first document", "api": { "hello": "file" },
             "alone": "kept", "items": ["two", "three", "four"], "colors": ["rgb(1, 2, 3)", "rgb(1, 2, 3)"], "drawn": ["kept", 1], "slow": "/words/", "gets": [204, 200],
+            "start": [
+                [
+                    "shared 1, bar 3, kept 1, own 3, item 3, same 5, mine 3, Words 3, inner 3",
+                    "shared 3, bar 5, kept 3, own 5, item 5, same 7, mine 5, Words 3, inner 5"
+                ],
+                [
+                    "shared 3, bar 5, kept 3, own 10, item 10, same 5, mine 10, Words 10, inner 10",
+                    "shared 5, bar 7, kept 5, own 12, item 12, same 7, mine 12, Words 10, inner 12"
+                ],
+                [
+                    "shared 5, bar 7, kept 5, own 3, item 3, same 5, mine 3, Words 3, inner 3",
+                    "shared 7, bar 9, kept 7, own 5, item 5, same 7, mine 5, Words 3, inner 5"
+                ],
+                [
+                    "shared 7, bar 9, kept 7, own 10, item 10, same 5, mine 10, Words 10, inner 10",
+                    "shared 9, bar 11, kept 9, own 12, item 12, same 7, mine 12, Words 10, inner 12"
+                ]
+            ],
+            "startKept": ["kept", 9, 0],
+            "panel": [
+                "drawn 1, built 1, CloseTold 1Remark 1: inside 1, stays 1",
+                "drawn 3, built 3, CloseTold 1Remark 1: inside 1, stays 3",
+                "Firsttext, Secondtext, CloseTold 2Remark 2: inside 2, stays 3",
+                "Firsttext, Secondtext, Open, stays 5!",
+                "drawn 1, built 1, CloseTold 1Remark 1: inside 1, stays 1",
+                "kept",
+                "drawn 1, built 1, CloseTold 1Remark 1: inside 1, stays 1",
+                "Firsttext, Secondtext, CloseTold 2Remark 2: inside 2, stays 1"
+            ],
+            "panelWithoutKeys": [
+                "drawn 1, built 1, CloseTold 1Remark 1: inside 1, stays 1",
+                "drawn 3, built 3, CloseTold 1Remark 1: inside 1, stays 3",
+                "Firsttext, Secondtext, CloseTold 2Remark 2: inside 2, stays 3",
+                "Firsttext, Secondtext, Open, stays 5!",
+                "drawn 1, built 1, CloseTold 1Remark 1: inside 1, stays 1",
+                "kept",
+                "drawn 1, built 1, CloseTold 1Remark 1: inside 1, stays 1",
+                "Firsttext, Secondtext, CloseTold 2Remark 2: inside 2, stays 1"
+            ],
             "/about/": [200, false], "/home/about/": [200, true], "errors": []
         })
     );
@@ -6268,7 +6357,10 @@ fn react_islands_survive_navigation() {
             // Stylesheets that scripts added keep the state the scripts gave them.
             "sameByIsland": ["rgb(1, 2, 3)", true], "sameByLink": ["rgb(1, 2, 3)", true], "form": ["rgb(1, 2, 3)", true],
             "theme": ["dark", "dark", "dark"], "themeAfterSlow": ["light", "/styled Styled"], "themeBeforeSlow": ["dark", "/styled Styled"],
-            "themeAtOnce": ["dark", "rgb(1, 2, 3)", "/styled Styled"], "themeBackAtOnce": ["dark", "/styled Styled"], "released": true,
+            "themeAtOnce": ["dark", "rgb(1, 2, 3)", "/styled Styled"], "themeBackAtOnce": ["dark", "/styled Styled"],
+            "themeSwitchedAtOnce": ["light", "/styled Styled"],
+            "themeFragmentAtOnce": ["dark", "/styled#part Styled"], "themeFragmentLoading": ["dark", "/words Words"],
+            "themeLiveAtOnce": ["dark", true, "/live Live"], "released": true,
             // Back wins until the page is shown, and a new fragment or address isn't Back.
             "fragment": "/words Words", "fragmentBack": "/styled#a Styled", "address": "/words Words", "addressByLink": "/words Words",
             "backByLink": "/styled?t=1 Styled", "backByIsland": ["/styled?t=1 Styled", 1],
@@ -6280,6 +6372,8 @@ fn react_islands_survive_navigation() {
                 "missing": [1, 1, true], "page": [1, 1, true],
                 "unknown": [1, 1, false], "taken": [1, 1, false]
             },
+            // The import map comes before the module preloads of an island and of `metadata.links`.
+            "importMap": { "/styled/": ["importmap", "modulepreload"], "/preloaded/": ["importmap", "modulepreload"] },
             "oneReact": [true, true], "errors": []
         })
     );
@@ -6867,7 +6961,8 @@ fn app_pages_cache_and_purge_by_what_they_read() {
 /// purged from two sources, the post hooks and the page cache's read index, and a write names the
 /// union once on `sp_purge_urls` and once to the prebuilt pages, under the one address WordPress
 /// serves the page at (the other spelling redirects there). A row recorded under the old spelling
-/// still purges; a rolled-back write announces nothing; over the limit across both is one `/*`.
+/// still purges; a rolled-back write announces nothing; over the limit across both is one `/*`, and
+/// then too a prebuilt page the write didn't change keeps its file and its Nginx copy.
 #[test]
 fn one_write_announces_its_purges_once() {
     let project = fixture("app-purges", "once");
@@ -6943,11 +7038,32 @@ fn one_write_announces_its_purges_once() {
         json!({ "calls": [], "in transaction": [], "rebuilds": 0 }),
         "{seen}"
     );
+    // Each page as [prebuilt file, Nginx copy].
+    let (kept, gone) = (json!([true, true]), json!([false, false]));
+    assert_eq!(seen["built"], json!({ "about": kept, "note": kept }), "{seen}");
     assert_eq!(
         seen["limit"],
-        json!({ "index alone": true, "union over": true, "calls": [["/*"]], "in transaction": [false], "rebuilds": 0 }),
+        json!({
+            "index alone": true, "union over": true, "calls": [["/*"]], "in transaction": [false], "rebuilds": 1,
+            "about": kept, "note": gone
+        }),
         "{seen}"
     );
+    // The index alone over it: every prebuilt page it names is found, however many URLs there are.
+    assert_eq!(
+        seen["index over"],
+        json!({ "calls": [["/*"]], "in transaction": [false], "rebuilds": 1, "about": kept, "note": gone }),
+        "{seen}"
+    );
+    assert_eq!(seen["last found"], true, "{seen}");
+    // More than one lookup reads: which pages changed is unknown, so all of them go.
+    assert_eq!(
+        seen["too many"],
+        json!({ "calls": [["/*"]], "in transaction": [false], "rebuilds": 0, "about": gone, "note": gone }),
+        "{seen}"
+    );
+    // So many changed prebuilt pages are one full build.
+    assert_eq!(seen["many prebuilt"], seen["too many"], "{seen}");
     // The index is read once the write is committed, so it holds what was recorded until then.
     assert!(once("recorded meanwhile").contains(&"/meanwhile/"), "{seen}");
     assert_eq!(
@@ -7727,14 +7843,11 @@ fn imported_binary_assets_and_css_urls_bundle_into_app_assets() {
     // Deduplicated: only 5 asset files total (hero, tile, inter, theme, card).
     assert_eq!(entries.len(), 5, "{:?}", entries.keys().collect::<Vec<_>>());
     let theme_css = String::from_utf8(theme_out).unwrap();
-    assert!(
-        theme_css.contains(&format!("url(\"./{font_file}?v=1#f\")")),
-        "{theme_css}"
-    );
+    assert!(theme_css.contains(&format!("url(./{font_file}?v=1#f)")), "{theme_css}");
     assert!(theme_css.contains(&format!("url(./{hero_file})")), "{theme_css}");
     assert!(theme_css.contains("url(/public-root.png)"), "{theme_css}");
     let card_css = String::from_utf8(card_out).unwrap();
-    assert_eq!(card_css, format!(".card_card{{background-image:url('./{tile_file}')}}"));
+    assert_eq!(card_css, format!(".card_card{{background-image:url(./{tile_file})}}"));
     let functions = std::fs::read_to_string(
         project.join("sp/dist/wp-content/plugins/spacepress-app-binassets/sp/app/functions.php"),
     )
@@ -7767,6 +7880,245 @@ fn imported_binary_assets_and_css_urls_bundle_into_app_assets() {
             "hosted asset {name}"
         );
     }
+}
+
+/// `composes` puts the other class on the element, whichever file it is in, and that file's rules
+/// load first so the composing class can override them. `@import` finds an installed package.
+#[test]
+fn css_modules_compose_across_files_and_import_packages() {
+    let project = tempfile::tempdir().unwrap();
+    let project = project.path();
+    write_files(
+        project,
+        &[
+            (
+                "spacepress.config.ts",
+                "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"composes\", admin: false });\n",
+            ),
+            (
+                "node_modules/@acme/ui/package.json",
+                r#"{"name":"@acme/ui","version":"1.0.0","exports":{".":{"style":"./reset.css"}}}"#,
+            ),
+            ("node_modules/@acme/ui/reset.css", ".acme-reset { margin: 0 }\n"),
+            (
+                "sp/app/base.module.css",
+                ".surface { color: red }\n.raised { composes: surface; top: 0 }\n",
+            ),
+            // This file is imported from another folder and composes relative to its own.
+            (
+                "sp/app/shared/tag.css",
+                ".tag { composes: mark from \"./mark.module.css\" }\n",
+            ),
+            ("sp/app/shared/mark.module.css", ".mark { left: 0 }\n"),
+            (
+                "sp/app/card.module.css",
+                "@import \"@acme/ui\";\n@import \"./shared/tag.css\";\n.card { composes: raised from \"./base.module.css\"; composes: wp-card from global; color: blue }\n.card :global(.wp-icon) { top: 1px }\n",
+            ),
+            (
+                "sp/app/page.tsx",
+                "import styles from \"./card.module.css\";\nexport default function P() { return <p className={styles.card}><b className={styles.tag}>Hi</b></p>; }\n",
+            ),
+        ],
+    );
+    build(project);
+    let app = project.join("sp/dist/wp-content/plugins/spacepress-app-composes/sp/app");
+    let functions = std::fs::read_to_string(app.join("functions.php")).unwrap();
+    assert!(
+        functions.contains("card_card base_raised base_surface wp-card") && functions.contains("card_tag mark_mark"),
+        "{functions}"
+    );
+    let sheet = |prefix: &str| {
+        let file = std::fs::read_dir(app.join("assets"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .find(|name| name.starts_with(prefix) && name.ends_with(".css"))
+            .unwrap();
+        let css = std::fs::read_to_string(app.join("assets").join(&file)).unwrap();
+        (file, css)
+    };
+    let (base, base_css) = sheet("base-");
+    let (card, card_css) = sheet("card-");
+    assert_eq!(base_css, ".base_surface{color:red}.base_raised{top:0}");
+    assert_eq!(
+        card_css,
+        ".card_acme-reset{margin:0}.card_card{color:#00f}.card_card .wp-icon{top:1px}"
+    );
+    let schema = std::fs::read_to_string(app.join("schema.php")).unwrap();
+    let position = |file: &str| {
+        schema
+            .find(file)
+            .unwrap_or_else(|| panic!("{file} isn't linked:\n{schema}"))
+    };
+    assert!(position(&base) < position(&card), "{schema}");
+
+    // A hosted build has only the captured sources: the package's stylesheet must be one of them.
+    let work = tempfile::tempdir().unwrap();
+    let compiled = compile_sources(project, work.path());
+    let hosted = glob_files(&compiled, &card);
+    assert_eq!(hosted, [card_css], "{card} in {}", compiled.display());
+}
+
+/// An author can't edit a stylesheet in node_modules. What browsers skip in one doesn't stop the
+/// build, and a warning says where it is.
+#[test]
+fn a_package_stylesheet_with_css_browsers_skip_builds_with_a_warning() {
+    let project = tempfile::tempdir().unwrap();
+    let project = project.path();
+    write_files(
+        project,
+        &[
+            (
+                "spacepress.config.ts",
+                "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"skips\", admin: false });\n",
+            ),
+            (
+                "node_modules/old-ui/package.json",
+                r#"{"name":"old-ui","version":"1.0.0"}"#,
+            ),
+            (
+                "node_modules/old-ui/old.css",
+                "code { font-family: monospace, monospace }\n@media (min-width: 0\\0) { .ie { top: 0 } }\n.a { *zoom: 1; margin: 10 20 };\n.b { top: 1px }\n.c { top: 2px }\n",
+            ),
+            (
+                "sp/app/site.css",
+                "@import \"old-ui/old.css\";\n.site { top: 0 }\n@import \"./late.css\";\n",
+            ),
+            ("sp/app/late.css", ".late { top: 3px }\n"),
+            // Each stylesheet that imports the package reads it. One warning is enough.
+            (
+                "sp/app/page.tsx",
+                "import \"./site.css\";\nimport \"old-ui/old.css\";\nexport default function P() { return <p>Hi</p>; }\n",
+            ),
+        ],
+    );
+    let out = first().arg("build").arg(project).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    for warning in [
+        "warning: node_modules/old-ui/old.css:2:8: `(min-width: 0\\0)` isn't CSS SpacePress knows",
+        "warning: node_modules/old-ui/old.css:3:6: `*zoom: 1` isn't a declaration browsers read",
+        "warning: node_modules/old-ui/old.css:4:1: `.b` follows a `;`",
+    ] {
+        assert_eq!(stderr.matches(warning).count(), 1, "{warning} in:\n{stderr}");
+    }
+    let assets = project.join("sp/dist/wp-content/plugins/spacepress-app-skips/sp/app/assets");
+    let site = std::fs::read_dir(assets)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.file_name().unwrap().to_str().unwrap().starts_with("site-"))
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(site).unwrap(),
+        "code{font-family:monospace,monospace}@media (min-width: 0\\0){.ie{top:0}}.a{margin:10 20}.c{top:2px}.site{top:0}.late{top:3px}"
+    );
+}
+
+/// Every later stylesheet would fail for the same reason, so there is one error, and it says which
+/// stylesheets to look at.
+#[test]
+fn stylesheets_that_repeat_too_much_are_one_error() {
+    let project = tempfile::tempdir().unwrap();
+    let nested = |depth: usize| format!(".a {{ {}top: 0{}", "& & {".repeat(depth), "}".repeat(depth + 1));
+    let names: Vec<_> = (0..60).map(|i| format!("sp/app/f{i:02}.css")).collect();
+    let imports: String = (0..60).map(|i| format!("import \"./f{i:02}.css\";\n")).collect();
+    let page = format!("{imports}export default function P() {{ return <p/>; }}\n");
+    let (small, large) = (nested(17), nested(20));
+    let mut files: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), small.as_str())).collect();
+    files[3].1 = &large;
+    files.push(("sp/app/page.tsx", &page));
+    let out = check_project(project.path(), &files);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert_eq!(stderr.matches("error: ").count(), 1, "{stderr}");
+    assert!(
+        stderr.contains("repeat 32 MB of CSS. The largest shares: sp/app/f03.css (1"),
+        "{stderr}"
+    );
+    assert_eq!(stderr.matches("%)").count(), 3, "{stderr}");
+    assert!(stderr.contains("--> sp/app/f"), "{stderr}");
+}
+
+/// An inline style can use an animation's written name only while the output has it.
+#[test]
+fn an_inline_style_with_a_renamed_animation_gets_a_warning() {
+    let build = |second: &'static str| {
+        let project = tempfile::tempdir().unwrap();
+        write_files(
+            project.path(),
+            &[
+                (
+                    "spacepress.config.ts",
+                    "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"spins\", admin: false });\n",
+                ),
+                (
+                    "sp/app/a.module.css",
+                    "@keyframes spin { to { rotate: 1turn } }\n.a { top: 0 }\n",
+                ),
+                ("sp/app/b.module.css", second),
+                (
+                    "sp/app/page.tsx",
+                    "import a from \"./a.module.css\";\nimport b from \"./b.module.css\";\nexport default function P() {\n  return <p className={a.a}><b className={b.b} style={{ animation: \"spin 1s linear infinite\" }}>Hi</b></p>;\n}\n",
+                ),
+            ],
+        );
+        let out = first().arg("build").arg(project.path()).output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{stderr}");
+        stderr
+    };
+    let same = build("@keyframes spin { to { rotate: 1turn } }\n.b { top: 0 }\n");
+    assert!(!same.contains("warning"), "{same}");
+    let different = build("@keyframes spin { to { rotate: 2turn } }\n.b { top: 0 }\n");
+    assert!(
+        different.contains("warning: sp/app/page.tsx:4:68: `@keyframes spin` of sp/app/b.module.css is named `spin2`"),
+        "{different}"
+    );
+}
+
+/// A plugin can't reach the app's styles from CSS, as it can't through an import.
+#[test]
+fn a_plugin_cannot_use_the_apps_stylesheets() {
+    let project = tempfile::tempdir().unwrap();
+    for (css, column) in [
+        (".w { composes: secret from \"../../sp/app/app.module.css\" }\n", 16),
+        ("@import \"../../sp/app/app.module.css\";\n.w {}\n", 1),
+    ] {
+        rejects(
+            project.path(),
+            &[
+                (
+                    "spacepress.config.ts",
+                    "import { defineConfig } from \"spacepress\";\nimport widget from \"spacepress-plugin-widget\";\nexport default defineConfig({ name: \"iso\", use: [widget()] });\n",
+                ),
+                (
+                    "node_modules/spacepress-plugin-widget/package.json",
+                    r#"{"name":"spacepress-plugin-widget","version":"1.0.0","exports":"./index.ts"}"#,
+                ),
+                (
+                    "node_modules/spacepress-plugin-widget/index.ts",
+                    "import { definePlugin } from \"spacepress\";\nimport styles from \"./w.module.css\";\nexport const name = styles.w;\nexport default () => definePlugin({ name: \"widget\" });\n",
+                ),
+                ("node_modules/spacepress-plugin-widget/w.module.css", css),
+                ("sp/app/app.module.css", ".secret { top: 0 }\n"),
+            ],
+            "plugin \"widget\" can't import \"../../sp/app/app.module.css\": it is one of the app's own modules",
+            &format!("node_modules/spacepress-plugin-widget/w.module.css:1:{column}"),
+        );
+    }
+}
+
+/// The text of every file named `name` below `dir`.
+fn glob_files(dir: &Path, name: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(glob_files(&path, name));
+        } else if path.file_name().is_some_and(|file| file == name) {
+            found.push(std::fs::read_to_string(&path).unwrap());
+        }
+    }
+    found
 }
 
 /// End-to-end WordPress verification of the full modern asset pipeline:
@@ -11132,17 +11484,57 @@ fn native_wordpress_pages_render_inside_react_layouts() {
         ],
     );
     build(&filter_app);
-    let (native, root_seen, group_seen, filter_seen) = std::thread::scope(|scope| {
-        let first = scope.spawn(|| (run_app("layout-only", &layout_only), run_app("native-root", &root_app)));
+    // An app with pages and no layout: each WordPress page is a document by itself.
+    let bare_app = dir.path().join("bare-app");
+    write_files(
+        &bare_app,
+        &[
+            (
+                "spacepress.config.ts",
+                "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"nativebare\", admin: false });\n",
+            ),
+            (
+                "sp/app/page.tsx",
+                "export default function Home() { return <h1>Bare Home</h1>; }\n",
+            ),
+        ],
+    );
+    build(&bare_app);
+    let (native, root_seen, group_seen, filter_seen, bare_seen) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| {
+            (
+                run_app("layout-only", &layout_only),
+                run_app("native-root", &root_app),
+                run_app("native-bare", &bare_app),
+            )
+        });
         let second = scope.spawn(|| {
             (
                 run_app("native-group", &group_app),
                 run_app("native-filter", &filter_app),
             )
         });
-        let ((native, root), (group, filter)) = (first.join().unwrap(), second.join().unwrap());
-        (native, root, group, filter)
+        let ((native, root, bare), (group, filter)) = (first.join().unwrap(), second.join().unwrap());
+        (native, root, group, filter, bare)
     });
+    // No layout leaves only the page itself to decide who may keep it.
+    assert_eq!(bare_seen["native_slug"]["status"], 200);
+    assert_eq!(
+        bare_seen["native_slug"]["cache"],
+        "public, max-age=0, s-maxage=300, must-revalidate"
+    );
+    for private in [
+        "native_other_query",
+        "native_viewer_cookie",
+        "native_opted_out",
+        "native_opted_out_late",
+    ] {
+        assert_eq!(bare_seen[private], "private, no-store, max-age=0", "{private}");
+    }
+    for private in ["protected", "wrong_password", "unlocked"] {
+        assert_eq!(bare_seen[private]["cache"], "private, no-store, max-age=0", "{private}");
+    }
+    assert_eq!(bare_seen["purged"]["parent renamed"], serde_json::json!([true, true]));
     assert_eq!(native["native_slug"]["cache"], "private, no-store, max-age=0");
     // An app without a page at `/`: a new front page purges the whole site.
     assert_eq!(native["purged"]["front page"], true);

@@ -105,10 +105,7 @@ class ComposerStaticInitSpacePressRuntime
     );
 
     public static $classMap = array (
-        'Attribute' => __DIR__ . '/..' . '/wp-php-toolkit/markdown/vendor-patched/symfony/polyfill-php80/Resources/stubs/Attribute.php',
-        'SpacePress\\Vendor\\Composer\\InstalledVersions' => __DIR__ . '/..' . '/composer/InstalledVersions.php',
         'Normalizer' => __DIR__ . '/..' . '/symfony/polyfill-intl-normalizer/Resources/stubs/Normalizer.php',
-        'PhpToken' => __DIR__ . '/..' . '/wp-php-toolkit/markdown/vendor-patched/symfony/polyfill-php80/Resources/stubs/PhpToken.php',
         'SpacePress\\Vendor\\AsyncAws\\Core\\AbstractApi' => __DIR__ . '/..' . '/async-aws/core/src/AbstractApi.php',
         'SpacePress\\Vendor\\AsyncAws\\Core\\AwsClientFactory' => __DIR__ . '/..' . '/async-aws/core/src/AwsClientFactory.php',
         'SpacePress\\Vendor\\AsyncAws\\Core\\AwsError\\AwsError' => __DIR__ . '/..' . '/async-aws/core/src/AwsError/AwsError.php',
@@ -392,9 +389,6 @@ class ComposerStaticInitSpacePressRuntime
         'SpacePress\\Vendor\\Brick\\Math\\Internal\\Safe' => __DIR__ . '/..' . '/brick/math/src/Internal/Safe.php',
         'SpacePress\\Vendor\\Brick\\Math\\NumberSyntax' => __DIR__ . '/..' . '/brick/math/src/NumberSyntax.php',
         'SpacePress\\Vendor\\Brick\\Math\\RoundingMode' => __DIR__ . '/..' . '/brick/math/src/RoundingMode.php',
-        'SpacePress\\Vendor\\Composer\\Autoload\\ClassLoader' => __DIR__ . '/..' . '/wp-php-toolkit/markdown/vendor-patched/composer/ClassLoader.php',
-        'SpacePress\\Vendor\\Composer\\Autoload\\ComposerStaticInitSpacePressRuntime' => __DIR__ . '/..' . '/wp-php-toolkit/markdown/vendor-patched/composer/autoload_static.php',
-        'SpacePress\\Vendor\\Composer\\InstalledVersions' => __DIR__ . '/..' . '/wp-php-toolkit/markdown/vendor-patched/composer/InstalledVersions.php',
         'SpacePress\\Vendor\\Dflydev\\DotAccessData\\Data' => __DIR__ . '/..' . '/wp-php-toolkit/markdown/vendor-patched/dflydev/dot-access-data/src/Data.php',
         'SpacePress\\Vendor\\Dflydev\\DotAccessData\\DataInterface' => __DIR__ . '/..' . '/wp-php-toolkit/markdown/vendor-patched/dflydev/dot-access-data/src/DataInterface.php',
         'SpacePress\\Vendor\\Dflydev\\DotAccessData\\Exception\\DataException' => __DIR__ . '/..' . '/wp-php-toolkit/markdown/vendor-patched/dflydev/dot-access-data/src/Exception/DataException.php',
@@ -1016,10 +1010,7 @@ class ComposerStaticInitSpacePressRuntime
         'SpacePress\\Vendor\\Symfony\\Contracts\\Service\\ServiceSubscriberInterface' => __DIR__ . '/..' . '/symfony/service-contracts/ServiceSubscriberInterface.php',
         'SpacePress\\Vendor\\Symfony\\Contracts\\Service\\ServiceSubscriberTrait' => __DIR__ . '/..' . '/symfony/service-contracts/ServiceSubscriberTrait.php',
         'SpacePress\\Vendor\\Symfony\\Contracts\\Service\\ShutdownInterface' => __DIR__ . '/..' . '/symfony/service-contracts/ShutdownInterface.php',
-        'SpacePress\\Vendor\\Symfony\\Polyfill\\Ctype\\Ctype' => __DIR__ . '/..' . '/wp-php-toolkit/markdown/vendor-patched/symfony/polyfill-ctype/Ctype.php',
         'SpacePress\\Vendor\\Symfony\\Polyfill\\Intl\\Normalizer\\Normalizer' => __DIR__ . '/..' . '/symfony/polyfill-intl-normalizer/Normalizer.php',
-        'SpacePress\\Vendor\\Symfony\\Polyfill\\Php80\\Php80' => __DIR__ . '/..' . '/wp-php-toolkit/markdown/vendor-patched/symfony/polyfill-php80/Php80.php',
-        'SpacePress\\Vendor\\Symfony\\Polyfill\\Php80\\PhpToken' => __DIR__ . '/..' . '/wp-php-toolkit/markdown/vendor-patched/symfony/polyfill-php80/PhpToken.php',
         'SpacePress\\Vendor\\Webuni\\FrontMatter\\Document' => __DIR__ . '/..' . '/wp-php-toolkit/markdown/vendor-patched/webuni/front-matter/src/Document.php',
         'SpacePress\\Vendor\\Webuni\\FrontMatter\\FrontMatter' => __DIR__ . '/..' . '/wp-php-toolkit/markdown/vendor-patched/webuni/front-matter/src/FrontMatter.php',
         'SpacePress\\Vendor\\Webuni\\FrontMatter\\FrontMatterChain' => __DIR__ . '/..' . '/wp-php-toolkit/markdown/vendor-patched/webuni/front-matter/src/FrontMatterChain.php',
@@ -1062,10 +1053,6 @@ class ComposerStaticInitSpacePressRuntime
         'SpacePress\\Vendor\\WordPress\\Merge\\Validate\\BlockMarkupMergeValidator' => __DIR__ . '/..' . '/wp-php-toolkit/merge/Validate/class-blockmarkupmergevalidator.php',
         'SpacePress\\Vendor\\WordPress\\Merge\\Validate\\InvalidMergeException' => __DIR__ . '/..' . '/wp-php-toolkit/merge/Validate/class-invalidmergeexception.php',
         'SpacePress\\Vendor\\WordPress\\Merge\\Validate\\MergeValidator' => __DIR__ . '/..' . '/wp-php-toolkit/merge/Validate/class-mergevalidator.php',
-        'SpacePress_Vendor_ComposerAutoloaderInitSpacePressRuntime' => __DIR__ . '/..' . '/wp-php-toolkit/markdown/vendor-patched/composer/autoload_real.php',
-        'Stringable' => __DIR__ . '/..' . '/wp-php-toolkit/markdown/vendor-patched/symfony/polyfill-php80/Resources/stubs/Stringable.php',
-        'UnhandledMatchError' => __DIR__ . '/..' . '/wp-php-toolkit/markdown/vendor-patched/symfony/polyfill-php80/Resources/stubs/UnhandledMatchError.php',
-        'ValueError' => __DIR__ . '/..' . '/wp-php-toolkit/markdown/vendor-patched/symfony/polyfill-php80/Resources/stubs/ValueError.php',
     );
 
     public static function getInitializer(ClassLoader $loader)

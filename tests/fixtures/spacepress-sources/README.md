@@ -14,6 +14,7 @@ captured.
 <label>/<example>/baseline/   snapshot.json, migrations/ and storage.json from
                               `spacepress compile-sources sources <out> sources`
 <label>/<example>/plan.json   migration files a recompile against baseline/ adds: [] normally
+                              (YYYYMMDDhhmmss stands for the time each was planned)
 ```
 
 Labels:
@@ -36,6 +37,10 @@ layouts).
   which is never recaptured. A later compiler must compile it, plan nothing that loses data, and
   store the same things. A release may not refuse source an earlier release accepted.
 - A changed `plan.json` shows up in the PR's diff. Say why the plan changed in the PR.
+
+A plan that is not empty in the current `head`: blog's `comments.postId` is a table column that
+references posts, which had no index when it was captured. A recompile adds `postId_ref_idx` and
+stores the same.
 
 ## Authoring changes
 

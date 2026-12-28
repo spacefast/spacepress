@@ -1,3 +1,4 @@
+// The build no longer needs this comment. Apps that have it must still build.
 /** @jsxImportSource react */
 "use client";
 import { useContext } from "react";

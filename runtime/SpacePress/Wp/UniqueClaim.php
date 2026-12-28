@@ -58,7 +58,7 @@ final class UniqueClaim {
 			}
 		}
 		if ( random_int( 0, 99 ) === 0 ) {
-			$db->afterCommit( static fn () => self::prune( $db, $locks, $now ) );
+			$db->afterCommit( static fn () => Connection::settle( static fn () => self::prune( $db, $locks, $now ) ) );
 		}
 
 		return $name;

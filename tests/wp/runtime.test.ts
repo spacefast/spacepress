@@ -158,6 +158,17 @@ test("concurrent creates of different content all succeed, and only one gets a v
   assert.deepEqual(sql("SELECT option_value = (SELECT COUNT(*) FROM wp_users) AS counted FROM wp_options WHERE option_name = 'user_count'"), [{ counted: "1" }]);
 });
 
+test("a member is saved even when WordPress's user count can't be updated after the commit", () => {
+  const email = `uncounted-${run}@example.test`;
+  const result = wpJson(`
+    add_filter('pre_update_option_user_count', function () { throw new RuntimeException('no count'); });
+    add_filter('pre_update_site_option_user_count', function () { throw new RuntimeException('no count'); });
+    $row = \\SpacePress\\Wp\\Plugin::instance()->app()->db->insert('members', ['name' => 'Uncounted', 'email' => '${email}'], true);
+    echo json_encode(['saved' => get_user_by('email', '${email}') !== false, 'email' => $row[0]['email'] ?? null]);
+  `);
+  assert.deepEqual(result, { saved: true, email });
+});
+
 test("a slug another request took after this one started reading is taken, and free again once that row is gone", () => {
   const slug = `claimed-${run}`;
   const result = wpJson(`

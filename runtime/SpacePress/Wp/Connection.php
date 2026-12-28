@@ -1856,7 +1856,7 @@ final class Connection {
 	 * Runs a step that follows a transaction's outcome. A plugin's hook or the object cache failing there
 	 * can't change what the database did, so it is logged and the steps after it still run.
 	 */
-	private static function settle( callable $step ): void {
+	public static function settle( callable $step ): void {
 		try {
 			$step();
 		} catch ( \Throwable $e ) {

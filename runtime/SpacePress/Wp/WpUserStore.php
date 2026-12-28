@@ -385,14 +385,14 @@ final class WpUserStore implements Store {
 			'role'         => self::wpRole( (string) ( $values['role'] ?? 'subscriber' ) ),
 		);
 		// Core recounts all users into one option on every new one. Two creates would meet on that row, so
-		// it waits for the commit.
+		// it waits for the commit. A count that fails there is logged: the user is saved.
 		$id = Hooks::with( 'enable_live_network_counts', '__return_false', PHP_INT_MAX, 1, fn () => $this->db->core( static fn () => wp_insert_user( wp_slash( $user ) ) ) );
 		if ( $id instanceof \WP_Error ) {
 			throw new \RuntimeException( 'wp_insert_user failed: ' . $id->get_error_message() );
 		}
 		$this->forget_on_rollback( (int) $id );
 		UniqueClaim::give( $this->db, $claims, (int) $id, true );
-		$this->db->afterCommit( static fn () => wp_maybe_update_user_counts() );
+		$this->db->afterCommit( static fn () => Connection::settle( wp_maybe_update_user_counts( ... ) ) );
 		$this->write_password( (int) $id, $values );
 		$this->write_meta( $spec, (int) $id, $values );
 

@@ -139,6 +139,9 @@ export type Choice = { value: string; label: string; image?: string };
 
 const MAX_IDS = 100;
 
+const escapeText = (value: string) =>
+  value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
 /** The smallest rendition that still looks sharp in a form. */
 function previewUrl(media: Row): string | undefined {
   if (media.media_type !== "image") return undefined;
@@ -594,7 +597,9 @@ export class SpacepressAdminClient {
       q.set("offset", String((opts.page - 1) * opts.perPage));
       const where: Row = {};
       if (opts.search && c.title) {
-        where[c.title] = { ilike: `%${opts.search}%` };
+        // WordPress stores a term's name escaped, and the form shows it decoded.
+        const term = c.kindType === "taxonomy" ? escapeText(opts.search) : opts.search;
+        where[c.title] = { ilike: `%${term}%` };
       }
       if (author !== undefined) {
         where.author = author;
@@ -789,7 +794,8 @@ export class SpacepressAdminClient {
   ): Promise<Choice[]> {
     const target = await this.collectionSpec(reference.collection);
     const { rows } = await this.list(target, { page: 1, perPage: 30, search }, signal);
-    return this.recordChoices(target, reference.column, rows);
+    // A list from WordPress's own route is decoded already.
+    return this.recordChoices(target, reference.column, rows, !this.listsNatively(target));
   }
 
   /** The records a field already points to. One the viewer may not read is left out. */
@@ -812,14 +818,14 @@ export class SpacepressAdminClient {
     return this.recordChoices(target, reference.column, pages);
   }
 
-  private recordChoices(target: Collection, column: string, rows: Row[]): Choice[] {
+  private recordChoices(target: Collection, column: string, rows: Row[], escaped = true): Choice[] {
     return rows.flatMap((row) => {
       const key = row[column];
       if (typeof key !== "string" && typeof key !== "number") return [];
       const title = target.title ? row[target.title] : undefined;
       const label = typeof title === "string" || typeof title === "number" ? String(title) : "";
       // WordPress stores titles and term names escaped. A table holds them as written.
-      const name = target.kindType === "table" ? label : decodeHtmlEntities(label);
+      const name = escaped && target.kindType !== "table" ? decodeHtmlEntities(label) : label;
       return [{ value: String(key), label: name || `#${String(row[target.primaryKey] ?? key)}` }];
     });
   }

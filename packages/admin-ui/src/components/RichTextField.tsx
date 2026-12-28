@@ -32,6 +32,9 @@ export default function RichTextField(props: RichTextFieldProps) {
     editable = (checked.editable && written.current === value) || isEditable(value);
     setChecked({ value, editable });
   }
+  // Text stored as blocks stays blocks, even once it is cleared and written again.
+  const asBlocks = useRef(false);
+  if (value) asBlocks.current = hasBlocks(value);
   const [asHtml, setAsHtml] = useState(false);
   const isHtml = asHtml || !editable;
   return (
@@ -54,6 +57,7 @@ export default function RichTextField(props: RichTextFieldProps) {
         <VisualEditor
           {...props}
           labelId={id}
+          asBlocks={asBlocks}
           onChange={(next) => {
             written.current = next;
             onChange(next);
@@ -84,13 +88,16 @@ function VisualEditor({
   disabled,
   invalid,
   labelId,
+  asBlocks,
   onChange,
   onHtml,
-}: RichTextFieldProps & { labelId: string; onHtml: () => void }) {
+}: RichTextFieldProps & {
+  labelId: string;
+  asBlocks: { readonly current: boolean };
+  onHtml: () => void;
+}) {
   const change = useLatest(onChange);
   const emitted = useRef(value);
-  // Text stored as blocks stays blocks, even once it is cleared and written again.
-  const asBlocks = useRef(hasBlocks(value));
   const editor = useEditor({
     extensions,
     content: toEditor(value),
@@ -118,7 +125,6 @@ function VisualEditor({
     // A save can return the text cleaned up, or a newer copy can be loaded.
     if (value === emitted.current) return;
     emitted.current = value;
-    if (value) asBlocks.current = hasBlocks(value);
     editor.commands.setContent(toEditor(value), { emitUpdate: false });
   }, [editor, value]);
   return (

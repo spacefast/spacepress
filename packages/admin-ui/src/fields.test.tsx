@@ -164,6 +164,32 @@ test("pictures show a preview, can be reordered, and an upload joins the list", 
   expect(upload?.formData?.get("file")).toBeInstanceOf(File);
 });
 
+test("a category is found by the name shown, which WordPress stores escaped", async () => {
+  const { client, requests } = site();
+  await client.searchRecords({ collection: "moods", column: "id" }, "Loud & l");
+  const { searchParams } = new URL(requests.at(-1)!.path, "https://example.com");
+  expect(JSON.parse(searchParams.get("where")!)).toEqual({ name: { ilike: "%Loud &amp; l%" } });
+});
+
+test("a title WordPress's own route returned is decoded once", async () => {
+  const client = new SpacepressAdminClient({
+    role: "admin",
+    native: { notes: { path: "/wp/v2/sp_notes", postType: "sp_notes", terms: {} } },
+    initialSchema: {
+      globals: {},
+      kinds: {
+        notes: { type: "post", primaryKey: "id", title: "title", access: {}, columns: { id: { type: "integer" }, title: { type: "text" } } },
+      },
+    },
+    transport: {
+      request: async () => ({ status: 200, headers: {}, body: [{ id: 1, title: { rendered: "Write &amp;amp;" } }] }),
+    },
+  });
+  expect(await client.searchRecords({ collection: "notes", column: "id" }, "")).toEqual([
+    { value: "1", label: "Write &amp;" },
+  ]);
+});
+
 test("one picture is replaced and cleared as a single id", async () => {
   const { saved, save } = edit({ cover: { type: "media" } }, { cover: 1 });
   await screen.findByText("Photo 1");
@@ -455,6 +481,27 @@ describe("rich text", () => {
         {
           body: '<!-- wp:list -->\n<ul class="wp-block-list"><!-- wp:list-item -->\n<li>Hello</li>\n<!-- /wp:list-item --></ul>\n<!-- /wp:list -->',
         },
+      ]),
+    );
+  });
+
+  test("cleared blocks stay blocks after a look at the HTML", async () => {
+    const { saved, save } = edit(
+      { body: { type: "richText" } },
+      { body: "<!-- wp:paragraph -->\n<p>Hello</p>\n<!-- /wp:paragraph -->" },
+    );
+    const box = await screen.findByRole("textbox", { name: "Body" });
+    box.innerHTML = "<p></p>";
+    await userEvent.click(await screen.findByRole("button", { name: "Edit as HTML" }));
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Body" })).toHaveValue(""));
+    await userEvent.click(screen.getByRole("button", { name: "Back to the editor" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Link" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Link address" }), { target: { value: "/new" } });
+    await userEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await save();
+    await waitFor(() =>
+      expect(saved).toEqual([
+        { body: '<!-- wp:paragraph -->\n<p><a href="/new">/new</a></p>\n<!-- /wp:paragraph -->' },
       ]),
     );
   });

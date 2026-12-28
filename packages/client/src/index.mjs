@@ -48,7 +48,7 @@ function passing(e) {
         425,
         429,
         460
-    ].includes(status) || status >= 500 || codeOf(e) === "upload_offset_mismatch" || status === 413 && codeOf(e) !== "payload_too_large" && codeOf(e) !== "quota_exceeded";
+    ].includes(status) || status >= 500 || codeOf(e) === "upload_offset_mismatch" || codeOf(e) === "conflict" || status === 413 && codeOf(e) !== "payload_too_large" && codeOf(e) !== "quota_exceeded";
 }
 export async function sendFile(send, file, options = {}, fields = {}) {
     const { signal, onProgress } = options;

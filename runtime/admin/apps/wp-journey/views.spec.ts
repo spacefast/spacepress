@@ -21,7 +21,11 @@ async function resetView(page: Page) {
 		await reset.click();
 		expect((await saved).ok()).toBe(true);
 	}
-	await page.keyboard.press('Escape');
+	// The menu ignores an Escape pressed while it is still opening, and the next click would then close it.
+	await expect(async () => {
+		await page.keyboard.press('Escape');
+		await expect(reset).toHaveCount(0, { timeout: 1000 });
+	}).toPass();
 }
 
 async function newSession(browser: Browser, path: string, label: string, hidden: boolean, role: 'admin' | 'editor' = 'admin') {

@@ -16,12 +16,21 @@
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     },
+    "./rich-text": {
+      "types": "./dist/components/RichTextField.d.ts",
+      "import": "./dist/components/RichTextField.js",
+      "default": "./dist/components/RichTextField.js"
+    },
     "./home.css": "./src/styles/home.css",
     "./styles.css": "./src/styles/admin-ui.css",
     "./package.json": "./package.json"
   },
   "files": ["dist", "src/styles", "LICENSE", "README.md"],
   "dependencies": {
+    "@tiptap/core": "3.35.3",
+    "@tiptap/pm": "3.35.3",
+    "@tiptap/react": "3.35.3",
+    "@tiptap/starter-kit": "3.35.3",
     "@wordpress/icons": "21.2.1",
     "@wordpress/ui": "0.29.1"
   },

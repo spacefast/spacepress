@@ -35,6 +35,7 @@ import {
   allowed,
   authorDisplayName,
   canQueryColumn,
+  choiceLabel,
   collectionListColumns,
   DATE_COLUMN_TYPES,
   hasPostAuthor,
@@ -86,14 +87,17 @@ export type CollectionListProps = {
   headerActions?: ReactNode;
 };
 
-const dateFormatter = new Intl.DateTimeFormat(undefined, {
-  year: "numeric",
-  month: "short",
-  day: "numeric",
-});
+const dateFormat = { year: "numeric", month: "short", day: "numeric" } as const;
+const dateFormatter = new Intl.DateTimeFormat(undefined, dateFormat);
+const dayFormatter = new Intl.DateTimeFormat(undefined, { ...dateFormat, timeZone: "UTC" });
 
 function formatDate(value: unknown): string {
   if (typeof value !== "string" || !value) return "—";
+  // A calendar day has no time zone. Shown in the reader's, it is the day before in the Americas.
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    const day = new Date(value);
+    return Number.isNaN(day.getTime()) ? value : dayFormatter.format(day);
+  }
   const normalized =
     value.includes("T") && !/[zZ]|[+-]\d{2}:?\d{2}$/.test(value) ? `${value}Z` : value;
   const parsed = new Date(normalized);
@@ -244,7 +248,7 @@ function renderCellValue(c: Collection, id: string, col: Column | undefined, row
     if (typeof value !== "string" || !value) return <span className="sp-ui-cell-muted">—</span>;
     return (
       <Badge className="sp-ui-badge" intent={statusIntent(value)}>
-        {id === "status" && col.system ? postStatusLabel(value) : humanLabel(value)}
+        {id === "status" && col.system ? postStatusLabel(value) : choiceLabel(value)}
       </Badge>
     );
   }
@@ -1105,7 +1109,7 @@ export function CollectionListView({
               <Tabs.Tab key={status} value={status} className="sp-ui-tab">
                 {status === "all" && client.contributorId(c) !== undefined
                   ? "My submissions"
-                  : c.columns.status?.system ? postStatusLabel(status) : humanLabel(status)}
+                  : c.columns.status?.system ? postStatusLabel(status) : status === "all" ? "All" : choiceLabel(status)}
               </Tabs.Tab>
             ))}
           </Tabs.List>

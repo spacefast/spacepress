@@ -364,6 +364,10 @@ final class PostMeta extends \WP_REST_Post_Meta_Fields {
 		}
 		// Media ids must name attachments (of an accepted kind), as every other write path checks.
 		$db->checkMedia( $fields, $norms );
+		// A many-ref's links live in a join table, not in post meta, so the store's update can't write them.
+		$links  = array_filter( $norms, static fn ( string $col ): bool => 'refList' === $fields[ $col ]['type'], ARRAY_FILTER_USE_KEY );
+		$values = array_diff_key( $values, $links );
+		$db->writeLinks( $fields, (int) $object_id, array_map( static fn ( ?array $ids ): array => $ids ?? array(), $links ) );
 		if ( array() !== $values ) {
 			self::wp_store( $db )->posts->update( $this->collection, (int) $object_id, $values );
 			if ( array() !== $stamped ) {

@@ -669,6 +669,13 @@ test("a many-ref writes and reads its join table over /sp/v1 and through a core 
   assert.equal(saved.status, 200, JSON.stringify(saved.json));
   assert.deepEqual(saved.json.acf.sp_mentors.map(Number), [c, b], "the editor reads the links back");
   assert.deepEqual(first("find", "oracle_kids", JSON.stringify({ where: { id } }))[0].mentors, [c, b]);
+  // The block editor and SpacePress Admin send the same field as `meta`.
+  const viaMeta = await http("POST", `${core}/sp_oracle_kids/${id}`, { as: "editor", body: { meta: { mentors: [b, c] } } });
+  assert.deepEqual([viaMeta.status, viaMeta.json.meta?.mentors], [200, [b, c]], JSON.stringify(viaMeta.json).slice(0, 300));
+  const unknown = await http("POST", `${core}/sp_oracle_kids/${id}`, { as: "editor", body: { meta: { mentors: [b, 999999999] } } });
+  assert.equal(unknown.status, 409);
+  const restored = await http("POST", `${core}/sp_oracle_kids/${id}`, { as: "editor", body: { meta: { mentors: [c, b] } } });
+  assert.deepEqual(restored.json.meta?.mentors, [c, b]);
   assert.equal(wp("eval", `echo json_encode(metadata_exists('post', ${id}, 'sp_mentors'));`), "false");
   const reverse = first("find", "oracle_parents", JSON.stringify({ where: { id: c }, with: { mentees: true } }))[0];
   assert.deepEqual(reverse.mentees.map((k: any) => k.id), [id]);

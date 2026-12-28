@@ -12,6 +12,7 @@ import {
   safeHref,
   text,
   type Collection,
+  type Column,
   type Row,
   type Schema,
 } from "./model.js";
@@ -85,6 +86,18 @@ export function formatErrorMessage(error: unknown): string {
   }
 }
 
+/** A new record was created, but not its links. Saving again must update `row`, not create another. */
+export class LinksNotSavedError extends Error {
+  readonly row: Row;
+  constructor(row: Row, cause: unknown) {
+    super(
+      `The record was created, but its linked records weren’t saved. Save again to finish. (${formatErrorMessage(cause)})`,
+    );
+    this.name = "LinksNotSavedError";
+    this.row = row;
+  }
+}
+
 export function unwrapEnvelope(value: unknown): unknown {
   if (!isRow(value)) return value;
   return "data" in value ? value.data : value;
@@ -120,6 +133,35 @@ export type ListOptions = {
   orderBy?: string;
   direction?: "asc" | "desc" | string;
 };
+
+/** A record or a file to choose. `image` is a preview's address. */
+export type Choice = { value: string; label: string; image?: string };
+
+const MAX_IDS = 100;
+
+/** The smallest rendition that still looks sharp in a form. */
+function previewUrl(media: Row): string | undefined {
+  if (media.media_type !== "image") return undefined;
+  const details = isRow(media.media_details) ? media.media_details : {};
+  const sizes = isRow(details.sizes) ? details.sizes : {};
+  for (const name of ["medium", "thumbnail"]) {
+    const size = sizes[name];
+    const url = isRow(size) ? safeHref(size.source_url) : undefined;
+    if (url) return url;
+  }
+  return safeHref(media.source_url);
+}
+
+function mediaChoice(entry: unknown): Choice {
+  const r = object(entry);
+  const title = isRow(r.title) ? text(r.title.rendered) : undefined;
+  const image = previewUrl(r);
+  return {
+    value: String(r.id),
+    label: title ? decodeHtmlEntities(title) : `#${String(r.id)}`,
+    ...(image ? { image } : {}),
+  };
+}
 
 export type ListResult = {
   rows: Row[];
@@ -702,9 +744,26 @@ export class SpacepressAdminClient {
       method: id && !isNative ? "PATCH" : "POST",
       body: isNative ? this.toNative(c, values) : values,
     });
-    return isNative
-      ? this.fromNative(c, payload)
-      : this.fromFacadeRecord(c, payload);
+    if (!isNative) return this.fromFacadeRecord(c, payload);
+    const saved = this.fromNative(c, payload);
+    return this.saveDroppedLinks(c, values, saved).catch((error: unknown) => {
+      throw id ? error : new LinksNotSavedError(saved, error);
+    });
+  }
+
+  /** WordPress's route on an older SpacePress answers 200 but keeps a list of links as it was. */
+  private async saveDroppedLinks(c: Collection, values: Row, saved: Row): Promise<Row> {
+    const ids = (value: unknown) => (Array.isArray(value) ? value : []).join();
+    const dropped = Object.keys(values).filter(
+      (key) => c.columns[key]?.type === "refList" && key in saved && ids(saved[key]) !== ids(values[key]),
+    );
+    if (!dropped.length) return saved;
+    const row = await this.requestRow({
+      path: this.facadePath(c, String(saved[c.primaryKey])),
+      method: "PATCH",
+      body: Object.fromEntries(dropped.map((key) => [key, values[key]])),
+    });
+    return { ...saved, ...Object.fromEntries(dropped.map((key) => [key, row[key]])) };
   }
 
   async remove(c: Collection, id: string): Promise<void> {
@@ -722,21 +781,79 @@ export class SpacepressAdminClient {
     return this.requestRow({ path: this.namedPath(name), method: "PATCH", body: changes });
   }
 
-  async searchMedia(search: string, signal?: AbortSignal): Promise<Array<{ value: string; label: string }>> {
-    const response = await this.requestJson({
-      signal,
-      path: `/wp/v2/media?per_page=30&search=${encodeURIComponent(search)}`,
+  /** Records a reference can point to, matching `search`. */
+  async searchRecords(
+    reference: NonNullable<Column["reference"]>,
+    search: string,
+    signal?: AbortSignal,
+  ): Promise<Choice[]> {
+    const target = await this.collectionSpec(reference.collection);
+    const { rows } = await this.list(target, { page: 1, perPage: 30, search }, signal);
+    return this.recordChoices(target, reference.column, rows);
+  }
+
+  /** The records a field already points to. One the viewer may not read is left out. */
+  async recordsById(
+    reference: NonNullable<Column["reference"]>,
+    ids: readonly string[],
+    numeric: boolean,
+    signal?: AbortSignal,
+  ): Promise<Choice[]> {
+    const target = await this.collectionSpec(reference.collection);
+    const pages = await this.inPages(ids, async (page) => {
+      const where = { [reference.column]: { in: numeric ? page.map(Number) : page } };
+      const query = new URLSearchParams({ where: JSON.stringify(where), limit: String(page.length) });
+      const rows = unwrapEnvelope(
+        await this.requestJson({ path: `${this.facadePath(target)}?${query}`, signal }),
+      );
+      if (!Array.isArray(rows)) throw new Error("Expected a list from the API.");
+      return rows.map(object);
     });
+    return this.recordChoices(target, reference.column, pages);
+  }
+
+  private recordChoices(target: Collection, column: string, rows: Row[]): Choice[] {
+    return rows.flatMap((row) => {
+      const key = row[column];
+      if (typeof key !== "string" && typeof key !== "number") return [];
+      const title = target.title ? row[target.title] : undefined;
+      const label = typeof title === "string" || typeof title === "number" ? String(title) : "";
+      return [{ value: String(key), label: label || `#${String(row[target.primaryKey] ?? key)}` }];
+    });
+  }
+
+  private async inPages<T>(
+    ids: readonly string[],
+    load: (page: string[]) => Promise<T[]>,
+  ): Promise<T[]> {
+    const pages: Promise<T[]>[] = [];
+    for (let i = 0; i < ids.length; i += MAX_IDS) pages.push(load(ids.slice(i, i + MAX_IDS)));
+    return (await Promise.all(pages)).flat();
+  }
+
+  private async media(query: string, signal?: AbortSignal): Promise<Choice[]> {
+    const response = await this.requestJson({ signal, path: `/wp/v2/media?${query}` });
     if (!Array.isArray(response)) throw new Error("Expected media results.");
-    return response.map((entry: unknown) => {
-      const r = object(entry);
-      const titleObj = isRow(r.title) ? r.title : {};
-      const rendered = text(titleObj.rendered);
-      return {
-        value: String(r.id),
-        label: rendered ? decodeHtmlEntities(rendered) : `#${String(r.id)}`,
-      };
-    });
+    return response.map(mediaChoice);
+  }
+
+  searchMedia(search: string, signal?: AbortSignal, accept?: string): Promise<Choice[]> {
+    const type = accept === "image" ? "&media_type=image" : "";
+    return this.media(`per_page=30&search=${encodeURIComponent(search)}${type}`, signal);
+  }
+
+  mediaById(ids: readonly string[], signal?: AbortSignal): Promise<Choice[]> {
+    return this.inPages(ids, (page) =>
+      this.media(`include=${page.join(",")}&per_page=${page.length}`, signal),
+    );
+  }
+
+  async uploadMedia(file: File): Promise<Choice> {
+    const formData = new FormData();
+    formData.append("file", file);
+    const row = await this.requestRow({ path: "/wp/v2/media", method: "POST", formData });
+    if (typeof row.id !== "number") throw new Error("The upload returned no file identity.");
+    return mediaChoice(row);
   }
 
   getFile(bucket: string, id: string | number): Promise<Row> {
@@ -760,8 +877,31 @@ export type RestProxyCaller = (input: {
   method: HttpMethod;
   path: string;
   body?: Record<string, unknown>;
+  upload?: { filename: string; contentType: string; base64: string };
   signal?: AbortSignal;
 }) => Promise<AdminResponse>;
+
+/** What the proxy accepts in one request. */
+const MAX_PROXY_UPLOAD = 16 * 1024 * 1024;
+
+async function proxyUpload(form: FormData) {
+  const file = form.get("file");
+  if (!(file instanceof File)) throw new Error("Choose a file to upload.");
+  if (file.size > MAX_PROXY_UPLOAD) {
+    throw new Error("Choose a file up to 16 MB, or add larger files in the full admin.");
+  }
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = "";
+  // Spreading a whole photo into one call overflows the stack.
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return {
+    filename: file.name.replace(/[/\\\r\n\0]/g, "-").slice(-255) || "upload",
+    contentType: file.type || "application/octet-stream",
+    base64: btoa(binary),
+  };
+}
 
 /**
  * Adapt a Spacefast control-plane REST proxy (`POST /v1/spaces/{spaceId}/content/rest`)
@@ -770,15 +910,11 @@ export type RestProxyCaller = (input: {
 export function createRestProxyTransport(callRest: RestProxyCaller): AdminTransport {
   return {
     request: async (req) => {
-      if (req.formData) {
-        throw new Error(
-          "Direct file uploads require the Space's editor session. Open the record in the full admin to upload files.",
-        );
-      }
       return callRest({
         method: req.method ?? "GET",
         path: req.path,
         body: isRow(req.body) ? req.body : undefined,
+        ...(req.formData ? { upload: await proxyUpload(req.formData) } : {}),
         signal: req.signal,
       });
     },

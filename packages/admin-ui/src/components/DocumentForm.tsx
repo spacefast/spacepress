@@ -5,7 +5,7 @@ import { buttonProps } from "./buttonProps.js";
 import { formatErrorMessage } from "../client.js";
 import { EditingObjects, type Collection, type Columns, type Row } from "../model.js";
 import { instant } from "./DateTimeField.js";
-import { Fields, useFieldDrafts, type FieldGroup } from "./Fields.js";
+import { Fields, fieldProblems, useFieldDrafts, type FieldGroup } from "./Fields.js";
 import { useAdminClient } from "./context.js";
 import { AlertNotice, useLatest } from "./ui.js";
 
@@ -98,6 +98,8 @@ export function DocumentForm({
   const [saved, setSaved] = useState(false);
   const [pendingSaved, setPendingSaved] = useState<Row | null>(null);
   const [objects] = useState(() => new EditingObjects());
+  // Say what is still empty once someone tries to save, not while they start.
+  const [attempted, setAttempted] = useState(false);
   const drafts = useFieldDrafts({
     fields,
     values,
@@ -128,7 +130,14 @@ export function DocumentForm({
     [canSchedule, editing, kindType],
   );
   const scheduleMessage = scheduleError(values, changes);
-  const valid = drafts.valid && !scheduleMessage;
+  const problemsIn = (row: Row, patch: Row, complete: boolean) =>
+    fieldProblems(
+      { fields, values: row, objects, editing, omit, role: client.role },
+      { changed: editing ? Object.keys(patch) : undefined, complete },
+    );
+  const problems = problemsIn(values, changes, attempted);
+
+  const valid = drafts.valid && problems.size === 0 && !scheduleMessage;
   const showSaved = saved && valid;
   const hasPendingUploads = pendingUploads > 0;
   const saving = useRef(false);
@@ -143,6 +152,7 @@ export function DocumentForm({
   const submitRef = useLatest(submit);
   const disabledRef = useLatest(disabled);
   const validRef = useLatest(drafts.valid);
+  const problemsInRef = useLatest(problemsIn);
   const editingRef = useLatest(editing);
   // Also written by onChange and saveChanges, ahead of the render that catches up.
   const changesRef = useLatest(changes);
@@ -158,6 +168,10 @@ export function DocumentForm({
       throw new Error(message);
     }
     if (disabledRef.current || !validRef.current) throw new Error("Fix errors before saving.");
+    if (problemsInRef.current(valuesRef.current, changesRef.current, true).size > 0) {
+      setAttempted(true);
+      throw new Error("Fix errors before saving.");
+    }
     if (saving.current) throw new Error("A save is already in progress.");
     // The clock may have advanced since the last render, including in a host's navigation guard.
     const message = scheduleError(valuesRef.current, changesRef.current);
@@ -194,6 +208,7 @@ export function DocumentForm({
         setValues(merged);
       }
       setSaved(!hasRemaining);
+      setAttempted(false);
       return result;
     } catch (e: unknown) {
       setError(formatErrorMessage(e));
@@ -280,9 +295,9 @@ export function DocumentForm({
       )}
       <div className={header ? "sp-ui-document-content" : "sp-ui-form-content"}>
         {notice}
-        {scheduleMessage || error ? (
+        {scheduleMessage || error || (attempted && problems.size > 0) ? (
           <AlertNotice intent="error">
-            <span>{scheduleMessage || error}</span>
+            <span>{scheduleMessage || error || "Fix the marked fields before saving."}</span>
           </AlertNotice>
         ) : null}
         {showSaved && !header ? (
@@ -302,6 +317,7 @@ export function DocumentForm({
           values={values}
           objects={objects}
           jsonDrafts={drafts}
+          problems={problems}
           editing={editing}
           omit={omit}
           disabled={disabled || busy}

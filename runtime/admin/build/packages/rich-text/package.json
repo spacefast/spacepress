@@ -1,0 +1,15 @@
+{
+	"name": "@spacepress-admin/rich-text",
+	"version": "1.0.0",
+	"private": true,
+	"type": "module",
+	"wpModule": true,
+	"exports": {
+		".": "./src/index.ts"
+	},
+	"license": "GPL-2.0-or-later",
+	"dependencies": {
+		"@spacepress/admin-ui": "workspace:*",
+		"react": "catalog:"
+	}
+}

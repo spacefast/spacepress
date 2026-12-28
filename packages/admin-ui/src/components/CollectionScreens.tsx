@@ -3,7 +3,7 @@ import { Button, Icon, ButtonLink, Text } from "@wordpress/ui";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { buttonProps } from "./buttonProps.js";
-import { AdminApiError, type SpacepressAdminClient } from "../client.js";
+import { AdminApiError, LinksNotSavedError, type SpacepressAdminClient } from "../client.js";
 import {
   allowed, authorDisplayName, defaults, hasPostAuthor, isAuthorId, isRow, singularLabel,
   type Collection, type Row,
@@ -186,14 +186,7 @@ export function CollectionOverview({
   );
 }
 
-export function NewDocumentView({
-  collection,
-  onBack,
-  backHref,
-  onCreated,
-  onChangeState,
-  headerActions,
-}: {
+type NewDocumentProps = {
   collection: Collection;
   /** Omit when the host already supplies a link back to the collection. */
   onBack?: () => void;
@@ -201,23 +194,41 @@ export function NewDocumentView({
   onCreated: (row: Row) => Promise<void> | void;
   onChangeState?: (state: DocumentChangeHandle) => void;
   headerActions?: ReactNode;
-}) {
+};
+
+/** Starts afresh for each collection: a late answer for one must not reach the next. */
+export function NewDocumentView(props: NewDocumentProps) {
+  return <NewDocument key={props.collection.name} {...props} />;
+}
+
+function NewDocument({
+  collection,
+  onBack,
+  backHref,
+  onCreated,
+  onChangeState,
+  headerActions,
+}: NewDocumentProps) {
   const client = useAdminClient();
   const c = formCollection(client, collection);
   const singular = singularLabel(c);
   const canCreate = client.canCreate(c);
   const [createdRow, setCreatedRow] = useState<Row | null>(null);
   const createdRowRef = useRef<Row | null>(null);
-  useEffect(() => {
-    createdRowRef.current = null;
-    setCreatedRow(null);
-  }, [c.name]);
+  // Created, but not with all its links: saving again updates it.
+  const unfinishedRef = useRef<Row | null>(null);
   const submit = useCallback(
     async (values: Row) => {
       if (createdRowRef.current) {
         return createdRowRef.current;
       }
-      const result = await client.save(c, values);
+      const unfinished = unfinishedRef.current;
+      const result = await client
+        .save(c, values, unfinished ? String(unfinished[c.primaryKey]) : undefined)
+        .catch((error: unknown) => {
+          if (error instanceof LinksNotSavedError) unfinishedRef.current = error.row;
+          throw error;
+        });
       createdRowRef.current = result;
       setCreatedRow(result);
       return result;
@@ -237,7 +248,6 @@ export function NewDocumentView({
   return (
     <div className="sp-ui-root sp-ui-page">
       <DocumentForm
-        key={c.name}
         header={documentHeader(c, false, { onBack, backHref, headerActions })}
         group={publishingGroup(c)}
         collection={c}

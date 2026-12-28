@@ -171,6 +171,27 @@ test("a category is found by the name shown, which WordPress stores escaped", as
   expect(JSON.parse(searchParams.get("where")!)).toEqual({ name: { ilike: "%Loud &amp; l%" } });
 });
 
+test("titles and category names are read as written; a table's text is left alone", async () => {
+  const columns = { id: { type: "integer" }, name: { type: "text" } };
+  const kind = (type: string) => ({ type, primaryKey: "id", title: type === "taxonomy" ? null : "name", access: {}, columns });
+  const client = new SpacepressAdminClient({
+    role: "admin",
+    initialSchema: { globals: {}, kinds: { posts: kind("post"), tags: kind("taxonomy"), codes: kind("table") } },
+    transport: {
+      request: async ({ path }) => {
+        const row = { id: 1, name: "Salt &amp; sea" };
+        return { status: 200, headers: {}, body: { data: path.includes("?") ? [row] : row } };
+      },
+    },
+  });
+  for (const [name, shown] of [["posts", "Salt & sea"], ["tags", "Salt & sea"], ["codes", "Salt &amp; sea"]]) {
+    const c = await client.collectionSpec(name!);
+    const { rows } = await client.list(c, { page: 1, perPage: 20 });
+    const { row } = await client.read(c, "1");
+    expect([name, rows[0]?.name, row.name]).toEqual([name, shown, shown]);
+  }
+});
+
 test("a title WordPress's own route returned is decoded once", async () => {
   const client = new SpacepressAdminClient({
     role: "admin",

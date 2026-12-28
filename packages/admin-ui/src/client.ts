@@ -431,9 +431,15 @@ export class SpacepressAdminClient {
       : this.fromFacade(c, payload);
   }
 
-  /** Never treat a field authored in the app as navigation metadata. */
+  /**
+   * A record as the form and lists show it. WordPress stores a post's title and a term's name
+   * escaped, and a table holds them as written. A field authored in the app is never treated
+   * as navigation metadata.
+   */
   private fromFacade(c: Collection, value: unknown, viewPath?: unknown): Row {
-    const row = object(value);
+    let row = object(value);
+    const title = c.title && (c.kindType === "post" || c.kindType === "taxonomy") ? row[c.title] : undefined;
+    if (c.title && typeof title === "string") row = { ...row, [c.title]: decodeHtmlEntities(title) };
     if ("_link" in c.columns) return row;
     const path = safeHref(viewPath);
     if (!path && !("_link" in row)) return row;
@@ -794,8 +800,7 @@ export class SpacepressAdminClient {
   ): Promise<Choice[]> {
     const target = await this.collectionSpec(reference.collection);
     const { rows } = await this.list(target, { page: 1, perPage: 30, search }, signal);
-    // A list from WordPress's own route is decoded already.
-    return this.recordChoices(target, reference.column, rows, !this.listsNatively(target));
+    return this.recordChoices(target, reference.column, rows);
   }
 
   /** The records a field already points to. One the viewer may not read is left out. */
@@ -813,20 +818,18 @@ export class SpacepressAdminClient {
         await this.requestJson({ path: `${this.facadePath(target)}?${query}`, signal }),
       );
       if (!Array.isArray(rows)) throw new Error("Expected a list from the API.");
-      return rows.map(object);
+      return rows.map((row) => this.fromFacade(target, row));
     });
     return this.recordChoices(target, reference.column, pages);
   }
 
-  private recordChoices(target: Collection, column: string, rows: Row[], escaped = true): Choice[] {
+  private recordChoices(target: Collection, column: string, rows: Row[]): Choice[] {
     return rows.flatMap((row) => {
       const key = row[column];
       if (typeof key !== "string" && typeof key !== "number") return [];
       const title = target.title ? row[target.title] : undefined;
       const label = typeof title === "string" || typeof title === "number" ? String(title) : "";
-      // WordPress stores titles and term names escaped. A table holds them as written.
-      const name = escaped && target.kindType !== "table" ? decodeHtmlEntities(label) : label;
-      return [{ value: String(key), label: name || `#${String(row[target.primaryKey] ?? key)}` }];
+      return [{ value: String(key), label: label || `#${String(row[target.primaryKey] ?? key)}` }];
     });
   }
 

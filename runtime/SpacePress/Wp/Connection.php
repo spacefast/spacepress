@@ -514,12 +514,8 @@ final class Connection {
 		}
 
 		$sent = $shared_row ? self::SHARED_ROW . $sql : $sql;
-		try {
-			return $this->run_mysqli( $mysqli, $sent, $values, ! $invalidates_cache && self::cacheable_statement( $sql ) );
-		} catch ( DbError $e ) {
-			$this->notice_end( $e );
-			throw $e;
-		}
+
+		return $this->run_mysqli( $mysqli, $sent, $values, ! $invalidates_cache && self::cacheable_statement( $sql ) );
 	}
 
 	/** DDL changes table metadata. SET and USE can change how the same SQL is parsed or resolved. */
@@ -657,10 +653,9 @@ final class Connection {
 		} catch ( \Throwable $e ) {
 			unset( $this->stmt_cache[ $hid ][ $sql ] );
 			self::close_quietly( $stmt ); // Best-effort cleanup on failure.
-			if ( $e instanceof DbError ) {
-				throw $e;
-			}
-			throw new DbError( $e->getMessage(), (int) $e->getCode(), $e );
+			$error = $e instanceof DbError ? $e : new DbError( $e->getMessage(), (int) $e->getCode(), $e );
+			$this->notice_end( $error ); // before the slow-query hooks below, which may write
+			throw $error;
 		} finally {
 			$this->record_query( $sql, $start, true );
 		}
@@ -1164,7 +1159,7 @@ final class Connection {
 				break;
 			} catch ( DbError $e ) {
 				if ( $got_mysql ) {
-					$this->release_mysql_lock( $name );
+					self::release_mysql_lock( $name, $mysql_handle );
 					$mysql_handle  = null;
 					$mysql_conn_id = 0;
 				}
@@ -1202,7 +1197,7 @@ final class Connection {
 				} catch ( \Throwable ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement.DetectedCatch -- A lost connection or dropped table lets the lease expire safely.
 				} finally {
 					if ( $mysql_lock ) {
-						$this->release_mysql_lock( $name );
+						self::release_mysql_lock( $name, $mysql_handle );
 					}
 					$this->checkingLeases = $prev_checking; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
 				}
@@ -1210,14 +1205,12 @@ final class Connection {
 		}
 	}
 
-	private function release_mysql_lock( string $name ): void {
-		$prev_checking        = $this->checkingLeases; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
-		$this->checkingLeases = true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
+	/** Not through run(), which refuses every statement once the server has ended the transaction: the lock outlives that. */
+	private static function release_mysql_lock( string $name, \mysqli $holder ): void {
 		try {
-			$this->run( 'SELECT RELEASE_LOCK(?)', array( $name ) );
-		} catch ( \Throwable ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement.DetectedCatch -- Connection disconnect releases MySQL locks automatically.
-		} finally {
-			$this->checkingLeases = $prev_checking; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name style.
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- A lost connection has released the lock.
+			@$holder->execute_query( 'SELECT RELEASE_LOCK(?)', array( $name ) );
+		} catch ( \Throwable ) { // phpcs:ignore Generic.CodeAnalysis.EmptyStatement.DetectedCatch -- A closed connection has released the lock.
 		}
 	}
 

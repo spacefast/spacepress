@@ -38,8 +38,9 @@ final class UniqueClaim {
 		if ( $db->sqlite() || ! $db->hasTable( $locks, true ) ) {
 			return array() === $db->run( "SELECT $id FROM $from WHERE $where LIMIT 1 FOR UPDATE", $params ) ? '' : null;
 		}
-		// The column's collation ignores case. A key that is too wide only makes two writes queue.
-		$name = self::PREFIX . hash( 'sha256', $scope . "\0" . mb_strtolower( rtrim( $value ) ) );
+		// The column's collation ignores case and trailing spaces. Fold nothing it tells apart: the claim
+		// names one row, so two values sharing it would hide each other's.
+		$name = self::PREFIX . hash( 'sha256', $scope . "\0" . mb_strtolower( rtrim( $value, ' ' ) ) );
 		$now  = time();
 		// One statement creates the row or takes its lock, as in RateLimit::check().
 		$db->run_shared(

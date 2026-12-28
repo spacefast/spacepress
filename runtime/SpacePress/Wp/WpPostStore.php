@@ -1300,7 +1300,9 @@ final class WpPostStore implements Store {
 				'uid' === $col && ( $def['system'] ?? false ) => array( $meta, "m.meta_key = ? AND m.meta_value = ? AND p.post_type = ? AND p.post_status NOT IN ('auto-draft', 'inherit') AND p.ID <> ?", array( self::UID_META, (string) $v, $type, $self ) ),
 				default => array( $meta, "m.meta_key = ? AND m.meta_value = ? AND $live", array( $spec['wp']['metaPrefix'] . $col, Scf::metaScalar( $def, $v ), $type, $self ) ),
 			};
-			$claims[] = UniqueClaim::take( $this->db, "post:$type:$col", (string) ( is_scalar( $v ) ? $v : Js::jsonStringify( $v ) ), 'p.ID', $from, $where, $params )
+			// The value as it is stored: two inputs can be stored as one.
+			$stored   = $from === $meta ? $params[1] : $params[0];
+			$claims[] = UniqueClaim::take( $this->db, "post:$type:$col", $stored, 'p.ID', $from, $where, $params )
 				?? throw new HttpError( 409, 'unique_violation', "A row with this $col already exists", HttpError::seg( $col ) );
 		}
 

@@ -251,25 +251,27 @@ final class Index {
 	 *
 	 * Deleting the row's whole key range first and inserting after deadlocked under concurrent
 	 * creates on InnoDB: a DELETE that matches no rows takes a gap lock, and two new rows whose ids
-	 * fall in the same gap then each waited on the other's INSERT. Every statement here names an
-	 * exact key, so no gap is locked.
+	 * fall in the same gap then each waited on the other's INSERT. So does a DELETE by exact key when
+	 * the key isn't there. A plain read says which entries the row has, and only those are deleted.
 	 *
 	 * @param list<string> $fields
 	 */
 	private static function put( string $collection, string $id, array $fields, array $row ): void {
 		$kind = Storage::bytes( $collection );
 		$item = Storage::bytes( $id );
+		$keep = array();
 		foreach ( $fields as $field ) {
 			$text = self::text( $row[ $field ] ?? null );
-			if ( '' === $text ) {
-				Storage::write( 'DELETE FROM {search} WHERE "kind" = ? AND "item" = ? AND "field" = ?', array( $kind, $item, Storage::bytes( $field ) ) );
-			} else {
+			if ( '' !== $text ) {
+				$keep[] = $field;
 				Storage::write( Storage::upsert(), array( $kind, $item, Storage::bytes( $field ), $text ) );
 			}
 		}
-		// Entries of a field that is no longer searchable (a build changed the kind's fields).
-		$keep = array_map( static fn ( string $f ) => Storage::bytes( $f ), $fields );
-		Storage::write( 'DELETE FROM {search} WHERE "kind" = ? AND "item" = ?' . ( array() === $keep ? '' : ' AND "field" NOT IN (' . \SpacePress\Sql::placeholders( $keep ) . ')' ), array( $kind, $item, ...$keep ) );
+		// Entries of a field that is empty now, or no longer searchable (a build changed the kind's fields).
+		$has = array_column( Storage::run( 'SELECT "field" FROM {search} WHERE "kind" = ? AND "item" = ?', array( $kind, $item ) ), 'field' );
+		foreach ( array_diff( $has, $keep ) as $field ) {
+			Storage::write( 'DELETE FROM {search} WHERE "kind" = ? AND "item" = ? AND "field" = ?', array( $kind, $item, Storage::bytes( (string) $field ) ) );
+		}
 	}
 
 	/** A stored value as the words a reader sees: markup and block comments gone, entities decoded. */

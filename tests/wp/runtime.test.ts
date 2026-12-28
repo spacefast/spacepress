@@ -148,8 +148,8 @@ test("concurrent creates of different content all succeed, and only one gets a v
   const once = (pointer: string) => ["201", ...Array(11).fill(`409 unique_violation${pointer}`)];
   for (let round = 0; round < 3; round++) {
     const name = `parallel-${run}-${round}`;
-    // posts have a slug, guides a slug and a uid, members an email.
-    assert.deepEqual(await statuses("/posts", (i) => ({ title: `${name} ${i}` })), Array(12).fill("201"));
+    // posts have a slug, guides a slug and a uid, members an email. Each field of text is a search entry.
+    assert.deepEqual(await statuses("/posts", (i) => ({ title: `${name} ${i}`, body: `Body ${i}`, excerpt: `Excerpt ${i}` })), Array(12).fill("201"));
     assert.deepEqual(await statuses("/guides", (i) => ({ title: name, slug: `${name}-${i}` })), Array(12).fill("201"));
     assert.deepEqual(await statuses("/members", (i) => ({ name: `${name} ${i}`, email: `${name}-${i}@example.test` })), Array(12).fill("201"));
     assert.deepEqual(await statuses("/guides", () => ({ title: name, slug: name })), once("/slug"));
@@ -167,6 +167,29 @@ test("a member is saved even when WordPress's user count can't be updated after 
     echo json_encode(['saved' => get_user_by('email', '${email}') !== false, 'email' => $row[0]['email'] ?? null]);
   `);
   assert.deepEqual(result, { saved: true, email });
+});
+
+test("a value stays taken when another request then saves one that differs only by a tab", () => {
+  const handle = `tabbed-${run}`;
+  const result = wpJson(`
+    $db = \\SpacePress\\Wp\\Plugin::instance()->app()->db;
+    $member = fn(string $email, string $handle) => ['name' => 'Tabbed', 'email' => $email . '-${handle}@example.test', 'handle' => $handle];
+    $other = fn(array $row) => shell_exec('wp spacepress insert members ' . escapeshellarg(wp_json_encode($row)));
+    try {
+      $db->transaction(function () use ($db, $member, $other) {
+        $db->findFirst('members', ['where' => ['handle' => '${handle}']]);
+        $other($member('a', '${handle}'));
+        $other($member('b', "${handle}\\t"));
+        $db->insert('members', $member('c', '${handle}'), true);
+      });
+      $code = 'saved';
+    } catch (\\SpacePress\\HttpError $e) {
+      $code = $e->errorCode . $e->pointer;
+    }
+    echo wp_json_encode($code);
+  `);
+  assert.equal(result, "unique_violation/handle");
+  assert.equal(sql(`SELECT user_id FROM wp_usermeta WHERE meta_key = 'sp_handle' AND meta_value IN ('${handle}', '${handle}\\t')`).length, 2);
 });
 
 test("a slug another request took after this one started reading is taken, and free again once that row is gone", () => {

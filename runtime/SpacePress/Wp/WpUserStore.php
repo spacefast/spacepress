@@ -403,12 +403,14 @@ final class WpUserStore implements Store {
 		$spec = $this->schema->collection( $collection );
 		$id   = (int) $pk;
 		$this->forget_on_rollback( $id );
-		$claims = $this->check_unique( $spec, $values, $id );
-		$core = array();
+		$claims = array();
+		$core   = array();
+		// The email first, as insert() does: writes that share several values queue instead of deadlocking.
 		if ( array_key_exists( 'email', $values ) ) {
 			$claims[]           = $this->check_email( (string) $values['email'], $id );
 			$core['user_email'] = (string) $values['email'];
 		}
+		array_push( $claims, ...$this->check_unique( $spec, $values, $id ) );
 		if ( array_key_exists( 'name', $values ) ) {
 			$core['display_name'] = (string) ( $values['name'] ?? '' );
 		}

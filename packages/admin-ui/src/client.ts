@@ -139,6 +139,9 @@ export type Choice = { value: string; label: string; image?: string };
 
 const MAX_IDS = 100;
 
+/** WordPress stores a post's title and a term's name escaped. A table holds text as written. */
+const storesEscaped = (c: Collection) => c.kindType === "post" || c.kindType === "taxonomy";
+
 const escapeText = (value: string) =>
   value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
@@ -432,14 +435,14 @@ export class SpacepressAdminClient {
   }
 
   /**
-   * A record as the form and lists show it. WordPress stores a post's title and a term's name
-   * escaped, and a table holds them as written. A field authored in the app is never treated
-   * as navigation metadata.
+   * A record as the form and lists show it. Only "&" is unescaped in a title: the form saves
+   * what it shows, so an escaped tag must not become a real one. A field authored in the app
+   * is never treated as navigation metadata.
    */
   private fromFacade(c: Collection, value: unknown, viewPath?: unknown): Row {
     let row = object(value);
-    const title = c.title && (c.kindType === "post" || c.kindType === "taxonomy") ? row[c.title] : undefined;
-    if (c.title && typeof title === "string") row = { ...row, [c.title]: decodeHtmlEntities(title) };
+    const title = c.title && storesEscaped(c) ? row[c.title] : undefined;
+    if (c.title && typeof title === "string") row = { ...row, [c.title]: title.replace(/&amp;/g, "&") };
     if ("_link" in c.columns) return row;
     const path = safeHref(viewPath);
     if (!path && !("_link" in row)) return row;
@@ -603,9 +606,11 @@ export class SpacepressAdminClient {
       q.set("offset", String((opts.page - 1) * opts.perPage));
       const where: Row = {};
       if (opts.search && c.title) {
-        // WordPress stores a term's name escaped, and the form shows it decoded.
-        const term = c.kindType === "taxonomy" ? escapeText(opts.search) : opts.search;
-        where[c.title] = { ilike: `%${term}%` };
+        const forms = [{ ilike: `%${opts.search}%` }];
+        // WordPress may store "&" escaped, which the title shown does not tell.
+        const stored = escapeText(opts.search);
+        if (storesEscaped(c) && stored !== opts.search) forms.push({ ilike: `%${stored}%` });
+        where[c.title] = forms.length > 1 ? { OR: forms } : forms[0];
       }
       if (author !== undefined) {
         where.author = author;

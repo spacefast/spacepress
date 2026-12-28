@@ -168,10 +168,13 @@ test("a category is found by the name shown, which WordPress stores escaped", as
   const { client, requests } = site();
   await client.searchRecords({ collection: "moods", column: "id" }, "Loud & l");
   const { searchParams } = new URL(requests.at(-1)!.path, "https://example.com");
-  expect(JSON.parse(searchParams.get("where")!)).toEqual({ name: { ilike: "%Loud &amp; l%" } });
+  expect(JSON.parse(searchParams.get("where")!)).toEqual({
+    name: { OR: [{ ilike: "%Loud & l%" }, { ilike: "%Loud &amp; l%" }] },
+  });
 });
 
 test("titles and category names are read as written; a table's text is left alone", async () => {
+  const stored = "Salt &amp; sea &lt;b&gt;";
   const columns = { id: { type: "integer" }, name: { type: "text" } };
   const kind = (type: string) => ({ type, primaryKey: "id", title: type === "taxonomy" ? null : "name", access: {}, columns });
   const client = new SpacepressAdminClient({
@@ -179,12 +182,14 @@ test("titles and category names are read as written; a table's text is left alon
     initialSchema: { globals: {}, kinds: { posts: kind("post"), tags: kind("taxonomy"), codes: kind("table") } },
     transport: {
       request: async ({ path }) => {
-        const row = { id: 1, name: "Salt &amp; sea" };
+        const row = { id: 1, name: stored };
         return { status: 200, headers: {}, body: { data: path.includes("?") ? [row] : row } };
       },
     },
   });
-  for (const [name, shown] of [["posts", "Salt & sea"], ["tags", "Salt & sea"], ["codes", "Salt &amp; sea"]]) {
+  // The form saves what it shows, so an escaped tag stays escaped.
+  const shownAs = "Salt & sea &lt;b&gt;";
+  for (const [name, shown] of [["posts", shownAs], ["tags", shownAs], ["codes", stored]]) {
     const c = await client.collectionSpec(name!);
     const { rows } = await client.list(c, { page: 1, perPage: 20 });
     const { row } = await client.read(c, "1");

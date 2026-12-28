@@ -1344,7 +1344,7 @@ describe("@spacepress/admin-ui components", () => {
     expect(searchInput).toHaveValue("Beta");
 
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Loading"));
-    expect(filters).toEqual([JSON.stringify({ title: { like: "%Beta%" } })]);
+    expect(filters).toEqual([JSON.stringify({ title: { ilike: "%Beta%" } })]);
     expect(screen.getByRole("table")).toHaveAttribute("aria-busy", "true");
     expect(screen.getByRole("columnheader", { name: "Title" })).toBe(heading);
     expect(document.activeElement).toBe(searchInput);

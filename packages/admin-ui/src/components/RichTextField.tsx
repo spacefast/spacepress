@@ -17,7 +17,7 @@ import { useEffect, useId, useRef, useState } from "react";
 
 import { buttonProps } from "./buttonProps.js";
 import type { RichTextFieldProps } from "./context.js";
-import { extensions, fromEditor, isEditable, toEditor } from "./richText.js";
+import { extensions, fromEditor, hasBlocks, isEditable, toEditor } from "./richText.js";
 import { useLatest } from "./ui.js";
 
 /** Formatted text, or its HTML when it holds something the editor would lose. */
@@ -32,6 +32,9 @@ export default function RichTextField(props: RichTextFieldProps) {
     editable = (checked.editable && written.current === value) || isEditable(value);
     setChecked({ value, editable });
   }
+  // Text stored as blocks stays blocks, even once it is cleared and written again.
+  const asBlocks = useRef(false);
+  if (value) asBlocks.current = hasBlocks(value);
   const [asHtml, setAsHtml] = useState(false);
   const isHtml = asHtml || !editable;
   return (
@@ -54,6 +57,7 @@ export default function RichTextField(props: RichTextFieldProps) {
         <VisualEditor
           {...props}
           labelId={id}
+          asBlocks={asBlocks}
           onChange={(next) => {
             written.current = next;
             onChange(next);
@@ -84,9 +88,14 @@ function VisualEditor({
   disabled,
   invalid,
   labelId,
+  asBlocks,
   onChange,
   onHtml,
-}: RichTextFieldProps & { labelId: string; onHtml: () => void }) {
+}: RichTextFieldProps & {
+  labelId: string;
+  asBlocks: { readonly current: boolean };
+  onHtml: () => void;
+}) {
   const change = useLatest(onChange);
   const emitted = useRef(value);
   const editor = useEditor({
@@ -105,7 +114,7 @@ function VisualEditor({
       },
     },
     onUpdate: ({ editor: current }) => {
-      emitted.current = fromEditor(current.getHTML());
+      emitted.current = fromEditor(current.getHTML(), asBlocks.current);
       change.current(emitted.current);
     },
   });

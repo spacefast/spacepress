@@ -1,1 +1,1 @@
-<?php return array('name' => '@spacepress-admin/rich-text', 'dependencies' => array('react', 'react-dom', 'wp-compose', 'wp-element', 'wp-i18n', 'wp-primitives', 'wp-warning'), 'moduleDependencies' => array('@wordpress/a11y'), 'version' => 'c4c084ee162c35da876d');
+<?php return array('name' => '@spacepress-admin/rich-text', 'dependencies' => array('react', 'react-dom', 'wp-compose', 'wp-element', 'wp-i18n', 'wp-primitives', 'wp-warning'), 'moduleDependencies' => array('@wordpress/a11y'), 'version' => '3adb75ea4bd950c9a1d3');

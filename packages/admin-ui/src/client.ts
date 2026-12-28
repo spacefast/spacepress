@@ -139,6 +139,12 @@ export type Choice = { value: string; label: string; image?: string };
 
 const MAX_IDS = 100;
 
+/** WordPress stores a post's title and a term's name escaped. A table holds text as written. */
+const storesEscaped = (c: Collection) => c.kindType === "post" || c.kindType === "taxonomy";
+
+const escapeText = (value: string) =>
+  value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
 /** The smallest rendition that still looks sharp in a form. */
 function previewUrl(media: Row): string | undefined {
   if (media.media_type !== "image") return undefined;
@@ -428,9 +434,15 @@ export class SpacepressAdminClient {
       : this.fromFacade(c, payload);
   }
 
-  /** Never treat a field authored in the app as navigation metadata. */
+  /**
+   * A record as the form and lists show it. Only "&" is unescaped in a title: the form saves
+   * what it shows, so an escaped tag must not become a real one. A field authored in the app
+   * is never treated as navigation metadata.
+   */
   private fromFacade(c: Collection, value: unknown, viewPath?: unknown): Row {
-    const row = object(value);
+    let row = object(value);
+    const title = c.title && storesEscaped(c) ? row[c.title] : undefined;
+    if (c.title && typeof title === "string") row = { ...row, [c.title]: title.replace(/&amp;/g, "&") };
     if ("_link" in c.columns) return row;
     const path = safeHref(viewPath);
     if (!path && !("_link" in row)) return row;
@@ -594,7 +606,11 @@ export class SpacepressAdminClient {
       q.set("offset", String((opts.page - 1) * opts.perPage));
       const where: Row = {};
       if (opts.search && c.title) {
-        where[c.title] = { like: `%${opts.search}%` };
+        const forms = [{ ilike: `%${opts.search}%` }];
+        // WordPress may store "&" escaped, which the title shown does not tell.
+        const stored = escapeText(opts.search);
+        if (storesEscaped(c) && stored !== opts.search) forms.push({ ilike: `%${stored}%` });
+        where[c.title] = forms.length > 1 ? { OR: forms } : forms[0];
       }
       if (author !== undefined) {
         where.author = author;
@@ -807,7 +823,7 @@ export class SpacepressAdminClient {
         await this.requestJson({ path: `${this.facadePath(target)}?${query}`, signal }),
       );
       if (!Array.isArray(rows)) throw new Error("Expected a list from the API.");
-      return rows.map(object);
+      return rows.map((row) => this.fromFacade(target, row));
     });
     return this.recordChoices(target, reference.column, pages);
   }

@@ -18,7 +18,7 @@ const RichText = lazy(() => import("./components/RichTextField.js"));
 
 const MOODS = [
   { id: 3, name: "Quiet" },
-  { id: 7, name: "Lively" },
+  { id: 7, name: "Loud &amp; lively" },
   { id: 9, name: "Romantic" },
 ];
 const MEDIA = [1, 2, 3].map((id) => ({
@@ -39,7 +39,8 @@ function site() {
         moods: {
           type: "taxonomy",
           primaryKey: "id",
-          title: "name",
+          // As SpacePress describes a taxonomy.
+          title: null,
           access: {},
           columns: { id: { type: "integer" }, name: { type: "text" } },
         },
@@ -101,12 +102,12 @@ test("several linked records show their names and save as a list of ids", async 
   const { saved, save } = edit({ moodIds }, { moodIds: [3, 7] });
   const list = await screen.findByRole("list", { name: "Moods" });
   await within(list).findByText("Quiet");
-  within(list).getByText("Lively");
+  within(list).getByText("Loud & lively");
   await userEvent.click(screen.getByRole("button", { name: "Remove Quiet" }));
   await userEvent.click(screen.getByRole("combobox", { name: "Add moods" }));
   // One that is already linked is not offered again.
   await screen.findByRole("option", { name: "Romantic" });
-  expect(screen.queryByRole("option", { name: "Lively" })).toBeNull();
+  expect(screen.queryByRole("option", { name: "Loud & lively" })).toBeNull();
   await userEvent.click(screen.getByRole("option", { name: "Romantic" }));
   await save();
   await waitFor(() => expect(saved).toEqual([{ moodIds: [7, 9] }]));
@@ -161,6 +162,58 @@ test("pictures show a preview, can be reordered, and an upload joins the list", 
   await waitFor(() => expect(saved).toEqual([{ photos: [2, 1, 30] }]));
   const upload = requests.find(({ method }) => method === "POST");
   expect(upload?.formData?.get("file")).toBeInstanceOf(File);
+});
+
+test("a category is found by the name shown, which WordPress stores escaped", async () => {
+  const { client, requests } = site();
+  await client.searchRecords({ collection: "moods", column: "id" }, "Loud & l");
+  const { searchParams } = new URL(requests.at(-1)!.path, "https://example.com");
+  expect(JSON.parse(searchParams.get("where")!)).toEqual({
+    name: { OR: [{ ilike: "%Loud & l%" }, { ilike: "%Loud &amp; l%" }] },
+  });
+});
+
+test("titles and category names are read as written; a table's text is left alone", async () => {
+  const stored = "Salt &amp; sea &lt;b&gt;";
+  const columns = { id: { type: "integer" }, name: { type: "text" } };
+  const kind = (type: string) => ({ type, primaryKey: "id", title: type === "taxonomy" ? null : "name", access: {}, columns });
+  const client = new SpacepressAdminClient({
+    role: "admin",
+    initialSchema: { globals: {}, kinds: { posts: kind("post"), tags: kind("taxonomy"), codes: kind("table") } },
+    transport: {
+      request: async ({ path }) => {
+        const row = { id: 1, name: stored };
+        return { status: 200, headers: {}, body: { data: path.includes("?") ? [row] : row } };
+      },
+    },
+  });
+  // The form saves what it shows, so an escaped tag stays escaped.
+  const shownAs = "Salt & sea &lt;b&gt;";
+  for (const [name, shown] of [["posts", shownAs], ["tags", shownAs], ["codes", stored]]) {
+    const c = await client.collectionSpec(name!);
+    const { rows } = await client.list(c, { page: 1, perPage: 20 });
+    const { row } = await client.read(c, "1");
+    expect([name, rows[0]?.name, row.name]).toEqual([name, shown, shown]);
+  }
+});
+
+test("a title WordPress's own route returned is decoded once", async () => {
+  const client = new SpacepressAdminClient({
+    role: "admin",
+    native: { notes: { path: "/wp/v2/sp_notes", postType: "sp_notes", terms: {} } },
+    initialSchema: {
+      globals: {},
+      kinds: {
+        notes: { type: "post", primaryKey: "id", title: "title", access: {}, columns: { id: { type: "integer" }, title: { type: "text" } } },
+      },
+    },
+    transport: {
+      request: async () => ({ status: 200, headers: {}, body: [{ id: 1, title: { rendered: "Write &amp;amp;" } }] }),
+    },
+  });
+  expect(await client.searchRecords({ collection: "notes", column: "id" }, "")).toEqual([
+    { value: "1", label: "Write &amp;" },
+  ]);
 });
 
 test("one picture is replaced and cleared as a single id", async () => {
@@ -412,7 +465,10 @@ describe("rich text", () => {
       '<p><a href="https://example.com" target="_blank">New tab</a></p>',
     ]) expect([html, isEditable(html)]).toEqual([html, true]);
     for (const html of [
-      "<!-- wp:paragraph --><p>Block</p><!-- /wp:paragraph -->",
+      '<!-- wp:paragraph {"align":"center"} --><p class="has-text-align-center">Block</p><!-- /wp:paragraph -->',
+      "<!-- wp:paragraph --><p>Block</p><!-- /wp:paragraph --><p>Not a block</p>",
+      '<!-- wp:code {"language":"php"} --><pre class="wp-block-code"><code>echo 1;</code></pre><!-- /wp:code -->',
+      "<!-- wp:acme/callout --><p>Block</p><!-- /wp:acme/callout -->",
       '<!-- wp:spacer {"height":"50px"} /-->\n<p>Block</p>',
       "<style>p{color:red}</style><p>Styled</p>",
       // The editor would join these two words.
@@ -423,6 +479,57 @@ describe("rich text", () => {
       "<table><tbody><tr><td>Cell</td></tr></tbody></table>",
       "<p>Before</p><iframe src=\"https://example.com\"></iframe>",
     ]) expect([html, isEditable(html)]).toEqual([html, false]);
+  });
+
+  const BLOCKS = [
+    "<!-- wp:paragraph -->\n<p>Need <b>6</b> panels.</p>\n<!-- /wp:paragraph -->\n\n",
+    '<!-- wp:heading {"level":3} -->\n<h3 class="wp-block-heading" id="one-two">One two</h3>\n<!-- /wp:heading -->',
+    // As synced from Markdown, then as the WordPress editor saves it.
+    '<!-- wp:list {"ordered":false} -->\n<ul class="wp-block-list"><!-- wp:list-item -->\n<li>One</li>\n<!-- /wp:list-item -->\n\n</ul>\n<!-- /wp:list -->\n\n',
+    '<!-- wp:list {"ordered":true,"start":3} -->\n<ol start="3" class="wp-block-list"><!-- wp:list-item -->\n<li>One<!-- wp:list -->\n<ul class="wp-block-list"><!-- wp:list-item -->\n<li>Deep</li>\n<!-- /wp:list-item --></ul>\n<!-- /wp:list --></li>\n<!-- /wp:list-item --></ol>\n<!-- /wp:list -->',
+    '<!-- wp:quote -->\n<blockquote class="wp-block-quote"><!-- wp:paragraph -->\n<p>Said</p>\n<!-- /wp:paragraph --></blockquote>\n<!-- /wp:quote -->\n\n<!-- wp:separator -->\n<hr class="wp-block-separator has-alpha-channel-opacity"/>\n<!-- /wp:separator -->',
+  ];
+  test("text stored as simple WordPress blocks is edited visually", () => {
+    for (const html of BLOCKS) expect([html, isEditable(html)]).toEqual([html, true]);
+  });
+
+  test("editing blocks keeps them blocks, and opening them changes nothing", async () => {
+    const { saved, save } = edit(
+      { body: { type: "richText" } },
+      { body: "<!-- wp:paragraph -->\n<p>Hello</p>\n<!-- /wp:paragraph -->\n\n" },
+    );
+    expect(await screen.findByRole("textbox", { name: "Body" })).toHaveTextContent(/^Hello$/);
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: "Bulleted list" }));
+    await save();
+    await waitFor(() =>
+      expect(saved).toEqual([
+        {
+          body: '<!-- wp:list -->\n<ul class="wp-block-list"><!-- wp:list-item -->\n<li>Hello</li>\n<!-- /wp:list-item --></ul>\n<!-- /wp:list -->',
+        },
+      ]),
+    );
+  });
+
+  test("cleared blocks stay blocks after a look at the HTML", async () => {
+    const { saved, save } = edit(
+      { body: { type: "richText" } },
+      { body: "<!-- wp:paragraph -->\n<p>Hello</p>\n<!-- /wp:paragraph -->" },
+    );
+    const box = await screen.findByRole("textbox", { name: "Body" });
+    box.innerHTML = "<p></p>";
+    await userEvent.click(await screen.findByRole("button", { name: "Edit as HTML" }));
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Body" })).toHaveValue(""));
+    await userEvent.click(screen.getByRole("button", { name: "Back to the editor" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Link" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Link address" }), { target: { value: "/new" } });
+    await userEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await save();
+    await waitFor(() =>
+      expect(saved).toEqual([
+        { body: '<!-- wp:paragraph -->\n<p><a href="/new">/new</a></p>\n<!-- /wp:paragraph -->' },
+      ]),
+    );
   });
 
   test("plain text keeps its paragraphs, and list items no extra wrapper", () => {

@@ -22,6 +22,13 @@ final class Storage {
 		return $db->run( self::sql( $sql, $db->prefix() ), $params );
 	}
 
+	/** {@see run()} through {@see \SpacePress\Wp\Connection::run_shared()}. */
+	public static function run_shared( string $sql, array $params ): array {
+		$db = self::connection();
+
+		return $db->run_shared( self::sql( $sql, $db->prefix() ), $params );
+	}
+
 	/** The active store's WordPress connection: the jobs tables live only there. */
 	public static function connection(): \SpacePress\Wp\Connection {
 		$store = db()->store();

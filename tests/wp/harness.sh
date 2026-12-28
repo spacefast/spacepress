@@ -123,6 +123,8 @@ PINS
   local origin="http://127.0.0.1:${SP_WP_PORT}"
   local url="$origin"
   compose up -d --wait >/dev/null 2>&1 || compose up -d --wait
+  # The two-session tests watch INNODB_TRX for a waiting transaction, which needs PROCESS.
+  compose exec -T db mariadb -uroot -pspacepress-test-root -e "GRANT PROCESS ON *.* TO 'wordpress'@'%'"
   if [[ ${SP_WP_S3:-0} == 1 ]]; then
     s3_setup
   fi

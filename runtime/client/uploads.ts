@@ -81,10 +81,10 @@ const codeOf = (e: unknown): unknown => (e as { code?: unknown } | null)?.code;
 /** An answer that can't be the site's own: as good as none. */
 const unusable = (message: string) => Object.assign(new Error(message), { status: 0, code: "network" });
 
-/** Whether the same request may succeed later: no answer, a server error, or a refusal of one part. */
+/** Whether the same request may succeed later: no answer, a server error, another request in the way, or a refusal of one part. */
 function passing(e: unknown): boolean {
   const status = statusOf(e);
-  return [0, 408, 425, 429, 460].includes(status) || status >= 500 || codeOf(e) === "upload_offset_mismatch"
+  return [0, 408, 425, 429, 460].includes(status) || status >= 500 || codeOf(e) === "upload_offset_mismatch" || codeOf(e) === "conflict"
     || (status === 413 && codeOf(e) !== "payload_too_large" && codeOf(e) !== "quota_exceeded");
 }
 

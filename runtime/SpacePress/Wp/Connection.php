@@ -396,11 +396,11 @@ final class Connection {
 		}
 	}
 
-	/** The snapshot conflict that ended the open transaction, or null. */
-	public function snapshot_conflict(): ?DbError {
+	/** The snapshot conflict or deadlock that ended the open transaction, or null. */
+	public function conflict(): ?DbError {
 		$this->notice_end();
 
-		return DbError::SNAPSHOT_CONFLICT === $this->ended?->getCode() ? $this->ended : null;
+		return $this->ended;
 	}
 
 	/** Verify the transaction's primary connection was not lost and replaced mid-transaction. */
@@ -1832,10 +1832,10 @@ final class Connection {
 	/**
 	 * Rolls back because of $cause. A ROLLBACK that fails is what the caller sees instead: $cause may be
 	 * an expected refusal (a seed's dry run), and the writes may still be there. After a snapshot
-	 * conflict the caller sees that, whatever the code that ran into it threw instead.
+	 * conflict or a deadlock the caller sees that, whatever the code that ran into it threw instead.
 	 */
 	private function abandon( \Throwable $cause ): never {
-		$cause = DbError::answer( $this->snapshot_conflict() ?? $cause );
+		$cause = DbError::answer( $this->conflict() ?? $cause );
 		try {
 			$this->rollback();
 		} catch ( \Throwable $e ) {

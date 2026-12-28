@@ -141,6 +141,51 @@ test("concurrent writes to different rows never conflict", async () => {
   assert.deepEqual(edits.map((r) => r.status), Array(12).fill(200));
 });
 
+// WordPress has no unique index on a slug, `_sp_uid` or a display name, so SpacePress claims the value first.
+test("concurrent creates of different content all succeed, and only one gets a value that must be unique", async () => {
+  const many = (route: string, body: (i: number) => object) => Promise.all(Array.from({ length: 12 }, (_, i) => http("POST", `${api}${route}`, { as: "admin", body: body(i) })));
+  const statuses = async (route: string, body: (i: number) => object) => (await many(route, body)).map((r) => `${r.status} ${r.json.code ?? ""}${r.json.pointer ?? ""}`.trim()).sort();
+  const once = (pointer: string) => ["201", ...Array(11).fill(`409 unique_violation${pointer}`)];
+  for (let round = 0; round < 3; round++) {
+    const name = `parallel-${run}-${round}`;
+    // posts have a slug, guides a slug and a uid, members an email.
+    assert.deepEqual(await statuses("/posts", (i) => ({ title: `${name} ${i}` })), Array(12).fill("201"));
+    assert.deepEqual(await statuses("/guides", (i) => ({ title: name, slug: `${name}-${i}` })), Array(12).fill("201"));
+    assert.deepEqual(await statuses("/members", (i) => ({ name: `${name} ${i}`, email: `${name}-${i}@example.test` })), Array(12).fill("201"));
+    assert.deepEqual(await statuses("/guides", () => ({ title: name, slug: name })), once("/slug"));
+    assert.deepEqual(await statuses("/members", (i) => ({ name: `${name} same ${i}`, email: `${name}@example.test` })), once("/email"));
+  }
+  assert.deepEqual(sql("SELECT option_value = (SELECT COUNT(*) FROM wp_users) AS counted FROM wp_options WHERE option_name = 'user_count'"), [{ counted: "1" }]);
+});
+
+test("a slug another request took after this one started reading is taken, and free again once that row is gone", () => {
+  const slug = `claimed-${run}`;
+  const result = wpJson(`
+    $db = \\SpacePress\\Wp\\Plugin::instance()->app()->db;
+    $guide = ['title' => 'Claimed', 'slug' => '${slug}'];
+    // Another process: its commit is newer than what the transaction reads.
+    $other = fn(string ...$args) => json_decode((string) shell_exec('wp spacepress ' . implode(' ', array_map('escapeshellarg', $args))), true)['data'];
+    $try = function (callable $elsewhere) use ($db, $guide) {
+      try {
+        return $db->transaction(function () use ($db, $guide, $elsewhere) {
+          $db->findFirst('guides', ['where' => ['slug' => $guide['slug']]]);
+          $elsewhere();
+          $db->insert('guides', $guide, true);
+          return 'saved';
+        });
+      } catch (\\SpacePress\\HttpError $e) {
+        return $e->errorCode . $e->pointer;
+      }
+    };
+    $id = 0;
+    $taken = $try(function () use ($other, $guide, &$id) { $id = $other('insert', 'guides', wp_json_encode($guide))[0]['id']; });
+    $free = $try(function () use ($other, $id) { $other('delete', 'guides', wp_json_encode(['id' => $id])); });
+    echo wp_json_encode([$taken, $free]);
+  `);
+  assert.deepEqual(result, ["unique_violation/slug", "saved"]);
+  assert.equal(sql(`SELECT ID FROM wp_posts WHERE post_name = '${slug}' AND post_status NOT IN ('trash', 'auto-draft', 'inherit')`).length, 1);
+});
+
 test("a conflict inside a nested transaction asks nothing more of the transaction the server ended", () => {
   const result = wpJson(`
     $db = \\SpacePress\\Wp\\Plugin::instance()->app()->db;
@@ -205,13 +250,13 @@ test("after a deadlock the action caught, no later write is saved on its own", (
         $c->run("UPDATE $t SET v = 777 WHERE id = 3");
       });
       $end = 'saved';
-    } catch (\\SpacePress\\Wp\\DbError $e) {
-      $end = $e->getCode();
+    } catch (\\SpacePress\\HttpError $e) {
+      $end = [$e->status, $e->errorCode];
     }
     $other->reap_async_query();
     $other->query('ROLLBACK');
     echo wp_json_encode([$caught, $end, $v(1), $v(3)]);
-  `), [1213, 1213, 0, 0]);
+  `), [1213, [409, "conflict"], 0, 0]);
 });
 
 test("a conflict found while a locking read returns its rows is a conflict, not an empty result", () => {
@@ -360,8 +405,8 @@ test("a named lock taken inside a transaction the server ended is free again at 
         $c->run("UPDATE $t SET v = 1 WHERE id = 2");
       }));
       $end = 'saved';
-    } catch (\\SpacePress\\Wp\\DbError $e) {
-      $end = $e->getCode();
+    } catch (\\SpacePress\\HttpError $e) {
+      $end = $e->errorCode;
     }
     $other->reap_async_query();
     $other->query('ROLLBACK');
@@ -373,7 +418,7 @@ test("a named lock taken inside a transaction the server ended is free again at 
       $next = 'busy';
     }
     echo wp_json_encode([$end, $next]);
-  `), [1213, "entered"]);
+  `), ["conflict", "entered"]);
 });
 
 for (const how of ["SpacePress", "$wpdb", "throw"]) {
@@ -409,6 +454,6 @@ for (const how of ["SpacePress", "$wpdb", "throw"]) {
       $other->query('ROLLBACK');
       echo wp_json_encode([$checked, $ends, [$v(1), $v(3)]]);
     `);
-    assert.deepEqual([ends, saved], [checked ? ["conflict", 1213] : [1213], [0, 0]]);
+    assert.deepEqual([ends, saved], [checked ? ["conflict", "conflict"] : ["conflict"], [0, 0]]);
   });
 }

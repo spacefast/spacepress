@@ -155,7 +155,24 @@ test("concurrent creates of different content all succeed, and only one gets a v
     assert.deepEqual(await statuses("/guides", () => ({ title: name, slug: name })), once("/slug"));
     assert.deepEqual(await statuses("/members", (i) => ({ name: `${name} same ${i}`, email: `${name}@example.test` })), once("/email"));
   }
+  // Again with the same values, once their rows are gone.
+  wpJson(`
+    $db = \\SpacePress\\Wp\\Plugin::instance()->app()->db;
+    foreach (get_users(['search' => 'parallel-${run}-0-*', 'search_columns' => ['user_email'], 'fields' => 'ID']) as $id) $db->delete('members', ['id' => (int) $id]);
+    echo 'true';
+  `);
+  assert.deepEqual(await statuses("/members", (i) => ({ name: `again ${i}`, email: `parallel-${run}-0-${i}@example.test` })), Array(12).fill("201"));
+  assert.deepEqual(await statuses("/members", (i) => ({ name: `last ${i}`, email: `parallel-${run}-last@example.test` })), once("/email"));
   assert.deepEqual(sql("SELECT option_value = (SELECT COUNT(*) FROM wp_users) AS counted FROM wp_options WHERE option_name = 'user_count'"), [{ counted: "1" }]);
+});
+
+test("creating a member leaves a site's own filter that turns off live user counts in place", () => {
+  const result = wpJson(`
+    add_filter('enable_live_network_counts', '__return_false', PHP_INT_MAX);
+    \\SpacePress\\Wp\\Plugin::instance()->app()->db->insert('members', ['name' => 'Filtered', 'email' => 'filtered-${run}@example.test'], true);
+    echo wp_json_encode(apply_filters('enable_live_network_counts', true, 'users'));
+  `);
+  assert.equal(result, false);
 });
 
 test("a member is saved even when WordPress's user count can't be updated after the commit", () => {
@@ -169,27 +186,32 @@ test("a member is saved even when WordPress's user count can't be updated after 
   assert.deepEqual(result, { saved: true, email });
 });
 
-test("a value stays taken when another request then saves one that differs only by a tab", () => {
-  const handle = `tabbed-${run}`;
+test("a value stays taken when other requests save it, or one like it, after this one started reading", () => {
+  // What others save meanwhile, then what this request saves: a tab and a later Unicode letter case are
+  // different values to MySQL, accents and sigmas are not.
+  const cases = [["x", "x\t", "x"], ["\u10d0", "\u1c90", "\u10d0"], ["cafe", "caf\u00e9"], ["\u03c3", "\u03c2"]].map((values, i) => values.map((v) => `like-${run}-${i}-${v}`));
   const result = wpJson(`
     $db = \\SpacePress\\Wp\\Plugin::instance()->app()->db;
-    $member = fn(string $email, string $handle) => ['name' => 'Tabbed', 'email' => $email . '-${handle}@example.test', 'handle' => $handle];
-    $other = fn(array $row) => shell_exec('wp spacepress insert members ' . escapeshellarg(wp_json_encode($row)));
-    try {
-      $db->transaction(function () use ($db, $member, $other) {
-        $db->findFirst('members', ['where' => ['handle' => '${handle}']]);
-        $other($member('a', '${handle}'));
-        $other($member('b', "${handle}\\t"));
-        $db->insert('members', $member('c', '${handle}'), true);
-      });
-      $code = 'saved';
-    } catch (\\SpacePress\\HttpError $e) {
-      $code = $e->errorCode . $e->pointer;
+    $n = 0;
+    $member = function (string $handle) use (&$n) { return ['name' => 'Like', 'email' => 'like-${run}-' . $n++ . '@example.test', 'handle' => $handle]; };
+    $out = [];
+    foreach (json_decode(base64_decode('${Buffer.from(JSON.stringify(cases)).toString("base64")}'), true) as $handles) {
+      $last = array_pop($handles);
+      try {
+        $db->transaction(function () use ($db, $member, $handles, $last) {
+          $db->findFirst('members', ['where' => ['handle' => $last]]);
+          foreach ($handles as $handle) shell_exec('wp spacepress insert members ' . escapeshellarg(wp_json_encode($member($handle))));
+          $db->insert('members', $member($last), true);
+        });
+        $out[] = 'saved';
+      } catch (\\SpacePress\\HttpError $e) {
+        $out[] = $e->errorCode . $e->pointer;
+      }
     }
-    echo wp_json_encode($code);
+    echo wp_json_encode($out);
   `);
-  assert.equal(result, "unique_violation/handle");
-  assert.equal(sql(`SELECT user_id FROM wp_usermeta WHERE meta_key = 'sp_handle' AND meta_value IN ('${handle}', '${handle}\\t')`).length, 2);
+  assert.deepEqual(result, cases.map(() => "unique_violation/handle"));
+  assert.deepEqual(sql(`SELECT COUNT(*) AS n FROM wp_users WHERE user_email LIKE 'like-${run}-%'`), [{ n: "6" }]);
 });
 
 test("a slug another request took after this one started reading is taken, and free again once that row is gone", () => {

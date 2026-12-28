@@ -14,9 +14,11 @@ namespace SpacePress\Wp;
  * insert waits for the other: a deadlock.
  *
  * The lookup is a plain read, which misses a row committed after this transaction's snapshot. The
- * claim covers that: it names the last row SpacePress gave the value to, and that row is read as
- * committed now. A write WordPress makes without SpacePress leaves no claim, so one that commits
- * between the snapshot and the lookup is not seen, as WordPress doesn't see SpacePress's.
+ * claim covers that: it names the last row SpacePress gave the value to, and a row given it after the
+ * snapshot is read as committed now. One given it before is left to the plain read: it may be deleted
+ * since, and a locking read of a missing row locks a gap too. A write WordPress makes without
+ * SpacePress leaves no claim, so one that commits between the snapshot and the lookup is not seen, as
+ * WordPress doesn't see SpacePress's.
  */
 final class UniqueClaim {
 
@@ -38,25 +40,33 @@ final class UniqueClaim {
 		if ( $db->sqlite() || ! $db->hasTable( $locks, true ) ) {
 			return array() === $db->run( "SELECT $id FROM $from WHERE $where LIMIT 1 FOR UPDATE", $params ) ? '' : null;
 		}
-		// The column's collation ignores case and trailing spaces. Fold nothing it tells apart: the claim
-		// names one row, so two values sharing it would hide each other's.
-		$name = self::PREFIX . hash( 'sha256', $scope . "\0" . mb_strtolower( rtrim( $value, ' ' ) ) );
+		// Wide enough for what the column's collation calls equal: case, accents, trailing spaces. Values
+		// it tells apart may share a claim too, which only makes their writes queue. The locale is fixed, as
+		// requests in different languages must agree.
+		$name = self::PREFIX . hash( 'sha256', $scope . "\0" . mb_convert_case( remove_accents( rtrim( $value ), 'en_US' ), MB_CASE_FOLD ) );
 		$now  = time();
+		$seen = (string) ( $db->run( "SELECT `owner` FROM `$locks` WHERE `name` = ?", array( $name ) )[0]['owner'] ?? '' );
 		// One statement creates the row or takes its lock, as in RateLimit::check().
 		$db->run_shared(
 			"INSERT INTO `$locks` (`name`, `owner`, `acquired_at`, `expires_at`) VALUES (?, '', ?, ?) ON DUPLICATE KEY UPDATE `expires_at` = VALUES(`expires_at`)",
 			array( $name, $now, $now + self::KEEP_SECONDS )
 		);
-		$owner = (int) ( $db->run_shared( "SELECT `owner` FROM `$locks` WHERE `name` = ? FOR UPDATE", array( $name ) )[0]['owner'] ?? 0 );
+		$owner = (string) ( $db->run_shared( "SELECT `owner` FROM `$locks` WHERE `name` = ? FOR UPDATE", array( $name ) )[0]['owner'] ?? '' );
 		$ids   = array_map( 'intval', array_column( $db->run( "SELECT $id AS id FROM $from WHERE $where LIMIT 10", $params ), 'id' ) );
-		if ( $owner > 0 ) {
-			$ids[] = $owner;
+		$given = $owner !== $seen && (int) $owner > 0;
+		if ( $given ) {
+			$ids[] = (int) $owner;
 		}
 		if ( array() !== $ids ) {
 			$in = implode( ',', array_unique( $ids ) );
 			if ( array() !== $db->run_shared( "SELECT $id FROM $from WHERE $id IN ($in) AND $where LIMIT 1 FOR UPDATE", $params ) ) {
 				return null;
 			}
+		}
+		// The claim was given since the snapshot, and not to a row that has this value now. It names only
+		// the last one, so another may: only here is the value looked up with its gap locked.
+		if ( $given && array() !== $db->run_shared( "SELECT $id FROM $from WHERE $where LIMIT 1 FOR UPDATE", $params ) ) {
+			return null;
 		}
 		if ( random_int( 0, 99 ) === 0 ) {
 			$db->afterCommit( static fn () => Connection::settle( static fn () => self::prune( $db, $locks, $now ) ) );
@@ -66,7 +76,7 @@ final class UniqueClaim {
 	}
 
 	/**
-	 * Record that the row $id has the values of these claims.
+	 * Record that the row $id has the values of these claims, each time as a new owner: `<id>:<random>`.
 	 *
 	 * @param list<string> $claims
 	 */
@@ -75,7 +85,7 @@ final class UniqueClaim {
 		if ( array() !== $claims ) {
 			$db->run_shared(
 				'UPDATE `' . self::table( $db, $network ) . '` SET `owner` = ? WHERE `name` IN (' . \SpacePress\Sql::placeholders( $claims ) . ')',
-				array( (string) $id, ...$claims )
+				array( $id . ':' . bin2hex( random_bytes( 4 ) ), ...$claims )
 			);
 		}
 	}

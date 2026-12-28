@@ -386,7 +386,7 @@ final class WpUserStore implements Store {
 		);
 		// Core recounts all users into one option on every new one. Two creates would meet on that row, so
 		// it waits for the commit. A count that fails there is logged: the user is saved.
-		$id = Hooks::with( 'enable_live_network_counts', '__return_false', PHP_INT_MAX, 1, fn () => $this->db->core( static fn () => wp_insert_user( wp_slash( $user ) ) ) );
+		$id = Hooks::with( 'enable_live_network_counts', static fn () => false, PHP_INT_MAX, 1, fn () => $this->db->core( static fn () => wp_insert_user( wp_slash( $user ) ) ) );
 		if ( $id instanceof \WP_Error ) {
 			throw new \RuntimeException( 'wp_insert_user failed: ' . $id->get_error_message() );
 		}
@@ -493,6 +493,7 @@ final class WpUserStore implements Store {
 	private function check_unique( array $spec, array $values, int $self ): array { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.selfFound -- Preserve the existing PHP parameter name.
 		$wpdb   = $this->db->wpdb();
 		$claims = array();
+		ksort( $values ); // Every write claims in one order, so two that share values queue.
 		foreach ( $values as $col => $stored ) {
 			$col = (string) $col;
 			if ( null === $stored || 'email' === $col || ! ( $spec['columns'][ $col ]['unique'] ?? false ) || in_array( $col, array( $spec['primaryKey'], 'role' ), true ) ) {

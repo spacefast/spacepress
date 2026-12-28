@@ -1283,6 +1283,7 @@ final class WpPostStore implements Store {
 		$live        = "p.post_type = ? AND p.post_status NOT IN ('trash', 'auto-draft', 'inherit') AND p.ID <> ?";
 		$shadow_cols = $this->shadow->is_ready( $collection ) ? $this->spec_info( $collection )['shadow_cols'] : array();
 		$claims      = array();
+		ksort( $values ); // Every write claims in one order, so two that share values queue.
 		foreach ( $values as $col => $v ) {
 			$col = (string) $col;
 			$def = $spec['columns'][ $col ] ?? array();

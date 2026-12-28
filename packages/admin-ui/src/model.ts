@@ -297,7 +297,10 @@ export function parseSchema(value: unknown): Schema {
             label: text(c.label) ?? label(name),
             columns: columns(c.columns),
             primaryKey: text(c.primaryKey) ?? "id",
-            title: text(c.title),
+            // SpacePress names no title for a taxonomy, whose terms always have a name.
+            title:
+              text(c.title) ??
+              (c.type === "taxonomy" && isRow(c.columns) && "name" in c.columns ? "name" : undefined),
             content: text(c.content),
             slug: text(c.slug),
             excerpt: text(c.excerpt),

@@ -594,7 +594,7 @@ export class SpacepressAdminClient {
       q.set("offset", String((opts.page - 1) * opts.perPage));
       const where: Row = {};
       if (opts.search && c.title) {
-        where[c.title] = { like: `%${opts.search}%` };
+        where[c.title] = { ilike: `%${opts.search}%` };
       }
       if (author !== undefined) {
         where.author = author;
@@ -818,7 +818,9 @@ export class SpacepressAdminClient {
       if (typeof key !== "string" && typeof key !== "number") return [];
       const title = target.title ? row[target.title] : undefined;
       const label = typeof title === "string" || typeof title === "number" ? String(title) : "";
-      return [{ value: String(key), label: label || `#${String(row[target.primaryKey] ?? key)}` }];
+      // WordPress stores titles and term names escaped. A table holds them as written.
+      const name = target.kindType === "table" ? label : decodeHtmlEntities(label);
+      return [{ value: String(key), label: name || `#${String(row[target.primaryKey] ?? key)}` }];
     });
   }
 

@@ -17,7 +17,7 @@ import { useEffect, useId, useRef, useState } from "react";
 
 import { buttonProps } from "./buttonProps.js";
 import type { RichTextFieldProps } from "./context.js";
-import { extensions, fromEditor, isEditable, toEditor } from "./richText.js";
+import { extensions, fromEditor, hasBlocks, isEditable, toEditor } from "./richText.js";
 import { useLatest } from "./ui.js";
 
 /** Formatted text, or its HTML when it holds something the editor would lose. */
@@ -89,6 +89,8 @@ function VisualEditor({
 }: RichTextFieldProps & { labelId: string; onHtml: () => void }) {
   const change = useLatest(onChange);
   const emitted = useRef(value);
+  // Text stored as blocks stays blocks, even once it is cleared and written again.
+  const asBlocks = useRef(hasBlocks(value));
   const editor = useEditor({
     extensions,
     content: toEditor(value),
@@ -105,7 +107,7 @@ function VisualEditor({
       },
     },
     onUpdate: ({ editor: current }) => {
-      emitted.current = fromEditor(current.getHTML());
+      emitted.current = fromEditor(current.getHTML(), asBlocks.current);
       change.current(emitted.current);
     },
   });
@@ -116,6 +118,7 @@ function VisualEditor({
     // A save can return the text cleaned up, or a newer copy can be loaded.
     if (value === emitted.current) return;
     emitted.current = value;
+    if (value) asBlocks.current = hasBlocks(value);
     editor.commands.setContent(toEditor(value), { emitUpdate: false });
   }, [editor, value]);
   return (

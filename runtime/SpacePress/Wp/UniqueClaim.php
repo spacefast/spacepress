@@ -25,6 +25,9 @@ final class UniqueClaim {
 	private const PREFIX = 'unique:';
 	/** Longer than any transaction: a claim matters only to one whose snapshot is older than it. */
 	private const KEEP_SECONDS = 86400;
+	/** Marks the owners this request wrote, and numbers them. */
+	private static ?string $request = null;
+	private static int $gives       = 0;
 
 	/**
 	 * Claim $value and say whether another row has it. $from and $where select the rows that do,
@@ -53,7 +56,8 @@ final class UniqueClaim {
 		);
 		$owner = (string) ( $db->run_shared( "SELECT `owner` FROM `$locks` WHERE `name` = ? FOR UPDATE", array( $name ) )[0]['owner'] ?? '' );
 		$ids   = array_map( 'intval', array_column( $db->run( "SELECT $id AS id FROM $from WHERE $where LIMIT 10", $params ), 'id' ) );
-		$given = $owner !== $seen && (int) $owner > 0;
+		// An owner this request wrote is always seen, and may have replaced one that wasn't.
+		$given = (int) $owner > 0 && ( $owner !== $seen || str_contains( $owner, ':' . self::request() . '.' ) );
 		if ( $given ) {
 			$ids[] = (int) $owner;
 		}
@@ -68,7 +72,7 @@ final class UniqueClaim {
 		if ( $given && array() !== $db->run_shared( "SELECT $id FROM $from WHERE $where LIMIT 1 FOR UPDATE", $params ) ) {
 			return null;
 		}
-		if ( random_int( 0, 99 ) === 0 ) {
+		if ( random_int( 0, 9 ) === 0 ) {
 			$db->afterCommit( static fn () => Connection::settle( static fn () => self::prune( $db, $locks, $now ) ) );
 		}
 
@@ -76,7 +80,7 @@ final class UniqueClaim {
 	}
 
 	/**
-	 * Record that the row $id has the values of these claims, each time as a new owner: `<id>:<random>`.
+	 * Record that the row $id has the values of these claims, each time as a new owner: `<id>:<request>.<number>`.
 	 *
 	 * @param list<string> $claims
 	 */
@@ -85,16 +89,22 @@ final class UniqueClaim {
 		if ( array() !== $claims ) {
 			$db->run_shared(
 				'UPDATE `' . self::table( $db, $network ) . '` SET `owner` = ? WHERE `name` IN (' . \SpacePress\Sql::placeholders( $claims ) . ')',
-				array( $id . ':' . bin2hex( random_bytes( 4 ) ), ...$claims )
+				array( $id . ':' . self::request() . '.' . ++self::$gives, ...$claims )
 			);
 		}
 	}
 
-	/** By key: a range over `expires_at` would lock the gap a worker's lease is inserted into. */
+	private static function request(): string {
+		return self::$request ??= bin2hex( random_bytes( 4 ) );
+	}
+
+	/**
+	 * By key: a range over `expires_at` would lock the gap a worker's lease is inserted into. One row a
+	 * statement: holding several could deadlock with a write that claims two of them again.
+	 */
 	private static function prune( Connection $db, string $locks, int $now ): void {
-		$old = array_column( $db->run( "SELECT `name` FROM `$locks` WHERE `expires_at` < ? AND `name` LIKE ? LIMIT 500", array( $now, self::PREFIX . '%' ) ), 'name' );
-		if ( array() !== $old ) {
-			$db->run_shared( "DELETE FROM `$locks` WHERE `name` IN (" . \SpacePress\Sql::placeholders( $old ) . ') AND `expires_at` < ?', array( ...$old, $now ) );
+		foreach ( $db->run( "SELECT `name` FROM `$locks` WHERE `expires_at` < ? AND `name` LIKE ? LIMIT 30", array( $now, self::PREFIX . '%' ) ) as $old ) {
+			$db->run_shared( "DELETE FROM `$locks` WHERE `name` = ? AND `expires_at` < ?", array( $old['name'], $now ) );
 		}
 	}
 

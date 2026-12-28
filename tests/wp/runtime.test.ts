@@ -211,6 +211,24 @@ test("a value stays taken when other requests save it, or one like it, after thi
     echo wp_json_encode($out);
   `);
   assert.deepEqual(result, cases.map(() => "unique_violation/handle"));
+  // The same when this request saves the variant itself.
+  const own = wpJson(`
+    $db = \\SpacePress\\Wp\\Plugin::instance()->app()->db;
+    $member = fn(string $email, string $handle) => ['name' => 'Like', 'email' => $email . '-own-${run}@example.test', 'handle' => $handle];
+    try {
+      $db->transaction(function () use ($db, $member) {
+        $db->findFirst('members', ['where' => ['handle' => 'own-${run}']]);
+        shell_exec('wp spacepress insert members ' . escapeshellarg(wp_json_encode($member('a', 'own-${run}'))));
+        $db->insert('members', $member('b', "own-${run}\\t"), true);
+        $db->insert('members', $member('c', 'own-${run}'), true);
+      });
+      $code = 'saved';
+    } catch (\\SpacePress\\HttpError $e) {
+      $code = $e->errorCode . $e->pointer;
+    }
+    echo wp_json_encode($code);
+  `);
+  assert.equal(own, "unique_violation/handle");
   assert.deepEqual(sql(`SELECT COUNT(*) AS n FROM wp_users WHERE user_email LIKE 'like-${run}-%'`), [{ n: "6" }]);
 });
 

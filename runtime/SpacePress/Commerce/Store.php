@@ -12,6 +12,7 @@ use SpacePress\Source;
 use SpacePress\Viewer;
 use SpacePress\Wp\AgentScope;
 use SpacePress\Wp\Connection;
+use SpacePress\Wp\UniqueClaim;
 use SpacePress\Wp\WpTableStore;
 
 /** Select native identities with the shared query engine, then read/write objects through Woo CRUD. */
@@ -291,15 +292,19 @@ final class Store implements \SpacePress\Store {
 		if ( ( $values['status'] ?? null ) === 'scheduled' && $p->get_status( 'edit' ) !== 'future' ) {
 			throw HttpError::invalidInput( 'Set a future publication date in WooCommerce to schedule this product', '/status' );
 		}
+		$claim = '';
 		if ( isset( $values['uid'] ) ) {
 			// A trashed product still owns its identity, as in WpPostStore::checkUnique().
 			$wpdb = $this->db->wpdb();
-			$hit  = $this->db->run(
-				"SELECT m.post_id FROM `{$wpdb->postmeta}` m JOIN `{$wpdb->posts}` p ON p.ID = m.post_id WHERE m.meta_key = '_sp_uid' AND m.meta_value = ? AND p.post_type = 'product' AND p.post_status NOT IN ('auto-draft', 'inherit') AND p.ID <> ? LIMIT 1 FOR UPDATE",
+			$claim = UniqueClaim::take(
+				$this->db,
+				'post:product:uid',
+				(string) $values['uid'],
+				'p.ID',
+				"`{$wpdb->posts}` p JOIN `{$wpdb->postmeta}` m ON m.post_id = p.ID",
+				"m.meta_key = '_sp_uid' AND m.meta_value = ? AND p.post_type = 'product' AND p.post_status NOT IN ('auto-draft', 'inherit') AND p.ID <> ?",
 				array( (string) $values['uid'], $p->get_id() ),
-			);
-			if ( array() !== $hit ) {
-				throw new HttpError( 409, 'unique_violation', 'A row with this uid already exists', '/uid' ); }
+			) ?? throw new HttpError( 409, 'unique_violation', 'A row with this uid already exists', '/uid' );
 		}
 		$setters = array(
 			'name'             => 'name',
@@ -379,6 +384,7 @@ final class Store implements \SpacePress\Store {
 			} else {
 				$this->db->core( static fn () => $p->save() );
 			}
+			UniqueClaim::give( $this->db, array( $claim ), $p->get_id() );
 		} catch ( \WC_Data_Exception $e ) {
 			throw new HttpError( 422, $e->getErrorCode(), $e->getMessage() ); }
 	}

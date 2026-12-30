@@ -374,11 +374,8 @@ final class WpUserStore implements Store {
 	public function insert( string $collection, array $values ): int|string {
 		$spec  = $this->schema->collection( $collection );
 		$email = (string) ( $values['email'] ?? '' );
-		if ( ( $values['role'] ?? null ) !== 'guest' ) {
-			$this->check_email( $email, 0 );
-		}
-		$this->check_unique( $spec, $values, 0 );
 		$guest = ( $values['role'] ?? null ) === 'guest';
+		$claims = array( ...( $guest ? array() : array( $this->check_email( $email, 0 ) ) ), ...$this->check_unique( $spec, $values, 0 ) );
 		$user  = array(
 			'user_login'   => ( $guest ? 'zg_' : 'zm_' ) . bin2hex( random_bytes( 10 ) ),
 			// Guests have no email yet: the generated placeholder is only the row's unique key.
@@ -387,11 +384,15 @@ final class WpUserStore implements Store {
 			'display_name' => (string) ( $values['name'] ?? $email ),
 			'role'         => self::wpRole( (string) ( $values['role'] ?? 'subscriber' ) ),
 		);
-		$id    = $this->db->core( static fn () => wp_insert_user( wp_slash( $user ) ) );
+		// Core recounts all users into one option on every new one. Two creates would meet on that row, so
+		// it waits for the commit. A count that fails there is logged: the user is saved.
+		$id = Hooks::with( 'enable_live_network_counts', static fn () => false, PHP_INT_MAX, 1, fn () => $this->db->core( static fn () => wp_insert_user( wp_slash( $user ) ) ) );
 		if ( $id instanceof \WP_Error ) {
 			throw new \RuntimeException( 'wp_insert_user failed: ' . $id->get_error_message() );
 		}
 		$this->forget_on_rollback( (int) $id );
+		UniqueClaim::give( $this->db, $claims, (int) $id, true );
+		$this->db->afterCommit( static fn () => Connection::settle( wp_maybe_update_user_counts( ... ) ) );
 		$this->write_password( (int) $id, $values );
 		$this->write_meta( $spec, (int) $id, $values );
 
@@ -402,15 +403,18 @@ final class WpUserStore implements Store {
 		$spec = $this->schema->collection( $collection );
 		$id   = (int) $pk;
 		$this->forget_on_rollback( $id );
-		$this->check_unique( $spec, $values, $id );
-		$core = array();
+		$claims = array();
+		$core   = array();
+		// The email first, as insert() does: writes that share several values queue instead of deadlocking.
 		if ( array_key_exists( 'email', $values ) ) {
-			$this->check_email( (string) $values['email'], $id );
+			$claims[]           = $this->check_email( (string) $values['email'], $id );
 			$core['user_email'] = (string) $values['email'];
 		}
+		array_push( $claims, ...$this->check_unique( $spec, $values, $id ) );
 		if ( array_key_exists( 'name', $values ) ) {
 			$core['display_name'] = (string) ( $values['name'] ?? '' );
 		}
+		UniqueClaim::give( $this->db, $claims, $id, true );
 		if ( array() !== $core ) {
 			$r = $this->db->core( static fn () => wp_update_user( wp_slash( array( 'ID' => $id ) + $core ) ) );
 			if ( $r instanceof \WP_Error ) {
@@ -481,30 +485,40 @@ final class WpUserStore implements Store {
 		);
 	}
 
-	/** Declared unique usermeta columns hold no duplicate (email is wp_users' own, checked apart). */
-	private function check_unique( array $spec, array $values, int $self ): void { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.selfFound -- Preserve the existing PHP parameter name.
+	/**
+	 * Declared unique usermeta columns hold no duplicate (email is wp_users' own, checked apart).
+	 *
+	 * @return list<string> for {@see UniqueClaim::give()} once the user has the values
+	 */
+	private function check_unique( array $spec, array $values, int $self ): array { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.selfFound -- Preserve the existing PHP parameter name.
+		$wpdb   = $this->db->wpdb();
+		$claims = array();
+		ksort( $values ); // Every write claims in one order, so two that share values queue.
 		foreach ( $values as $col => $stored ) {
 			$col = (string) $col;
 			if ( null === $stored || 'email' === $col || ! ( $spec['columns'][ $col ]['unique'] ?? false ) || in_array( $col, array( $spec['primaryKey'], 'role' ), true ) ) {
 				continue;
 			}
-			$hit = 'name' === $col
-				? $this->db->run( 'SELECT ID FROM `' . $this->db->wpdb()->users . '` WHERE display_name = ? AND ID <> ? LIMIT 1 FOR UPDATE', array( (string) $stored, $self ) )
-				: $this->db->run(
-					'SELECT user_id FROM `' . $this->db->wpdb()->usermeta . '` WHERE meta_key = ? AND meta_value = ? AND user_id <> ? LIMIT 1 FOR UPDATE',
-					array( self::META . $col, maybe_serialize( self::metaForm( $spec['columns'][ $col ], $stored ) ), $self ),
-				);
-			if ( array() !== $hit ) {
-				throw new HttpError( 409, 'unique_violation', "A row with this $col already exists", HttpError::seg( $col ) );
+			if ( 'name' === $col ) {
+				$claim = $this->claim( $col, (string) $stored, "`{$wpdb->users}` u", 'u.display_name = ? AND u.ID <> ?', array( (string) $stored, $self ) );
+			} else {
+				$value = (string) maybe_serialize( self::metaForm( $spec['columns'][ $col ], $stored ) );
+				$claim = $this->claim( $col, $value, "`{$wpdb->users}` u JOIN `{$wpdb->usermeta}` m ON m.user_id = u.ID", 'm.meta_key = ? AND m.meta_value = ? AND u.ID <> ?', array( self::META . $col, $value, $self ) );
 			}
+			$claims[] = $claim;
 		}
+
+		return $claims;
 	}
 
-	private function check_email( string $email, int $self ): void { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.selfFound -- Preserve the existing PHP parameter name.
-		$hit = $this->db->run( 'SELECT ID FROM `' . $this->db->wpdb()->users . '` WHERE user_email = ? AND ID <> ? LIMIT 1 FOR UPDATE', array( $email, $self ) );
-		if ( array() !== $hit ) {
-			throw new HttpError( 409, 'unique_violation', 'A row with this email already exists', '/email' );
-		}
+	private function check_email( string $email, int $self ): string { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.selfFound -- Preserve the existing PHP parameter name.
+		return $this->claim( 'email', $email, '`' . $this->db->wpdb()->users . '` u', 'u.user_email = ? AND u.ID <> ?', array( $email, $self ) );
+	}
+
+	/** @param list<int|string> $params */
+	private function claim( string $col, string $value, string $from, string $where, array $params ): string {
+		return UniqueClaim::take( $this->db, "user:$col", $value, 'u.ID', $from, $where, $params, true )
+			?? throw new HttpError( 409, 'unique_violation', "A row with this $col already exists", HttpError::seg( $col ) );
 	}
 
 	// ================================================================ the rest is shared with the custom-table store

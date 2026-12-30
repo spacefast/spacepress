@@ -164,7 +164,7 @@ final class WpTermStore implements Store, Links {
 		if ( array_key_exists( $spec['primaryKey'], $values ) ) {
 			throw HttpError::invalidInput( 'A term\'s id is given by WordPress', HttpError::seg( $spec['primaryKey'] ) );
 		}
-		$this->checkUid( $spec, $values, 0 );
+		$claims   = $this->checkUid( $spec, $values, 0 );
 		$taxonomy = $spec['wp']['taxonomy'];
 		$name     = (string) ( $values['name'] ?? '' );
 		$done     = $this->db->core( static fn () => wp_insert_term( wp_slash( $name ), $taxonomy, wp_slash( self::core( $values ) ) ) );
@@ -173,6 +173,7 @@ final class WpTermStore implements Store, Links {
 		}
 		$id = (int) $done['term_id'];
 		$this->db->touchTerm( $id, $taxonomy );
+		UniqueClaim::give( $this->db, $claims, $id );
 		$this->writeMeta( $spec, $id, $values );
 		clean_term_cache( array( $id ), $taxonomy );
 
@@ -182,7 +183,7 @@ final class WpTermStore implements Store, Links {
 	public function update( string $collection, int|string $pk, array $values ): void {
 		$spec     = $this->schema->collection( $collection );
 		$taxonomy = $spec['wp']['taxonomy'];
-		$this->checkUid( $spec, $values, (int) $pk );
+		UniqueClaim::give( $this->db, $this->checkUid( $spec, $values, (int) $pk ), (int) $pk );
 		self::checkParent( $taxonomy, $values );
 		if ( (int) ( $values['parent'] ?? 0 ) === (int) $pk ) {
 			throw new HttpError( 409, 'reference_violation', 'A term can\'t be its own parent', '/parent' );
@@ -209,19 +210,29 @@ final class WpTermStore implements Store, Links {
 		}
 	}
 
-	/** Managed term UIDs have the same transaction-scoped ownership check as post-backed UIDs. */
-	private function checkUid( array $spec, array $values, int $self ): void { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.selfFound -- Preserve the existing PHP parameter name.
+	/**
+	 * Managed term UIDs have the same transaction-scoped ownership check as post-backed UIDs.
+	 *
+	 * @return list<string> for {@see UniqueClaim::give()} once the term has the uid
+	 */
+	private function checkUid( array $spec, array $values, int $self ): array { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.selfFound -- Preserve the existing PHP parameter name.
 		if ( ! isset( $values['uid'] ) || ! ( $spec['columns']['uid']['system'] ?? false ) ) {
-			return;
+			return array();
 		}
-		$wpdb = $this->db->wpdb();
-		$hit  = $this->db->run(
-			"SELECT m.term_id FROM `{$wpdb->termmeta}` m JOIN `{$wpdb->term_taxonomy}` t ON t.term_id = m.term_id WHERE m.meta_key = '_sp_uid' AND m.meta_value = ? AND t.taxonomy = ? AND m.term_id <> ? LIMIT 1 FOR UPDATE",
-			array( (string) $values['uid'], $spec['wp']['taxonomy'], $self ),
+		$wpdb     = $this->db->wpdb();
+		$taxonomy = $spec['wp']['taxonomy'];
+
+		return array(
+			UniqueClaim::take(
+				$this->db,
+				"term:$taxonomy:uid",
+				(string) $values['uid'],
+				't.term_id',
+				"`{$wpdb->term_taxonomy}` t JOIN `{$wpdb->termmeta}` m ON m.term_id = t.term_id",
+				"m.meta_key = '_sp_uid' AND m.meta_value = ? AND t.taxonomy = ? AND t.term_id <> ?",
+				array( (string) $values['uid'], $taxonomy, $self ),
+			) ?? throw new HttpError( 409, 'unique_violation', 'A row with this uid already exists', '/uid' ),
 		);
-		if ( array() !== $hit ) {
-			throw new HttpError( 409, 'unique_violation', 'A row with this uid already exists', '/uid' );
-		}
 	}
 
 	private function writeMeta( array $spec, int $id, array $values ): void {

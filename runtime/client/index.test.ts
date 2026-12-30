@@ -706,6 +706,18 @@ test("a site too busy for another upload in parts gets the file as one request",
   }
 });
 
+test("a part another request got in the way of is sent again", async () => {
+  await online(async () => {
+    for (const method of ["POST", "PATCH"]) {
+      let refusals = 1;
+      const site = uploadSite({ fault: (sent, when) => (when === "in" && sent.method === method && refusals-- > 0 ? json(409, { status: 409, code: "conflict", detail: "nothing was saved" }) : undefined) });
+      const bytes = pattern(2 * MIB);
+      assert.deepEqual(await mod.createClient({ url, fetch: site.fetch }).files.decks.upload(new Blob([bytes])), { id: 1 });
+      assert.deepEqual([site.files.length, site.files[0].bytes.equals(bytes), refusals < 1], [1, true, true], method);
+    }
+  });
+});
+
 test("one request in place of parts, whose answer is lost, is asked about and not reported as refused", async () => {
   await online(async () => {
     const room = [json(429, { status: 429, code: "too_many_uploads", detail: "busy" })];

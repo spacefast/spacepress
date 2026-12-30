@@ -24,9 +24,9 @@ final class DbError extends \RuntimeException {
 		return in_array( $errno, array( self::SNAPSHOT_CONFLICT, 1213 ), true );
 	}
 
-	/** The 409 a caller gets for a snapshot conflict; any other error as it is. */
+	/** The 409 a caller gets when the server rolled the whole transaction back; any other error as it is. */
 	public static function answer( \Throwable $e ): \Throwable {
-		return $e instanceof self && self::SNAPSHOT_CONFLICT === $e->getCode()
+		return $e instanceof self && self::ends_transaction( $e->getCode() )
 			? new \SpacePress\HttpError( 409, 'conflict', 'Another request changed this data first; nothing was saved. Read it again and retry', previous: $e )
 			: $e;
 	}
@@ -35,7 +35,7 @@ final class DbError extends \RuntimeException {
 	public static function after_commit( \Throwable $e ): \Throwable {
 		$error = $e instanceof \SpacePress\HttpError ? $e->getPrevious() : $e;
 
-		return $error instanceof self && self::SNAPSHOT_CONFLICT === $error->getCode()
+		return $error instanceof self && self::ends_transaction( $error->getCode() )
 			? new \RuntimeException( 'Saved, but a step after the commit failed: ' . $error->getMessage(), 0, $e )
 			: $e;
 	}

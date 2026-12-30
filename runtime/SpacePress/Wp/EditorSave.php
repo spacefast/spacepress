@@ -232,7 +232,7 @@ final class EditorSave {
 			if ( null !== $nested_failure ) {
 				throw $nested_failure;
 			}
-			$conflict = $plugin->connection()->snapshot_conflict(); // core only reports that a write failed
+			$conflict = $plugin->connection()->conflict(); // core only reports that a write failed
 			if ( null !== $conflict ) {
 				throw $conflict;
 			}

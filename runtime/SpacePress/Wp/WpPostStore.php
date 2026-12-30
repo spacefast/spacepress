@@ -838,19 +838,20 @@ final class WpPostStore implements Store {
 	}
 
 	public function insert( string $collection, array $values ): int|string {
-		$spec = $this->schema->collection( $collection );
-		$this->check_unique( $collection, $values, 0 );
-		$post = $this->core_post( $spec, $values ) + array(
+		$spec   = $this->schema->collection( $collection );
+		$claims = $this->check_unique( $collection, $values, 0 );
+		$post   = $this->core_post( $spec, $values ) + array(
 			'post_type'   => $spec['wp']['postType'],
 			'post_status' => 'publish',
 			'post_author' => get_current_user_id(),
 		);
-		$id   = $this->db->core( fn () => $this->with_status( $post, fn ( array $post ) => $this->with_slug( $spec, $post, static fn () => wp_insert_post( wp_slash( $post ), true ) ) ) );
+		$id     = $this->db->core( fn () => $this->with_status( $post, fn ( array $post ) => $this->with_slug( $spec, $post, static fn () => wp_insert_post( wp_slash( $post ), true ) ) ) );
 		if ( $id instanceof \WP_Error ) {
 			throw new \RuntimeException( 'wp_insert_post failed: ' . $id->get_error_message() );
 		}
 		$id = (int) $id;
 		$this->db->touchPost( $id );
+		UniqueClaim::give( $this->db, $claims, $id );
 		$this->write_meta( $spec, $id, $values );
 		$this->shadow->insert_row( $collection, $id, $values, (string) $post['post_status'] );
 		if ( isset( $values['locale'] ) && ( $spec['localized'] ?? false ) ) {
@@ -865,7 +866,7 @@ final class WpPostStore implements Store {
 	public function update( string $collection, int|string $pk, array $values ): void {
 		$spec = $this->schema->collection( $collection );
 		$id   = (int) $pk;
-		$this->check_unique( $collection, $values, $id );
+		UniqueClaim::give( $this->db, $this->check_unique( $collection, $values, $id ), $id );
 		$post = $this->core_post( $spec, $values );
 		$this->db->touchPost( $id );
 		if ( array() !== $post ) {
@@ -1067,7 +1068,7 @@ final class WpPostStore implements Store {
 				}
 			}
 		}
-		$this->check_unique( $collection, $check, $id );
+		UniqueClaim::give( $this->db, $this->check_unique( $collection, $check, $id ), $id );
 		$this->db->touchPost( $id );
 		$prevStatus = get_post_meta( $id, '_wp_trash_meta_status', true ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$untrashed  = $this->db->core(
@@ -1267,15 +1268,22 @@ final class WpPostStore implements Store {
 
 	/**
 	 * unique() on a post-backed column (§3.5.1): core wp_posts columns (slug, title), system `_sp_uid`,
-	 * and un-backfilled legacy meta columns check inside the request transaction. Declared custom meta
-	 * columns backed by an active `{prefix}sp__meta_<kind>` shadow table are enforced natively by the
-	 * SQL `UNIQUE` index on `{prefix}sp__meta_<kind>`, avoiding unindexed `wp_postmeta` `FOR UPDATE` scans.
+	 * and un-backfilled legacy meta columns are claimed inside the request transaction. Declared custom
+	 * meta columns backed by an active `{prefix}sp__meta_<kind>` shadow table are enforced natively by
+	 * the SQL `UNIQUE` index on `{prefix}sp__meta_<kind>`.
+	 *
+	 * @return list<string> for {@see UniqueClaim::give()} once the post has the values
 	 */
-	private function check_unique( string $collection, array $values, int $self ): void { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.selfFound -- Preserve the existing PHP parameter name.
+	private function check_unique( string $collection, array $values, int $self ): array { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.selfFound -- Preserve the existing PHP parameter name.
 		$spec        = $this->schema->collection( $collection );
 		$wpdb        = $this->db->wpdb();
+		$type        = $spec['wp']['postType'];
+		$posts       = "`{$wpdb->posts}` p";
+		$meta        = "$posts JOIN `{$wpdb->postmeta}` m ON m.post_id = p.ID";
 		$live        = "p.post_type = ? AND p.post_status NOT IN ('trash', 'auto-draft', 'inherit') AND p.ID <> ?";
 		$shadow_cols = $this->shadow->is_ready( $collection ) ? $this->spec_info( $collection )['shadow_cols'] : array();
+		$claims      = array();
+		ksort( $values ); // Every write claims in one order, so two that share values queue.
 		foreach ( $values as $col => $v ) {
 			$col = (string) $col;
 			$def = $spec['columns'][ $col ] ?? array();
@@ -1286,23 +1294,20 @@ final class WpPostStore implements Store {
 				// Enforced atomically by the real SQL UNIQUE index on `{prefix}sp__meta_<kind>`.
 				continue;
 			}
-			$hit = match ( true ) {
-				$col === ( $spec['slug'] ?? null ) => $this->db->run( "SELECT p.ID FROM `{$wpdb->posts}` p WHERE p.post_name = ? AND $live LIMIT 1 FOR UPDATE", array( (string) $v, $spec['wp']['postType'], $self ) ), // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
-				$col === ( $spec['title'] ?? null ) => $this->db->run( "SELECT p.ID FROM `{$wpdb->posts}` p WHERE p.post_title = ? AND $live LIMIT 1 FOR UPDATE", array( (string) $v, $spec['wp']['postType'], $self ) ), // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
+			[$from, $where, $params] = match ( true ) {
+				( $spec['slug'] ?? null ) === $col => array( $posts, "p.post_name = ? AND $live", array( (string) $v, $type, $self ) ),
+				( $spec['title'] ?? null ) === $col => array( $posts, "p.post_title = ? AND $live", array( (string) $v, $type, $self ) ),
 				// A trashed post keeps its uid and can be restored, so it still owns it.
-				'uid' === $col && ( $def['system'] ?? false ) => $this->db->run(
-					"SELECT m.post_id FROM `{$wpdb->postmeta}` m JOIN `{$wpdb->posts}` p ON p.ID = m.post_id WHERE m.meta_key = ? AND m.meta_value = ? AND p.post_type = ? AND p.post_status NOT IN ('auto-draft', 'inherit') AND p.ID <> ? LIMIT 1 FOR UPDATE",
-					array( self::UID_META, (string) $v, $spec['wp']['postType'], $self ),
-				),
-				default => $this->db->run(
-					"SELECT m.post_id FROM `{$wpdb->postmeta}` m JOIN `{$wpdb->posts}` p ON p.ID = m.post_id WHERE m.meta_key = ? AND m.meta_value = ? AND $live LIMIT 1 FOR UPDATE",
-					array( $spec['wp']['metaPrefix'] . $col, Scf::metaScalar( $def, $v ), $spec['wp']['postType'], $self ),
-				),
+				'uid' === $col && ( $def['system'] ?? false ) => array( $meta, "m.meta_key = ? AND m.meta_value = ? AND p.post_type = ? AND p.post_status NOT IN ('auto-draft', 'inherit') AND p.ID <> ?", array( self::UID_META, (string) $v, $type, $self ) ),
+				default => array( $meta, "m.meta_key = ? AND m.meta_value = ? AND $live", array( $spec['wp']['metaPrefix'] . $col, Scf::metaScalar( $def, $v ), $type, $self ) ),
 			};
-			if ( array() !== $hit ) {
-				throw new HttpError( 409, 'unique_violation', "A row with this $col already exists", HttpError::seg( $col ) );
-			}
+			// The value as it is stored: two inputs can be stored as one.
+			$stored   = $from === $meta ? $params[1] : $params[0];
+			$claims[] = UniqueClaim::take( $this->db, "post:$type:$col", $stored, 'p.ID', $from, $where, $params )
+				?? throw new HttpError( 409, 'unique_violation', "A row with this $col already exists", HttpError::seg( $col ) );
 		}
+
+		return $claims;
 	}
 
 	// ================================================================ globals: handled by WpTableStore (options)

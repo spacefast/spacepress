@@ -141,6 +141,125 @@ test("concurrent writes to different rows never conflict", async () => {
   assert.deepEqual(edits.map((r) => r.status), Array(12).fill(200));
 });
 
+// WordPress has no unique index on a slug, `_sp_uid` or a display name, so SpacePress claims the value first.
+test("concurrent creates of different content all succeed, and only one gets a value that must be unique", async () => {
+  const many = (route: string, body: (i: number) => object) => Promise.all(Array.from({ length: 12 }, (_, i) => http("POST", `${api}${route}`, { as: "admin", body: body(i) })));
+  const statuses = async (route: string, body: (i: number) => object) => (await many(route, body)).map((r) => `${r.status} ${r.json.code ?? ""}${r.json.pointer ?? ""}`.trim()).sort();
+  const once = (pointer: string) => ["201", ...Array(11).fill(`409 unique_violation${pointer}`)];
+  for (let round = 0; round < 3; round++) {
+    const name = `parallel-${run}-${round}`;
+    // posts have a slug, guides a slug and a uid, members an email. Each field of text is a search entry.
+    assert.deepEqual(await statuses("/posts", (i) => ({ title: `${name} ${i}`, body: `Body ${i}`, excerpt: `Excerpt ${i}` })), Array(12).fill("201"));
+    assert.deepEqual(await statuses("/guides", (i) => ({ title: name, slug: `${name}-${i}` })), Array(12).fill("201"));
+    assert.deepEqual(await statuses("/members", (i) => ({ name: `${name} ${i}`, email: `${name}-${i}@example.test` })), Array(12).fill("201"));
+    assert.deepEqual(await statuses("/guides", () => ({ title: name, slug: name })), once("/slug"));
+    assert.deepEqual(await statuses("/members", (i) => ({ name: `${name} same ${i}`, email: `${name}@example.test` })), once("/email"));
+  }
+  // Again with the same values, once their rows are gone.
+  wpJson(`
+    $db = \\SpacePress\\Wp\\Plugin::instance()->app()->db;
+    foreach (get_users(['search' => 'parallel-${run}-0-*', 'search_columns' => ['user_email'], 'fields' => 'ID']) as $id) $db->delete('members', ['id' => (int) $id]);
+    echo 'true';
+  `);
+  assert.deepEqual(await statuses("/members", (i) => ({ name: `again ${i}`, email: `parallel-${run}-0-${i}@example.test` })), Array(12).fill("201"));
+  assert.deepEqual(await statuses("/members", (i) => ({ name: `last ${i}`, email: `parallel-${run}-last@example.test` })), once("/email"));
+  assert.deepEqual(sql("SELECT option_value = (SELECT COUNT(*) FROM wp_users) AS counted FROM wp_options WHERE option_name = 'user_count'"), [{ counted: "1" }]);
+});
+
+test("creating a member leaves a site's own filter that turns off live user counts in place", () => {
+  const result = wpJson(`
+    add_filter('enable_live_network_counts', '__return_false', PHP_INT_MAX);
+    \\SpacePress\\Wp\\Plugin::instance()->app()->db->insert('members', ['name' => 'Filtered', 'email' => 'filtered-${run}@example.test'], true);
+    echo wp_json_encode(apply_filters('enable_live_network_counts', true, 'users'));
+  `);
+  assert.equal(result, false);
+});
+
+test("a member is saved even when WordPress's user count can't be updated after the commit", () => {
+  const email = `uncounted-${run}@example.test`;
+  const result = wpJson(`
+    add_filter('pre_update_option_user_count', function () { throw new RuntimeException('no count'); });
+    add_filter('pre_update_site_option_user_count', function () { throw new RuntimeException('no count'); });
+    $row = \\SpacePress\\Wp\\Plugin::instance()->app()->db->insert('members', ['name' => 'Uncounted', 'email' => '${email}'], true);
+    echo json_encode(['saved' => get_user_by('email', '${email}') !== false, 'email' => $row[0]['email'] ?? null]);
+  `);
+  assert.deepEqual(result, { saved: true, email });
+});
+
+test("a value stays taken when other requests save it, or one like it, after this one started reading", () => {
+  // What others save meanwhile, then what this request saves: a tab and a later Unicode letter case are
+  // different values to MySQL, accents and sigmas are not.
+  const cases = [["x", "x\t", "x"], ["\u10d0", "\u1c90", "\u10d0"], ["cafe", "caf\u00e9"], ["\u03c3", "\u03c2"]].map((values, i) => values.map((v) => `like-${run}-${i}-${v}`));
+  const result = wpJson(`
+    $db = \\SpacePress\\Wp\\Plugin::instance()->app()->db;
+    $n = 0;
+    $member = function (string $handle) use (&$n) { return ['name' => 'Like', 'email' => 'like-${run}-' . $n++ . '@example.test', 'handle' => $handle]; };
+    $out = [];
+    foreach (json_decode(base64_decode('${Buffer.from(JSON.stringify(cases)).toString("base64")}'), true) as $handles) {
+      $last = array_pop($handles);
+      try {
+        $db->transaction(function () use ($db, $member, $handles, $last) {
+          $db->findFirst('members', ['where' => ['handle' => $last]]);
+          foreach ($handles as $handle) shell_exec('wp spacepress insert members ' . escapeshellarg(wp_json_encode($member($handle))));
+          $db->insert('members', $member($last), true);
+        });
+        $out[] = 'saved';
+      } catch (\\SpacePress\\HttpError $e) {
+        $out[] = $e->errorCode . $e->pointer;
+      }
+    }
+    echo wp_json_encode($out);
+  `);
+  assert.deepEqual(result, cases.map(() => "unique_violation/handle"));
+  // The same when this request saves the variant itself.
+  const own = wpJson(`
+    $db = \\SpacePress\\Wp\\Plugin::instance()->app()->db;
+    $member = fn(string $email, string $handle) => ['name' => 'Like', 'email' => $email . '-own-${run}@example.test', 'handle' => $handle];
+    try {
+      $db->transaction(function () use ($db, $member) {
+        $db->findFirst('members', ['where' => ['handle' => 'own-${run}']]);
+        shell_exec('wp spacepress insert members ' . escapeshellarg(wp_json_encode($member('a', 'own-${run}'))));
+        $db->insert('members', $member('b', "own-${run}\\t"), true);
+        $db->insert('members', $member('c', 'own-${run}'), true);
+      });
+      $code = 'saved';
+    } catch (\\SpacePress\\HttpError $e) {
+      $code = $e->errorCode . $e->pointer;
+    }
+    echo wp_json_encode($code);
+  `);
+  assert.equal(own, "unique_violation/handle");
+  assert.deepEqual(sql(`SELECT COUNT(*) AS n FROM wp_users WHERE user_email LIKE 'like-${run}-%'`), [{ n: "6" }]);
+});
+
+test("a slug another request took after this one started reading is taken, and free again once that row is gone", () => {
+  const slug = `claimed-${run}`;
+  const result = wpJson(`
+    $db = \\SpacePress\\Wp\\Plugin::instance()->app()->db;
+    $guide = ['title' => 'Claimed', 'slug' => '${slug}'];
+    // Another process: its commit is newer than what the transaction reads.
+    $other = fn(string ...$args) => json_decode((string) shell_exec('wp spacepress ' . implode(' ', array_map('escapeshellarg', $args))), true)['data'];
+    $try = function (callable $elsewhere) use ($db, $guide) {
+      try {
+        return $db->transaction(function () use ($db, $guide, $elsewhere) {
+          $db->findFirst('guides', ['where' => ['slug' => $guide['slug']]]);
+          $elsewhere();
+          $db->insert('guides', $guide, true);
+          return 'saved';
+        });
+      } catch (\\SpacePress\\HttpError $e) {
+        return $e->errorCode . $e->pointer;
+      }
+    };
+    $id = 0;
+    $taken = $try(function () use ($other, $guide, &$id) { $id = $other('insert', 'guides', wp_json_encode($guide))[0]['id']; });
+    $free = $try(function () use ($other, $id) { $other('delete', 'guides', wp_json_encode(['id' => $id])); });
+    echo wp_json_encode([$taken, $free]);
+  `);
+  assert.deepEqual(result, ["unique_violation/slug", "saved"]);
+  assert.equal(sql(`SELECT ID FROM wp_posts WHERE post_name = '${slug}' AND post_status NOT IN ('trash', 'auto-draft', 'inherit')`).length, 1);
+});
+
 test("a conflict inside a nested transaction asks nothing more of the transaction the server ended", () => {
   const result = wpJson(`
     $db = \\SpacePress\\Wp\\Plugin::instance()->app()->db;
@@ -205,13 +324,13 @@ test("after a deadlock the action caught, no later write is saved on its own", (
         $c->run("UPDATE $t SET v = 777 WHERE id = 3");
       });
       $end = 'saved';
-    } catch (\\SpacePress\\Wp\\DbError $e) {
-      $end = $e->getCode();
+    } catch (\\SpacePress\\HttpError $e) {
+      $end = [$e->status, $e->errorCode];
     }
     $other->reap_async_query();
     $other->query('ROLLBACK');
     echo wp_json_encode([$caught, $end, $v(1), $v(3)]);
-  `), [1213, 1213, 0, 0]);
+  `), [1213, [409, "conflict"], 0, 0]);
 });
 
 test("a conflict found while a locking read returns its rows is a conflict, not an empty result", () => {
@@ -360,8 +479,8 @@ test("a named lock taken inside a transaction the server ended is free again at 
         $c->run("UPDATE $t SET v = 1 WHERE id = 2");
       }));
       $end = 'saved';
-    } catch (\\SpacePress\\Wp\\DbError $e) {
-      $end = $e->getCode();
+    } catch (\\SpacePress\\HttpError $e) {
+      $end = $e->errorCode;
     }
     $other->reap_async_query();
     $other->query('ROLLBACK');
@@ -373,7 +492,7 @@ test("a named lock taken inside a transaction the server ended is free again at 
       $next = 'busy';
     }
     echo wp_json_encode([$end, $next]);
-  `), [1213, "entered"]);
+  `), ["conflict", "entered"]);
 });
 
 for (const how of ["SpacePress", "$wpdb", "throw"]) {
@@ -409,6 +528,6 @@ for (const how of ["SpacePress", "$wpdb", "throw"]) {
       $other->query('ROLLBACK');
       echo wp_json_encode([$checked, $ends, [$v(1), $v(3)]]);
     `);
-    assert.deepEqual([ends, saved], [checked ? ["conflict", 1213] : [1213], [0, 0]]);
+    assert.deepEqual([ends, saved], [checked ? ["conflict", "conflict"] : ["conflict"], [0, 0]]);
   });
 }

@@ -28,6 +28,7 @@ import {
   formatOrderCustomer,
   formatOrderLinesSummary,
   formatOrderMoney,
+  orderDisplayStatus,
   statusIntent,
 } from "./commerce.js";
 import { formatErrorMessage, type ListResult, type SpacepressAdminClient } from "../client.js";
@@ -246,9 +247,10 @@ function renderCellValue(c: Collection, id: string, col: Column | undefined, row
     ((col.type === "enum" || col.options.length > 0) && typeof value === "string")
   ) {
     if (typeof value !== "string" || !value) return <span className="sp-ui-cell-muted">—</span>;
+    const display = id === "status" && c.commerce === "order" ? orderDisplayStatus(row, value) : value;
     return (
-      <Badge className="sp-ui-badge" intent={statusIntent(value)}>
-        {id === "status" && col.system ? postStatusLabel(value) : choiceLabel(value)}
+      <Badge className="sp-ui-badge" intent={statusIntent(display)}>
+        {id === "status" && col.system ? postStatusLabel(display) : choiceLabel(display)}
       </Badge>
     );
   }

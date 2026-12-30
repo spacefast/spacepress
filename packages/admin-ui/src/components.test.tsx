@@ -2468,7 +2468,7 @@ describe("@spacepress/admin-ui components", () => {
     collections: { products: { name: "products", commerce: "product", primaryKey: "id", access: { read: "anyone" }, columns: { stockQuantity: { type: "integer" } } } },
   };
   const ORDER: Row = {
-    id: 42, status: "processing", currency: "EUR", createdAt: "2026-05-01T10:00:00Z",
+    id: 42, status: "processing", paidAt: "2026-05-01T10:01:00Z", transactionUrl: "https://dashboard.stripe.com/payments/ch_42", currency: "EUR", createdAt: "2026-05-01T10:00:00Z",
     subtotal: "30.00", shippingTotal: "5.00", discountTotal: "0.00", taxTotal: "0", total: "35.00",
     billing: { first_name: "Maya", last_name: "Chen", email: "maya@example.test", city: "Lisbon" },
     lines: [{ id: 1, name: "Mug", quantity: 2, total: "20.00" }, { id: 2, name: "Cap", quantity: 1, total: "5.00" },
@@ -2476,10 +2476,26 @@ describe("@spacepress/admin-ui components", () => {
     refunds: [{ id: 9, amount: "5.00", reason: "Chipped", createdAt: "2026-05-02T10:00:00Z" }],
   };
 
+  test.each([
+    [{ paidAt: null }, "Processing"],
+    [{ paidAt: "invalid" }, "Processing"],
+    [{ paymentMethod: "cod" }, "Processing"],
+    [{ status: "refunded" }, "Refunded"],
+    [{ status: "completed" }, "Completed"],
+  ])("order details preserve the status for %j and ignore untrusted payment links", async (changes, label) => {
+    const row = { ...ORDER, ...changes, transactionUrl: "https://dashboard.stripe.com.example.org/payments/ch_42" };
+    const client = makeClient(() => ({ status: 200, headers: {}, body: { data: row } }));
+    render(<AdminClientProvider client={client}><EditDocumentView collection={ORDERS} id="42" onBack={jest.fn()} /></AdminClientProvider>);
+    await screen.findByRole("region", { name: "Items" });
+    expect(document.querySelector(".sp-ui-badge")?.textContent).toBe(label);
+    expect(screen.queryByRole("link", { name: "View payment in Stripe" })).toBeNull();
+  });
+
   test("the orders list names the buyer and items, and offers details instead of New or Edit", async () => {
     const client = makeClient(() => ({ status: 200, headers: {}, body: { data: [ORDER, { id: 43, status: "pending", customer: 8 }] } }));
     render(<AdminClientProvider client={client}><CollectionList collection={ORDERS} query={{ page: 1, perPage: 20 }} onQueryChange={jest.fn()} onCreate={jest.fn()} onEdit={jest.fn()} /></AdminClientProvider>);
     const row = (await screen.findByText("#42")).closest("tr")!;
+    expect(within(row).getByText("Paid")).toBeTruthy();
     expect(within(row).getByText("Maya Chen")).toBeTruthy();
     expect(within(row).getByText("2× Mug, 1× Cap +1 more")).toBeTruthy();
     expect(within(row).getByText("35.00 EUR")).toBeTruthy();
@@ -2509,6 +2525,7 @@ describe("@spacepress/admin-ui components", () => {
     // The heading is up while the order loads, so wait for the order itself.
     const items = await screen.findByRole("region", { name: "Items" });
     expect(screen.getByRole("heading", { name: "Order #42" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "View payment in Stripe" }).getAttribute("href")).toBe(ORDER.transactionUrl);
     expect(within(items).getByText("35.00 EUR")).toBeTruthy();
     expect(within(screen.getByRole("region", { name: "Refunds" })).getByText(/Chipped/)).toBeTruthy();
     expect(screen.getByRole("link", { name: "maya@example.test" })).toBeTruthy();

@@ -11,6 +11,7 @@ import {
   formatOrderMoney,
   formatOrderQuantity,
   isNonZeroMoney,
+  orderDisplayStatus,
   statusIntent,
 } from "./commerce.js";
 import { useAdminClient, useAsyncLoad } from "./context.js";
@@ -100,6 +101,11 @@ export function OrderDetailView({
   const current = saved?.initial === initialRow ? saved.row : initialRow;
   const orderId = Number(current[c.primaryKey] ?? id);
   const status = text(current.status) ?? "";
+  const displayStatus = orderDisplayStatus(current, status);
+  const transactionUrl = text(current.transactionUrl);
+  const stripeUrl = transactionUrl && /^https:\/\/dashboard\.stripe\.com\/(?:test\/)?payments\/pi_[a-zA-Z0-9]+$/.test(transactionUrl)
+    ? transactionUrl
+    : undefined;
   const currency = text(current.currency);
   const shippable = useAsyncLoad(() => client.canCompleteOrders(), [client]);
   const canMarkShipped =
@@ -203,8 +209,8 @@ export function OrderDetailView({
             <div className="sp-ui-order-meta">
               <span className="sp-ui-order-meta-label">Status</span>
               {status ? (
-                <Badge className="sp-ui-badge" intent={statusIntent(status)}>
-                  {humanLabel(status)}
+                <Badge className="sp-ui-badge" intent={statusIntent(displayStatus)}>
+                  {humanLabel(displayStatus)}
                 </Badge>
               ) : (
                 <span className="sp-ui-order-muted">—</span>
@@ -230,10 +236,13 @@ export function OrderDetailView({
                 <span>{formatOrderDate(current.completedAt)}</span>
               </div>
             ) : null}
-            {paymentTitle ? (
+            {paymentTitle || stripeUrl ? (
               <div className="sp-ui-order-meta">
                 <span className="sp-ui-order-meta-label">Payment</span>
-                <span>{paymentTitle}</span>
+                {paymentTitle ? <span>{paymentTitle}</span> : null}
+                {stripeUrl ? (
+                  <a href={stripeUrl} target="_blank" rel="noopener noreferrer">View payment in Stripe</a>
+                ) : null}
               </div>
             ) : null}
           </section>

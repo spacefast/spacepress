@@ -2,6 +2,14 @@ import { isRow, label as humanLabel, text, type Row } from "../model.js";
 
 export type BadgeIntent = "stable" | "informational" | "medium" | "high" | "draft";
 
+// Keep the stored status for filters and fulfillment actions.
+export function orderDisplayStatus(row: Row, status: string): string {
+  const paidAt = text(row.paidAt);
+  return status === "processing" && row.paymentMethod !== "cod" && paidAt && Number.isFinite(Date.parse(paidAt))
+    ? "paid"
+    : status;
+}
+
 export function statusIntent(status: string): BadgeIntent {
   switch (status.toLowerCase()) {
     case "published":

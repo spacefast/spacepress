@@ -2468,7 +2468,7 @@ describe("@spacepress/admin-ui components", () => {
     collections: { products: { name: "products", commerce: "product", primaryKey: "id", access: { read: "anyone" }, columns: { stockQuantity: { type: "integer" } } } },
   };
   const ORDER: Row = {
-    id: 42, status: "processing", paidAt: "2026-05-01T10:01:00Z", transactionUrl: "https://dashboard.stripe.com/payments/pi_42", currency: "EUR", createdAt: "2026-05-01T10:00:00Z",
+    id: 42, status: "processing", paidAt: "2026-05-01T10:01:00Z", transactionUrl: "https://dashboard.stripe.com/payments/ch_42", currency: "EUR", createdAt: "2026-05-01T10:00:00Z",
     subtotal: "30.00", shippingTotal: "5.00", discountTotal: "0.00", taxTotal: "0", total: "35.00",
     billing: { first_name: "Maya", last_name: "Chen", email: "maya@example.test", city: "Lisbon" },
     lines: [{ id: 1, name: "Mug", quantity: 2, total: "20.00" }, { id: 2, name: "Cap", quantity: 1, total: "5.00" },
@@ -2483,7 +2483,7 @@ describe("@spacepress/admin-ui components", () => {
     [{ status: "refunded" }, "Refunded"],
     [{ status: "completed" }, "Completed"],
   ])("order details preserve the status for %j and ignore untrusted payment links", async (changes, label) => {
-    const row = { ...ORDER, ...changes, transactionUrl: "https://dashboard.stripe.com.example.org/payments/pi_42" };
+    const row = { ...ORDER, ...changes, transactionUrl: "https://dashboard.stripe.com.example.org/payments/ch_42" };
     const client = makeClient(() => ({ status: 200, headers: {}, body: { data: row } }));
     render(<AdminClientProvider client={client}><EditDocumentView collection={ORDERS} id="42" onBack={jest.fn()} /></AdminClientProvider>);
     await screen.findByRole("region", { name: "Items" });

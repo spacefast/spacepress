@@ -103,7 +103,7 @@ export function OrderDetailView({
   const status = text(current.status) ?? "";
   const displayStatus = orderDisplayStatus(current, status);
   const transactionUrl = text(current.transactionUrl);
-  const stripeUrl = transactionUrl && /^https:\/\/dashboard\.stripe\.com\/(?:test\/)?payments\/pi_[a-zA-Z0-9]+$/.test(transactionUrl)
+  const stripeUrl = transactionUrl && /^https:\/\/dashboard\.stripe\.com\/(?:test\/)?payments\/(?:pi|ch)_[a-zA-Z0-9]+$/.test(transactionUrl)
     ? transactionUrl
     : undefined;
   const currency = text(current.currency);
